@@ -53,10 +53,10 @@ describe('ModelInferenceSettingsEditor', () => {
         runtimes: [
           { provider: 'llama_cpp', applied: true },
           {
-            provider: 'ollama',
+            provider: 'torch',
             applied: false,
             refusal: 'not_accepted_by_runtime',
-            note: 'Ollama has no field for this setting',
+            note: 'Torch has no field for this setting',
           },
         ],
       },
@@ -74,7 +74,7 @@ describe('ModelInferenceSettingsEditor', () => {
         blank_means: 'Model default',
         runtimes: [
           { provider: 'llama_cpp', applied: true, note: 'Chat requests only' },
-          { provider: 'ollama', applied: true, note: 'Chat requests only' },
+          { provider: 'torch', applied: true, note: 'Chat requests only' },
         ],
       },
     ]);
@@ -83,9 +83,9 @@ describe('ModelInferenceSettingsEditor', () => {
     expect(topK).toHaveAttribute('placeholder', 'Model default');
     // Runtime names are the ones the backend's provider registry gives.
     expect(await screen.findByText('Sent to llama.cpp')).toBeInTheDocument();
-    expect(screen.getByText('Not sent to Ollama: Ollama has no field for this setting')).toBeInTheDocument();
+    expect(screen.getByText('Not sent to Torch: Torch has no field for this setting')).toBeInTheDocument();
     // Runtimes sharing a note share one line.
-    expect(screen.getByText('llama.cpp and Ollama: Chat requests only')).toBeInTheDocument();
+    expect(screen.getByText('llama.cpp and Torch: Chat requests only')).toBeInTheDocument();
 
     const thinking = screen.getByRole('combobox', { name: /Thinking Level/ });
     expect(thinking).toHaveDisplayValue('Off');

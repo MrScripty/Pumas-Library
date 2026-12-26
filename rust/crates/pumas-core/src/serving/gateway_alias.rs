@@ -62,6 +62,21 @@ pub(super) fn validate_gateway_alias_contract(
         .unwrap_or_default()
 }
 
+/// A served-model alias made from a model's display name: lowercase, with
+/// every run of other characters as one hyphen.
+pub fn derive_model_alias(display_name: &str) -> String {
+    let mut alias = String::with_capacity(display_name.len());
+    for character in display_name.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '_' | '.') {
+            alias.push(character.to_ascii_lowercase());
+        } else if !alias.is_empty() && !alias.ends_with('-') {
+            alias.push('-');
+        }
+    }
+    alias.truncate(alias.trim_end_matches('-').len());
+    alias
+}
+
 fn is_allowed_gateway_alias_char(character: char) -> bool {
     character.is_ascii_lowercase()
         || character.is_ascii_digit()
@@ -166,4 +181,25 @@ fn same_requested_served_instance(
         && status.profile_id == request.config.profile_id
         && gateway_alias_key(served_status_effective_gateway_alias(status)).as_deref()
             == Some(effective_alias_key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aliases_from_display_names_pass_the_alias_contract() {
+        for (name, alias) in [
+            ("Llama 2 7B", "llama-2-7b"),
+            ("Mistral 7B Q4_K_M", "mistral-7b-q4_k_m"),
+            ("my-model", "my-model"),
+            ("Model  With   Spaces", "model-with-spaces"),
+            ("model.v2", "model.v2"),
+            ("(Qwen) \u{6a21}\u{578b} 3!", "qwen-3"),
+        ] {
+            assert_eq!(derive_model_alias(name), alias);
+            assert!(alias.chars().all(is_allowed_gateway_alias_char));
+        }
+        assert_eq!(derive_model_alias("\u{6a21}"), "");
+    }
 }

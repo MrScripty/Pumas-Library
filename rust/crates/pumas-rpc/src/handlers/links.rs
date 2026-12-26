@@ -30,7 +30,10 @@ pub async fn remove_orphaned_links(
 ) -> pumas_library::Result<RemoveOrphanedLinksOutcome> {
     // Orphaned links are handled as part of clean_broken_links
     let response = state.api.clean_broken_links().await?;
-    Ok(RemoveOrphanedLinksOutcome::new(response.cleaned))
+    Ok(RemoveOrphanedLinksOutcome::new(
+        response.cleaned,
+        response.left,
+    ))
 }
 
 pub async fn get_links_for_model(

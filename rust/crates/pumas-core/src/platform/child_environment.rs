@@ -1,6 +1,6 @@
 //! The environment Pumas hands to the runtime processes it owns.
 //!
-//! Runtime children (Ollama, Torch, llama.cpp and the runtime-profile owner's
+//! Runtime children (Torch, llama.cpp and the runtime-profile owner's
 //! children) start from an empty environment. Only the variables below are
 //! inherited from Pumas; everything a launch needs beyond them is passed
 //! explicitly by its launch configuration, which is applied afterwards and
@@ -10,7 +10,7 @@
 //! user and locale, temporary and XDG directories, and on Windows the system
 //! directories), GPU selection and driver discovery (CUDA, ROCm/HIP, Intel
 //! Level Zero, Vulkan), proxy and TLS trust settings (the same transport set
-//! the managed Python bootstrap forwards), and `OLLAMA_*` user settings.
+//! the managed Python bootstrap forwards).
 //!
 //! Not inherited, by design: loader injection (`LD_PRELOAD`, `LD_AUDIT`,
 //! `DYLD_*`), the inherited `LD_LIBRARY_PATH`, interpreter injection
@@ -110,8 +110,6 @@ const INHERITED_PREFIXES: &[&str] = &[
     "LC_",
     // Versioned CUDA toolkit paths on Windows (CUDA_PATH_V12_4, ...).
     "CUDA_PATH_V",
-    // User settings for the Ollama runtime.
-    "OLLAMA_",
 ];
 
 fn names_match(left: &str, right: &str) -> bool {
@@ -181,7 +179,7 @@ pub fn inherited_environment(
 ///   its telemetry storage). The ONNX host also turns telemetry off through
 ///   the ORT API, which is the switch Windows ETW honours.
 ///
-/// pip, uv, PyTorch, llama.cpp and Ollama send none.
+/// pip, uv, PyTorch and llama.cpp send none.
 /// These are always set, even when the user's environment says otherwise:
 /// Pumas does not let third-party libraries report usage.
 pub const THIRD_PARTY_TELEMETRY_OPT_OUT: &[(&str, &str)] = &[
@@ -244,7 +242,6 @@ mod tests {
             "HIP_VISIBLE_DEVICES",
             "HTTPS_PROXY",
             "SSL_CERT_FILE",
-            "OLLAMA_MODELS",
             "LD_PRELOAD",
             "LD_AUDIT",
             "LD_LIBRARY_PATH",
@@ -274,7 +271,6 @@ mod tests {
                 "HIP_VISIBLE_DEVICES",
                 "HTTPS_PROXY",
                 "SSL_CERT_FILE",
-                "OLLAMA_MODELS",
             ]
         );
     }
@@ -328,7 +324,7 @@ mod tests {
     #[test]
     fn short_names_do_not_match_longer_prefixes() {
         assert!(!is_inherited(OsStr::new("LC")));
-        assert!(!is_inherited(OsStr::new("OLLAMA")));
-        assert!(is_inherited(OsStr::new("OLLAMA_HOST")));
+        assert!(!is_inherited(OsStr::new("CUDA")));
+        assert!(is_inherited(OsStr::new("LC_ALL")));
     }
 }

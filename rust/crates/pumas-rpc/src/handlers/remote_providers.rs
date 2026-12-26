@@ -9,7 +9,7 @@ use crate::contract::{
 use crate::server::AppState;
 use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use pumas_library::remote_providers::RemoteProviders;
 use serde_json::Value;
@@ -104,7 +104,9 @@ pub(crate) async fn handle_remote_provider_update_events(
     )
     .take_until(shutdown.requested())
     .boxed();
-    super::observation_response(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[cfg(test)]

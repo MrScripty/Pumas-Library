@@ -972,7 +972,7 @@ pub struct ServedModelEntry {
     pub profile: String,
     /// The library model identifier behind the alias.
     pub model_id: String,
-    /// Serving provider, for example `llama_cpp`, `ollama`, `onnx_runtime`, `torch`.
+    /// Serving provider, for example `llama_cpp`, `onnx_runtime`, `torch`.
     pub provider: String,
     /// Serving load state, for example `loaded` or `loading`.
     pub load_state: String,
@@ -1205,7 +1205,7 @@ pub struct OptionBound {
     pub default: Option<f64>,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "export-contract", schemars(rename = "OperationOptionName"))]
 pub enum OptionName {

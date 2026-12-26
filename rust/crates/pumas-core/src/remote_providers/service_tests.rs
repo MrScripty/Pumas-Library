@@ -1392,6 +1392,25 @@ async fn a_refused_change_leaves_the_working_key_in_use() {
 }
 
 #[tokio::test]
+async fn a_stop_lets_a_change_that_has_started_finish() {
+    let bench = anthropic().await;
+    let (storing, is_storing) = tokio::sync::oneshot::channel();
+    bench.secrets.before_next_store(move || {
+        let _ = storing.send(());
+        std::thread::sleep(Duration::from_millis(300));
+    });
+    // Its caller leaves while the key is on its way to the keychain.
+    tokio::select! {
+        _ = bench.set(bench.on_with_key()) => panic!("the change ended first"),
+        stored = is_storing => stored.unwrap(),
+    }
+    bench.service.run(std::future::ready(())).await;
+    let view = bench.restarted().list().await.remove(0);
+    assert!(view.enabled, "the settings were saved with the key");
+    assert_eq!(view.credential.source, Some(CredentialSource::Saved));
+}
+
+#[tokio::test]
 async fn a_keychain_that_does_not_answer_holds_up_no_stop() {
     let bench = anthropic().await;
     bench.turned_on().await;

@@ -11,7 +11,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncRead};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 const MAX_CAPTURED_DIAGNOSTIC_BYTES: usize = 64 * 1024;
@@ -1007,8 +1007,8 @@ mod tests {
             "request": {
                 "model_id": "llm/missing/serving-fixture",
                 "config": {
-                    "provider": "ollama",
-                    "profile_id": "ollama-default",
+                    "provider": "llama_cpp",
+                    "profile_id": "llama-cpp-default",
                     "device_mode": "auto",
                     "keep_loaded": false
                 }
@@ -2374,6 +2374,86 @@ mod tests {
         );
     }
 
+    /// Quitting while a request waits on the network: the caller drops its
+    /// request (as the desktop window does) or holds on to it. Either way the
+    /// server stops the request, exits successfully within its grace periods
+    /// and gives up its registry row, so the next start is not blocked.
+    #[tokio::test]
+    async fn quitting_during_a_running_request_exits_cleanly_and_frees_the_library() {
+        if !can_bind_local_tcp_for_tests() {
+            return;
+        }
+        for caller_stays in [false, true] {
+            // An upstream that accepts connections and never answers.
+            let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = format!("http://{}", upstream.local_addr().unwrap());
+            let env = create_test_env();
+            let registry = env.path().join("registry.db");
+            let mut server = start_rpc_server_with(env.path(), |command| {
+                command
+                    .args(["--http-shutdown-grace-ms", "500"])
+                    .env("PUMAS_REGISTRY_DB_PATH", &registry);
+                for name in ["HTTPS_PROXY", "https_proxy"] {
+                    command.env(name, &proxy);
+                }
+            })
+            .await
+            .unwrap();
+
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"check_launcher_updates","params":{"force_refresh":true}}"#;
+            let mut caller = tokio::net::TcpStream::connect(("127.0.0.1", server.port))
+                .await
+                .unwrap();
+            caller
+                .write_all(
+                    format!(
+                        "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        server.port,
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            // The request is running once its own upstream call arrives.
+            let held = tokio::time::timeout(Duration::from_secs(20), upstream.accept())
+                .await
+                .expect("the update check must reach its upstream")
+                .unwrap();
+
+            let asked = std::time::Instant::now();
+            rpc_call(server.port, "shutdown", json!({})).await.unwrap();
+            let caller = caller_stays.then_some(caller);
+            let status = tokio::time::timeout(Duration::from_secs(20), server.child.wait())
+                .await
+                .expect("quitting must finish within a bounded time")
+                .unwrap();
+            let elapsed = asked.elapsed();
+            if let Some(drain) = server.stdout_drain.take() {
+                drain.await.unwrap();
+            }
+            if let Some(drain) = server.stderr_drain.take() {
+                drain.await.unwrap();
+            }
+            let diagnostics = server.diagnostics().await;
+            assert!(
+                status.success(),
+                "caller_stays={caller_stays}: {status} after {elapsed:?}; {diagnostics}"
+            );
+            drop((held, caller));
+
+            let next = start_rpc_server_with(env.path(), |command| {
+                command.env("PUMAS_REGISTRY_DB_PATH", &registry);
+            })
+            .await;
+            assert!(
+                next.is_ok(),
+                "caller_stays={caller_stays}: the next start was blocked: {:?}",
+                next.err()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn debug_rpc_process_does_not_log_locators_or_disclose_credentials() {
         const SENTINEL_TOKEN: &str = "hf_test_rpc_secret_do_not_disclose";
@@ -2576,7 +2656,7 @@ mod tests {
             .is_some());
 
         // get_active_version
-        let response = rpc_call(port, "get_active_version", json!({"app_id": "ollama"}))
+        let response = rpc_call(port, "get_active_version", json!({"app_id": "llama-cpp"}))
             .await
             .unwrap();
         assert!(response
@@ -2586,7 +2666,7 @@ mod tests {
         // version can be null or a string
 
         // get_default_version
-        let response = rpc_call(port, "get_default_version", json!({"app_id": "ollama"}))
+        let response = rpc_call(port, "get_default_version", json!({"app_id": "llama-cpp"}))
             .await
             .unwrap();
         assert!(response
@@ -2601,9 +2681,7 @@ mod tests {
     async fn test_process_methods() {
         let port = 9999;
 
-        let response = rpc_call(port, "is_ollama_running", json!({}))
-            .await
-            .unwrap();
+        let response = rpc_call(port, "is_torch_running", json!({})).await.unwrap();
         assert!(response.is_boolean());
     }
 
@@ -2751,13 +2829,13 @@ async fn run_all_contract_tests() {
         ("get_network_status", json!({})),
         ("get_library_status", json!({})),
         ("get_link_health", json!({})),
-        ("get_available_versions", json!({"app_id": "ollama"})),
-        ("get_installed_versions", json!({"app_id": "ollama"})),
-        ("get_active_version", json!({"app_id": "ollama"})),
-        ("get_default_version", json!({"app_id": "ollama"})),
-        ("is_ollama_running", json!({})),
+        ("get_available_versions", json!({"app_id": "llama-cpp"})),
+        ("get_installed_versions", json!({"app_id": "llama-cpp"})),
+        ("get_active_version", json!({"app_id": "llama-cpp"})),
+        ("get_default_version", json!({"app_id": "llama-cpp"})),
+        ("is_torch_running", json!({})),
         ("has_background_fetch_completed", json!({})),
-        ("get_github_cache_status", json!({"app_id": "ollama"})),
+        ("get_github_cache_status", json!({"app_id": "llama-cpp"})),
     ];
 
     let mut passed = 0;

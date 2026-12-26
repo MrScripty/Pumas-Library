@@ -47,13 +47,13 @@ pub mod intent;
 pub mod ipc;
 pub mod launcher;
 pub mod llama_cpp_distribution;
+pub mod local_ollama;
 pub mod metadata;
 pub mod model_library;
 pub mod models;
 pub mod native_elf;
 pub mod native_links;
 pub mod network;
-pub mod ollama_distribution;
 #[cfg(feature = "onnx-runtime")]
 pub mod onnx_runtime;
 pub mod onnx_runtime_distribution;
@@ -121,8 +121,7 @@ pub use providers::{
     ProviderUnloadBehavior, ServingRequestControl, ServingTask,
 };
 pub use runtime_profiles::{
-    OllamaRuntimeProviderAdapter, OnnxRuntimeProviderAdapter, RuntimeProviderAdapter,
-    RuntimeProviderCapabilities,
+    OnnxRuntimeProviderAdapter, RuntimeProviderAdapter, RuntimeProviderCapabilities,
 };
 pub use system::{
     check_git, GpuInfo, GpuMonitor, ProcessResources, ResourceTracker, SystemCheckResult,

@@ -78,28 +78,34 @@ pub(super) fn parse(body: &Value) -> Result<PublicImageGenerationRequest, Cow<'s
     })
 }
 
-/// The model's saved image settings: a seed for requests that state none,
-/// and the steps and guidance every request uses (the public request does
-/// not carry them). Saved blanks leave the pipeline's own defaults.
-pub(super) fn saved_sampling(
+/// The seed, steps and guidance to generate with: what the request states,
+/// then the model's saved settings. The public request states only a seed; a
+/// typed operation may state all three. Saved blanks leave the pipeline's own
+/// defaults.
+pub(super) fn sampling(
     request_seed: Option<u32>,
+    stated: TorchImageSampling,
     saved: &[InferenceParamSchema],
 ) -> (Option<u32>, TorchImageSampling) {
     use pumas_library::models::{saved_f64, saved_u32};
     let seed = request_seed.or_else(|| saved_u32(saved, "seed"));
     let sampling = TorchImageSampling {
-        steps: saved_u32(saved, "num_inference_steps"),
-        guidance: saved_f64(saved, "guidance_scale"),
+        steps: stated
+            .steps
+            .or_else(|| saved_u32(saved, "num_inference_steps")),
+        guidance: stated
+            .guidance
+            .or_else(|| saved_f64(saved, "guidance_scale")),
     };
     (seed, sampling)
 }
 
-/// The running Torch runtime predates saved steps and guidance.
+/// The running Torch runtime predates steps and guidance.
 pub(super) fn sampling_not_taken_by_runtime() -> Response {
     error(
         StatusCode::SERVICE_UNAVAILABLE,
         "runtime_outdated",
-        "The running Torch runtime does not take saved Inference Steps or Guidance Scale; restart it to apply this model's saved settings",
+        "The running Torch runtime does not take inference steps or a guidance scale; restart it to use the ones this request states or this model has saved",
     )
 }
 
@@ -193,7 +199,7 @@ pub(super) fn provider_error(failure: &TorchImageError) -> Response {
             "unsupported_option",
             &match option.as_deref() {
                 Some("strength") => "This model takes the image as a reference, which has no strength".to_string(),
-                Some("guidance") => "This model's pipeline takes no guidance scale; clear the model's saved Guidance Scale".to_string(),
+                Some("guidance") => "This model's pipeline takes no guidance scale; omit guidance, and clear the model's saved Guidance Scale if it has one".to_string(),
                 Some(option) => format!("This model's pipeline does not take {option}"),
                 None => "This model's pipeline does not take a saved sampling option".to_string(),
             },
@@ -222,7 +228,7 @@ pub(super) fn provider_error(failure: &TorchImageError) -> Response {
             "strength_too_low",
             &match steps {
                 Some(steps) => format!(
-                    "This strength leaves none of the model's {steps} inference steps to run; raise the strength, or the model's saved Inference Steps"
+                    "This strength leaves none of the model's {steps} inference steps to run; raise the strength or the steps (the request's, or the model's saved Inference Steps)"
                 ),
                 None => "This strength leaves no inference step to run; raise it".to_string(),
             },

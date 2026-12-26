@@ -63,7 +63,6 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::time::Instant;
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, Mutex, RwLock};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
@@ -1211,105 +1210,24 @@ fn settled_result<T>(outcome: Result<T>, settlement: Result<()>) -> Result<T> {
     }
 }
 
-async fn settle_archive_file<T>(mut file: fs::File, path: &Path, outcome: Result<T>) -> Result<T> {
-    let settlement = file.flush().await.map_err(|error| PumasError::Io {
-        message: format!("Failed to flush archive: {error}"),
-        path: Some(path.to_path_buf()),
-        source: Some(error),
-    });
-    // Even an unsuccessful flush must settle queued blocking file work before
-    // the stage owner may reclaim bytes. Dropping Tokio File is insufficient.
-    drop(file.into_std().await);
-    settled_result(outcome, settlement)
-}
-
-/// Publisher evidence a downloaded or cached native archive must match before
-/// it may be extracted.
-#[derive(Clone, Debug)]
-struct ExpectedArchive {
-    sha256: String,
-    size: Option<u64>,
-}
-
-impl ExpectedArchive {
-    fn from_selection(
-        selection: &pumas_library::acquisition::GitHubReleaseAssetSelection,
-    ) -> Result<Self> {
-        let file =
-            selection
-                .manifest()
-                .files()
-                .first()
-                .ok_or_else(|| PumasError::InstallationFailed {
-                    message: "Verified release selection has no file".into(),
-                })?;
-        let sha256 = file
-            .expected_sha256()
+/// The publisher's SHA-256 for the file a verified release selection names.
+fn publisher_sha256(
+    selection: &pumas_library::acquisition::GitHubReleaseAssetSelection,
+) -> Result<String> {
+    let file =
+        selection
+            .manifest()
+            .files()
+            .first()
             .ok_or_else(|| PumasError::InstallationFailed {
-                message: "Verified release selection has no publisher SHA-256 digest".into(),
-            })?
-            .value()
-            .to_owned();
-        Ok(Self {
-            sha256,
-            size: file.expected_size(),
-        })
-    }
-
-    fn verify(&self, sha256: &str, size: u64) -> Result<()> {
-        if self.size.is_some_and(|expected| expected != size) {
-            return Err(PumasError::InstallationFailed {
-                message: format!(
-                    "Archive is {size} bytes but the publisher declares {} bytes",
-                    self.size.unwrap_or_default()
-                ),
-            });
-        }
-        if !sha256.eq_ignore_ascii_case(&self.sha256) {
-            return Err(PumasError::InstallationFailed {
-                message: format!(
-                    "Archive SHA-256 {sha256} does not match the publisher digest {}",
-                    self.sha256
-                ),
-            });
-        }
-        Ok(())
-    }
-
-    /// Hash an open archive and rewind it, so the caller extracts exactly the
-    /// bytes that were verified.
-    fn verify_file(&self, file: &mut File, path: &Path) -> Result<()> {
-        use std::io::{Seek, SeekFrom};
-        let metadata = file
-            .metadata()
-            .map_err(|error| PumasError::io_with_path(error, path))?;
-        if !metadata.is_file() {
-            return Err(PumasError::InstallationFailed {
-                message: format!("Archive is not a regular file: {}", path.display()),
-            });
-        }
-        let (size, digest) =
-            sha256::digest_reader(file).map_err(|error| PumasError::io_with_path(error, path))?;
-        self.verify(&digest.to_string(), size)?;
-        file.seek(SeekFrom::Start(0))
-            .map_err(|error| PumasError::io_with_path(error, path))?;
-        Ok(())
-    }
-}
-
-/// One Ollama archive selected for installation and its publisher evidence.
-struct OllamaArchive<'a> {
-    tag: &'a str,
-    release: &'a GitHubRelease,
-    client: &'a reqwest::Client,
-    download_url: &'a str,
-    /// The release's stable asset URL, recorded in installation metadata.
-    recorded_download_url: String,
-    total_size: u64,
-    asset_name: &'a str,
-    archive_path: &'a Path,
-    cache_valid: bool,
-    expected: &'a ExpectedArchive,
+                message: "Verified release selection has no file".into(),
+            })?;
+    let sha256 = file
+        .expected_sha256()
+        .ok_or_else(|| PumasError::InstallationFailed {
+            message: "Verified release selection has no publisher SHA-256 digest".into(),
+        })?;
+    Ok(sha256.value().to_owned())
 }
 
 /// Cumulative extraction bounds for one native runtime archive, derived from
@@ -1434,7 +1352,7 @@ fn start_child_drain(
                 if remaining.is_zero() && slot.is_active() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
-                        "Torch child cleanup deadline elapsed",
+                        "Installer child cleanup deadline elapsed",
                     ));
                 }
                 match slot.drain(remaining) {
@@ -1462,10 +1380,10 @@ impl TorchCleanupTasks {
     pub(crate) fn new_child_slot(
         &self,
     ) -> Result<Arc<pumas_library::platform::managed_child::ManagedChildCustodySlot>> {
-        let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+        let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
         if state.closed {
             return Err(PumasError::InstallationFailed {
-                message: "Torch cleanup is closed".into(),
+                message: "Installer cleanup is closed".into(),
             });
         }
         state.harvest_finished_tasks();
@@ -1492,7 +1410,7 @@ impl TorchCleanupTasks {
                         if remaining.is_zero() {
                             return Err(std::io::Error::new(
                                 std::io::ErrorKind::TimedOut,
-                                "Torch child cleanup deadline elapsed",
+                                "Installer child cleanup deadline elapsed",
                             ));
                         }
                         match draining.drain(remaining) {
@@ -1514,7 +1432,7 @@ impl TorchCleanupTasks {
                 Ok(())
             };
             if let Err(error) = &result {
-                warn!(%error, "Torch child cleanup remains pending");
+                warn!(%error, "Installer child cleanup remains pending");
             }
             let _ = completion_tx.send(Some(result));
         }));
@@ -1532,31 +1450,31 @@ impl TorchCleanupTasks {
         let mut receipt = self
             .state
             .lock()
-            .expect("Torch cleanup lock poisoned")
+            .expect("Installer cleanup lock poisoned")
             .child_receipts
             .get(&(Arc::as_ptr(slot) as usize))
             .cloned()
             .ok_or_else(|| PumasError::InstallationFailed {
-                message: "Torch child custody receipt absent".into(),
+                message: "Installer child custody receipt absent".into(),
             })?;
         loop {
             if let Some(result) = receipt.borrow().clone() {
                 return result.map_err(|_| PumasError::InstallationFailed {
-                    message: "Torch process cleanup incomplete; retry is required".into(),
+                    message: "Installer process cleanup incomplete; retry is required".into(),
                 });
             }
             receipt
                 .changed()
                 .await
                 .map_err(|_| PumasError::InstallationFailed {
-                    message: "Torch child cleanup supervisor stopped before receipt".into(),
+                    message: "Installer child cleanup supervisor stopped before receipt".into(),
                 })?;
         }
     }
 
     pub(crate) async fn drain_child_slots(&self) -> Result<()> {
         let completion = {
-            let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+            let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
             if let Some(completion) = &state.child_drain_completion {
                 completion.clone()
             } else {
@@ -1568,16 +1486,16 @@ impl TorchCleanupTasks {
         let result = completion.await;
         self.state
             .lock()
-            .expect("Torch cleanup lock poisoned")
+            .expect("Installer cleanup lock poisoned")
             .child_drain_completion = None;
         result.map_err(|_| PumasError::InstallationFailed {
-            message: "Torch process cleanup incomplete; retry is required".into(),
+            message: "Installer process cleanup incomplete; retry is required".into(),
         })
     }
 
     pub(crate) async fn drain_residual_child_slots(&self) -> Result<()> {
         let completion = {
-            let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+            let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
             if let Some(completion) = &state.residual_drain_completion {
                 completion.clone()
             } else {
@@ -1595,16 +1513,16 @@ impl TorchCleanupTasks {
         let result = completion.await;
         self.state
             .lock()
-            .expect("Torch cleanup lock poisoned")
+            .expect("Installer cleanup lock poisoned")
             .residual_drain_completion = None;
         result.map_err(|_| PumasError::InstallationFailed {
-            message: "Torch process cleanup incomplete; retry is required".into(),
+            message: "Installer process cleanup incomplete; retry is required".into(),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn schedule(&self, work: impl FnOnce() + Send + 'static) {
-        let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+        let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
         if !state.closed {
             state.harvest_finished_tasks();
             state.tasks.push(tokio::task::spawn_blocking(work));
@@ -1614,13 +1532,13 @@ impl TorchCleanupTasks {
     pub(crate) fn close(&self) {
         self.state
             .lock()
-            .expect("Torch cleanup lock poisoned")
+            .expect("Installer cleanup lock poisoned")
             .closed = true;
     }
 
     pub(crate) async fn drain(&self) -> Result<()> {
         let completion = {
-            let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+            let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
             state.closed = true;
             if let Some(completion) = &state.completion {
                 completion.clone()
@@ -1658,7 +1576,7 @@ impl TorchCleanupTasks {
         };
         completion
             .await
-            .map_err(|error| PumasError::Other(format!("Torch cleanup tasks failed: {error}")))
+            .map_err(|error| PumasError::Other(format!("Installer cleanup tasks failed: {error}")))
     }
 }
 
@@ -2261,13 +2179,6 @@ impl VersionInstaller {
         .await;
     }
 
-    async fn wait_for_cancellation(&self) {
-        tokio::select! {
-            _ = super::wait_for_install_cancel(self.shutdown_flag.clone()) => {},
-            _ = super::wait_for_install_cancel(self.cancel_flag.clone()) => {},
-        }
-    }
-
     /// Configure the Tier 1 Python server a vLLM or SGLang installer builds.
     pub(crate) fn with_python_server_spec(
         mut self,
@@ -2335,7 +2246,6 @@ impl VersionInstaller {
         // before any runtime-specific path is built.
         super::validate_version_tag(tag)?;
         match self.app_id {
-            AppId::Ollama => self.install_ollama_binary(tag, release, progress_tx).await,
             AppId::LlamaCpp
             | AppId::OnnxRuntime
             | AppId::Basalt
@@ -2351,129 +2261,6 @@ impl VersionInstaller {
                     .await
             }
         }
-    }
-
-    /// Install Ollama binary from pre-built release assets.
-    /// Unlike Python apps, Ollama is distributed as a pre-compiled binary.
-    async fn install_ollama_binary(
-        &self,
-        tag: &str,
-        release: &GitHubRelease,
-        progress_tx: mpsc::Sender<ProgressUpdate>,
-    ) -> Result<()> {
-        Self::validate_native_tag(tag)?;
-        info!("Starting Ollama binary installation for {}", tag);
-
-        // Select platform-appropriate asset (e.g., ollama-linux-amd64.tgz)
-        let asset = self.select_ollama_asset(&release.assets)?;
-        let asset_name = asset.name.clone();
-        let recorded_download_url = asset.download_url.clone();
-
-        // Like llama.cpp, the archive is authorized only by the publisher's
-        // SHA-256 from a fresh GitHub API response; cached discovery has no
-        // digest and cannot authorize bytes.
-        let github = self
-            .github_client
-            .as_ref()
-            .ok_or_else(|| PumasError::Config {
-                message: "Ollama requires the configured shared GitHub asset resolver".into(),
-            })?;
-        let selection = github
-            .resolve_release_asset(self.app_id.github_repo(), &release.tag_name, &asset_name)
-            .await
-            .map_err(|error| PumasError::InstallationFailed {
-                message: format!("Could not verify Ollama release asset: {error}"),
-            })?;
-        let expected = ExpectedArchive::from_selection(&selection)?;
-        let download_url = selection.download_url().to_owned();
-        let total_size = expected.size.unwrap_or(asset.size);
-        let client = self.native_download_client(&download_url)?;
-
-        info!(
-            "Selected publisher-verified Ollama asset: {} ({} bytes)",
-            asset_name, total_size
-        );
-
-        // Create log file
-        let log_dir = self.logs_dir();
-        fs::create_dir_all(&log_dir).await.ok();
-        let log_path = log_dir.join(format!(
-            "install-ollama-{}-{}.log",
-            self.slugify_tag(tag),
-            Utc::now().format("%Y%m%d-%H%M%S")
-        ));
-
-        // Start progress tracking with actual asset size from GitHub
-        {
-            let mut tracker = self.progress_tracker.write().await;
-            tracker.start_installation(
-                tag,
-                Some(total_size),
-                None,
-                Some(log_path.to_string_lossy().as_ref()),
-            );
-        }
-
-        // Use download cache directory to avoid re-downloading on reinstalls
-        let cache_downloads = self
-            .launcher_root
-            .join("launcher-data")
-            .join("cache")
-            .join("downloads");
-        fs::create_dir_all(&cache_downloads)
-            .await
-            .map_err(|e| PumasError::Io {
-                message: format!("Failed to create download cache directory: {}", e),
-                path: Some(cache_downloads.clone()),
-                source: Some(e),
-            })?;
-
-        let archive_path = cache_downloads.join(&asset_name);
-
-        // A cached archive is reused only when it still hashes to the
-        // publisher digest; a matching size alone proves nothing.
-        let cache_valid = Self::cached_archive_matches(&archive_path, &expected).await?;
-        if cache_valid {
-            info!(
-                "Using cached download re-verified by SHA-256: {} ({} bytes)",
-                asset_name, total_size
-            );
-        }
-
-        // Download binary asset (skip if cache is valid)
-        let result = self
-            .do_ollama_install(
-                OllamaArchive {
-                    tag,
-                    release,
-                    client: &client,
-                    download_url: &download_url,
-                    recorded_download_url,
-                    total_size,
-                    asset_name: &asset_name,
-                    archive_path: &archive_path,
-                    cache_valid,
-                    expected: &expected,
-                },
-                &progress_tx,
-            )
-            .await;
-
-        // Keep cached download on success, remove on failure
-        if result.is_err() {
-            let _ = fs::remove_file(&archive_path).await;
-        }
-
-        // Update progress tracker
-        {
-            let mut tracker = self.progress_tracker.write().await;
-            if let Err(error) = result.as_ref() {
-                tracker.set_error(&error.to_string());
-            }
-            tracker.complete_installation(result.is_ok());
-        }
-
-        result
     }
 
     /// Install llama.cpp or ONNX Runtime from upstream pre-built release archives.
@@ -3093,7 +2880,7 @@ impl VersionInstaller {
                 cause: Some(error.to_string()),
             })?;
         let acquisition = torch_wheels::TorchWheelAcquisition {
-            label: Arc::from("Torch"),
+            label: self.display_name.clone(),
             consumer,
             root: wheel_root,
             // The version manager's install lock, held for the whole repair,
@@ -4200,128 +3987,6 @@ impl VersionInstaller {
         result
     }
 
-    /// Execute Ollama installation steps.
-    async fn do_ollama_install(
-        &self,
-        archive: OllamaArchive<'_>,
-        progress_tx: &mpsc::Sender<ProgressUpdate>,
-    ) -> Result<()> {
-        let OllamaArchive {
-            tag,
-            release,
-            client,
-            download_url,
-            recorded_download_url,
-            total_size,
-            asset_name,
-            archive_path,
-            cache_valid,
-            expected,
-        } = archive;
-        // Check cancellation
-        self.check_cancelled()?;
-
-        // Step 1: Download binary asset (skip if using cache)
-        if cache_valid {
-            // Update progress to show we're using cache
-            {
-                let mut tracker = self.progress_tracker.write().await;
-                tracker.update_stage(
-                    InstallationStage::Download,
-                    100.0,
-                    Some("Using cached download"),
-                );
-            }
-            self.send_progress(
-                progress_tx,
-                ProgressUpdate::Download {
-                    downloaded_bytes: total_size,
-                    total_bytes: Some(total_size),
-                    speed_bytes_per_sec: None,
-                },
-            )
-            .await;
-        } else {
-            self.download_archive(client, download_url, archive_path, expected, progress_tx)
-                .await?;
-        }
-
-        // Check cancellation
-        self.check_cancelled()?;
-
-        // Step 2: Extract into a private stage beside the version directory.
-        // Nothing reaches `<versions>/<tag>` until the output is validated.
-        let versions = self.versions_dir();
-        fs::create_dir_all(&versions)
-            .await
-            .map_err(|e| PumasError::io_with_path(e, &versions))?;
-        let stage = tempfile::Builder::new()
-            .prefix(".ollama-install-")
-            .tempdir_in(&versions)
-            .map_err(|e| PumasError::io_with_path(e, &versions))?;
-
-        // Step 3: Extract binary from archive
-        {
-            let mut tracker = self.progress_tracker.write().await;
-            tracker.update_stage(
-                InstallationStage::Extract,
-                0.0,
-                Some("Extracting binary..."),
-            );
-        }
-        self.send_progress(
-            progress_tx,
-            ProgressUpdate::StageChanged {
-                stage: InstallationStage::Extract,
-                message: "Extracting binary...".to_string(),
-            },
-        )
-        .await;
-
-        let archive_path = archive_path.to_path_buf();
-        let stage_for_extract = stage.path().to_path_buf();
-        let asset_name = asset_name.to_string();
-        let expected_for_extract = expected.clone();
-        tokio::task::spawn_blocking(move || {
-            // Hash and extract the same open handle, so the bytes extracted
-            // are exactly the bytes that matched the publisher digest.
-            let mut archive = File::open(&archive_path)
-                .map_err(|e| PumasError::io_with_path(e, &archive_path))?;
-            expected_for_extract.verify_file(&mut archive, &archive_path)?;
-            Self::extract_ollama_binary_from(archive, &stage_for_extract, &asset_name)
-        })
-        .await
-        .map_err(|e| {
-            PumasError::Other(format!("Failed to join Ollama extraction task: {}", e))
-        })??;
-
-        {
-            let mut tracker = self.progress_tracker.write().await;
-            tracker.update_stage(
-                InstallationStage::Extract,
-                100.0,
-                Some("Extraction complete"),
-            );
-        }
-
-        // Check cancellation
-        self.check_cancelled()?;
-
-        // Step 4: Publish the stage and its metadata (no venv, no deps)
-        self.finalize_ollama_installation(
-            tag,
-            release,
-            stage.path(),
-            recorded_download_url,
-            total_size,
-            progress_tx,
-        )
-        .await?;
-
-        info!("Ollama installation of {} completed successfully", tag);
-        Ok(())
-    }
-
     fn publish_native_stage(
         stage: &Path,
         destination: &Path,
@@ -4587,26 +4252,6 @@ impl VersionInstaller {
         Ok(())
     }
 
-    /// Select the appropriate Ollama binary asset for the current platform.
-    /// Uses exact matching to avoid selecting variant builds (ROCm, Jetpack, etc.).
-    fn select_ollama_asset<'a>(&self, assets: &'a [GitHubAsset]) -> Result<&'a GitHubAsset> {
-        Self::select_ollama_asset_for_platform(assets, std::env::consts::OS, std::env::consts::ARCH)
-    }
-
-    fn select_ollama_asset_for_platform<'a>(
-        assets: &'a [GitHubAsset],
-        os: &str,
-        arch: &str,
-    ) -> Result<&'a GitHubAsset> {
-        use pumas_library::ollama_distribution::{select_archive, ArchiveRefusal};
-        select_archive(assets, os, arch).map_err(|refusal| match refusal {
-            ArchiveRefusal::Host(reason) => PumasError::UnsupportedPlatform {
-                reason: reason.to_owned(),
-            },
-            ArchiveRefusal::NoArchive(message) => PumasError::InstallationFailed { message },
-        })
-    }
-
     /// Select the llama.cpp binary asset for the current platform.
     fn select_llama_cpp_asset<'a>(&self, assets: &'a [GitHubAsset]) -> Result<&'a GitHubAsset> {
         let os = std::env::consts::OS;
@@ -4724,33 +4369,6 @@ impl VersionInstaller {
             && name.contains(platform)
             && name.contains(arch)
             && (name.ends_with(".zip") || name.ends_with(".tar.gz") || name.ends_with(".tgz"))
-    }
-
-    /// Extract a verified Ollama archive into `version_dir`, then validate the
-    /// whole output before the launch binary is located and made executable.
-    ///
-    /// Ollama releases are distributed as:
-    /// - Linux: ollama-linux-amd64.tar.zst (Zstandard compressed tar, current format)
-    /// - Linux (legacy): ollama-linux-amd64.tgz (gzip compressed tar)
-    /// - macOS: ollama-darwin.tgz (universal; older releases: ollama-darwin-arm64)
-    /// - Windows: ollama-windows-amd64.zip or ollama-windows-arm64.zip
-    ///   (ollama.exe beside lib/ollama)
-    fn extract_ollama_binary_from(
-        archive: File,
-        version_dir: &Path,
-        asset_name: &str,
-    ) -> Result<()> {
-        info!("Extracting Ollama binary from {}", asset_name);
-        // Zstandard-compressed tar is the current Ollama format.
-        Self::extract_release_archive_from("Ollama", archive, version_dir, asset_name)?;
-
-        // No link may leave the output and no special file may exist before
-        // anything inside it is renamed or has its permissions changed.
-        Self::validate_native_output(version_dir)?;
-        Self::finalize_ollama_binary(version_dir)?;
-
-        info!("Ollama binary extraction complete");
-        Ok(())
     }
 
     /// Extract a llama.cpp binary archive and ensure llama-server is executable.
@@ -5248,113 +4866,6 @@ impl VersionInstaller {
         Ok(())
     }
 
-    /// Move the Ollama binary to its launch path and make it executable.
-    ///
-    /// `version_dir` is this attempt's private stage, already checked by
-    /// [`Self::validate_native_output`]. The binary is inspected with
-    /// `symlink_metadata` and must be a non-empty regular file: a link would
-    /// let `set_permissions`, which follows links, act on another file.
-    fn finalize_ollama_binary(version_dir: &Path) -> Result<()> {
-        // The root path is where `ollama_distribution::launch_binary` looks.
-        let final_path = version_dir.join(pumas_library::ollama_distribution::LAUNCH_BINARY_NAME);
-
-        match std::fs::symlink_metadata(&final_path) {
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let found = Self::find_ollama_binary(version_dir)?.ok_or_else(|| {
-                    PumasError::InstallationFailed {
-                        message: "Could not find Ollama binary in extracted archive".to_string(),
-                    }
-                })?;
-                std::fs::rename(&found, &final_path).map_err(|e| PumasError::Io {
-                    message: format!("Failed to move Ollama binary into launch path: {}", e),
-                    path: Some(final_path.clone()),
-                    source: Some(e),
-                })?;
-                info!(
-                    "Moved Ollama binary from {} to {}",
-                    found.display(),
-                    final_path.display()
-                );
-            }
-            Err(error) => return Err(PumasError::io_with_path(error, &final_path)),
-        }
-
-        let metadata = std::fs::symlink_metadata(&final_path)
-            .map_err(|e| PumasError::io_with_path(e, &final_path))?;
-        if metadata.file_type().is_symlink() {
-            return Err(PumasError::InstallationFailed {
-                message: "Ollama archive supplies its binary as a symbolic link; only a regular file is accepted".into(),
-            });
-        }
-        if !metadata.is_file() {
-            return Err(PumasError::InstallationFailed {
-                message: "Ollama archive binary is not a regular file".into(),
-            });
-        }
-        if metadata.len() == 0 {
-            return Err(PumasError::InstallationFailed {
-                message: "Extracted Ollama binary is empty".into(),
-            });
-        }
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&final_path, std::fs::Permissions::from_mode(0o755)).map_err(
-                |e| PumasError::Io {
-                    message: format!("Failed to set binary permissions: {}", e),
-                    path: Some(final_path.clone()),
-                    source: Some(e),
-                },
-            )?;
-            info!("Set executable permissions on {}", final_path.display());
-        }
-
-        Ok(())
-    }
-
-    /// Find the first entry named like the Ollama binary without following
-    /// links. A matching link is returned, not skipped, so that the caller
-    /// refuses it with a reason instead of reporting a missing binary.
-    fn find_ollama_binary(dir: &Path) -> Result<Option<PathBuf>> {
-        let binary_names = if cfg!(windows) {
-            ["ollama.exe", "ollama"]
-        } else {
-            ["ollama", "ollama.exe"]
-        };
-
-        for entry in std::fs::read_dir(dir).map_err(|e| PumasError::Io {
-            message: format!("Failed to read extracted directory: {}", e),
-            path: Some(dir.to_path_buf()),
-            source: Some(e),
-        })? {
-            let entry = entry.map_err(|e| PumasError::Io {
-                message: format!("Failed to read extracted entry: {}", e),
-                path: Some(dir.to_path_buf()),
-                source: Some(e),
-            })?;
-            let path = entry.path();
-            let file_type = entry
-                .file_type()
-                .map_err(|e| PumasError::io_with_path(e, &path))?;
-
-            if file_type.is_dir() {
-                if let Some(found) = Self::find_ollama_binary(&path)? {
-                    return Ok(Some(found));
-                }
-            } else if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| binary_names.contains(&name))
-            {
-                return Ok(Some(path));
-            }
-        }
-
-        Ok(None)
-    }
-
     fn find_named_binary(dir: &Path, binary_names: &[&str]) -> Result<Option<PathBuf>> {
         let names: Vec<String> = if cfg!(windows) {
             binary_names
@@ -5416,348 +4927,6 @@ impl VersionInstaller {
                 source: Some(e),
             })?;
         }
-        Ok(())
-    }
-
-    /// Finalize Ollama installation: publish the validated stage as the
-    /// version directory together with its metadata (no Python/venv).
-    async fn finalize_ollama_installation(
-        &self,
-        tag: &str,
-        release: &GitHubRelease,
-        stage: &Path,
-        download_url: String,
-        archive_size: u64,
-        progress_tx: &mpsc::Sender<ProgressUpdate>,
-    ) -> Result<()> {
-        info!("Finalizing Ollama installation for {}", tag);
-
-        // Update progress
-        {
-            let mut tracker = self.progress_tracker.write().await;
-            tracker.update_stage(
-                InstallationStage::Setup,
-                0.0,
-                Some("Finalizing installation..."),
-            );
-        }
-        self.send_progress(
-            progress_tx,
-            ProgressUpdate::StageChanged {
-                stage: InstallationStage::Setup,
-                message: "Finalizing installation...".to_string(),
-            },
-        )
-        .await;
-
-        // Create metadata entry (no Python version for Ollama)
-        let metadata = InstalledVersionMetadata {
-            path: tag.to_string(),
-            installed_date: Utc::now().to_rfc3339(),
-            release_tag: tag.to_string(),
-            python_version: None, // Ollama is a Go binary, no Python
-            git_commit: None,
-            release_date: Some(release.published_at.clone()),
-            release_notes: release.body.clone(),
-            download_url: Some(download_url),
-            size: Some(archive_size),
-            requirements_hash: None,
-            dependencies_installed: Some(true), // No dependencies needed
-        };
-
-        // Publish the stage and its metadata together: a metadata failure
-        // withdraws the newly published directory back into the stage.
-        let destination = self.versions_dir().join(tag);
-        if path_exists(&destination).await? {
-            return Err(PumasError::InstallationFailed {
-                message: format!(
-                    "Ollama version directory {} already exists; remove it and retry",
-                    destination.display()
-                ),
-            });
-        }
-        let stage = stage.to_path_buf();
-        let manager = self.metadata_manager.clone();
-        let app_id = self.app_id;
-        let tag_for_publish = tag.to_owned();
-        tokio::task::spawn_blocking(move || {
-            Self::publish_native_stage(&stage, &destination, || {
-                manager
-                    .update_installed_version(&tag_for_publish, metadata, Some(app_id))
-                    .map_err(|error| (error, true))
-            })
-        })
-        .await
-        .map_err(|e| PumasError::Other(format!("Failed to join Ollama publication task: {e}")))??;
-
-        // Update progress
-        {
-            let mut tracker = self.progress_tracker.write().await;
-            tracker.update_stage(
-                InstallationStage::Setup,
-                100.0,
-                Some("Installation complete"),
-            );
-        }
-        self.send_progress(
-            progress_tx,
-            ProgressUpdate::Setup {
-                message: "Installation complete".to_string(),
-            },
-        )
-        .await;
-
-        info!("Ollama installation of {} finalized", tag);
-        Ok(())
-    }
-
-    /// HTTPS-only client for publisher artifact downloads, with timeouts for
-    /// large files: a connect timeout but no overall timeout (1.6 GB+). Test
-    /// builds reuse a validated loopback fixture's transport for its origin.
-    fn native_download_client(&self, download_url: &str) -> Result<reqwest::Client> {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(client) = self
-            .github_client
-            .as_ref()
-            .map(|client| client.loopback_fixture_http_client(download_url))
-            .transpose()?
-            .flatten()
-        {
-            return Ok(client);
-        }
-        #[cfg(not(any(test, feature = "test-support")))]
-        let _ = download_url;
-        reqwest::Client::builder()
-            .connect_timeout(InstallationConfig::URL_FETCH_TIMEOUT)
-            .user_agent("pumas-library")
-            .https_only(true)
-            .build()
-            .map_err(|e| PumasError::Network {
-                message: format!("Failed to create HTTP client: {}", e),
-                cause: Some(e.to_string()),
-            })
-    }
-
-    /// Whether a cached archive still hashes to the publisher digest. A
-    /// mismatching or unreadable cache entry is removed so it is downloaded
-    /// again.
-    async fn cached_archive_matches(
-        archive_path: &Path,
-        expected: &ExpectedArchive,
-    ) -> Result<bool> {
-        if !path_exists(archive_path).await? {
-            return Ok(false);
-        }
-        let path = archive_path.to_path_buf();
-        let expected = expected.clone();
-        let verified = tokio::task::spawn_blocking(move || {
-            let mut file = File::open(&path).map_err(|e| PumasError::io_with_path(e, &path))?;
-            expected.verify_file(&mut file, &path)
-        })
-        .await
-        .map_err(|e| PumasError::Other(format!("Failed to join cache verification task: {e}")))?;
-        match verified {
-            Ok(()) => Ok(true),
-            Err(error) => {
-                warn!("Discarding cached download that failed re-verification: {error}");
-                let _ = fs::remove_file(archive_path).await;
-                Ok(false)
-            }
-        }
-    }
-
-    /// Download `url` to `archive_path`, hashing as it streams. The bytes are
-    /// written to a sibling `.part` file and renamed into place only after
-    /// they match the publisher digest and size, so the cache never holds an
-    /// unverified archive.
-    async fn download_archive(
-        &self,
-        client: &reqwest::Client,
-        url: &str,
-        archive_path: &Path,
-        expected: &ExpectedArchive,
-        progress_tx: &mpsc::Sender<ProgressUpdate>,
-    ) -> Result<()> {
-        info!("Downloading archive from {}", url);
-        let part_path = archive_path.with_file_name(format!(
-            "{}.part",
-            archive_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| PumasError::Other("Archive cache path has no file name".into()))?
-        ));
-
-        // Update progress
-        {
-            let mut tracker = self.progress_tracker.write().await;
-            tracker.update_stage(
-                InstallationStage::Download,
-                0.0,
-                Some("Starting download..."),
-            );
-        }
-        self.send_progress(
-            progress_tx,
-            ProgressUpdate::StageChanged {
-                stage: InstallationStage::Download,
-                message: "Starting download...".to_string(),
-            },
-        )
-        .await;
-
-        // Start download with retry
-        let mut response = None;
-        for attempt in 1..=InstallationConfig::DOWNLOAD_RETRY_ATTEMPTS {
-            self.check_cancelled()?;
-            let request = tokio::select! {
-                result = client.get(url).send() => result,
-                _ = self.wait_for_cancellation() => return Err(Self::cancellation_error()),
-            };
-            match request {
-                Ok(resp) => {
-                    if resp.status().is_success() {
-                        response = Some(resp);
-                        break;
-                    } else {
-                        warn!(
-                            "Download attempt {} failed with status {}",
-                            attempt,
-                            resp.status()
-                        );
-                    }
-                }
-                Err(e) => {
-                    warn!("Download attempt {} failed: {}", attempt, e);
-                    if attempt == InstallationConfig::DOWNLOAD_RETRY_ATTEMPTS {
-                        return Err(PumasError::Network {
-                            message: format!("Download failed after {} attempts: {}", attempt, e),
-                            cause: Some(e.to_string()),
-                        });
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(2u64.pow(attempt))) => {},
-                        _ = self.wait_for_cancellation() => return Err(Self::cancellation_error()),
-                    }
-                }
-            }
-        }
-
-        let response = response.ok_or_else(|| PumasError::Network {
-            message: "Download failed - no successful response".to_string(),
-            cause: None,
-        })?;
-
-        let total_size = expected.size.or(response.content_length());
-
-        // Create output file
-        let mut file = fs::File::create(&part_path)
-            .await
-            .map_err(|e| PumasError::Io {
-                message: format!("Failed to create archive file: {}", e),
-                path: Some(part_path.clone()),
-                source: Some(e),
-            })?;
-
-        // Cancellation interrupts network waits only. File operations and
-        // their settlement remain awaited before the stage can be reclaimed.
-        let transfer = async {
-            let mut downloaded: u64 = 0;
-            let mut digest = Sha256::new();
-            let mut stream = response.bytes_stream();
-            let start_time = std::time::Instant::now();
-
-            use futures::StreamExt;
-            loop {
-                let chunk = tokio::select! {
-                    chunk = stream.next() => chunk,
-                    _ = self.wait_for_cancellation() => {
-                        return Err(Self::cancellation_error());
-                    },
-                };
-                let Some(chunk) = chunk else {
-                    break;
-                };
-                // Check cancellation
-                self.check_cancelled()?;
-
-                let chunk = chunk.map_err(|e| PumasError::Network {
-                    message: format!("Error reading download chunk: {}", e),
-                    cause: Some(e.to_string()),
-                })?;
-
-                downloaded = downloaded
-                    .checked_add(chunk.len() as u64)
-                    .filter(|total| expected.size.is_none_or(|size| *total <= size))
-                    .ok_or_else(|| PumasError::InstallationFailed {
-                        message: format!(
-                            "Download exceeds the publisher's declared size of {} bytes",
-                            expected.size.unwrap_or_default()
-                        ),
-                    })?;
-                digest.update(&chunk);
-                file.write_all(&chunk).await.map_err(|e| PumasError::Io {
-                    message: format!("Failed to write to archive: {}", e),
-                    path: Some(part_path.clone()),
-                    source: Some(e),
-                })?;
-
-                // Calculate speed
-                let elapsed = start_time.elapsed().as_secs_f64();
-                let speed = if elapsed > 0.0 {
-                    Some(downloaded as f64 / elapsed)
-                } else {
-                    None
-                };
-
-                // Update progress
-                {
-                    let mut tracker = self.progress_tracker.write().await;
-                    tracker.update_download_progress(downloaded, total_size, speed);
-                }
-
-                self.send_progress(
-                    progress_tx,
-                    ProgressUpdate::Download {
-                        downloaded_bytes: downloaded,
-                        total_bytes: total_size,
-                        speed_bytes_per_sec: speed,
-                    },
-                )
-                .await;
-            }
-
-            self.check_cancelled()?;
-            Ok((
-                downloaded,
-                Sha256Digest::from_bytes(digest.finalize().into()).to_string(),
-            ))
-        }
-        .await;
-
-        let verified = settle_archive_file(file, &part_path, transfer)
-            .await
-            .and_then(|(downloaded, sha256)| {
-                expected.verify(&sha256, downloaded)?;
-                Ok(downloaded)
-            });
-        let downloaded = match verified {
-            Ok(downloaded) => downloaded,
-            Err(error) => {
-                let _ = fs::remove_file(&part_path).await;
-                return Err(error);
-            }
-        };
-        fs::rename(&part_path, archive_path)
-            .await
-            .map_err(|e| PumasError::io_with_path(e, archive_path))?;
-
-        // Add to completed items
-        {
-            let mut tracker = self.progress_tracker.write().await;
-            tracker.add_completed_item("archive", "archive", Some(downloaded));
-        }
-
-        info!("Download complete: {} bytes", downloaded);
         Ok(())
     }
 
@@ -6848,37 +6017,6 @@ mod tests {
         assert_eq!(installer.slugify_tag("v1.0.0-beta.1"), "v100-beta1");
     }
 
-    #[test]
-    fn test_finalize_ollama_binary_moves_nested_binary_to_launch_path() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let version_dir = temp_dir.path().join("v0.22.1");
-        let nested_bin_dir = version_dir.join("bin");
-        let binary_name = if cfg!(windows) {
-            "ollama.exe"
-        } else {
-            "ollama"
-        };
-        std::fs::create_dir_all(&nested_bin_dir).unwrap();
-        std::fs::write(nested_bin_dir.join(binary_name), b"binary").unwrap();
-
-        VersionInstaller::finalize_ollama_binary(&version_dir).unwrap();
-
-        let launch_binary = version_dir.join(binary_name);
-        assert!(launch_binary.exists());
-        assert_eq!(std::fs::read(&launch_binary).unwrap(), b"binary");
-    }
-
-    #[test]
-    fn test_finalize_ollama_binary_fails_when_binary_missing() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let version_dir = temp_dir.path().join("v0.22.1");
-        std::fs::create_dir_all(&version_dir).unwrap();
-
-        let result = VersionInstaller::finalize_ollama_binary(&version_dir);
-
-        assert!(matches!(result, Err(PumasError::InstallationFailed { .. })));
-    }
-
     #[cfg(unix)]
     #[test]
     fn llama_cpp_launch_binary_uses_wrapper_with_runtime_library_path() {
@@ -7164,59 +6302,6 @@ mod tests {
     }
 
     #[test]
-    fn native_cancelled_archive_settles_queued_writes_before_reclamation() {
-        let root = tempfile::tempdir().unwrap();
-        let custody = NativeInstallWorkspace::create(root.path(), "fixture").unwrap();
-        let path = custody.path().join("archive");
-        let file = std::fs::File::create(&path).unwrap();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .max_blocking_threads(1)
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-            let (release_tx, release_rx) = std::sync::mpsc::channel();
-            let blocker = tokio::task::spawn_blocking(move || {
-                entered_tx.send(()).unwrap();
-                release_rx.recv().unwrap();
-            });
-            entered_rx.await.unwrap();
-            let mut file = fs::File::from_std(file);
-            // Tokio accepts this buffer while its blocking write is queued
-            // behind the occupied worker. Cancellation is then observed.
-            file.write_all(b"pending native bytes").await.unwrap();
-            let write_path = path.clone();
-            let mut settlement = tokio::spawn(async move {
-                settle_archive_file::<()>(
-                    file,
-                    &write_path,
-                    Err(VersionInstaller::cancellation_error()),
-                )
-                .await
-            });
-            assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(30), &mut settlement)
-                    .await
-                    .is_err()
-            );
-            assert!(path.exists());
-            assert!(NativeVersionsLock::try_acquire(root.path()).is_err());
-            release_tx.send(()).unwrap();
-            blocker.await.unwrap();
-            assert!(settlement
-                .await
-                .unwrap()
-                .unwrap_err()
-                .to_string()
-                .contains("cancelled"));
-            assert_eq!(std::fs::read(&path).unwrap(), b"pending native bytes");
-            custody.cleanup().into_result().unwrap();
-            assert!(!path.exists());
-        });
-    }
-
-    #[test]
     fn llama_cpp_asset_selection_prefers_linux_vulkan_when_gpu_is_available() {
         let assets = vec![
             github_asset("llama-b9082-bin-ubuntu-x64.tar.gz"),
@@ -7336,43 +6421,6 @@ mod tests {
             );
         }
         match select("macos", "x64", false).unwrap_err() {
-            PumasError::UnsupportedPlatform { reason } => {
-                assert_eq!(reason, pumas_library::platform::INTEL_MAC_RUNTIME_REFUSAL);
-            }
-            other => panic!("an Intel Mac was not refused: {other:?}"),
-        }
-    }
-
-    /// The Ollama archive installed on each platform; an Intel Mac is refused
-    /// with the reason.
-    #[test]
-    fn ollama_asset_selection_per_platform_refuses_intel_macs() {
-        let assets: Vec<_> = [
-            "ollama-linux-amd64.tar.zst",
-            "ollama-linux-amd64-rocm.tar.zst",
-            "ollama-linux-arm64.tgz",
-            "ollama-windows-amd64.zip",
-            "ollama-windows-arm64.zip",
-            "ollama-darwin.tgz",
-            "ollama-macos-amd64.tgz",
-        ]
-        .into_iter()
-        .map(github_asset)
-        .collect();
-        let select = |os, arch| {
-            VersionInstaller::select_ollama_asset_for_platform(&assets, os, arch)
-                .map(|asset| asset.name.clone())
-        };
-        for (os, arch, expected) in [
-            ("linux", "x86_64", "ollama-linux-amd64.tar.zst"),
-            ("linux", "aarch64", "ollama-linux-arm64.tgz"),
-            ("windows", "x86_64", "ollama-windows-amd64.zip"),
-            ("windows", "aarch64", "ollama-windows-arm64.zip"),
-            ("macos", "aarch64", "ollama-darwin.tgz"),
-        ] {
-            assert_eq!(select(os, arch).unwrap(), expected, "{os}-{arch}");
-        }
-        match select("macos", "x86_64").unwrap_err() {
             PumasError::UnsupportedPlatform { reason } => {
                 assert_eq!(reason, pumas_library::platform::INTEL_MAC_RUNTIME_REFUSAL);
             }

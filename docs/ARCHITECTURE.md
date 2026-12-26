@@ -226,7 +226,7 @@ Optional inference support distinguishes:
 - serving adapters and backend-owned served instances; and
 - gateway endpoint capabilities.
 
-Ollama and llama.cpp use external processes, ONNX Runtime runs in an ONNX host
+llama.cpp uses external processes, ONNX Runtime runs in an ONNX host
 process per profile (`pumas-rpc --onnx-host`, see
 [ADR 0009](adr/0009-onnx-runtime-downloaded-runtime.md)), and Torch uses the
 Python sidecar. The sidecar code ships inside Pumas and runs against the
@@ -249,9 +249,9 @@ as managed processes is qualified per platform:
 
 - Linux launches all of them.
 - Windows launches Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt,
-  Ollama, stable-diffusion.cpp and Strata.
-- macOS launches Torch, ONNX Runtime, llama.cpp, Ollama, stable-diffusion.cpp
-  and Strata.
+  stable-diffusion.cpp and Strata.
+- macOS launches Torch, ONNX Runtime, llama.cpp, stable-diffusion.cpp and
+  Strata.
 
 Any other launch is refused with a reason that lists the qualified runtimes
 and says whether the refused one is planned for that platform or out of scope
@@ -276,10 +276,9 @@ one shared generation lifetime: connection-bounded but duration-unbounded
 transport with no total, read, idle, or elapsed deadline, as defined in
 [generation lifetime](contracts/generation-lifetime.md).
 
-The legacy `ProcessManager` (`stop_ollama`/`stop_torch`) stops only processes
+The legacy `ProcessManager` (`stop_torch`) stops only processes
 whose custody it can prove; it never searches the process table by command
-line, so a user's own `ollama serve` or another project's `serve.py` is never
-signalled. Custody is either the actual `Child` this manager still holds or a
+line, so another project's `serve.py` is never signalled. Custody is either the actual `Child` this manager still holds or a
 PID record whose identity matches the live process. Each launch writes its PID
 file plus a `<pid file>.identity` sidecar with the boot id, start time and
 executable (Linux reads `/proc`; macOS and Windows use seconds-resolution start
@@ -288,19 +287,24 @@ by an identity check, and a process group is signalled only while the verified
 process still leads it. A PID file without an identity (for example one written
 by an older Pumas), a reused PID, or a record from before the current boot is
 never signalled: the stop reports it as skipped with a reason
-(`stop_ollama_report`/`stop_torch_report`) and discards the stale file. The
-`stop_ollama`/`stop_torch` RPC outcomes carry the same skips as an optional
+(`stop_torch_report`) and discards the stale file. The
+`stop_torch` RPC outcome carries the same skips as an optional
 `skipped: [{pid?, reason}]` list (the PID file path stays server-side), and the
-desktop shows the reasons when a stop fails. The app-manager
-`VersionLauncher::stop_version`/`is_version_running` and the Torch removal guard
-read the same identity records.
+desktop shows the reasons when a stop fails. The Torch removal
+guard reads the same identity records.
 Runtime-profile processes belong to the runtime-profile owner and are never
 touched by the legacy stop.
+
+Pumas ran a local Ollama until v0.9.0. The provider id `ollama` is retired: an
+old preset, route or RPC call that names it is kept or refused with one reason,
+and `core::local_ollama` reports what the upgraded install still has. The first
+start stops an Ollama whose identity record proves Pumas launched it, and no
+other. See [local Ollama was removed](runtimes/local-ollama.md).
 
 Both the legacy launcher and the runtime-profile owner start their children
 from an empty environment plus an allowlist (`platform::child_environment`):
 process basics, locale and temporary directories, GPU selection and driver
-discovery, proxy/TLS trust, and `OLLAMA_*` settings. Loader and interpreter
+discovery, and proxy/TLS trust. Loader and interpreter
 injection (`LD_PRELOAD`, `DYLD_*`, the inherited `LD_LIBRARY_PATH`,
 `PYTHON*`) and credentials such as `HF_TOKEN` are not inherited; a launch that
 needs one of them sets it explicitly in its launch configuration.

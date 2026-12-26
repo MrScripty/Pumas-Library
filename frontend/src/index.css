@@ -51,7 +51,6 @@
   --calm-shadow: 0 18px 48px rgb(0 0 0 / 0.38);
   /* Engine hues, keyed by runtime provider id. Unknown providers use --calm-hue-default. */
   --hue-llama_cpp: 170 46% 65%;
-  --hue-ollama: 229 79% 81%;
   --hue-onnx_runtime: 282 52% 78%;
   --hue-torch: 20 78% 72%;
   --hue-community-tokens: 103 62% 60%;
@@ -127,7 +126,6 @@
   --calm-scrim: 215 29% 17% / 0.25;
   --calm-shadow: 0 18px 48px rgb(30 40 60 / 0.16);
   --hue-llama_cpp: 171 51% 36%;
-  --hue-ollama: 230 51% 54%;
   --hue-onnx_runtime: 280 37% 50%;
   --hue-torch: 19 53% 49%;
   --hue-community-tokens: 103 58% 30%;

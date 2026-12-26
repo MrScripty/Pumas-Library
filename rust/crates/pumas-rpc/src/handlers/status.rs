@@ -88,7 +88,6 @@ pub async fn get_library_status(state: &AppState) -> pumas_library::Result<Libra
 #[cfg(feature = "inference-plugins")]
 pub async fn get_app_status(state: &AppState, app_id: &str) -> AppStatusOutcome {
     let running = match app_id {
-        "ollama" => state.api.is_ollama_running().await,
         "torch" => state.api.is_torch_running().await,
         _ => false,
     };

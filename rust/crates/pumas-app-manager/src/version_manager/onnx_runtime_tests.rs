@@ -310,7 +310,7 @@ async fn onnx_runtime_installs_selects_and_reopens_a_downloaded_version() {
     );
     assert!(
         !root.path().join(".active-version").exists(),
-        "ONNX Runtime selection must not touch the llama.cpp/Ollama marker"
+        "ONNX Runtime selection must not touch the llama.cpp marker"
     );
     manager.shutdown_installations().await.unwrap();
     drop(manager);

@@ -87,7 +87,7 @@ impl PluginKind {
 /// Why a manifest was not accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestError {
-    /// The manifest's source name, such as `ollama.json`.
+    /// The manifest's source name, such as `llama-cpp.json`.
     pub source: String,
     /// The plugin id, when the manifest got far enough to name one.
     pub plugin_id: Option<String>,

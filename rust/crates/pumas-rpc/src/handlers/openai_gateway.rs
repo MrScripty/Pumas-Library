@@ -956,6 +956,8 @@ pub(super) struct OperationAdmission<'a> {
     pub operation: &'a [OperationName],
     /// The picture a Torch image request edits; `None` makes one from text.
     pub image_edit: Option<pumas_app_manager::torch_client::TorchImageEdit>,
+    /// The steps and guidance a Torch image request states.
+    pub image_sampling: pumas_app_manager::TorchImageSampling,
 }
 
 /// OpenAI-compatible proxy for served models.
@@ -1504,7 +1506,8 @@ async fn handle_image_generation(
             Vec::new()
         }
     };
-    let (seed, sampling) = super::openai_gateway_images::saved_sampling(request.seed, &saved);
+    let stated = admission.map_or_else(Default::default, |context| context.image_sampling);
+    let (seed, sampling) = super::openai_gateway_images::sampling(request.seed, stated, &saved);
 
     // Recheck process identity, protocol/capability and the ready image slot
     // immediately before admission. Endpoint equality alone is insufficient:
@@ -1565,7 +1568,7 @@ async fn handle_image_generation(
             reason,
         );
     }
-    // A sidecar from before saved sampling refuses the fields: say so,
+    // A sidecar from before image sampling refuses the fields: say so,
     // rather than let it fail the request without a reason.
     if !sampling.is_empty() {
         match torch_client.handshake().await {
@@ -1653,7 +1656,6 @@ async fn apply_saved_settings(
         served.provider,
         RuntimeProviderId::Basalt
             | RuntimeProviderId::LlamaCpp
-            | RuntimeProviderId::Ollama
             | RuntimeProviderId::Vllm
             | RuntimeProviderId::Sglang
             | RuntimeProviderId::Strata
@@ -1672,7 +1674,7 @@ async fn apply_saved_settings(
     {
         Ok(saved) => saved,
         // Basalt has always refused a request whose saved settings cannot
-        // be read. llama.cpp, Ollama, Strata, vLLM and SGLang served
+        // be read. llama.cpp, Strata, vLLM and SGLang served
         // requests before they took saved settings; an unreadable record
         // leaves them unchanged.
         Err(error) if served.provider != RuntimeProviderId::Basalt => {
@@ -1687,13 +1689,6 @@ async fn apply_saved_settings(
         RuntimeProviderId::Vllm => GenerationDialect::Vllm,
         RuntimeProviderId::Sglang => GenerationDialect::Sglang,
         RuntimeProviderId::Strata => GenerationDialect::Strata,
-        RuntimeProviderId::Ollama => GenerationDialect::Ollama {
-            thinks: route == GenerationRoute::Chat
-                && body.as_object().is_some_and(|options| {
-                    pumas_library::models::ollama_thinking_effort_pending(&saved, options)
-                })
-                && ollama_reports_thinking(state, served, body).await,
-        },
         // Checked above: no other runtime takes saved generation settings.
         _ => return Ok(()),
     };
@@ -1701,33 +1696,6 @@ async fn apply_saved_settings(
         pumas_library::models::apply_saved_generation_settings(dialect, route, &saved, options);
     }
     Ok(())
-}
-
-/// Whether Ollama reports that the requested model can think. Ollama refuses
-/// a thinking effort for a model without that capability, so a saved effort
-/// is sent only when it is reported. An Ollama that cannot be
-/// asked is taken not to report it; the reason is logged.
-async fn ollama_reports_thinking(
-    state: &AppState,
-    served: &ServedModelStatus,
-    body: &Value,
-) -> bool {
-    let Some(model) = body.get("model").and_then(Value::as_str) else {
-        return false;
-    };
-    let client = state
-        .ollama_client_factory
-        .client(served.endpoint_url.as_ref().map(|url| url.as_str()));
-    match client.model_capabilities(model).await {
-        Ok(capabilities) => capabilities.iter().any(|name| name == "thinking"),
-        Err(error) => {
-            tracing::warn!(
-                "Sending no saved thinking level to Ollama for {}: {error}",
-                served.model_id
-            );
-            false
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

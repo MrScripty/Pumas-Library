@@ -47,6 +47,9 @@ const FIRST_RETRY: Duration = Duration::from_secs(60);
 /// A whole read ends by then, however many pages the provider sends. The
 /// largest list and price page take seconds.
 const READ_LIMIT: Duration = Duration::from_secs(600);
+/// How long a stop waits for a change that has started. One that waits on a
+/// keychain prompt can take as long as the owner likes.
+const CHANGE_GRACE: Duration = Duration::from_secs(5);
 /// The shortest interval an owner may choose, so a slip of the keyboard does
 /// not flood a provider.
 pub const MIN_REFRESH_INTERVAL_SECONDS: u64 = 60;
@@ -429,7 +432,7 @@ pub(super) struct Provider {
     /// One read of this provider at a time.
     reading: tokio::sync::Mutex<()>,
     /// One change of its settings at a time.
-    changing: tokio::sync::Mutex<()>,
+    changing: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the scheduler after a change or a read.
     wake: Notify,
     /// Makes the next save fail once its file is in place.
@@ -645,9 +648,10 @@ impl RemoteProviders {
     ) -> Result<RemoteProviderView, String> {
         let provider = self.provider(id)?.clone();
         let service = self.clone();
-        // A change writes in two places, so it runs to its end even when the
-        // caller goes away.
-        tokio::spawn(async move { service.set_whole(&provider, change).await })
+        // A change writes in two places, so once it has its turn it runs to its
+        // end even when the caller goes away, and a stop waits for it.
+        let turn = provider.changing.clone().lock_owned().await;
+        tokio::spawn(async move { service.set_whole(&provider, change, turn).await })
             .await
             .unwrap_or_else(|error| Err(format!("the change stopped: {error}")))
     }
@@ -656,9 +660,9 @@ impl RemoteProviders {
         &self,
         provider: &Arc<Provider>,
         change: RemoteProviderChange,
+        turn: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<RemoteProviderView, String> {
         let manifest = provider.manifest.clone();
-        let one_at_a_time = provider.changing.lock().await;
         let before = provider.lock().settings.clone()?;
         let mut settings = before.clone();
         apply(&manifest, &mut settings, &change)?;
@@ -708,7 +712,7 @@ impl RemoteProviders {
         };
         self.start(provider, read_again);
         // Showing the key's state can wait for the keychain.
-        drop(one_at_a_time);
+        drop(turn);
         Ok(self.view(provider).await)
     }
 
@@ -862,6 +866,11 @@ impl RemoteProviders {
             let mut state = provider.lock();
             state.stopped = true;
             state.outdate();
+        }
+        let changes = self.inner.providers.iter().map(|p| p.changing.lock());
+        let changes = futures::future::join_all(changes);
+        if tokio::time::timeout(CHANGE_GRACE, changes).await.is_err() {
+            tracing::warn!("A change to a cloud provider's settings did not end in time");
         }
         for provider in &self.inner.providers {
             drop(provider.reading.lock().await);
@@ -1142,7 +1151,7 @@ impl Provider {
                 credential: None,
             }),
             reading: tokio::sync::Mutex::new(()),
-            changing: tokio::sync::Mutex::new(()),
+            changing: Arc::default(),
             wake: Notify::new(),
             #[cfg(test)]
             fail_next_save: Arc::default(),

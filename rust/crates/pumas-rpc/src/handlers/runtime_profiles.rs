@@ -32,7 +32,6 @@ pub async fn get_runtime_providers(state: &AppState) -> crate::contract::Runtime
             &state.provider_registry,
             &state.plugin_registry,
             |app_id| managers.contains_key(app_id),
-            pumas_library::serving::parallel_requests::inherited_ollama_slots(),
         );
         let managers: Vec<_> = managers
             .iter()
@@ -193,6 +192,9 @@ pub async fn launch_runtime_profile(
         )));
     };
 
+    if profile.provider == RuntimeProviderId::Ollama {
+        return Err(pumas_library::local_ollama::refusal());
+    }
     let Some(behavior) = state.provider_registry.get(profile.provider) else {
         return Err(PumasError::InvalidParams {
             message: "runtime profile provider is not registered".to_string(),
@@ -472,7 +474,6 @@ mod tests {
             })
             .collect();
         let mut expected = vec![
-            ("ollama", "ollama"),
             ("llama_cpp", "llama-cpp"),
             ("onnx_runtime", "onnx-runtime"),
             ("torch", "torch"),
@@ -487,7 +488,7 @@ mod tests {
         assert!(providers
             .iter()
             .all(|provider| provider["version_managed"] == false));
-        let onnx = &providers[2];
+        let onnx = &providers[1];
         assert_eq!(
             onnx["device_modes"],
             serde_json::json!(["auto", "cpu", "gpu"])

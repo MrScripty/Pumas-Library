@@ -171,28 +171,6 @@ mod tests {
             provider_request_model_id(&request, &registry),
             "llm/qwen/model-gguf"
         );
-
-        let ollama_request = ServeModelRequest {
-            model_id: "llm/qwen/model-gguf".to_string(),
-            config: ModelServingConfig {
-                provider: RuntimeProviderId::Ollama,
-                profile_id: RuntimeProfileId::parse("ollama-default").unwrap(),
-                device_mode: RuntimeDeviceMode::Gpu,
-                device_id: None,
-                gpu_layers: None,
-                tensor_split: None,
-                cpu_moe_layers: None,
-                context_size: Some(8192),
-                parallel_requests: None,
-                keep_loaded: true,
-                model_alias: Some("qwen-gpu".to_string()),
-            },
-        };
-
-        assert_eq!(
-            provider_request_model_id(&ollama_request, &registry),
-            "qwen-gpu"
-        );
     }
 
     #[test]

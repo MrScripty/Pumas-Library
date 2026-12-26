@@ -11,8 +11,8 @@
 //! async fn main() -> pumas_library::Result<()> {
 //!     let manager = ProcessManager::new("/path/to/launcher", None)?;
 //!
-//!     let running = manager.is_ollama_running();
-//!     println!("Ollama running: {running}");
+//!     let running = manager.is_torch_running();
+//!     println!("Torch running: {running}");
 //!
 //!     Ok(())
 //! }

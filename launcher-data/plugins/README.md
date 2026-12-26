@@ -1,8 +1,8 @@
 # Plugin Manifests
 
 Each `<id>.json` here is the manifest of one plugin Pumas ships. The
-inference backends are Ollama, llama.cpp, ONNX Runtime, Torch, trellis.cpp,
-Strata and Basalt; the one connector is Community Tokens; the remote
+inference backends are llama.cpp, ONNX Runtime, Torch, trellis.cpp, Strata
+and Basalt; the one connector is Community Tokens; the remote
 providers are OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and
 Community Tokens' gateway. A manifest is the
 single authority for its plugin's identity, release sources, storage names,

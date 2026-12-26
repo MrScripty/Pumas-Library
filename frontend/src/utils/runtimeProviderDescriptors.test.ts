@@ -4,10 +4,10 @@ import { deviceModeLabel, modeLabel, providerLabel, providerPlacesGpuLayers } fr
 
 describe('runtime provider labels', () => {
   it('names providers and modes as the backend describes them', () => {
-    const renamed = [{ ...testRuntimeProvider('ollama'), display_name: 'Ollama (renamed)' }];
+    const renamed = [{ ...testRuntimeProvider('onnx_runtime'), display_name: 'ONNX (renamed)' }];
     expect(providerLabel(TEST_RUNTIME_PROVIDERS, 'llama_cpp')).toBe('llama.cpp');
     expect(providerLabel(TEST_RUNTIME_PROVIDERS, 'onnx_runtime')).toBe('ONNX Runtime');
-    expect(providerLabel(renamed, 'ollama')).toBe('Ollama (renamed)');
+    expect(providerLabel(renamed, 'onnx_runtime')).toBe('ONNX (renamed)');
     const llama = testRuntimeProvider('llama_cpp');
     expect(modeLabel(llama, 'llama_cpp_dedicated')).toBe('Dedicated');
     expect(modeLabel({ ...llama, provider_mode_labels: [{ provider_mode: 'llama_cpp_router', label: 'Shared' }] },
@@ -19,13 +19,13 @@ describe('runtime provider labels', () => {
     expect(providerLabel(TEST_RUNTIME_PROVIDERS, 'basalt')).toBe('basalt');
     expect(providerLabel(null, 'llama_cpp')).toBe('llama_cpp');
     expect(providerLabel(TEST_RUNTIME_PROVIDERS, 'future_engine' as never)).toBe('future_engine');
-    expect(modeLabel(testRuntimeProvider('ollama'), 'basalt_serve')).toBe('basalt_serve');
+    expect(modeLabel(testRuntimeProvider('onnx_runtime'), 'basalt_serve')).toBe('basalt_serve');
     expect(modeLabel(null, 'onnx_serve')).toBe('onnx_serve');
   });
 
   it('reads GPU layer placement from the backend request controls', () => {
     expect(providerPlacesGpuLayers(testRuntimeProvider('llama_cpp'))).toBe(true);
-    expect(providerPlacesGpuLayers(testRuntimeProvider('ollama'))).toBe(false);
+    expect(providerPlacesGpuLayers(testRuntimeProvider('onnx_runtime'))).toBe(false);
     expect(providerPlacesGpuLayers(testRuntimeProvider('onnx_runtime'))).toBe(false);
     expect(providerPlacesGpuLayers(undefined)).toBe(false);
   });

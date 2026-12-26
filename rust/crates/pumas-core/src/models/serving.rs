@@ -774,8 +774,8 @@ mod tests {
             "selected profile is not running",
         )
         .for_model("models/example")
-        .for_profile(RuntimeProfileId::parse("ollama-default").unwrap())
-        .for_provider(RuntimeProviderId::Ollama);
+        .for_profile(RuntimeProfileId::parse("llama-cpp-default").unwrap())
+        .for_provider(RuntimeProviderId::LlamaCpp);
 
         let response = ModelServeValidationResponse::from_errors(vec![error.clone()]);
         let encoded = serde_json::to_value(&response).unwrap();
@@ -784,7 +784,10 @@ mod tests {
         assert!(!response.valid);
         assert_eq!(encoded["errors"][0]["severity"], json!("non_critical"));
         assert_eq!(encoded["errors"][0]["code"], json!("profile_stopped"));
-        assert_eq!(encoded["errors"][0]["profile_id"], json!("ollama-default"));
+        assert_eq!(
+            encoded["errors"][0]["profile_id"],
+            json!("llama-cpp-default")
+        );
     }
 
     #[test]

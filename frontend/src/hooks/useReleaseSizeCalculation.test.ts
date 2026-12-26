@@ -44,7 +44,7 @@ describe('useReleaseSizeCalculation', () => {
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
 
     renderHook(() => useReleaseSizeCalculation({
-      appId: 'ollama',
+      appId: 'llama-cpp',
       availableVersions: [
         createRelease({ tagName: 'v1.0.0', totalSize: null }),
         createRelease({ tagName: 'v1.1.0', totalSize: 2048 }),

@@ -670,15 +670,16 @@ async fn operate(
     if request.capability == Capability::MeshGeneration {
         return mesh::dispatch_mesh(state, caller, disconnect, request, &served).await;
     }
-    // An image to edit travels beside the image request's body, which has no
-    // field for one.
-    let image_edit = if request.capability == Capability::ImageGeneration {
-        match torch_image::edit(&request).await {
-            Ok(edit) => edit,
+    // An image to edit and stated sampling travel beside the image request's
+    // body, which has no field for them.
+    let (image_edit, image_sampling) = if request.capability == Capability::ImageGeneration {
+        let edit = torch_image::edit(&request).await;
+        match edit.and_then(|edit| Ok((edit, torch_image::stated_sampling(&request.options)?))) {
+            Ok(beside) => beside,
             Err(rejection) => return reject(id, rejection),
         }
     } else {
-        None
+        Default::default()
     };
     let mut body = match image_body {
         Some(body)
@@ -707,7 +708,7 @@ async fn operate(
         // gateway sends the saved value; Basalt always uses its own default.
         let saved_limit = match served.provider {
             RuntimeProviderId::Basalt => true,
-            RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama => state
+            RuntimeProviderId::LlamaCpp => state
                 .api
                 .get_applied_inference_settings(&served.model_id)
                 .await
@@ -748,6 +749,7 @@ async fn operate(
         expected: &served,
         cancellation: &cancellation,
         image_edit,
+        image_sampling,
         // Non-text parts must be live in the session that receives them.
         media: modality::input_modalities(&request.input)
             .into_iter()
@@ -1240,6 +1242,10 @@ async fn describe(
                         bound(OptionName::Width, 1., u32::MAX as f64),
                         bound(OptionName::Height, 1., u32::MAX as f64),
                         bound(OptionName::Seed, 0., u32::MAX as f64),
+                        // Their domain, as for video: the package declares
+                        // no limit, and a pipeline without one refuses it.
+                        bound(OptionName::Steps, 1., u32::MAX as f64),
+                        bound(OptionName::Guidance, 0., u32::MAX as f64),
                         bound(OptionName::InputCharacters, 1., 4000.),
                     ]
                     .into_iter()

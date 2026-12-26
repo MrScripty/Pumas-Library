@@ -23,7 +23,6 @@ fn request(context: Option<u32>, mode: RuntimeDeviceMode) -> SlotRequest {
         preset: None,
         context,
         device_mode: mode,
-        inherited: None,
     }
 }
 
@@ -41,16 +40,12 @@ fn only_managed_runtimes_with_slots_are_planned() {
         Some(SlotRuntime::LlamaCppRouter)
     );
     assert_eq!(
-        SlotRuntime::of(A::OllamaProviderApi, M::OllamaServe, Managed),
-        Some(SlotRuntime::Ollama)
-    );
-    assert_eq!(
         SlotRuntime::of(A::BasaltRuntime, M::BasaltServe, Managed),
         Some(SlotRuntime::Basalt)
     );
     // Pumas cannot set an external runtime's slots, and these serve one at a time.
     assert_eq!(
-        SlotRuntime::of(A::OllamaProviderApi, M::OllamaServe, External),
+        SlotRuntime::of(A::LlamaCppRuntime, M::LlamaCppRouter, External),
         None
     );
     assert_eq!(
@@ -159,11 +154,7 @@ fn without_memory_facts_the_default_is_not_guessed_down() {
 
 #[test]
 fn preset_runtimes_take_the_preset_and_ignore_a_run_request() {
-    for runtime in [
-        SlotRuntime::LlamaCppRouter,
-        SlotRuntime::Ollama,
-        SlotRuntime::Basalt,
-    ] {
+    for runtime in [SlotRuntime::LlamaCppRouter, SlotRuntime::Basalt] {
         let plan = plan_slots(
             runtime,
             SlotRequest {
@@ -171,7 +162,6 @@ fn preset_runtimes_take_the_preset_and_ignore_a_run_request() {
                 preset: Some(2),
                 context: Some(4096),
                 device_mode: RuntimeDeviceMode::Auto,
-                inherited: Some(6),
             },
             &memory(40 * GIB, 20 * GIB),
         );
@@ -195,46 +185,6 @@ fn preset_defaults_follow_each_runtimes_evidence() {
     assert_eq!(router.kv_cache_tokens, Some(4096));
     assert_eq!(router.context_per_request, None);
 
-    let ollama = plan_slots(SlotRuntime::Ollama, auto, &facts);
-    assert_eq!(ollama.slots, 1);
-    assert_eq!(ollama.context_sharing, ContextSharing::PerRequest);
-    // Ollama sizes its own context, so no token count is claimed.
-    assert_eq!(ollama.context_per_request, None);
-    assert!(ollama.description.contains("Ollama's own default of 1"));
-    // Pumas' own OLLAMA_NUM_PARALLEL is what its Ollama launches with, so
-    // the plan and the preset offer say so too.
-    let inherited = plan_slots(
-        SlotRuntime::Ollama,
-        SlotRequest {
-            inherited: Some(6),
-            ..auto
-        },
-        &facts,
-    );
-    assert_eq!(
-        (inherited.slots, inherited.source),
-        (6, ParallelRequestsSource::PumasDefault)
-    );
-    assert!(inherited.description.contains("OLLAMA_NUM_PARALLEL of 6"));
-    let offer = preset_parallel_requests(
-        ProviderServingAdapterKind::OllamaProviderApi,
-        RuntimeProviderMode::OllamaServe,
-        Some(6),
-    )
-    .unwrap();
-    assert_eq!(offer.default_slots, Some(6));
-    // A preset count still wins.
-    let preset = plan_slots(
-        SlotRuntime::Ollama,
-        SlotRequest {
-            inherited: Some(6),
-            preset: Some(2),
-            ..auto
-        },
-        &facts,
-    );
-    assert_eq!(preset.slots, 2);
-
     let basalt = plan_slots(SlotRuntime::Basalt, auto, &facts);
     assert_eq!(basalt.slots, 1);
     // The installed release declares its own range; the launch checks it.
@@ -253,8 +203,6 @@ fn preset_defaults_follow_each_runtimes_evidence() {
 
 #[test]
 fn preset_settings_are_refused_with_reasons() {
-    assert!(preset_refusal(Some(SlotRuntime::Ollama), 0).is_some());
-    assert!(preset_refusal(Some(SlotRuntime::Ollama), 16).is_none());
     assert!(preset_refusal(Some(SlotRuntime::Basalt), 0).is_some());
     assert!(preset_refusal(Some(SlotRuntime::Basalt), 64).is_none());
     assert!(preset_refusal(None, 2).is_some());

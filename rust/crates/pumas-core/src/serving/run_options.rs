@@ -252,9 +252,6 @@ fn draft_slots(
             preset: profile.parallel_requests,
             context: facts.draft.context_size,
             device_mode: facts.draft.device_mode.unwrap_or(profile.device_mode),
-            inherited: (runtime == SlotRuntime::Ollama)
-                .then(super::parallel_requests::inherited_ollama_slots)
-                .flatten(),
         },
     ))
 }
@@ -375,7 +372,7 @@ mod tests {
         );
         assert_eq!(options.providers.len(), registry.providers().len());
         assert!(provider(&options, RuntimeProviderId::LlamaCpp).runnable);
-        assert!(provider(&options, RuntimeProviderId::Ollama).runnable);
+        assert!(provider(&options, RuntimeProviderId::Strata).runnable);
         let onnx = provider(&options, RuntimeProviderId::OnnxRuntime);
         assert!(!onnx.runnable);
         let refusal = onnx.refusal.as_ref().unwrap();
@@ -403,11 +400,7 @@ mod tests {
         );
         assert_eq!(
             runnable(&options),
-            [
-                RuntimeProviderId::Ollama,
-                RuntimeProviderId::LlamaCpp,
-                RuntimeProviderId::Strata
-            ]
+            [RuntimeProviderId::LlamaCpp, RuntimeProviderId::Strata]
         );
         for refused in [RuntimeProviderId::TrellisCpp, RuntimeProviderId::SdCpp] {
             let refusal = provider(&options, refused).refusal.as_ref().unwrap();
@@ -458,38 +451,51 @@ mod tests {
         facts.primary_file.reranker_without_ranking_head = true;
         let options = plan_model_run_options(&facts, &ProviderRegistry::builtin());
         assert!(!provider(&options, RuntimeProviderId::LlamaCpp).runnable);
-        assert!(provider(&options, RuntimeProviderId::Ollama).runnable);
+        let strata = provider(&options, RuntimeProviderId::Strata);
+        assert_eq!(strata.refusal.as_ref().map(|refusal| refusal.code), None);
+    }
+
+    /// llama.cpp offering every placement that splits by free memory.
+    fn hybrid_registry() -> ProviderRegistry {
+        let mut behavior = ProviderBehavior::llama_cpp();
+        behavior.device_modes = vec![
+            RuntimeDeviceMode::Auto,
+            RuntimeDeviceMode::Cpu,
+            RuntimeDeviceMode::Gpu,
+            RuntimeDeviceMode::Hybrid,
+        ];
+        ProviderRegistry::from_behaviors([behavior])
     }
 
     #[test]
     fn placements_follow_the_provider_device_modes_and_split_by_free_memory() {
         let options = plan_model_run_options(
             &facts(Some(ExecutableArtifactFormat::Gguf), Some(30 * GIB)),
-            &ProviderRegistry::builtin(),
+            &hybrid_registry(),
         );
-        let ollama = provider(&options, RuntimeProviderId::Ollama);
-        let modes: Vec<_> = ollama.placements.iter().map(|p| p.device_mode).collect();
+        let llama_cpp = provider(&options, RuntimeProviderId::LlamaCpp);
+        let modes: Vec<_> = llama_cpp.placements.iter().map(|p| p.device_mode).collect();
         assert_eq!(
             modes,
-            ProviderRegistry::builtin()
-                .get(RuntimeProviderId::Ollama)
+            hybrid_registry()
+                .get(RuntimeProviderId::LlamaCpp)
                 .unwrap()
                 .device_modes
         );
-        let gpu = placement(ollama, RuntimeDeviceMode::Gpu);
+        let gpu = placement(llama_cpp, RuntimeDeviceMode::Gpu);
         assert_eq!((gpu.vram_bytes, gpu.ram_bytes), (Some(30 * GIB), Some(0)));
         assert_eq!(gpu.fit, PlacementFit::ExceedsGpuMemory);
-        let hybrid = placement(ollama, RuntimeDeviceMode::Hybrid);
+        let hybrid = placement(llama_cpp, RuntimeDeviceMode::Hybrid);
         assert_eq!(
             (hybrid.vram_bytes, hybrid.ram_bytes),
             (Some(20 * GIB), Some(10 * GIB))
         );
         assert_eq!(hybrid.fit, PlacementFit::Fits);
-        let cpu = placement(ollama, RuntimeDeviceMode::Cpu);
+        let cpu = placement(llama_cpp, RuntimeDeviceMode::Cpu);
         assert_eq!((cpu.vram_bytes, cpu.ram_bytes), (Some(0), Some(30 * GIB)));
         assert_eq!(cpu.fit, PlacementFit::Fits);
         // The runtime chooses the device for Auto, so nothing is guessed.
-        let auto = placement(ollama, RuntimeDeviceMode::Auto);
+        let auto = placement(llama_cpp, RuntimeDeviceMode::Auto);
         assert_eq!((auto.vram_bytes, auto.ram_bytes), (None, None));
         assert_eq!(auto.fit, PlacementFit::Unknown);
     }
@@ -499,17 +505,17 @@ mod tests {
         let mut facts = facts(Some(ExecutableArtifactFormat::Gguf), Some(50 * GIB));
         facts.memory.vram_free_bytes = Some(0);
         facts.memory.vram_total_bytes = Some(0);
-        let options = plan_model_run_options(&facts, &ProviderRegistry::builtin());
-        let ollama = provider(&options, RuntimeProviderId::Ollama);
+        let options = plan_model_run_options(&facts, &hybrid_registry());
+        let llama_cpp = provider(&options, RuntimeProviderId::LlamaCpp);
         assert_eq!(
-            placement(ollama, RuntimeDeviceMode::Gpu).fit,
+            placement(llama_cpp, RuntimeDeviceMode::Gpu).fit,
             PlacementFit::NoGpu
         );
         assert_eq!(
-            placement(ollama, RuntimeDeviceMode::Cpu).fit,
+            placement(llama_cpp, RuntimeDeviceMode::Cpu).fit,
             PlacementFit::ExceedsSystemMemory
         );
-        let hybrid = placement(ollama, RuntimeDeviceMode::Hybrid);
+        let hybrid = placement(llama_cpp, RuntimeDeviceMode::Hybrid);
         assert_eq!(hybrid.vram_bytes, Some(0));
         assert_eq!(hybrid.fit, PlacementFit::ExceedsSystemMemory);
     }
@@ -531,7 +537,7 @@ mod tests {
         unsampled.memory.ram_free_bytes = None;
         let options = plan_model_run_options(&unsampled, &ProviderRegistry::builtin());
         let cpu = placement(
-            provider(&options, RuntimeProviderId::Ollama),
+            provider(&options, RuntimeProviderId::LlamaCpp),
             RuntimeDeviceMode::Cpu,
         );
         assert_eq!(cpu.fit, PlacementFit::Unknown);
@@ -581,7 +587,7 @@ mod tests {
             None
         );
         // Only the draft's provider gets a plan.
-        assert!(provider(&options, RuntimeProviderId::Ollama)
+        assert!(provider(&options, RuntimeProviderId::Strata)
             .parallel_requests
             .is_none());
 

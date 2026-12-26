@@ -39,7 +39,7 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
   return {
     profile_id: `runtime-${Date.now()}`,
     provider,
-    provider_mode: providerInfo.provider_modes[0] ?? 'ollama_serve',
+    provider_mode: providerInfo.provider_modes[0] ?? 'llama_cpp_router',
     management_mode: runtimeProviderManagementModes(providerInfo)[0] ?? 'managed',
     name: `New ${providerInfo.display_name} Profile`,
     enabled: true,

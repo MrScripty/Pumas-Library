@@ -202,6 +202,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Library volumes** shows how far the models of a drive are completed, why
   some wait, why a drive's models cannot be changed, and lets you choose
   between two sets of records of a returned drive.
+- A library volume can be used without the library it belongs to:
+  `pumas-rpc --library-volume <folder>`, or
+  `PumasApi::builder(root).with_library_volume(folder)`. Its models can be run,
+  edited, added and deleted, and its own library shows that when the drive is
+  back. The drive is looked through first and refused with a reason when
+  something in it leads elsewhere; `check_library_volume` does only that. While
+  it is open, no other Pumas on the computer writes to it. Settings, runtimes,
+  secrets and downloads stay with this computer.
+- `register_library_volume` adds a volume of another library with the details of
+  its models, once a person confirms it when that library cannot be checked
+  (`take_over`). `is_volume` says which found drives can be added or opened by
+  themselves.
+- **Found drives** has **Add to this library** and **Open by itself** for a drive
+  of another library. The second restarts Pumas with only that drive; a line at
+  the top says so and has **Open my library**. When the drive cannot be opened,
+  your own library opens and the line says why.
 
 ### Changed
 
@@ -242,6 +258,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- In a narrow window the page no longer gets wider than the window, which hid the
+  close button and the ends of lines.
 - Several copies of Pumas that mark one drive at the same moment no longer
   replace each other's marker: one at a time reads and writes it.
 - When moving a model back to the main drive stopped half way, background work

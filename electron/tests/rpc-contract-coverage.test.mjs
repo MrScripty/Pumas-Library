@@ -161,6 +161,7 @@ const BRIDGE_CALLS = {
   finish_retained_import: (api) => api.finish_retained_import(MODEL),
   list_library_volumes: (api) => api.list_library_volumes(),
   register_library_volume: (api) => api.register_library_volume('/media/second-drive', 'Second drive'),
+  check_library_volume: (api) => api.check_library_volume('/media/second-drive'),
   unregister_library_volume: (api) => api.unregister_library_volume(ID),
   move_model_to_volume: (api) => api.move_model_to_volume(MODEL, 'primary'),
   cancel_model_move: (api) => api.cancel_model_move(MODEL),

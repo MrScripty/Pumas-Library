@@ -25,6 +25,35 @@ export interface LauncherRootRecoveryActions {
 const LauncherRootRecoveryContext = createContext<LauncherRootRecoveryActions | null>(null);
 const LibraryScopeContext = createContext<string | null>(null);
 
+/** The library volume that is open by itself, or why one could not be. */
+export interface OpenedVolume {
+  /** Its folder. The selected library is not open then. */
+  folder: string | null;
+  refused: string | null;
+}
+
+const NO_VOLUME: OpenedVolume = { folder: null, refused: null };
+const OpenedVolumeContext = createContext<OpenedVolume>(NO_VOLUME);
+
+export function useOpenedVolume(): OpenedVolume {
+  return useContext(OpenedVolumeContext);
+}
+
+/**
+ * Restart to open a library volume by itself, or with `null` the selected
+ * library. `null` when the restart is on its way, or why it is not.
+ */
+export async function restartWithVolume(folder: string | null): Promise<string | null> {
+  const bridge = getElectronAPI();
+  if (!bridge) return 'Pumas can restart only in the desktop app.';
+  try {
+    const { status } = await bridge.open_library_volume(folder);
+    return status === 'restarting' ? null : 'Pumas cannot restart now. Try again in a moment.';
+  } catch {
+    return 'Pumas could not restart.';
+  }
+}
+
 /** Opaque display-cache scope, never filesystem or recovery authority. */
 export function useLibraryScopeId(): string | null {
   return useContext(LibraryScopeContext);
@@ -89,6 +118,13 @@ export function LauncherRootRecoveryProvider({ children }: { children: ReactNode
         : { kind: 'content' }
   );
   const [startupState, setStartupState] = useState<LauncherRootStartupState | null>(bootstrap);
+  const openedVolume = useMemo<OpenedVolume>(
+    () =>
+      startupState?.status === 'ready'
+        ? { folder: startupState.libraryVolume ?? null, refused: startupState.libraryVolumeRefused ?? null }
+        : NO_VOLUME,
+    [startupState]
+  );
   const [upgradePhase, setUpgradePhase] = useState<'idle' | 'confirm' | 'running' | 'failed' | 'upgraded'>('idle');
   const [oldWritersStopped, setOldWritersStopped] = useState(false);
   const [noDowngradeAccepted, setNoDowngradeAccepted] = useState(false);
@@ -603,7 +639,7 @@ export function LauncherRootRecoveryProvider({ children }: { children: ReactNode
   return (
     <LauncherRootRecoveryContext.Provider value={actions}>
       <LibraryScopeContext.Provider value={startupState?.status === 'ready' ? startupState.libraryScopeId : null}>
-        {content}
+        <OpenedVolumeContext.Provider value={openedVolume}>{content}</OpenedVolumeContext.Provider>
       </LibraryScopeContext.Provider>
     </LauncherRootRecoveryContext.Provider>
   );

@@ -251,8 +251,8 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
       state: 'interrupted',
       reason: interrupted.reason ?? null,
       offlineCategory: null,
-      changesRefused: null,
-      deletionRefused: false,
+      changesRefused: placement?.changes_refused ?? null,
+      deletionRefused: placement?.deletion_refused != null,
       move: null,
     };
   }

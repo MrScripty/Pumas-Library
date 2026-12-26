@@ -12,8 +12,13 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * root's observed identity changes even when its logical marker is identical.
  */
 export function readLibraryDisplayScope(launcherRoot: string): string | null {
+  return readDisplayScopeOf(path.join(launcherRoot, 'shared-resources', 'models'));
+}
+
+/** The same for the folder of a library, wherever it is. */
+export function readDisplayScopeOf(library: string): string | null {
   try {
-    return readDisplayScope(launcherRoot);
+    return readDisplayScope(library);
   } catch {
     // This includes descriptor cleanup failure: cache availability must never
     // prevent the selected library from starting.
@@ -21,10 +26,10 @@ export function readLibraryDisplayScope(launcherRoot: string): string | null {
   }
 }
 
-function readDisplayScope(launcherRoot: string): string | null {
+function readDisplayScope(library: string): string | null {
   let descriptor: number | undefined;
   try {
-    const root = fs.realpathSync(path.join(launcherRoot, 'shared-resources', 'models'));
+    const root = fs.realpathSync(library);
     const rootIdentity = fs.statSync(root, { bigint: true });
     if (!rootIdentity.isDirectory()) return null;
     const marker = path.join(root, '.pumas-library-id.json');

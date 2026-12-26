@@ -1589,9 +1589,10 @@ test('main composes one selection owner and requests relaunch before delayed qui
   assert.ok(handlerStart > ownerStart);
 
   const ownerSource = MAIN_SOURCE.slice(ownerStart, handlerStart);
-  const relaunchCall = ownerSource.indexOf('app.relaunch();');
+  const relaunchCall = ownerSource.indexOf('app.relaunch(');
   const delayedQuit = ownerSource.indexOf('setTimeout(');
   assert.ok(relaunchCall >= 0);
+  assert.match(ownerSource, /requestRestart: \(\) => restartWithLibraryVolume\(null\)/);
   assert.ok(delayedQuit > relaunchCall);
   assert.match(
     MAIN_SOURCE.slice(handlerStart),

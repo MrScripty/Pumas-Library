@@ -39,6 +39,8 @@ export interface PythonBridgeOptions {
   rustBinaryPath: string;
   /** Launcher root directory */
   launcherRoot: string;
+  /** Library volume to open by itself, in place of the launcher root's library. */
+  libraryVolume?: string;
   /** Startup cancellation, shutdown RPC and natural-exit grace, including HTTP/core drain (default: 30 seconds). */
   shutdownGraceMs?: number;
   /** Time to observe exit after forced termination (default: 5 seconds). */
@@ -113,7 +115,9 @@ export function rpcRequestTimeoutMs(method: string): number {
   if (method === 'get_model_parts') return 900_000;
   // A slow drive, and a database that must be copied before it is read: the
   // backend gives up after five minutes and says why.
-  if (method === 'open_found_library_volume') return 330_000;
+  if (method === 'open_found_library_volume' || method === 'check_library_volume') return 330_000;
+  // The same look first, and then every model of the drive is added.
+  if (method === 'register_library_volume') return 900_000;
   return 60_000;
 }
 
@@ -447,7 +451,8 @@ export class BackendReadyReader {
 }
 
 export class PythonBridge {
-  private options: Required<Omit<PythonBridgeOptions, 'timerController' | 'onReady' | 'onExit'>>;
+  private options: Required<Omit<PythonBridgeOptions, 'timerController' | 'onReady' | 'onExit' | 'libraryVolume'>>
+    & Pick<PythonBridgeOptions, 'libraryVolume'>;
   private timerController: PythonBridgeTimerController;
   private readonly lifecycleObserver: Pick<PythonBridgeOptions, 'onReady' | 'onExit'>;
   private process: ChildProcess | null = null;
@@ -568,6 +573,7 @@ export class PythonBridge {
         // process can take a port Electron chose and released (ELE-06).
         '--port', String(this.options.port || 0),
         '--launcher-root', this.options.launcherRoot,
+        ...(this.options.libraryVolume ? ['--library-volume', this.options.libraryVolume] : []),
         // stdin stays piped and is never written: when Electron dies the pipe
         // closes and the backend drains instead of orphaning (ELE-08).
         '--exit-on-stdin-eof',
@@ -581,6 +587,16 @@ export class PythonBridge {
         [LAUNCH_NONCE_ENV]: launchNonce,
       },
     };
+  }
+
+  /** The library volume a start opens by itself, or null. */
+  getLibraryVolume(): string | null {
+    return this.options.libraryVolume ?? null;
+  }
+
+  /** From the next start on, open the launcher root's own library. */
+  openOwnLibrary(): void {
+    this.options.libraryVolume = undefined;
   }
 
   /**

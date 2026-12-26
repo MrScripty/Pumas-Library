@@ -95,6 +95,8 @@ import {
   decodeRegisterLibraryVolumeOutcome,
   decodeLibraryVolumeIdParams,
   decodeUnregisterLibraryVolumeOutcome,
+  decodeCheckLibraryVolumeParams,
+  decodeCheckLibraryVolumeOutcome,
   decodeMoveModelToVolumeParams,
   decodeCancelModelMoveParams,
   decodeModelMoveRequestOutcome,
@@ -455,6 +457,8 @@ export const RPC_METHOD_CONTRACTS = {
   // Library volumes (ADR 0013)
   list_library_volumes: contract(decodeEmptyParams, decodeLibraryVolumesOutcome),
   register_library_volume: contract(decodeRegisterLibraryVolumeParams, decodeRegisterLibraryVolumeOutcome),
+  // Reads the whole drive, which can take long for one with many files.
+  check_library_volume: contract(decodeCheckLibraryVolumeParams, decodeCheckLibraryVolumeOutcome),
   unregister_library_volume: contract(decodeLibraryVolumeIdParams, decodeUnregisterLibraryVolumeOutcome),
   move_model_to_volume: contract(decodeMoveModelToVolumeParams, decodeModelMoveRequestOutcome),
   cancel_model_move: contract(decodeCancelModelMoveParams, decodeModelMoveRequestOutcome),

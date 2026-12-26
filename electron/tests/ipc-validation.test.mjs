@@ -353,6 +353,7 @@ test('mutating model and credential requests use the Rust-exported request contr
     ['register_library_volume', { path: ' ' }],
     ['register_library_volume', { path: '/a', extra: 1 }],
     ['unregister_library_volume', { volume_id: '' }],
+    ['check_library_volume', { path: '' }],
     ['move_model_to_volume', { model_id: 'llm/org/model' }],
     ['move_model_to_volume', { model_id: ' ', volume_id: 'v' }],
     ['cancel_model_move', {}],

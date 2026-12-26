@@ -22,7 +22,14 @@ import {
 } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
-import { readLibraryDisplayScope } from './library-display-scope';
+import { readDisplayScopeOf, readLibraryDisplayScope } from './library-display-scope';
+import {
+  argumentsForLibraryVolume,
+  libraryOfVolume,
+  libraryVolumeFolder,
+  requestedLibraryVolume,
+  startWithLibraryVolume,
+} from './library-volume';
 import { chooseModelImportPaths } from './model-import-picker';
 import {
   persistLauncherRootOverride,
@@ -109,11 +116,12 @@ let mainWindow: BrowserWindow | null = null;
 let windowPresentationOwner: WindowPresentationOwner | null = null;
 let backendInitializationPromise: Promise<void> | null = null;
 let launcherRootStartupState: LauncherRootStartupState = { status: 'initializing' };
-let libraryStartupSession: {
+interface LibraryStartupSession {
   resolution: Extract<ReturnType<typeof resolveLauncherRoot>, { status: 'resolved' }>;
   bridge: PythonBridge;
   rustBinaryPath: string;
-} | null = null;
+}
+let libraryStartupSession: LibraryStartupSession | null = null;
 const libraryUpgrade = new LibraryUpgradeCoordinator({
   getTarget: () => {
     if (backendInitializationPromise || !libraryStartupSession ||
@@ -131,19 +139,33 @@ const libraryUpgrade = new LibraryUpgradeCoordinator({
   reportFailure: (stage, error) => logBackendInitializationFailure(`Library metadata upgrade ${stage} failed`, error),
 });
 
+/** Start the backend, and say what is open then. */
+async function startLibrary(
+  resolution: LibraryStartupSession['resolution'],
+  bridge: PythonBridge
+): Promise<LauncherRootStartupState> {
+  const volume = await startWithLibraryVolume(bridge, () => applicationCleanupStarted);
+  if (volume.libraryVolumeRefused) {
+    log.warn('A library volume could not be opened by itself; the selected library is open.');
+  }
+  const scope = volume.libraryVolume
+    ? readDisplayScopeOf(libraryOfVolume(volume.libraryVolume))
+    : readLibraryDisplayScope(resolution.launcherRoot);
+  return projectLauncherRootStartupState(resolution, scope, volume);
+}
+
 /** Start the selected library's backend after a recovery step changed its state. */
 async function openSelectedLibrary(launcherRoot: string, during: string) {
   const session = libraryStartupSession;
   if (!session || session.resolution.launcherRoot !== launcherRoot ||
       session.bridge !== pythonBridge) throw new Error(`Selected library changed during ${during}.`);
   launcherRootStartupState = { status: 'initializing' };
-  try { await session.bridge.start(); }
+  let state: LauncherRootStartupState;
+  try { state = await startLibrary(session.resolution, session.bridge); }
   catch (cause) {
     launcherRootStartupState = new BackendInitializationRecoveryRequiredError(session.resolution, cause).recoveryState;
     throw cause;
   }
-  const state = projectLauncherRootStartupState(session.resolution,
-    readLibraryDisplayScope(launcherRoot));
   if (state.status !== 'ready') throw new Error('Library readiness unavailable.');
   launcherRootStartupState = state;
   return state;
@@ -189,13 +211,16 @@ const selectLauncherRoot = createLauncherRootSelectionHandler({
   persistLauncherRoot: (selectedPath) => {
     persistLauncherRootOverride(app.getPath('userData'), selectedPath);
   },
-  requestRestart: () => {
-    app.relaunch();
-    setTimeout(() => {
-      app.quit();
-    }, 100);
-  },
+  // Another library, so not the volume that is open now.
+  requestRestart: () => restartWithLibraryVolume(null),
 });
+
+function restartWithLibraryVolume(folder: string | null): void {
+  app.relaunch({ args: argumentsForLibraryVolume(process.argv.slice(1), folder) });
+  setTimeout(() => {
+    app.quit();
+  }, 100);
+}
 const bridgeStreamControls: Record<UpdateStream, {
   start: (bridge: PythonBridge, onUpdate: (payload: unknown) => void, onLoss: (message: string) => void) => void;
   stop: (bridge: PythonBridge) => void;
@@ -761,6 +786,16 @@ function registerIPCHandlers(): void {
     return result;
   });
 
+  // Open a library volume by itself, or with null the selected library again.
+  ipcMain.handle('launcher:openLibraryVolume', (event, folder: unknown) => {
+    requireApplicationSender('launcher:openLibraryVolume', event);
+    const requested = folder === null ? null : libraryVolumeFolder(folder);
+    if ((folder !== null && requested === null) || libraryUpgrade.active ||
+        staleInstanceRelease.active || applicationCleanupStarted) return { status: 'unavailable' };
+    restartWithLibraryVolume(requested);
+    return { status: 'restarting' };
+  });
+
   // Save a generated artifact where the user chooses.
   ipcMain.handle('artifact:save', async (event, id: unknown, name: unknown) => {
     requireApplicationSender('artifact:save', event);
@@ -838,11 +873,13 @@ async function initializeBackend(): Promise<void> {
     const launcherRoot = launcherRootResolution.launcherRoot;
     log.info(`Resolved launcher root from ${launcherRootResolution.source}`);
 
+    const requestedVolume = requestedLibraryVolume(process.argv);
     const bridge: PythonBridge = new PythonBridge({
       port: 0,
       debug: isDebugLaunch(),
       rustBinaryPath,
       launcherRoot,
+      ...(requestedVolume ? { libraryVolume: requestedVolume } : {}),
       // Stream forwarders follow the live backend: stopped on its exit and
       // restarted for current subscribers once it (or a restart) is ready.
       onReady: () => {
@@ -856,16 +893,12 @@ async function initializeBackend(): Promise<void> {
 
     libraryStartupSession = { resolution: launcherRootResolution, bridge: pythonBridge, rustBinaryPath };
     try {
-      await pythonBridge.start();
+      launcherRootStartupState = await startLibrary(launcherRootResolution, bridge);
     } catch (cause) {
       const error = new BackendInitializationRecoveryRequiredError(launcherRootResolution, cause);
       launcherRootStartupState = error.recoveryState;
       throw error;
     }
-    launcherRootStartupState = projectLauncherRootStartupState(
-      launcherRootResolution,
-      readLibraryDisplayScope(launcherRoot)
-    );
     log.info('Backend bridge initialized');
   })();
 

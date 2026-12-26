@@ -154,7 +154,7 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
         </div>
       )}
 
-      {!running && canOfferMoves && (
+      {!running && canOfferMoves && report.opened_alone == null && (
         <div className="flex flex-wrap items-center gap-2">
           {moveTargets.map((volume) => (
             <button

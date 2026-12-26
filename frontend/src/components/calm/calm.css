@@ -722,7 +722,7 @@
   .calm .row .fmt, .calm .row .quant { display: none; }
 }
 @media (max-width: 720px) {
-  .calm.app { grid-template-columns: 1fr; grid-template-rows: 46px auto auto minmax(0, 1fr) auto; grid-template-areas: "title" "notice" "rail" "main" "band"; }
+  .calm.app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 46px auto auto minmax(0, 1fr) auto; grid-template-areas: "title" "notice" "rail" "main" "band"; }
   /* `safe`: when the row is wider than the window, its first places stay reachable. */
   .calm .rail { flex-direction: row; align-items: center; justify-content: safe center; padding: 6px 16px; border-right: 0; border-bottom: 1px solid var(--rule-soft); overflow: auto hidden; }
   .calm .rail-btn[aria-current="page"]::before { left: 12px; right: 12px; top: auto; bottom: -6px; width: auto; height: 3px; }
@@ -740,7 +740,7 @@
   .calm .result .status:has(.prog) { grid-column: 1 / -1; grid-row: 2; width: auto; }
   .calm .result .kind { display: none; }
   .calm .result .row-extra { grid-column: 1 / -1; }
-  .calm .band { grid-template-columns: 1fr; gap: 8px; padding: 10px 16px; }
+  .calm .band { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 16px; }
   .calm .gpu-load { display: none; }
 }
 

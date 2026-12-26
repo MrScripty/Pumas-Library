@@ -25,7 +25,7 @@ import type {
 } from './launcher-root-recovery';
 import type { LauncherRootCommittedPresentation } from './window-presentation';
 import type { LibraryUpgradeConfirmation, LibraryUpgradeResult } from './library-upgrade-contract';
-import type { StaleInstanceReleaseConfirmation, StaleInstanceReleaseResult } from './desktop-contract';
+import type { LibraryVolumeOpenResult, StaleInstanceReleaseConfirmation, StaleInstanceReleaseResult } from './desktop-contract';
 import {
   decodeS3TransferRetryParams, type S3TransferRetryParams,
   decodeS3DiscoveryParams, decodeS3AuthenticatedDiscoveryParams,
@@ -78,6 +78,7 @@ import {
   decodeLauncherRootSelectionResult as decodeGeneratedLauncherRootSelectionResult,
   decodeLauncherRootStartupState as decodeGeneratedLauncherRootStartupState,
   decodeLibraryUpgradeResult as decodeGeneratedLibraryUpgradeResult,
+  decodeLibraryVolumeOpenResult,
   decodeStaleInstanceReleaseConfirmation,
   decodeStaleInstanceReleaseResult as decodeGeneratedStaleInstanceReleaseResult,
   type DecodeOutcome,
@@ -687,6 +688,7 @@ const electronAPI = {
       label: label ?? undefined,
       take_over: takeOver === true ? true : undefined,
     }),
+  check_library_volume: (path: string) => apiCall('check_library_volume', { path }),
   unregister_library_volume: (volumeId: string) =>
     apiCall('unregister_library_volume', { volume_id: volumeId }),
   move_model_to_volume: async (modelId: string, volumeId: string) => {
@@ -825,6 +827,12 @@ const electronAPI = {
       await invokeMain('launcher:chooseLibraryRoot')
     );
   },
+
+  open_library_volume: async (folder: string | null): Promise<LibraryVolumeOpenResult> =>
+    decodeOrThrow(
+      decodeLibraryVolumeOpenResult(await invokeMain('launcher:openLibraryVolume', folder)),
+      'Invalid library volume result.'
+    ),
 
   open_active_install: (appId: string) => apiCall('open_active_install', { app_id: appId }),
 

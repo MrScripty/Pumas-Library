@@ -311,6 +311,7 @@ for (const closeDuringUpgrade of [false, true]) {
     let running = false;
     class FixtureBridge {
       isRunning() { return running; }
+      getLibraryVolume() { return '/media/travel'; }
       async start() {
         if (++starts === 1) throw new BackendStartupError('migration-required');
         running = true;
@@ -365,7 +366,9 @@ for (const closeDuringUpgrade of [false, true]) {
       const result = await attempt;
       assert.equal(result.status, closeDuringUpgrade ? 'upgraded' : 'ready');
       if (!closeDuringUpgrade) {
-        assert.equal(harness.handlers.get('launcher:getRootState')(sender).status, 'ready');
+        const opened = harness.handlers.get('launcher:getRootState')(sender);
+        assert.equal(opened.status, 'ready');
+        assert.equal(opened.libraryVolume, '/media/travel');
         assert.equal(starts, 2);
         assert.equal((await invoke(sender, confirmation)).status, 'ready');
         assert.equal(targets.length, 1);
@@ -450,6 +453,7 @@ test('main IPC refuses senders other than the application document in the main f
   const calls = [];
   class FixtureBridge {
     isRunning() { return true; }
+    getLibraryVolume() { return null; }
     async start() {}
     async stop() {}
     startModelLibraryUpdateStream() {}
@@ -579,6 +583,7 @@ async function startStreamDesktop() {
       backend.bridge = this;
     }
     isRunning() { return this.alive; }
+    getLibraryVolume() { return null; }
     async start() {
       this.alive = true;
       this.options.onReady?.();

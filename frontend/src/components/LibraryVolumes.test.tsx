@@ -125,6 +125,17 @@ afterEach(() => {
 });
 
 describe('modelLocation', () => {
+  it('keeps what a move that stopped before its first link refuses', () => {
+    const refused = { code: 'move_in_progress' as const, reason: STOPPED };
+    const stopped = { ...interrupted(), placements: [{
+      model_id: MODEL, volume_id: 'primary', state: 'interrupted' as const, reason: STOPPED,
+      placed_files: 0, payload_bytes: 0, changes_refused: refused, deletion_refused: refused,
+    }] };
+    expect(modelLocation(stopped, MODEL)).toMatchObject({
+      state: 'interrupted', changesRefused: refused, deletionRefused: true,
+    });
+  });
+
   it('projects the backend report without deciding anything itself', () => {
     expect(modelLocation(report(), MODEL)).toBeNull();
     expect(modelLocation(null, MODEL)).toBeNull();

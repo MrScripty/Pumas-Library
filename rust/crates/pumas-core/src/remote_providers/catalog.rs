@@ -70,6 +70,12 @@ pub struct RemoteModel {
     /// Why there is no price from the provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing_reason: Option<String>,
+    /// Why nobody can say what a request costs at most, whatever it asks for:
+    /// the model does paid work by itself, such as a web search before every
+    /// answer, or passes the request on to others of its choice. It is the
+    /// provider's to say, so a price the owner enters does not change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charges_unasked: Option<String>,
 }
 
 pub const LIFECYCLE_RETIRED: &str = "retired";
@@ -383,6 +389,36 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
         (true, true) => PriceReading::None("the model list states no price".to_string()),
         (true, false) => PriceReading::Unreadable(unread.notes.join("; ")),
     }
+}
+
+/// Why the model is charged for work no request asks for, if it is.
+pub(super) fn charges_unasked(entry: &Value, map: &CatalogPricing) -> Option<String> {
+    let prices = entry.pointer(&map.object)?.as_object()?;
+    // A router. Some ask several models and let them search.
+    let conditional = (map.overrides.as_ref())
+        .and_then(|overrides| prices.get(&overrides.field)?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object);
+    let is_dynamic = |prices: &serde_json::Map<String, Value>| {
+        (map.units.iter())
+            .filter_map(|field| prices.get(&field.field))
+            .any(|price| map.dynamic.contains(&shown(price)))
+    };
+    if std::iter::once(prices).chain(conditional).any(is_dynamic) {
+        return Some(
+            "the provider decides for each request which models do the work, how much of it they \
+             do and what it costs"
+                .to_owned(),
+        );
+    }
+    let charge = map.unasked.iter().find(|charge| {
+        let does = (entry.pointer(&charge.list))
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.iter().any(|item| *item == charge.value));
+        does && (prices.get(&charge.field)).is_some_and(|price| !is_nothing(price))
+    });
+    charge.map(|charge| charge.reason.clone())
 }
 
 /// A value that states no charge.

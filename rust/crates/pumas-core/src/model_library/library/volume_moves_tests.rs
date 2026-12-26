@@ -487,7 +487,12 @@ async fn a_move_back_interrupted_at_any_phase_recovers_on_restart() {
 
         restart(&mut fixture).await;
         assert_complete(&dir, &files);
-        assert_eq!(journal_count(&fixture.library_root), 0, "{point:?}");
+        let failures = format!("{:?}", lock(&fixture.library.volumes.recovery_failures));
+        assert_eq!(
+            journal_count(&fixture.library_root),
+            0,
+            "{point:?} {failures}"
+        );
         assert_eq!(
             staging_count(&state_dir(&fixture.library_root)),
             0,
@@ -908,38 +913,314 @@ async fn a_payload_shared_by_two_models_is_kept_until_neither_uses_it() {
     assert_eq!(payload_count(&fixture.drive), 0);
 }
 
-/// A copy that a move back left on its drive goes once every file is
-/// somewhere else, also in another version, and never before.
-#[tokio::test]
-async fn a_leftover_payload_stays_while_a_file_is_missing() {
-    let mut fixture = fixture().await;
+/// Move a model back and stop before the copy on the volume is removed.
+async fn moved_back_with_leftover(homed: bool) -> (Fixture, PathBuf, PathBuf) {
+    let fixture = fixture().await;
     let volume = register(&fixture).await;
-    let files = ["a.gguf", "b.gguf"];
-    let dir = add_model(&fixture.library, MODEL, &files).await;
-    place_as_v0_9(&fixture, MODEL, &volume);
+    let dir = add_model(&fixture.library, MODEL, &["a.gguf", "b.gguf"]).await;
+    if homed {
+        move_and_wait(&fixture.library, MODEL, &volume).await;
+    } else {
+        place_as_v0_9(&fixture, MODEL, &volume);
+    }
+    let copy = std::fs::canonicalize(dir.join("b.gguf")).unwrap();
     fixture
         .library
         .set_volume_crash_point(Some((JournalPhase::Cleaning, 0)));
     let status = move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
     assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
-    std::fs::write(dir.join("a.gguf"), b"another version").unwrap();
-    std::fs::remove_file(dir.join("b.gguf")).unwrap();
+    (fixture, dir, copy)
+}
+
+/// The copy that a move back left may be the only whole one of a file that is
+/// missing, cut off, reserved but not filled, or another version. It stays
+/// until a person deletes it.
+#[tokio::test]
+async fn a_leftover_copy_stays_until_a_person_decides() {
+    let whole = weights("b.gguf");
+    let changes: [Option<Vec<u8>>; 4] = [
+        None,
+        Some(whole[..whole.len() / 2].to_vec()),
+        Some(vec![0; whole.len()]),
+        Some([whole.as_slice(), b"another version"].concat()),
+    ];
+    for homed in [false, true] {
+        for change in &changes {
+            let (mut fixture, dir, copy) = moved_back_with_leftover(homed).await;
+            let file = dir.join("b.gguf");
+            std::fs::remove_file(&file).unwrap();
+            if let Some(content) = change {
+                std::fs::write(&file, content).unwrap();
+            }
+            restart(&mut fixture).await;
+            assert_eq!(std::fs::read(&copy).unwrap(), whole, "{homed} {change:?}");
+            let report = report(&fixture.library).await;
+            let pending = report
+                .issues
+                .iter()
+                .find(|issue| issue.code == LibraryVolumeIssueCode::CleanupPending)
+                .unwrap();
+            let folder = copy.parent().unwrap();
+            for named in ["b.gguf", folder.to_str().unwrap()] {
+                assert!(pending.reason.contains(named), "{}", pending.reason);
+            }
+
+            std::fs::remove_dir_all(folder).unwrap();
+            restart(&mut fixture).await;
+            assert_eq!(
+                journal_count(&fixture.library_root),
+                0,
+                "{homed} {change:?}"
+            );
+            assert_eq!(std::fs::read(&file).ok(), *change);
+        }
+    }
+}
+
+/// A link a person made into the copy is not another copy, and deleting the
+/// model removes what a move back left.
+#[tokio::test]
+async fn a_leftover_copy_is_no_copy_of_itself_and_goes_with_its_model() {
+    let (mut fixture, dir, copy) = moved_back_with_leftover(false).await;
+    let file = dir.join("b.gguf");
+    let hop = fixture.library_root.parent().unwrap().join("hop");
+    std::os::unix::fs::symlink(&copy, &hop).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&hop, &file).unwrap();
     restart(&mut fixture).await;
-    assert_eq!(payload_count(&fixture.drive), 1, "the only copy of b.gguf");
-    let report = report(&fixture.library).await;
-    let pending = report
-        .issues
-        .iter()
-        .find(|issue| issue.code == LibraryVolumeIssueCode::CleanupPending)
-        .unwrap();
-    assert!(pending.reason.contains("b.gguf"), "{}", pending.reason);
-    std::fs::write(dir.join("b.gguf"), weights("b.gguf")).unwrap();
+    assert!(copy.is_file());
+    fixture.library.delete_model(MODEL, false).await.unwrap();
+    assert!(!copy.exists());
+    assert_eq!(journal_count(&fixture.library_root), 0);
+}
+
+/// Moving a model back takes no file with it that only its v0.9.0 copy has.
+#[tokio::test]
+async fn a_move_back_never_loses_a_file_that_only_the_copy_has() {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["a.gguf", "b.gguf"]).await;
+    place_as_v0_9(&fixture, MODEL, &volume);
+    let copy = std::fs::canonicalize(dir.join("b.gguf")).unwrap();
+    let note = copy.with_file_name("todo.txt");
+    std::fs::write(&note, b"mine").unwrap();
+    let (code, reason) = refused(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+    assert_eq!(code, VolumeRefusalCode::FilesDiffer);
+    assert!(reason.contains("todo.txt"), "{reason}");
+    std::fs::write(dir.join("todo.txt"), b"another").unwrap();
+    let (_, reason) = refused(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+    assert!(reason.contains("another version"), "{reason}");
+    std::fs::copy(&note, dir.join("todo.txt")).unwrap();
+
+    // A tool that skips links restored the model's folder.
+    std::fs::remove_file(dir.join("b.gguf")).unwrap();
+    let (_, reason) = refused(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+    assert!(reason.contains("b.gguf"), "{reason}");
+    assert!(copy.is_file());
+    std::fs::copy(&copy, dir.join("b.gguf")).unwrap();
+    // A link under another name brings its file along.
+    std::fs::rename(dir.join("a.gguf"), dir.join("c.gguf")).unwrap();
+    let status = move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    assert_complete(&dir, &["b.gguf"]);
+    assert_eq!(
+        std::fs::read(dir.join("c.gguf")).unwrap(),
+        weights("a.gguf")
+    );
+    assert_eq!(std::fs::read(dir.join("todo.txt")).unwrap(), b"mine");
+    assert_eq!(payload_count(&fixture.drive), 0);
+}
+
+/// A file that appears in the copy during the move stays too, and the model
+/// goes to no other volume before that is settled.
+#[tokio::test]
+async fn a_leftover_copy_with_an_unknown_file_stays_and_holds_the_model() {
+    let (mut fixture, dir, copy) = moved_back_with_leftover(false).await;
+    let note = copy.with_file_name("todo.txt");
+    std::fs::write(&note, b"mine").unwrap();
+    restart(&mut fixture).await;
+    assert_eq!(std::fs::read(&note).unwrap(), b"mine");
+    assert!(fixture.library.volume_move_holds(MODEL, &dir));
+    let volume = fixture.library.volumes.registry().load().unwrap()[0]
+        .volume_id
+        .clone();
+    let (code, reason) = refused(&fixture.library, MODEL, &volume).await;
+    assert_eq!(code, VolumeRefusalCode::MoveInProgress);
+    assert!(reason.contains("todo.txt"), "{reason}");
+    std::fs::rename(&note, dir.join("todo.txt")).unwrap();
+    restart(&mut fixture).await;
+    assert!(!copy.exists());
+    assert!(!fixture.library.volume_move_holds(MODEL, &dir));
+}
+
+/// Undoing a move of v0.9.0 that stopped before it switched removes the copy
+/// only while the library has every original.
+#[tokio::test]
+async fn an_undone_move_of_v0_9_keeps_the_copy_of_a_missing_original() {
+    let mut fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["a.gguf", "b.gguf"]).await;
+    place_as_v0_9(&fixture, MODEL, &volume);
+    let copy = std::fs::canonicalize(dir.join("b.gguf")).unwrap();
+    for name in ["a.gguf", "b.gguf"] {
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
+    std::fs::write(dir.join("a.gguf"), weights("a.gguf")).unwrap();
+    let payload = copy.parent().unwrap().file_name().unwrap();
+    let mut journal = new_journal(
+        JournalKind::ToVolume,
+        MODEL,
+        &dir,
+        &volume,
+        &fixture.drive.canonicalize().unwrap(),
+        payload.to_str().unwrap(),
+        0,
+    );
+    journal.phase = JournalPhase::Verified;
+    fixture.library.volumes.journals.write(&journal).unwrap();
+    restart(&mut fixture).await;
+    assert_eq!(std::fs::read(&copy).unwrap(), weights("b.gguf"));
+    std::fs::copy(&copy, dir.join("b.gguf")).unwrap();
     restart(&mut fixture).await;
     assert_eq!(payload_count(&fixture.drive), 0);
+    assert_complete(&dir, &["a.gguf", "b.gguf"]);
+}
+
+/// A small file that an attempt to complete the volume copied there is no
+/// reason to keep the copy, unless it is the last one.
+#[tokio::test]
+async fn a_move_back_keeps_the_last_copy_of_a_small_file() {
+    use crate::model_library::volumes::homes::complete;
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
+    let payload = place_as_v0_9(&fixture, MODEL, &volume);
+    let folder = payloads_root(&fixture.drive.canonicalize().unwrap()).join(&payload);
+    let mut settled = Settled::default();
+    complete(&dir, &folder, &mut settled).unwrap();
+    settled.write(&fixture.library_root, &payload).unwrap();
+    let config = std::fs::read(dir.join("config.json")).unwrap();
+    std::fs::remove_file(dir.join("config.json")).unwrap();
+    let (_, reason) = refused(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+    assert!(reason.contains("config.json"), "{reason}");
+    std::fs::write(dir.join("config.json"), config).unwrap();
+    std::fs::write(folder.join(".DS_Store"), b"finder").unwrap();
+    let status = move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    assert_eq!(payload_count(&fixture.drive), 0);
+}
+
+/// Start a move and stop before it switches, with its copy finished.
+async fn stopped_when_verified(back: bool) -> (Fixture, PathBuf) {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
+    if back {
+        move_and_wait(&fixture.library, MODEL, &volume).await;
+    }
+    fixture
+        .library
+        .set_volume_crash_point(Some((JournalPhase::Verified, 0)));
+    let to = if back { PRIMARY_VOLUME_ID } else { &volume };
+    let status = move_and_wait(&fixture.library, MODEL, to).await;
+    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+    (fixture, dir)
+}
+
+/// Where the finished copy of the only move waits.
+fn finished_copy(fixture: &Fixture) -> PathBuf {
+    let journals = &fixture.library.volumes.journals;
+    let journal = journals.list().unwrap().remove(0);
+    match journal.kind {
+        JournalKind::ToPrimary => journals.primary_staging(&journal.move_id),
+        _ => journal.volume_staging(),
+    }
+}
+
+/// The finished copy of a move that is undone stays when it may be the only
+/// one: the original is gone, or the drive it came from.
+#[tokio::test]
+async fn an_undone_move_keeps_its_finished_copy_when_that_is_the_only_one() {
+    let (mut fixture, dir) = stopped_when_verified(false).await;
+    let copy = finished_copy(&fixture);
+    std::fs::remove_file(dir.join("model.gguf")).unwrap();
+    restart(&mut fixture).await;
     assert_eq!(
-        std::fs::read(dir.join("a.gguf")).unwrap(),
-        b"another version"
+        std::fs::read(copy.join("model.gguf")).unwrap(),
+        weights("model.gguf")
     );
+    let report = report(&fixture.library).await;
+    let named = copy.to_str().unwrap();
+    assert!(
+        report.issues.iter().any(|issue| {
+            issue.code == LibraryVolumeIssueCode::CleanupPending && issue.reason.contains(named)
+        }),
+        "{:?}",
+        report.issues
+    );
+    std::fs::write(dir.join("model.gguf"), weights("model.gguf")).unwrap();
+    restart(&mut fixture).await;
+    assert!(!copy.exists());
+    assert_eq!(journal_count(&fixture.library_root), 0);
+
+    let (mut fixture, dir) = stopped_when_verified(true).await;
+    let copy = finished_copy(&fixture);
+    let away = fixture.drive.with_file_name("away");
+    std::fs::rename(&fixture.drive, &away).unwrap();
+    restart(&mut fixture).await;
+    assert_eq!(
+        std::fs::read(copy.join("model.gguf")).unwrap(),
+        weights("model.gguf")
+    );
+    std::fs::rename(&away, &fixture.drive).unwrap();
+    restart(&mut fixture).await;
+    assert!(!copy.exists());
+    assert_eq!(journal_count(&fixture.library_root), 0);
+    assert_complete(&dir, &["model.gguf"]);
+}
+
+/// Removing a lost volume from the library ends the clean-up that waited for
+/// it, also when the move was finished without the drive.
+#[tokio::test]
+async fn a_lost_volume_does_not_hold_a_model_that_was_moved_back() {
+    let mut fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &["a.gguf", "b.gguf"]).await;
+    place_as_v0_9(&fixture, MODEL, &volume);
+    fixture
+        .library
+        .set_volume_crash_point(Some((JournalPhase::Switching, 1)));
+    move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+    let away = fixture.drive.with_file_name("away");
+    std::fs::rename(&fixture.drive, &away).unwrap();
+    restart(&mut fixture).await;
+    assert_complete(&dir, &["a.gguf", "b.gguf"]);
+    assert!(fixture.library.volume_move_holds(MODEL, &dir));
+    let removed = fixture
+        .library
+        .unregister_library_volume(&volume)
+        .await
+        .unwrap();
+    assert!(
+        matches!(removed, UnregisterVolumeOutcome::Unregistered { .. }),
+        "{removed:?}"
+    );
+    assert!(!fixture.library.volume_move_holds(MODEL, &dir));
+    assert_eq!(journal_count(&fixture.library_root), 0);
+    assert_eq!(staging_count(&state_dir(&fixture.library_root)), 0);
+}
+
+/// What an unfinished move left goes when a person deletes the model.
+#[tokio::test]
+async fn deleting_a_model_removes_the_finished_copy_of_a_stopped_move() {
+    for back in [false, true] {
+        let (fixture, _) = stopped_when_verified(back).await;
+        let copy = finished_copy(&fixture);
+        fixture.library.delete_model(MODEL, false).await.unwrap();
+        assert!(!copy.exists(), "{back}");
+        assert_eq!(journal_count(&fixture.library_root), 0, "{back}");
+        assert_eq!(payload_count(&fixture.drive), 0, "{back}");
+    }
 }
 
 /// A lost volume registry: registering the folder again adopts the volume

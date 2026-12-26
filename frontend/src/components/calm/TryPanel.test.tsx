@@ -175,13 +175,15 @@ describe('TryPanel', () => {
     const next = new File([new Uint8Array([137, 80])], 'dog.png', { type: 'image/png' });
     fireEvent.change(screen.getByLabelText(/^Image to edit/), { target: { files: [next] } });
     expect(await screen.findByText(/No mask yet/)).toBeInTheDocument();
-    runOperation.mockResolvedValue({ result: { kind: 'image', png_base64: 'AA==', seed: 1 } });
+    const kept_area = { state: 'scaled', reason: 'the output has another size' };
+    runOperation.mockResolvedValue({ result: { kind: 'image', png_base64: 'iVBORw0KGgoA', seed: 1, kept_area } });
     fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'a red door' } });
     fireEvent.click(screen.getByRole('button', { name: 'Run' }));
     await waitFor(() => expect(runOperation).toHaveBeenCalled());
     const sent = JSON.stringify(runOperation.mock.calls.at(-1));
     expect(sent).toContain(btoa('\u0089P'));
     expect(sent).not.toContain('"role":"mask"');
+    expect(await screen.findByText(/^Outside the mask: the output has another size$/)).toBeInTheDocument();
   });
 
   it('does not show a result under a form chosen after the run started', async () => {

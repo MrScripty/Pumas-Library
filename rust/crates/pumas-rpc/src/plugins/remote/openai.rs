@@ -102,6 +102,14 @@ impl Adapter for OpenAiCompatible {
             .ok_or("the provider has no such endpoint")?;
         chooses_other_model(&body)?;
         let rules = manifest.pipeline.request.get(&endpoint);
+        // Only what the caller sends: the manifest's own fields cost nothing.
+        let known = known_fields(endpoint);
+        let unknown = body.iter().find(|(name, value)| {
+            !value.is_null()
+                && !known.iter().any(|known| known.contains(&name.as_str()))
+                && !rules.is_some_and(|rules| rules.fields.contains(*name))
+        });
+        let unknown = unknown.map(|(name, _)| name.clone());
         for (name, value) in rules.iter().flat_map(|rules| &rules.defaults) {
             if given(&body, name).is_none() {
                 body.insert(name.clone(), value.clone());
@@ -125,20 +133,14 @@ impl Adapter for OpenAiCompatible {
             },
             ..Most::default()
         };
-        let known = known_fields(endpoint);
-        let unknown = body.iter().find(|(name, value)| {
-            !value.is_null()
-                && !known.iter().any(|known| known.contains(&name.as_str()))
-                && !rules.is_some_and(|rules| rules.fields.contains(*name))
-        });
-        if let Some((name, _)) = unknown {
+        if let Some(name) = unknown {
             if !is_owner {
                 return Err(format!(
                     "Pumas does not know what {name:?} asks the provider for, so only its owner \
                      may send it"
                 ));
             }
-            most.cannot_count(format!("Pumas does not know what {name:?} costs"));
+            most.may_cost_more(format!("Pumas does not know what {name:?} costs"));
         }
         let n = count(&body, "n")?.unwrap_or(1);
         match endpoint {
@@ -192,11 +194,6 @@ impl Adapter for OpenAiCompatible {
                 .ok_or("stream_options must be an object")?
                 .insert("include_usage".into(), json!(true));
         }
-        for (name, value) in rules.iter().flat_map(|rules| &rules.for_others) {
-            if !is_owner {
-                body.insert(name.clone(), value.clone());
-            }
-        }
         body.insert("model".into(), json!(model.provider_model_id));
         Ok(Call {
             path: path.clone(),
@@ -230,6 +227,7 @@ impl Adapter for OpenAiCompatible {
             _ => items.iter().map(pictures).sum(),
         };
         let wrote = items.iter().any(wrote);
+        let cites = items.iter().any(cites_pages);
         let usage = answer
             .get("usage")
             .and_then(|usage| read_usage(manifest, usage, answer.get("service_tier")))
@@ -237,6 +235,9 @@ impl Adapter for OpenAiCompatible {
             .map(|mut usage| {
                 if endpoint == GatewayEndpointKey::ImageGeneration {
                     usage.used.images = images;
+                }
+                if cites {
+                    searched(&mut usage);
                 }
                 usage
             });
@@ -262,6 +263,7 @@ impl Adapter for OpenAiCompatible {
             begun: BTreeSet::new(),
             finished: BTreeSet::new(),
             wrote: false,
+            cites: false,
             images: 0,
             usage: None,
             tier: None,
@@ -363,7 +365,7 @@ fn chat(body: &Map<String, Value>, most: &mut Most) -> Result<(), String> {
     for tool in tools.into_iter().flatten() {
         let kind = tool.get("type").and_then(Value::as_str);
         if !matches!(kind, Some("function" | "custom")) {
-            most.cannot_count(format!(
+            most.may_cost_more(format!(
                 "Pumas cannot tell what the provider's own tool {:?} costs",
                 kind.unwrap_or("none")
             ));
@@ -426,6 +428,20 @@ fn wrote(choice: &Value) -> bool {
                 .iter()
                 .any(|(name, value)| name != "role" && holds(value))
         })
+}
+
+/// Whether a choice, or a chunk's, cites web pages: the provider searched.
+fn cites_pages(choice: &Value) -> bool {
+    let message = choice.get("message").or_else(|| choice.get("delta"));
+    message
+        .and_then(|message| message.get("annotations")?.as_array())
+        .is_some_and(|notes| notes.iter().any(|note| note["type"] == "url_citation"))
+}
+
+/// A search has a price of its own, which the tokens leave out.
+fn searched(usage: &mut Usage) {
+    let why = || "the provider searched the web".to_owned();
+    usage.used.uncounted.get_or_insert_with(why);
 }
 
 /// How many images a choice, or a chunk's, holds.
@@ -491,8 +507,13 @@ fn read_usage(
     if !within {
         return None;
     }
-    let tools = usage.get("server_tool_use").and_then(Value::as_object);
-    if tools.is_some_and(|tools| tools.values().any(|uses| uses.as_u64() != Some(0))) {
+    // OpenRouter's name for it is the longer one.
+    let ran_tools = ["server_tool_use", "server_tool_use_details"]
+        .iter()
+        .filter_map(|name| usage.get(*name)?.as_object())
+        .flat_map(Map::values)
+        .any(|uses| !uses.is_null() && uses.as_u64() != Some(0));
+    if ran_tools {
         used.uncounted = Some("the provider used tools of its own".into());
     }
     let fields = &manifest.pipeline.usage;
@@ -525,6 +546,8 @@ struct Stream {
     /// The choices that have a finish reason.
     finished: BTreeSet<u64>,
     wrote: bool,
+    /// An answer cites web pages.
+    cites: bool,
     images: u64,
     usage: Option<Usage>,
     tier: Option<Value>,
@@ -557,6 +580,7 @@ impl Events for Stream {
         }
         for (position, choice) in choices.iter().enumerate() {
             self.wrote |= wrote(choice);
+            self.cites |= cites_pages(choice);
             self.images = self.images.saturating_add(pictures(choice));
             let index = choice.get("index").and_then(Value::as_u64);
             let index = index.unwrap_or(position as u64);
@@ -593,7 +617,11 @@ impl Events for Stream {
     }
 
     fn usage(&self) -> Option<Usage> {
-        self.usage.clone().filter(|usage| agrees(usage, self.wrote))
+        let mut usage = self.usage.clone()?;
+        if self.cites {
+            searched(&mut usage);
+        }
+        agrees(&usage, self.wrote).then_some(usage)
     }
 
     fn images(&self) -> u64 {

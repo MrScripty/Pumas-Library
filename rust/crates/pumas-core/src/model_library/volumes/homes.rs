@@ -103,6 +103,13 @@ impl Settled {
     pub(crate) fn remove(library_root: &Path, payload_id: &str) -> Result<()> {
         remove_file_if_present(&Self::path(library_root, payload_id))
     }
+
+    /// Whether `relative` in the folder `home` is as Pumas left it there.
+    pub(crate) fn left_at_home(&self, relative: &Path, home: &Path) -> bool {
+        self.files
+            .get(relative)
+            .is_some_and(|known| stamp(&home.join(relative)).is_ok_and(|now| now == known.home))
+    }
 }
 
 /// The files of one model folder.

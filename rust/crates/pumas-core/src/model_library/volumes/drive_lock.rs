@@ -71,6 +71,21 @@ impl DriveLock {
             std::thread::sleep(RETRY);
         }
     }
+
+    /// Remove `state`, the locked folder, when nothing else is in it. Whoever
+    /// waits for the lock finds it gone, and never holds one of a removed
+    /// folder.
+    pub(super) fn remove_empty_folder(self, state: &Path) {
+        // Windows can remove neither while the file is open.
+        #[cfg(windows)]
+        {
+            drop(self);
+            let _ = std::fs::remove_file(lock_file(state));
+            let _ = std::fs::remove_dir(state);
+        }
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_dir(state);
+    }
 }
 
 impl Drop for DriveLock {
@@ -165,15 +180,6 @@ fn lock_file(state: &Path) -> std::path::PathBuf {
     state.join(LOCK_FILENAME)
 }
 
-/// Remove what the lock left in `state`, a folder about to be removed. One
-/// that another program holds stays.
-pub(super) fn remove_lock_file(state: &Path) {
-    #[cfg(windows)]
-    let _ = std::fs::remove_file(lock_file(state));
-    #[cfg(not(windows))]
-    let _ = state;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,5 +210,29 @@ mod tests {
             Err(DriveLockError::Gone)
         ));
         assert!(!state.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_of_a_folder_that_was_replaced_does_not_count() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let file = open(&state).unwrap();
+        assert!(still_named(&state, &file));
+        std::fs::rename(&state, temp.path().join("former")).unwrap();
+        assert!(!still_named(&state, &file));
+        std::fs::create_dir(&state).unwrap();
+        assert!(!still_named(&state, &file));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_drive_that_has_no_locks_goes_without_one() {
+        let error = std::io::Error::from_raw_os_error;
+        assert!(no_locks(&error(libc::ENOLCK)));
+        for other in [libc::EIO, libc::EACCES, libc::EWOULDBLOCK] {
+            assert!(!no_locks(&error(other)));
+        }
     }
 }

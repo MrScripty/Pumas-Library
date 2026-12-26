@@ -7,7 +7,7 @@
 //! UUID-derived identity where the platform has one) and carries the marker:
 //! an unmounted mount point left on the root filesystem is never written to.
 
-use super::drive_lock::{remove_lock_file, DriveLock, DriveLockError};
+use super::drive_lock::{DriveLock, DriveLockError};
 use super::filesystem::{admit_volume, FilesystemProbe};
 use super::main_drive::MARKER_PATIENCE;
 use super::types::{
@@ -164,6 +164,16 @@ pub(crate) struct VolumeRegistry {
     allow_same_filesystem: bool,
     /// How registration reads filesystem facts and proves links work.
     probe: FilesystemProbe,
+}
+
+fn being_marked(root: &Path) -> VolumeRefusal {
+    VolumeRefusal::new(
+        VolumeRefusalCode::VolumeInUse,
+        format!(
+            "another Pumas is using {} now. Try again when it is closed",
+            root.display()
+        ),
+    )
 }
 
 /// What can be proven about the library a marker names, seen from another
@@ -507,119 +517,72 @@ impl VolumeRegistry {
         }
         let _guard = lock_registry();
         let mut volumes = self.load()?;
-        let marker_path = marker_path(&root);
-        // Held from here until the marker is written.
         let state = root.join(VOLUME_STATE_DIR);
-        let being_marked = || {
-            VolumeRefusal::new(
-                VolumeRefusalCode::VolumeInUse,
-                format!(
-                    "another Pumas is using {} now. Try again when it is closed",
-                    root.display()
-                ),
-            )
-        };
-        let mut lock = match DriveLock::alone(&state, MARKER_PATIENCE) {
-            Ok(lock) => Some(lock),
-            Err(DriveLockError::Held) => return Ok(Err(being_marked())),
-            // Without the folder there is no marker, and without the right to
-            // write in it none is written.
-            Err(_) => None,
-        };
-        let marker = match read_marker(&marker_path) {
-            Ok(marker) => marker,
-            Err(error) => {
-                return refuse(
+        let read = || {
+            read_marker(&marker_path(&root)).map_err(|error| {
+                VolumeRefusal::new(
                     VolumeRefusalCode::NotWritable,
-                    format!("{} cannot be read: {error}", marker_path.display()),
-                );
-            }
+                    format!("{} cannot be read: {error}", marker_path(&root).display()),
+                )
+            })
         };
-        if let Some(marker) = marker {
-            if marker.library_path.is_some() {
-                // The top of another library's main drive (ADR 0019 §7): its
-                // marker is how that library is found, so it stays.
-                return refuse(
-                    VolumeRefusalCode::MarkerConflict,
-                    format!(
-                        "{} is marked as the drive of the Pumas library in {}. Choose or make \
-                         another folder on this drive",
-                        root.display(),
-                        marker.library_root.as_deref().map_or_else(
-                            || "one of its folders".to_string(),
-                            |owner| owner.display().to_string()
-                        )
-                    ),
-                );
+        // Nothing is written, and that includes a lock, to a folder that is
+        // refused for what it is.
+        let marker = match read() {
+            Ok(marker) => marker,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        if let Some(marker) = &marker {
+            if let Some(refusal) = self.not_ours(marker, &volumes, &root, take_over) {
+                return Ok(Err(refusal));
             }
-            let existing = volumes
-                .iter()
-                .position(|volume| volume.volume_id == marker.volume_id);
-            // A marker that records no owner is treated as this library's
-            // only when this library knows the volume.
-            let recorded_owner = marker.library_root.is_some() || marker.library_identity.is_some();
-            let owned_here = recorded_owner && self.owns(&marker);
-            if let (Some(index), true) = (existing, owned_here) {
+        } else {
+            if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
                 return refuse(
                     VolumeRefusalCode::AlreadyRegistered,
                     format!(
                         "{} is already registered as \"{}\"",
                         root.display(),
-                        volumes[index].label
+                        existing.label
                     ),
                 );
             }
-            if existing.is_none() && !owned_here && !self.knows_volume(&marker.volume_id) {
+            if let Some(refusal) = self.admit(&root, label) {
+                return Ok(Err(refusal));
+            }
+            if let Err(error) = std::fs::create_dir_all(&state) {
                 return refuse(
-                    VolumeRefusalCode::MarkerConflict,
-                    format!(
-                        "{} is library volume {} of another Pumas library, and this library has no \
-                         record of it. Its {} folder holds model files of that library; \
-                         deleting it deletes those models' weights",
-                        root.display(),
-                        marker.volume_id,
-                        root.join(VOLUME_STATE_DIR).display()
-                    ),
+                    VolumeRefusalCode::NotWritable,
+                    format!("{} is not writable: {error}", root.display()),
                 );
             }
-            if !owned_here && recorded_owner {
-                // Taking a volume from a library that still links to it would
-                // let this library remove model files that library still uses.
-                match self.owner_status(&marker) {
-                    OwnerStatus::Live(owner) => {
-                        return refuse(
-                            VolumeRefusalCode::MarkerConflict,
-                            format!(
-                                "{} belongs to the library at {}, which still uses it. Use that \
-                                 library, or remove the volume there first; a second library \
-                                 must not take over a volume another library's models link to",
-                                root.display(),
-                                owner.display()
-                            ),
-                        );
-                    }
-                    OwnerStatus::Unknown(why) if !take_over => {
-                        return refuse(
-                            VolumeRefusalCode::OwnerUnconfirmed,
-                            format!(
-                                "{} belongs to the library at {}, which cannot be checked: {why}. \
-                                 Connect that library's drive so Pumas can check it. Take the \
-                                 volume over only if that library no longer exists: if it does, \
-                                 this library could remove files its models link to",
-                                root.display(),
-                                marker.library_root.as_deref().map_or_else(
-                                    || "another path".to_string(),
-                                    |owner| owner.display().to_string()
-                                )
-                            ),
-                        );
-                    }
-                    OwnerStatus::Unknown(why) => {
-                        tracing::warn!(root = %root.display(), %why, "Taking over a library volume whose owner cannot be checked");
-                    }
-                    OwnerStatus::Gone => {}
-                }
+        }
+        // Held from here until the marker is written.
+        let lock = match DriveLock::alone(&state, MARKER_PATIENCE) {
+            Ok(lock) => lock,
+            Err(DriveLockError::Io(error)) => {
+                return refuse(
+                    VolumeRefusalCode::NotWritable,
+                    format!("{} cannot be locked: {error}", state.display()),
+                )
             }
+            Err(DriveLockError::Held | DriveLockError::Gone) => {
+                return Ok(Err(being_marked(&root)))
+            }
+        };
+        match read() {
+            Ok(now) if now == marker => {}
+            Ok(_) => return Ok(Err(being_marked(&root))),
+            Err(refusal) => return Ok(Err(refusal)),
+        }
+        if let Some(marker) = marker {
+            // The owner may have come back while this waited for the lock.
+            if let Some(refusal) = self.not_ours(&marker, &volumes, &root, take_over) {
+                return Ok(Err(refusal));
+            }
+            let existing = volumes
+                .iter()
+                .position(|volume| volume.volume_id == marker.volume_id);
             // A volume of this library: its registration was lost, or the
             // library moved or was restored and the library that owned it is
             // gone. Adopt it under its own ID, so the links into it and the
@@ -629,29 +592,6 @@ impl VolumeRegistry {
             // Each move to it is checked on its own. Adopting still rewrites
             // the marker, so a read-only volume cannot be adopted.
             return self.adopt(&mut volumes, existing, &root, &marker.volume_id, label);
-        }
-        if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
-            return refuse(
-                VolumeRefusalCode::AlreadyRegistered,
-                format!(
-                    "{} is already registered as \"{}\"",
-                    root.display(),
-                    existing.label
-                ),
-            );
-        }
-        if let Some(refusal) = self.admit(&root, label) {
-            return Ok(Err(refusal));
-        }
-        if lock.is_none() {
-            // The folder is new. Another Pumas may have marked it since.
-            let marked = std::fs::create_dir_all(&state).is_ok() && {
-                lock = DriveLock::alone(&state, MARKER_PATIENCE).ok();
-                lock.is_none() || !matches!(read_marker(&marker_path), Ok(None))
-            };
-            if marked {
-                return Ok(Err(being_marked()));
-            }
         }
         let volume_id = uuid::Uuid::new_v4().to_string();
         if let Err(error) = write_marker(&root, &volume_id, self) {
@@ -672,16 +612,109 @@ impl VolumeRegistry {
         volumes.push(volume.clone());
         if let Err(error) = self.save(&volumes) {
             // Leave no marker for a registration that was not recorded.
-            let _ = std::fs::remove_file(&marker_path);
-            drop(lock);
-            remove_lock_file(&state);
-            let _ = std::fs::remove_dir(volume.root.join(VOLUME_STATE_DIR));
+            let _ = std::fs::remove_file(marker_path(&volume.root));
+            lock.remove_empty_folder(&state);
             return Err(error);
         }
         Ok(Ok(volume))
     }
 
-    /// Whether this library's payload records name `volume_id`.
+    /// Why this library may not have the volume at `root` that `marker` names.
+    fn not_ours(
+        &self,
+        marker: &VolumeMarker,
+        volumes: &[RegisteredVolume],
+        root: &Path,
+        take_over: bool,
+    ) -> Option<VolumeRefusal> {
+        let refused = |code, reason: String| Some(VolumeRefusal::new(code, reason));
+        if marker.library_path.is_some() {
+            // The top of another library's main drive (ADR 0019 §7): its
+            // marker is how that library is found, so it stays.
+            return refused(
+                VolumeRefusalCode::MarkerConflict,
+                format!(
+                    "{} is marked as the drive of the Pumas library in {}. Choose or make \
+                     another folder on this drive",
+                    root.display(),
+                    marker.library_root.as_deref().map_or_else(
+                        || "one of its folders".to_string(),
+                        |owner| owner.display().to_string()
+                    )
+                ),
+            );
+        }
+        let existing = volumes
+            .iter()
+            .position(|volume| volume.volume_id == marker.volume_id);
+        // A marker that records no owner is treated as this library's
+        // only when this library knows the volume.
+        let recorded_owner = marker.library_root.is_some() || marker.library_identity.is_some();
+        let owned_here = recorded_owner && self.owns(marker);
+        if let (Some(index), true) = (existing, owned_here) {
+            return refused(
+                VolumeRefusalCode::AlreadyRegistered,
+                format!(
+                    "{} is already registered as \"{}\"",
+                    root.display(),
+                    volumes[index].label
+                ),
+            );
+        }
+        if existing.is_none() && !owned_here && !self.knows_volume(&marker.volume_id) {
+            return refused(
+                VolumeRefusalCode::MarkerConflict,
+                format!(
+                    "{} is library volume {} of another Pumas library, and this library has no \
+                     record of it. Its {} folder holds model files of that library; \
+                     deleting it deletes those models' weights",
+                    root.display(),
+                    marker.volume_id,
+                    root.join(VOLUME_STATE_DIR).display()
+                ),
+            );
+        }
+        if !owned_here && recorded_owner {
+            // Taking a volume from a library that still links to it would
+            // let this library remove model files that library still uses.
+            match self.owner_status(marker) {
+                OwnerStatus::Live(owner) => {
+                    return refused(
+                        VolumeRefusalCode::MarkerConflict,
+                        format!(
+                            "{} belongs to the library at {}, which still uses it. Use that \
+                             library, or remove the volume there first; a second library \
+                             must not take over a volume another library's models link to",
+                            root.display(),
+                            owner.display()
+                        ),
+                    );
+                }
+                OwnerStatus::Unknown(why) if !take_over => {
+                    return refused(
+                        VolumeRefusalCode::OwnerUnconfirmed,
+                        format!(
+                            "{} belongs to the library at {}, which cannot be checked: {why}. \
+                             Connect that library's drive so Pumas can check it. Take the \
+                             volume over only if that library no longer exists: if it does, \
+                             this library could remove files its models link to",
+                            root.display(),
+                            marker.library_root.as_deref().map_or_else(
+                                || "another path".to_string(),
+                                |owner| owner.display().to_string()
+                            )
+                        ),
+                    );
+                }
+                OwnerStatus::Unknown(why) => {
+                    tracing::warn!(root = %root.display(), %why, "Taking over a library volume whose owner cannot be checked");
+                }
+                OwnerStatus::Gone => {}
+            }
+        }
+        None
+    }
+
     /// Whether this library's payload records name `volume_id`; an error
     /// when they cannot all be read.
     fn records_name_volume(&self, volume_id: &str) -> std::result::Result<bool, String> {
@@ -786,18 +819,22 @@ impl VolumeRegistry {
         let volume = volumes.remove(position);
         self.save(&volumes)?;
         if let VolumeResolution::Online { root } = self.resolve(&volume) {
-            // Only Pumas's own, now empty, directories are removed.
             let state = root.join(VOLUME_STATE_DIR);
-            let lock = DriveLock::alone(&state, MARKER_PATIENCE);
-            let _ = std::fs::remove_file(state.join(MARKER_FILENAME));
-            drop(lock);
-            remove_lock_file(&state);
-            for empty in [
-                state.join(super::PAYLOADS_DIR),
-                state.join(super::STAGING_DIR),
-                state.clone(),
-            ] {
-                let _ = std::fs::remove_dir(empty);
+            // It may have another owner by now: another library that saw that
+            // this one no longer uses it. Whoever holds the lock writes the
+            // marker, and then it is theirs. A marker that stays is this
+            // library's own when the volume is added again.
+            let ours = |marker: &VolumeMarker| marker.volume_id == volume_id && self.owns(marker);
+            if let Ok(lock) = DriveLock::alone(&state, MARKER_PATIENCE) {
+                if read_marker(&marker_path(&root)).is_ok_and(|now| now.as_ref().is_some_and(ours))
+                {
+                    // Only Pumas's own, now empty, directories are removed.
+                    let _ = std::fs::remove_file(marker_path(&root));
+                    for empty in [super::PAYLOADS_DIR, super::STAGING_DIR] {
+                        let _ = std::fs::remove_dir(state.join(empty));
+                    }
+                    lock.remove_empty_folder(&state);
+                }
             }
         }
         Ok(Some(volume))
@@ -1481,6 +1518,85 @@ mod tests {
 
     /// A library that replaced an owner which cannot be checked takes the
     /// volume over only when asked to.
+    #[test]
+    fn a_marker_that_changed_while_another_pumas_held_it_is_never_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, _) = registry(temp.path());
+        let volume = temp.path().join("volume");
+        std::fs::create_dir(&volume).unwrap();
+        let volume = volume.canonicalize().unwrap();
+        let state = volume.join(VOLUME_STATE_DIR);
+        let other = VolumeRegistry::new(&foreign_dir(&temp.path().join("other")), true);
+        let lock = || DriveLock::alone(&state, Duration::ZERO).unwrap();
+        let marker = || read_marker(&marker_path(&volume)).unwrap();
+        // What `work` waits for ends with the marker of another library.
+        let meanwhile = |work: &(dyn Fn() + Sync)| {
+            std::fs::create_dir_all(&state).unwrap();
+            let held = lock();
+            std::thread::scope(|scope| {
+                scope.spawn(work);
+                std::thread::sleep(Duration::from_millis(300));
+                write_marker(&volume, &uuid::Uuid::new_v4().to_string(), &other).unwrap();
+                drop(held);
+            });
+            let left = marker().unwrap();
+            assert!(!registry.owns(&left), "{left:?}");
+            std::fs::remove_file(marker_path(&volume)).unwrap();
+        };
+        meanwhile(&|| {
+            registry
+                .register(&volume, None, false)
+                .unwrap()
+                .unwrap_err();
+        });
+
+        let added = registry.register(&volume, None, false).unwrap().unwrap();
+        meanwhile(&|| {
+            let guard = lock_registry();
+            registry.unregister(&guard, &added.volume_id).unwrap();
+        });
+
+        // Left as it is while another Pumas is at it.
+        let added = registry.register(&volume, None, false).unwrap().unwrap();
+        let mut older = marker().unwrap();
+        older.library_identity = None;
+        std::fs::write(marker_path(&volume), serde_json::to_vec(&older).unwrap()).unwrap();
+        let held = lock();
+        registry.refresh_marker(&added, &volume);
+        assert_eq!(marker().unwrap(), older);
+        drop(held);
+        registry.refresh_marker(&added, &volume);
+        assert_eq!(marker().unwrap().library_identity, registry.identity);
+    }
+
+    /// A folder that is refused for what its marker says is only read.
+    #[test]
+    fn a_volume_of_another_library_is_refused_without_a_trace() {
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, _) = registry(temp.path());
+        let volume = temp.path().join("volume");
+        std::fs::create_dir(&volume).unwrap();
+        let volume = volume.canonicalize().unwrap();
+        let other = VolumeRegistry::new(&foreign_dir(&temp.path().join("other")), true);
+        std::fs::create_dir(volume.join(VOLUME_STATE_DIR)).unwrap();
+        write_marker(&volume, &uuid::Uuid::new_v4().to_string(), &other).unwrap();
+        let files = || {
+            walkdir::WalkDir::new(&volume)
+                .into_iter()
+                .map(|entry| entry.unwrap().into_path())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        // Not even a lock is waited for.
+        let _held = DriveLock::alone(&volume.join(VOLUME_STATE_DIR), Duration::ZERO).unwrap();
+        let held = files();
+        let refusal = registry
+            .register(&volume, None, false)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal.code, VolumeRefusalCode::MarkerConflict);
+        assert_eq!(files(), held);
+    }
+
     #[test]
     fn an_unconfirmed_owner_is_taken_over_only_on_request() {
         let temp = tempfile::tempdir().unwrap();

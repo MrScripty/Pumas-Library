@@ -6,7 +6,7 @@
 //! only when it may: it never asks for more rights, and never replaces a
 //! marker that is another library's.
 
-use super::drive_lock::{remove_lock_file, DriveLock, DriveLockError};
+use super::drive_lock::{DriveLock, DriveLockError};
 use super::journal::sync_dir;
 use super::look::{read_small_file, same_device, shown, MAX_MARKER_BYTES};
 use super::mounts::MountList;
@@ -61,7 +61,7 @@ fn mark(top: &Path, relative: &Path, library_root: &Path) -> Result<(), NotMarke
         .ok_or_else(|| unavailable("the library has no ID yet".into()))?
         .to_string();
     // A drive marked already is not written to, not even to lock it.
-    if Existing::at(top, &set_id, &library_path)?.is_none() {
+    if Existing::at(top, &set_id, &library_path, None)?.is_none() {
         return Ok(());
     }
     // Another Pumas may mark the same drive for its library now. The lock is
@@ -91,9 +91,15 @@ struct Existing {
 }
 
 impl Existing {
-    /// `None` when the marker says all already.
-    fn at(top: &Path, set_id: &str, library_path: &str) -> Result<Option<Self>, NotMarked> {
-        let Some(marker) = existing_marker(top, &marker_path(top))? else {
+    /// `None` when the marker says all already. Without the lock of the drive
+    /// nothing is removed.
+    fn at(
+        top: &Path,
+        set_id: &str,
+        library_path: &str,
+        lock: Option<&DriveLock>,
+    ) -> Result<Option<Self>, NotMarked> {
+        let Some(marker) = existing_marker(top, &marker_path(top), lock)? else {
             return Ok(Some(Self {
                 marker: None,
                 volume_id: None,
@@ -143,22 +149,7 @@ fn mark_once(
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
         Err(error) => return Err(not_written(top, &error.to_string())),
     };
-    let marked = mark_locked(top, &state, library_root, set_id, library_path);
-    if marked.is_err() && created {
-        remove_lock_file(&state);
-        let _ = std::fs::remove_dir(&state);
-    }
-    marked
-}
-
-fn mark_locked(
-    top: &Path,
-    state: &Path,
-    library_root: &Path,
-    set_id: &str,
-    library_path: &str,
-) -> Result<bool, NotMarked> {
-    let _lock = match DriveLock::alone(state, MARKER_PATIENCE) {
+    let lock = match DriveLock::alone(&state, MARKER_PATIENCE) {
         Ok(lock) => lock,
         Err(DriveLockError::Gone) => return Ok(false),
         Err(DriveLockError::Held) => {
@@ -170,9 +161,29 @@ fn mark_locked(
                 ),
             ))
         }
-        Err(DriveLockError::Io(error)) => return Err(not_written(top, &error.to_string())),
+        Err(DriveLockError::Io(error)) => {
+            if created {
+                let _ = std::fs::remove_dir(&state);
+            }
+            return Err(not_written(top, &error.to_string()));
+        }
     };
-    let Some(existing) = Existing::at(top, set_id, library_path)? else {
+    let marked = mark_locked(&lock, top, &state, library_root, set_id, library_path);
+    if marked.is_err() && created {
+        lock.remove_empty_folder(&state);
+    }
+    marked
+}
+
+fn mark_locked(
+    lock: &DriveLock,
+    top: &Path,
+    state: &Path,
+    library_root: &Path,
+    set_id: &str,
+    library_path: &str,
+) -> Result<bool, NotMarked> {
+    let Some(existing) = Existing::at(top, set_id, library_path, Some(lock))? else {
         return Ok(true);
     };
     let marker = VolumeMarker {
@@ -307,8 +318,10 @@ const RESERVED_FOR: Duration = Duration::from_secs(10);
 const RESERVED_CHECK: Duration = Duration::from_millis(200);
 
 /// The bytes at `path` once nobody is putting a marker there. An empty one
-/// that was left behind is removed.
-fn finished_marker(path: &Path) -> Result<Option<Vec<u8>>, NotMarked> {
+/// that was left behind is removed, by the one who holds the lock: another
+/// Pumas could have put its own there since. Without the lock it is no marker
+/// yet.
+fn finished_marker(path: &Path, lock: Option<&DriveLock>) -> Result<Option<Vec<u8>>, NotMarked> {
     let unavailable = |reason: String| (MainDriveMarkerState::Unavailable, reason);
     let started = Instant::now();
     loop {
@@ -317,6 +330,9 @@ fn finished_marker(path: &Path) -> Result<Option<Vec<u8>>, NotMarked> {
         })?;
         if bytes.as_ref().is_none_or(|bytes| !bytes.is_empty()) {
             return Ok(bytes);
+        }
+        if lock.is_none() {
+            return Ok(None);
         }
         // Its own time may be wrong, so the wait has an end of its own.
         let old = std::fs::symlink_metadata(path)
@@ -337,7 +353,11 @@ fn finished_marker(path: &Path) -> Result<Option<Vec<u8>>, NotMarked> {
     }
 }
 
-fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotMarked> {
+fn existing_marker(
+    top: &Path,
+    path: &Path,
+    lock: Option<&DriveLock>,
+) -> Result<Option<VolumeMarker>, NotMarked> {
     let state = top.join(VOLUME_STATE_DIR);
     let unavailable = |reason: String| (MainDriveMarkerState::Unavailable, reason);
     for (place, folder) in [(state.as_path(), true), (path, false)] {
@@ -365,7 +385,7 @@ fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotM
             platform_display_path(path)
         ))
     };
-    let Some(bytes) = finished_marker(path)? else {
+    let Some(bytes) = finished_marker(path, lock)? else {
         return Ok(None);
     };
     serde_json::from_slice(&bytes)

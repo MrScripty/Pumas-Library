@@ -416,13 +416,12 @@ async fn nothing_is_written_while_a_move_back_waits_in_the_middle_of_its_switch(
     let placement = &report.placements[0];
     assert!(placement.changes_refused.is_some(), "{placement:?}");
     restart(&mut homed.fixture).await;
-    // The edit is in the library, or its volume still holds it.
-    let mine = homed.library().index().get(MODEL).unwrap().unwrap();
-    assert!(
-        mine.metadata["notes"] == "edited elsewhere"
-            || kept_there(&homed).contains("edited elsewhere"),
-        "{mine:?}"
-    );
+    // The move back is over, and the volume keeps the edit until a person
+    // looked at it.
+    assert!(kept_there(&homed).contains("edited elsewhere"));
+    let report = homed.report().await;
+    assert_eq!(report.placements[0].volume_id, PRIMARY_VOLUME_ID);
+    assert!(report.placements[0].changes_refused.is_some());
 }
 
 fn kept_there(homed: &Homed) -> String {
@@ -457,6 +456,11 @@ async fn a_model_moved_back_whose_former_copy_is_kept_says_what_is_refused() {
     for away in [false, true] {
         if away {
             homed.unplug();
+            let report = homed.report().await;
+            let refused = report.placements[0].deletion_refused.as_ref().unwrap();
+            assert_eq!(refused.code, VolumeRefusalCode::VolumeOffline);
+            let tried = homed.library().delete_model(MODEL, false).await;
+            assert!(tried.is_err(), "{tried:?}");
         }
         let removed = homed
             .library()
@@ -470,6 +474,33 @@ async fn a_model_moved_back_whose_former_copy_is_kept_says_what_is_refused() {
         assert!(reason.contains(MODEL), "{reason}");
         assert!(!reason.contains("move them to"), "{reason}");
     }
+    homed.plug_in();
+}
+
+/// A move that stopped before the first file of the model became a link is
+/// shown as stopped, not as a model on the main drive.
+#[tokio::test]
+async fn a_move_that_stopped_before_its_first_link_is_shown_as_stopped() {
+    let homed = Homed::new().await;
+    let other = "llm/acme/other";
+    add_model(homed.library(), other, &["other.gguf"]).await;
+    *lock(&homed.library().volumes.stop_at) = Some("move out: switch recorded".into());
+    let status = move_and_wait(homed.library(), other, &homed.volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+    homed.unplug();
+
+    let report = homed.report().await;
+    let placement = report
+        .placements
+        .iter()
+        .find(|placement| placement.model_id == other)
+        .unwrap();
+    assert_eq!(placement.volume_id, PRIMARY_VOLUME_ID);
+    assert_eq!(placement.state, ModelPlacementState::Interrupted);
+    assert!(placement.reason.is_some());
+    assert!(placement.changes_refused.is_some());
+    assert!(placement.deletion_refused.is_some());
+    homed.library().delete_model(other, false).await.unwrap_err();
     homed.plug_in();
 }
 

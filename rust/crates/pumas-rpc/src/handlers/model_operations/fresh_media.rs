@@ -10,6 +10,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tokio::sync::{Semaphore, SemaphorePermit};
+use tokio::time::Instant;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -22,9 +23,11 @@ pub(crate) struct Readers {
 }
 
 impl Readers {
+    pub(crate) const PLACES: u32 = 2;
+
     pub(crate) const fn new() -> Self {
         Self {
-            places: Semaphore::const_new(PLACES as usize),
+            places: Semaphore::const_new(Self::PLACES as usize),
             memory: Semaphore::const_new((fresh_picture::MEMORY / MIB) as usize),
         }
     }
@@ -32,16 +35,41 @@ impl Readers {
     /// Every place, so that a test has its requests wait.
     #[cfg(test)]
     pub(crate) async fn all(&self) -> SemaphorePermit<'_> {
-        self.places.acquire_many(PLACES).await.unwrap()
+        self.places.acquire_many(Self::PLACES).await.unwrap()
     }
 }
-
-const PLACES: u32 = 2;
 
 /// What Pumas may add to a request before a runtime gets it.
 const SPARE: usize = 64 * 1024;
 
 type Turn = Arc<SemaphorePermit<'static>>;
+
+/// Why files were not written anew.
+#[derive(Debug)]
+pub(crate) enum Unread {
+    /// Those of other requests took all the time.
+    Busy,
+    /// What is wrong with them.
+    Refused(String),
+}
+
+impl From<String> for Unread {
+    fn from(reason: String) -> Self {
+        Self::Refused(reason)
+    }
+}
+
+/// `count` of what the files share, unless others hold it until `end`.
+async fn share_of(
+    all: &'static Semaphore,
+    count: u32,
+    end: Instant,
+) -> Result<SemaphorePermit<'static>, Unread> {
+    match tokio::time::timeout_at(end, all.acquire_many(count)).await {
+        Ok(share) => Ok(share.expect("it is never closed")),
+        Err(_) => Err(Unread::Busy),
+    }
+}
 
 /// Put a file that Pumas wrote in the place of each of `files`, the files of a
 /// body that arrived as `arrived` bytes. Says how much larger they are, or why
@@ -51,23 +79,23 @@ pub(crate) async fn rewrite_files(
     files: Vec<File<'_>>,
     arrived: usize,
     readers: &'static Readers,
-) -> Result<usize, String> {
+) -> Result<usize, Unread> {
     if files.is_empty() {
         return Ok(0);
     }
+    let end = Instant::now() + ffmpeg::TIME_LIMIT;
     let rewritten = async {
-        let turn = readers.places.acquire().await.expect("it is never closed");
-        let turn = Arc::new(turn);
-        rewrite(files, arrived, &readers.memory, turn).await
+        let turn = Arc::new(share_of(&readers.places, 1, end).await?);
+        rewrite(files, arrived, &readers.memory, turn, end).await
     };
-    tokio::time::timeout(ffmpeg::TIME_LIMIT, rewritten)
+    tokio::time::timeout_at(end, rewritten)
         .await
         .unwrap_or_else(|_| {
-            Err(format!(
-                "the files in this request were not read within {} seconds; try again later, or \
-                 send fewer or smaller files",
+            Err(Unread::Refused(format!(
+                "the files in this request were not read within {} seconds; send fewer or smaller \
+                 files",
                 ffmpeg::TIME_LIMIT.as_secs()
-            ))
+            )))
         })
 }
 
@@ -76,7 +104,8 @@ async fn rewrite(
     arrived: usize,
     memory: &'static Semaphore,
     turn: Turn,
-) -> Result<usize, String> {
+    end: Instant,
+) -> Result<usize, Unread> {
     let sent: usize = files.iter().map(|file| encoded(file).len()).sum();
     let rest = arrived.saturating_sub(sent) + SPARE;
     let mut room = Room {
@@ -119,10 +148,7 @@ async fn rewrite(
         pixels -= picture.plan.pixels();
         let share = share as usize / 4 * 3;
         let needed = picture.plan.memory.div_ceil(MIB) as u32;
-        let memory = memory
-            .acquire_many(needed)
-            .await
-            .expect("it is never closed");
+        let memory = share_of(memory, needed, end).await?;
         let png = reading((turn.clone(), memory), move || {
             let file = decoded(&picture.data)?;
             Ok(picture.plan.png(&file, share, 1.0)?.0)
@@ -309,10 +335,18 @@ mod tests {
 
     static READERS: Readers = Readers::new();
 
+    fn told(unread: Unread) -> String {
+        match unread {
+            Unread::Refused(reason) => reason,
+            Unread::Busy => "busy".into(),
+        }
+    }
+
     async fn rewritten(mut body: Value) -> Result<Value, String> {
         let arrived = body.to_string().len();
         let found = files(body.as_object_mut().unwrap());
-        rewrite_files(found, arrived, &READERS).await?;
+        let written = rewrite_files(found, arrived, &READERS).await;
+        written.map_err(told)?;
         Ok(body)
     }
 
@@ -374,6 +408,20 @@ mod tests {
         assert!((200 * MIB..fresh_picture::MEMORY).contains(&photo.memory));
     }
 
+    /// Whoever has a place, and only waits for the memory of others, is no
+    /// different. A file that takes all the time by itself is refused.
+    #[tokio::test(start_paused = true)]
+    async fn only_waiting_for_others_is_told_as_being_busy() {
+        static OWN: Readers = Readers::new();
+        let png = samples::encoded(&samples::picture(), ImageFormat::Png);
+        let mut body = chat(&[image_part(&png)]);
+        let all = OWN.memory.available_permits() as u32;
+        let _memory = OWN.memory.acquire_many(all).await.unwrap();
+        let found = files(body.as_object_mut().unwrap());
+        let refused = rewrite_files(found, 0, &OWN).await.unwrap_err();
+        assert!(matches!(refused, Unread::Busy), "{refused:?}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn waiting_for_a_place_has_a_limit() {
         static BUSY: Readers = Readers::new();
@@ -382,7 +430,7 @@ mod tests {
         let _all = BUSY.all().await;
         let found = files(body.as_object_mut().unwrap());
         let refused = rewrite_files(found, 0, &BUSY).await.unwrap_err();
-        assert!(refused.contains("within 60 seconds"), "{refused}");
+        assert!(matches!(refused, Unread::Busy), "{refused:?}");
     }
 
     #[tokio::test]
@@ -414,6 +462,7 @@ mod tests {
             let arrived = MAX_REQUEST_BODY_BYTES - SPARE - room + sent;
             rewrite_files(found, arrived, &READERS)
                 .await
+                .map_err(told)
                 .map(|larger| (larger, body))
         };
         let (larger, body) = within(1_000_000).await.unwrap();

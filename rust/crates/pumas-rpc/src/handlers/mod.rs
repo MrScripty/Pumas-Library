@@ -119,7 +119,7 @@ pub(crate) use model_operations::samples;
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
-pub(crate) use model_operations::{rewrite_files, Readers};
+pub(crate) use model_operations::{rewrite_files, Readers, Unread};
 #[cfg(feature = "inference-plugins")]
 pub(crate) use openai_gateway::openai_gateway_generates;
 #[cfg(feature = "inference-plugins")]

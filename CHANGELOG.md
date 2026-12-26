@@ -28,13 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   of its own. It scales a picture down to 4096 pixels on a side and 4,194,304 in
   all, and further when the request would get too large. Video, files that cannot
   be read, and files that take more than 60 seconds to read are refused with the
-  reason. Your own apps on this computer can still send addresses.
-- A connector's callers can use only the fields Pumas knows for a route. Any other
-  field is left out before the runtime gets the request, and the caller is not
-  told. That includes other names for a limit, such as `n_predict` for
-  `max_tokens` or `n_cmpl` for `n`. A request is refused when leaving something
-  out would change what it asks for: media in a field where the route takes none,
-  or `n` above 1.
+  reason. A request that waits as long for the files of others is told to retry
+  (503). Your own apps on this computer can still send addresses.
+- A connector's callers can use only the fields Pumas knows for a route, and no
+  other reaches the runtime. A request is refused, with the field's name, when
+  leaving it out would change the answer in a way Pumas knows of: media in a field
+  where the route takes none, `n` above 1, `negative_prompt`, `steps`, `guidance`,
+  `size` and the like for an image, `instructions` and `language` for speech, and
+  `json_schema`, `format` and the `guided_…` fields for a chat, which has
+  `response_format` and `grammar` for that. Every other field is left out, and the
+  caller is not told. That includes other names for a limit, such as `n_predict`
+  for `max_tokens` or `n_cmpl` for `n`, and the settings with which Ollama loads a
+  model, such as `num_ctx`.
+- Numbers of a connector's callers by which a runtime makes room are held to what
+  the model can use: `repeat_last_n` and `dry_penalty_last_n` to its context,
+  `top_logprobs` to 20, and `samplers` and `dry_sequence_breakers` to 32 names.
 - When a shared answer is an error or breaks off, a connector's caller no longer
   gets the runtime's own words, which can hold a local path.
 - An audio file is decoded only when it is one of the known containers and the

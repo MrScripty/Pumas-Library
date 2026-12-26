@@ -2,7 +2,7 @@
 
 use super::usage::{shared_answer, CallOutcome, CallRecord, InFlight, Tokens};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared};
-use crate::handlers::Readers;
+use crate::handlers::{Readers, Unread};
 use crate::http_transport::RequestDisconnect;
 use crate::request_rules::{self, BodyRules};
 use axum::body::{Body, Bytes};
@@ -491,11 +491,17 @@ async fn shared_call(
         .served_models()
         .await
         .unwrap_or_default();
-    if !served
+    let Some(entry) = served
         .iter()
-        .any(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
-    {
+        .find(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
+    else {
         return unserved();
+    };
+    if let (ConnectorEndpoint::Chat, Decoded::Json(object)) = (endpoint, &mut decoded) {
+        let context = entry["context_length"].as_u64();
+        if let Err(reason) = request_rules::bound_numbers(object, context) {
+            return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+        }
     }
     // Admission: lower priority than the owner. Nothing is admitted while
     // an owner generation is in flight, or after admission closed.
@@ -559,7 +565,13 @@ async fn shared_call(
         };
         let refused = match read {
             Some(Ok(_)) => None,
-            Some(Err(reason)) => Some(refuse(
+            Some(Err(Unread::Busy)) => {
+                shared
+                    .usage
+                    .record(endpoint, CallOutcome::Busy, Tokens::default());
+                Some(busy())
+            }
+            Some(Err(Unread::Refused(reason))) => Some(refuse(
                 StatusCode::BAD_REQUEST,
                 "field_not_allowed",
                 &reason,

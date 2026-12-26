@@ -5,7 +5,7 @@
 //! folder into, or out of, the volume's `library/`. Before it the main drive
 //! has everything; after it the volume has. Each step can be repeated, and
 //! where the folder is tells recovery which way to go.
-use super::volume_homes::{hold_drive, is_volume_refusal, DELETED};
+use super::volume_homes::{is_volume_refusal, DELETED};
 use super::*;
 use crate::index::{ModelHome, ModelRecords, VolumeIndex};
 use crate::model_library::volumes::homes::{
@@ -32,7 +32,13 @@ impl ModelLibrary {
         let aside = staging.join(format!("{DELETED}{}", uuid::Uuid::new_v4()));
         let folder = self.library_root.join(model_id);
         self.notify_owned_model_write(&folder);
-        rename_folder(&folder, &aside)?;
+        if let Err(error) = rename_folder(&folder, &aside) {
+            // It may have been renamed, and only syncing that failed.
+            if aside.is_dir() {
+                self.put_deleted_model_back(model_id, &aside)?;
+            }
+            return Err(error);
+        }
         self.volumes.stop("delete alone: set aside")?;
         Ok(Some(aside))
     }
@@ -45,12 +51,13 @@ impl ModelLibrary {
     ) -> Result<()> {
         let folder = self.library_root.join(model_id);
         self.notify_owned_model_write(&folder);
-        rename_folder(aside, &folder).map_err(|error| {
-            PumasError::Other(format!(
+        match rename_folder(aside, &folder) {
+            Err(error) if aside.is_dir() => Err(PumasError::Other(format!(
                 "{model_id} was not deleted, and its files are in {}: {error}",
                 aside.display()
-            ))
-        })
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// Remove what [`Self::set_deleted_model_aside`] put aside.
@@ -120,7 +127,7 @@ impl ModelLibrary {
             .registry()
             .find(&journal.volume_id)?
             .ok_or_else(|| PumasError::Other("the volume is no longer registered".into()))?;
-        let _drive = hold_drive(&root)?;
+        let _drive = self.volumes.hold_drive(&root)?;
         let library = self.open_volume_library(&volume, &root)?;
         if let Some(refusal) = self.home_is_taken(&model_id, &volume.label, &root)? {
             return Err(PumasError::Validation {

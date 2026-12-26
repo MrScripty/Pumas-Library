@@ -27,6 +27,9 @@ use std::time::Instant;
 pub(super) const MAX_MARKER_BYTES: u64 = 64 * 1024;
 /// A payload record holds about 300 bytes for each file.
 pub(crate) const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+/// The largest other `.json` file of a model on a drive that is added or
+/// opened. Tokenizers take tens of megabytes, and Pumas reads them whole.
+pub(crate) const MAX_JSON_BYTES: u64 = 256 * 1024 * 1024;
 /// Models and files listed for one drive, together. The app takes a reply of
 /// a million JSON values, and a model is at most six of them, a file four.
 const MAX_LISTED: usize = 100_000;

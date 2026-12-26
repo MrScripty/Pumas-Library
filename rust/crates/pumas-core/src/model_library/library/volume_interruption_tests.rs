@@ -267,6 +267,7 @@ async fn check(place: &Place, work: Work, before: &Everything, when: &str) {
                 issue.reason.contains("Deleting it did not finish"),
                 "{when}: {issue:?}"
             );
+            assert_eq!(issue.model_id.as_deref(), Some(MODEL), "{when}");
             std::fs::remove_dir_all(issue.path.as_ref().unwrap()).unwrap();
         }
         assert_eq!(copies_on(&place.drive), 0, "{when}");

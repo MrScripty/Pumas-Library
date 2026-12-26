@@ -531,7 +531,7 @@ async fn small_files_that_do_not_fit_are_not_copied() {
     let told = report
         .issues
         .iter()
-        .any(|issue| issue.reason.contains("main drive keeps a copy of"));
+        .any(|issue| issue.reason.contains("a copy of") && issue.reason.contains("is free"));
     assert!(told, "{:?}", report.issues);
 }
 
@@ -598,6 +598,12 @@ async fn a_strangers_drive_that_leads_elsewhere_is_refused() {
             std::fs::File::options()
                 .write(true)
                 .open(library.join(MODEL).join(METADATA))
+                .unwrap()
+                .set_len(crate::model_library::volumes::look::MAX_RECORD_BYTES + 1)
+                .unwrap();
+        }),
+        ("settings without an end", |library, _| {
+            std::fs::File::create(library.join(MODEL).join("Config.json"))
                 .unwrap()
                 .set_len(crate::model_library::volumes::look::MAX_RECORD_BYTES + 1)
                 .unwrap();

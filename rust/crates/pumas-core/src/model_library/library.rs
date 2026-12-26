@@ -3468,7 +3468,8 @@ impl ModelLibrary {
                     // Its volume could not take the change, for example. The
                     // model is as it was, and can be deleted later.
                     Err(error) => {
-                        if deletion_index.get(&deletion_model_id)?.is_some() {
+                        // A database that does not answer has not deleted it.
+                        if !matches!(deletion_index.get(&deletion_model_id), Ok(None)) {
                             if let Some(aside) = &aside {
                                 volume_library.put_deleted_model_back(&deletion_model_id, aside)?;
                             }

@@ -198,7 +198,7 @@ they are what this section describes.
 
 - The drive is looked through first and refused as a whole, with the reason, when
   anything in its library is a link, a pipe or a device, another mount, a name
-  that is no plain path, or a record larger than any Pumas writes. A volume with
+  that is no plain path, or a JSON file larger than its limit. A volume with
   only v0.9.0 weights, a network drive and a read-only drive are refused too.
 - Pumas holds the lock of the volume's folder until it closes. Every other Pumas
   takes that lock, shared, while it writes there, so both never write at once.
@@ -291,8 +291,8 @@ A found drive is untrusted and only read until the person adds it.
 - **Records.** Model IDs must be plain relative paths, and stored absolute paths
   are ignored. Markers, JSON, and the number of models, files and marked folders
   taken from one drive have limits. A file name in a record that leads out of
-  the model's folder names no file. Before the small files of an added model are
-  copied, Pumas checks that they fit on the main drive. One bad model is left out with
+  the model's folder names no file. Before a small file is
+  copied, Pumas checks that the drive has room for it and for its database. One bad model is left out with
   a reason; the rest still open.
 - **Files.** Symlinks are not followed, and cards use the same sanitised view as
   any other. Model code runs only under the existing rules, after the drive has

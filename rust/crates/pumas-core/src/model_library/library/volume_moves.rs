@@ -1342,7 +1342,7 @@ impl ModelLibrary {
                 issues.push(LibraryVolumeIssue {
                     code: LibraryVolumeIssueCode::UnreferencedStaging,
                     volume_id: Some(volume.volume_id.clone()),
-                    model_id: None,
+                    model_id: volume_homes::deleted_model(&staging),
                     bytes: Some(tree_bytes(&staging)),
                     reason: if staging_name.starts_with(volume_homes::DELETED) {
                         format!(
@@ -2916,7 +2916,7 @@ impl ModelLibrary {
             let as_moved = std::fs::symlink_metadata(&path)
                 .is_ok_and(|now| now.is_file() && now.len() == file.size)
                 && std::fs::canonicalize(&path).is_ok_and(|real| !real.starts_with(&copy))
-                && !self.volumes.journals.written_since(journal, &path);
+                && self.is_the_file_of(journal, file, &path);
             let there = folder.join(file.there());
             let changed = std::fs::symlink_metadata(&there).is_ok_and(|now| {
                 now.len() != file.size || self.volumes.journals.written_since(journal, &there)
@@ -2939,6 +2939,18 @@ impl ModelLibrary {
             }
         }
         Ok(())
+    }
+
+    /// Whether the file at `path` on the main drive is the one `journal`
+    /// knows. It is read when a person may have put another one there.
+    fn is_the_file_of(&self, journal: &MoveJournal, file: &ManifestFile, path: &Path) -> bool {
+        let journals = &self.volumes.journals;
+        // A move that still runs put it there just now.
+        let just_now = self.volumes.running_move(&journal.model_id).is_some()
+            && !journals.written_since(journal, path);
+        just_now
+            || journals.untouched_since(journal, path)
+            || hash_file(path, &self.volumes.closing).is_ok_and(|hash| hash == file.sha256)
     }
 
     /// Whether `there`, on the volume, is the file that the move back copied.
@@ -3060,7 +3072,7 @@ impl ModelLibrary {
                 "the volume holding the copy is offline".into(),
             ));
         };
-        let _drive = volume_homes::hold_drive(&root)?;
+        let _drive = self.volumes.hold_drive(&root)?;
         if journal.model_deleted && self.kept_for_use_elsewhere(journal, &root)? {
             // Only the journal goes.
         } else if journal.home && !journal.model_deleted {
@@ -3168,7 +3180,7 @@ impl ModelLibrary {
         let mut _drive = None;
         if let Some(root) = &root {
             journal.volume_root = root.clone();
-            _drive = volume_homes::hold_drive(root)?;
+            _drive = self.volumes.hold_drive(root)?;
         }
         match (journal.kind, journal.phase) {
             (JournalKind::Complete, _) => {
@@ -3227,7 +3239,7 @@ impl ModelLibrary {
         }) else {
             return Ok(false);
         };
-        let _drive = volume_homes::hold_drive(&root)?;
+        let _drive = self.volumes.hold_drive(&root)?;
         if journal.kind == JournalKind::DeletePayload {
             if library_references_copy(&self.library_root, &journal.copy()) {
                 tracing::warn!(
@@ -3339,7 +3351,7 @@ impl ModelLibrary {
                         && metadata.len() == file.size
                         && file.source.map_or_else(
                             // Windows, or a move of an older version.
-                            || !self.volumes.journals.written_since(journal, &path),
+                            || self.is_the_file_of(journal, file, &path),
                             |source| file_identity(&metadata) == Some(source),
                         ) =>
                 {
@@ -3404,9 +3416,7 @@ impl ModelLibrary {
             let in_place = std::fs::symlink_metadata(&path)
                 .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
                 // Reserved in its full size by a copy that did not finish?
-                && (!self.volumes.journals.written_since(journal, &path)
-                    || hash_file(&path, &self.volumes.closing)
-                        .is_ok_and(|hash| hash == file.sha256));
+                && self.is_the_file_of(journal, file, &path);
             if !in_place {
                 return Err(PumasError::Other(format!(
                     "neither the staged copy nor the switched file of {} is complete; \

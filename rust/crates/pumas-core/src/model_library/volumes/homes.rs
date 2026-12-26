@@ -31,6 +31,8 @@ const COPY_PREFIX: &str = ".pumas-copy-";
 /// A weight written since is left for later: a program may still be at it.
 const STILL_WRITTEN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 pub(crate) const METADATA: &str = "metadata.json";
+/// Room that a change of a library's database needs.
+pub(crate) const DATABASE_BYTES: u64 = 1 << 20;
 const OVERRIDES: &str = "overrides.json";
 
 /// The size and time of a file, which tell whether it was written since.
@@ -231,6 +233,27 @@ pub(crate) fn exists(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// Fail when a copy of `source` in `to` leaves no room for the database. The
+/// drive may come from anyone, and so may the size of what it calls small.
+fn require_space(source: &Path, to: &Path) -> Result<()> {
+    let size = std::fs::metadata(source).map_or(0, |file| file.len());
+    match fs2::available_space(to) {
+        Ok(free) if free < size.saturating_add(DATABASE_BYTES) => Err(PumasError::io_with_path(
+            std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                format!(
+                    "a copy of {} takes {}, and {} is free",
+                    source.display(),
+                    super::bytes_text(size),
+                    super::bytes_text(free)
+                ),
+            ),
+            to,
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Copy `relative` of the folder `from` into the existing folder `to`. The
 /// copy is synced, read back and compared before it takes the name.
 pub(crate) fn copy_file(
@@ -243,6 +266,7 @@ pub(crate) fn copy_file(
     let parent = target.parent().unwrap_or(to);
     require_real_folders(to, relative.parent().unwrap_or(Path::new("")))?;
     let temporary = parent.join(format!("{COPY_PREFIX}{}", uuid::Uuid::new_v4()));
+    require_space(&from.join(relative), to)?;
     let copied = copy_verified(
         &from.join(relative),
         &temporary,

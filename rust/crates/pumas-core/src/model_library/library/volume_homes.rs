@@ -13,7 +13,7 @@ use crate::model_library::volumes::drive_lock::{DriveLock, DriveLockError};
 use crate::model_library::volumes::filesystem::FilesystemFacts;
 use crate::model_library::volumes::homes::{
     self, copy_file, folders, home_of_links, settle, write_json, InPlaceOf, ModelFiles, Settled,
-    Settling, Use, METADATA,
+    Settling, Use, DATABASE_BYTES, METADATA,
 };
 use crate::model_library::volumes::look::{plain_path, read_small_file, MAX_RECORD_BYTES};
 use crate::model_library::volumes::placement::{home_dir, volume_library};
@@ -35,9 +35,6 @@ const TRY_AGAIN: Duration = Duration::from_secs(10 * 60);
 
 /// When a volume that another Pumas has open is asked again.
 const IN_USE_AGAIN: Duration = Duration::from_secs(30);
-
-/// Room that a change of a volume's database needs.
-pub(super) const DATABASE_BYTES: u64 = 1 << 20;
 
 /// What reading a connected volume found.
 #[derive(Debug, Clone, Default)]
@@ -77,6 +74,17 @@ pub(super) const ADDED: &str = "added-";
 /// Starts the names of the folders in which a model waits to be removed that
 /// is deleted while its drive is open by itself.
 pub(super) const DELETED: &str = "deleted-";
+
+/// The model whose files are in `folder`, one of those, as its details say.
+pub(super) fn deleted_model(folder: &Path) -> Option<String> {
+    let name = folder.file_name()?.to_str()?;
+    name.strip_prefix(DELETED)?;
+    let details = read_small_file(&folder.join(METADATA), MAX_RECORD_BYTES).ok()??;
+    let details: serde_json::Value = serde_json::from_slice(&details).ok()?;
+    let model_id = details["model_id"].as_str()?;
+    plain_path(model_id).ok()?;
+    Some(model_id.to_string())
+}
 
 /// Whether `journal` is about a model that gets or leaves its home now. Before
 /// it switches, a move only has a copy in its own staging folder.
@@ -216,6 +224,36 @@ impl VolumeService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The lock that keeps the volume at `root` from being opened alone.
+    fn share_drive(
+        &self,
+        root: &Path,
+        patience: Duration,
+    ) -> std::result::Result<Option<DriveLock>, DriveLockError> {
+        match DriveLock::shared(&root.join(VOLUME_STATE_DIR), patience) {
+            // Nobody opens a write-protected drive alone, and Windows cannot
+            // make the file of the lock there.
+            Err(DriveLockError::Io(_)) if self.facts(root).read_only => Ok(None),
+            held => held.map(Some),
+        }
+    }
+
+    /// The same while files on the drive are moved or removed.
+    pub(super) fn hold_drive(&self, root: &Path) -> Result<Option<DriveLock>> {
+        // One that is open stays open for long, and recovery comes back to it.
+        self.share_drive(root, Duration::from_secs(1))
+            .map_err(|error| {
+                PumasError::Other(match error {
+                    DriveLockError::Held => format!(
+                        "another Pumas has the drive in {} open by itself. Pumas goes on when \
+                         that one is closed",
+                        root.display()
+                    ),
+                    error => format!("the drive in {} cannot be locked: {error}", root.display()),
+                })
+            })
+    }
+
     /// Wait while the links of a model change to its renamed folder.
     pub(super) fn wait_for_links(&self) {
         drop(self.loads.read());
@@ -226,20 +264,6 @@ impl VolumeService {
             return Err(PumasError::Other(format!("stopped at: {step}")));
         }
         Ok(())
-    }
-}
-
-/// Keep the drive from being opened alone while files on it are moved or
-/// removed. `None` on a drive that has no locks.
-pub(super) fn hold_drive(root: &Path) -> Result<Option<DriveLock>> {
-    // One that is open stays open for long, and recovery comes back to it.
-    let patience = Duration::from_secs(1);
-    match DriveLock::shared(&root.join(VOLUME_STATE_DIR), patience) {
-        Err(DriveLockError::Held) => Err(PumasError::Other(format!(
-            "another Pumas has the drive in {} open by itself. Pumas goes on when that one is closed",
-            root.display()
-        ))),
-        held => Ok(held.ok()),
     }
 }
 
@@ -759,14 +783,15 @@ impl ModelLibrary {
         let broken = |error: PumasError| unreadable(label, error);
         let library = volume_library(root);
         // Until the volume is read, nobody opens it alone.
-        let _lock = match DriveLock::shared(&root.join(VOLUME_STATE_DIR), LOCK_PATIENCE) {
+        let _lock = match self.volumes.share_drive(root, LOCK_PATIENCE) {
             Err(DriveLockError::Held) => {
                 return refused(
                     VolumeRefusalCode::VolumeInUse,
                     format!("another Pumas has {label} open by itself"),
                 )
             }
-            held => held.ok(),
+            Err(error) => return Err(unreadable(label, error)),
+            Ok(held) => held,
         };
         let homes: Vec<ModelHome> = self
             .index
@@ -1217,7 +1242,6 @@ impl ModelLibrary {
         let made = ModelFiles::read(home)
             .map_err(|error| PumasError::io_with_path(error, home))
             .and_then(|files| {
-                self.require_space_for_small_files(model_id, home, &files)?;
                 for (relative, weight) in &files.regular {
                     if *weight {
                         let link = staging.join(relative);
@@ -1242,31 +1266,6 @@ impl ModelLibrary {
             let _ = std::fs::remove_dir_all(&staging);
         }
         made
-    }
-
-    /// Fail when what [`Self::add_folder`] copies does not fit. The drive may
-    /// come from anyone, and so may the size of what it calls a small file.
-    fn require_space_for_small_files(
-        &self,
-        model_id: &str,
-        home: &Path,
-        files: &ModelFiles,
-    ) -> Result<()> {
-        let needed = files
-            .regular
-            .iter()
-            .filter(|(_, weight)| !**weight)
-            .filter_map(|(file, _)| std::fs::symlink_metadata(home.join(file)).ok())
-            .fold(0_u64, |sum, file| sum.saturating_add(file.len()));
-        match fs2::available_space(&self.library_root) {
-            Ok(free) if free < needed => Err(PumasError::Other(format!(
-                "the files of {model_id} that the main drive keeps a copy of take {}, and it has \
-                 {} free",
-                bytes_text(needed),
-                bytes_text(free)
-            ))),
-            _ => Ok(()),
-        }
     }
 
     /// Write `metadata.json` of a model in the main drive's folder from the
@@ -2138,7 +2137,7 @@ impl ModelLibrary {
             )
             .into());
         }
-        let _drive = hold_drive(&root)?;
+        let _drive = self.volumes.hold_drive(&root)?;
         let library = volume_library(&root);
         if keep == VolumeRecordsChoice::Library {
             if self.volumes.facts(&root).read_only {

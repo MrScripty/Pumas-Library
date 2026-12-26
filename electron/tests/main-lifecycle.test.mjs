@@ -124,7 +124,9 @@ function createMainHarness({ root, bridgeRuntime, upgradeRuntime, packaged = fal
       };
       if (specifier === 'electron-log') return logger;
       if (Object.hasOwn(modules, specifier)) return modules[specifier];
-      if (specifier === './python-bridge' && bridgeRuntime) return bridgeRuntime.module;
+      if (specifier === './python-bridge' && bridgeRuntime) {
+        return { startupLimitMs: () => 30_000, ...bridgeRuntime.module };
+      }
       if (specifier === './library-upgrade' && upgradeRuntime) return upgradeRuntime;
       if (specifier === './launcher-root' && root) {
         const exports = {};

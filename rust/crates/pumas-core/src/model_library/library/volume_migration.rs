@@ -9,10 +9,11 @@
 //! One model is done at a time, under the library's lock. Where its folder is
 //! tells recovery what is left: under `payloads/` the model is started again,
 //! under `library/` the links of the main drive are finished.
-use super::volume_homes::{is_volume_refusal, DATABASE_BYTES};
+use super::volume_homes::is_volume_refusal;
 use super::*;
 use crate::index::{ModelHome, VolumeIndex};
 use crate::model_library::volumes::filesystem::keeps_renamed_folders;
+use crate::model_library::volumes::homes::DATABASE_BYTES;
 use crate::model_library::volumes::homes::{complete, make_parents, rename_folder, Use};
 use crate::model_library::volumes::journal::hash_file;
 use crate::model_library::volumes::{HeldBackModel, VolumeCompletion};
@@ -406,7 +407,7 @@ impl ModelLibrary {
         let model_id = journal.model_id.clone();
         let root = journal.volume_root.clone();
         let folder = PlacedCopy::Payload(journal.payload_id.clone()).dir(&root);
-        let _drive = volume_homes::hold_drive(&root)?;
+        let _drive = self.volumes.hold_drive(&root)?;
         let library = self.open_volume_library(volume, &root)?;
         self.volumes.journals.write(journal)?;
         self.volumes.stop("migrate: started")?;

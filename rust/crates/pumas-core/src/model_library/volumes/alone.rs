@@ -10,7 +10,7 @@ use super::drive_lock::{DriveLock, DriveLockError};
 use super::filesystem::FilesystemProbe;
 use super::homes::METADATA;
 use super::journal::PAYLOAD_RECORD;
-use super::look::{Deadline, Look, MAX_RECORD_BYTES};
+use super::look::{Deadline, Look, MAX_JSON_BYTES, MAX_RECORD_BYTES};
 use super::mounts::{MountList, MountSource};
 use super::registry::{marker_path, read_marker, volume_label};
 use super::types::{FoundVolumeCode, FoundVolumeKind, VolumeRefusal, VolumeRefusalCode};
@@ -225,13 +225,32 @@ pub(crate) fn look_through(
     Ok(marker.volume_id)
 }
 
-/// Files of a model that are read as a whole.
-const READ_WHOLE: [&str; 4] = [
+/// Files of a model that are read as a whole and are never large: Pumas's
+/// records, and the settings that are read for each model at a start.
+const SMALL: [&str; 11] = [
     METADATA,
     "metadata.json.bak",
     "overrides.json",
     PAYLOAD_RECORD,
+    "config.json",
+    "model_index.json",
+    "generation_config.json",
+    "preprocessor_config.json",
+    "processor_config.json",
+    "modules.json",
+    "config_sentence_transformers.json",
 ];
+
+/// The most bytes a file of this name may have. Names differ in case on some
+/// drives and lead to the same file.
+fn size_limit(name: &std::ffi::OsStr) -> Option<u64> {
+    let name = name.to_str()?.to_ascii_lowercase();
+    if SMALL.contains(&name.as_str()) {
+        Some(MAX_RECORD_BYTES)
+    } else {
+        name.ends_with(".json").then_some(MAX_JSON_BYTES)
+    }
+}
 
 /// A volume's library holds folders and files. A link, or another drive
 /// mounted inside, is not Pumas's and would take its writes elsewhere. Reading
@@ -266,19 +285,37 @@ fn require_nothing_leads_out(
         if !kind.is_file() && !kind.is_dir() {
             return Err(format!("{path} is neither a file nor a folder"));
         }
-        if kind.is_file() && READ_WHOLE.iter().any(|name| entry.file_name() == *name) {
+        if let Some(limit) = size_limit(entry.file_name()).filter(|_| kind.is_file()) {
             let size = entry
                 .metadata()
                 .map_err(|error| format!("{path} cannot be read: {error}"))?
                 .len();
-            if size > MAX_RECORD_BYTES {
+            if size > limit {
                 return Err(format!(
-                    "{path} takes {}, more than any Pumas writes ({})",
+                    "{path} takes {}, more than Pumas reads of such a file ({})",
                     super::bytes_text(size),
-                    super::bytes_text(MAX_RECORD_BYTES)
+                    super::bytes_text(limit)
                 ));
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_read_whole_has_a_limit() {
+        for (name, limit) in [
+            ("metadata.json", Some(MAX_RECORD_BYTES)),
+            ("Metadata.JSON", Some(MAX_RECORD_BYTES)),
+            ("config.json", Some(MAX_RECORD_BYTES)),
+            ("tokenizer.json", Some(MAX_JSON_BYTES)),
+            ("model.gguf", None),
+        ] {
+            assert_eq!(size_limit(name.as_ref()), limit, "{name}");
+        }
+    }
 }

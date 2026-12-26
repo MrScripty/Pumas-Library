@@ -1430,6 +1430,12 @@ async fn dispatch_admitted_command(
                 .map(Box::new)
                 .map(RpcOutcome::OpenFoundLibraryVolume)
         }
+        RpcCommand::ChooseLibraryVolumeRecords { volume_id, keep } => {
+            boxed(|| state.api.choose_library_volume_records(&volume_id, keep))
+                .await
+                .map(crate::contract::ChooseLibraryVolumeRecordsOutcome::new)
+                .map(RpcOutcome::ChooseLibraryVolumeRecords)
+        }
         RpcCommand::DismissFoundLibraryVolume {
             found_id,
             dismissed,

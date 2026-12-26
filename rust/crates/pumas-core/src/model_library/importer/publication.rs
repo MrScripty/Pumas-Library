@@ -500,6 +500,38 @@ impl VerifiedPublication {
     }
 }
 
+/// The files of a finished import are in another folder now, as after a move
+/// to a library volume. Give that folder its own confirmed receipt for the
+/// same publication, made from the one in `from`. Does nothing when `from`
+/// has no confirmed receipt or `to` has the right one.
+pub(crate) fn carry_confirmed_receipt(
+    from: &DownloadRecoveryDestination,
+    to: &DownloadRecoveryDestination,
+) -> Result<()> {
+    if !from.import_receipt_claimed()? {
+        return Ok(());
+    }
+    let mut receipt = read_receipt(from)?;
+    if receipt.state != ReceiptState::Confirmed {
+        return Ok(());
+    }
+    if to.import_receipt_claimed()? {
+        let there = read_receipt(to)?;
+        if there.id == receipt.id
+            && there.state == ReceiptState::Confirmed
+            && to.import_payload_root_matches(&there.payload)?
+        {
+            return Ok(());
+        }
+    }
+    receipt.payload = to.import_payload_here(&receipt.payload)?;
+    require_bounded_receipt(&receipt)?;
+    require_durable_document(
+        to.publish_import_document(RECEIPT_FILENAME, &receipt)?,
+        "Publication receipt of the model's other folder",
+    )
+}
+
 fn require_bounded_receipt(receipt: &PublicationReceipt) -> Result<()> {
     if serde_json::to_vec_pretty(receipt)?.len() as u64 > IMPORT_DOCUMENT_MAX_BYTES {
         return Err(PumasError::Validation {

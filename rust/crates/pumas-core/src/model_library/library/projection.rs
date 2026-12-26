@@ -169,6 +169,35 @@ pub(super) fn metadata_to_record(
     }
 }
 
+/// The metadata a row was made from. The row keeps some fields in columns of
+/// their own and leaves some out; those are in the `stored` details.
+pub(super) fn record_to_metadata(
+    record: &ModelRecord,
+    stored: Option<&str>,
+) -> Result<ModelMetadata> {
+    let mut value = record.metadata.clone();
+    if !value.is_object() {
+        value = Value::Object(Default::default());
+    }
+    value["model_id"] = record.id.clone().into();
+    value["model_type"] = record.model_type.clone().into();
+    value["cleaned_name"] = record.cleaned_name.clone().into();
+    value["official_name"] = record.official_name.clone().into();
+    if !record.tags.is_empty() {
+        value["tags"] = serde_json::to_value(&record.tags)?;
+    }
+    if !record.hashes.is_empty() {
+        value["hashes"] = serde_json::to_value(&record.hashes)?;
+    }
+    if let (Some(value), Some(stored)) = (value.as_object_mut(), stored) {
+        let stored: serde_json::Map<String, Value> = serde_json::from_str(stored)?;
+        for (field, detail) in stored {
+            value.entry(field).or_insert(detail);
+        }
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
 fn projected_record_updated_at(model_dir: &Path, metadata: &ModelMetadata) -> String {
     metadata
         .updated_date

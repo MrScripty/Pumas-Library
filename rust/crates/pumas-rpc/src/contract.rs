@@ -667,6 +667,11 @@ pub(crate) enum RpcCommand {
     CancelModelMove {
         model_id: String,
     },
+    /// Settle which records stay on a volume that went another way.
+    ChooseLibraryVolumeRecords {
+        volume_id: String,
+        keep: pumas_library::model_library::VolumeRecordsChoice,
+    },
     /// Library drives this library does not use (ADR 0019).
     FindLibraryVolumes,
     OpenFoundLibraryVolume {
@@ -845,6 +850,7 @@ impl RpcCommand {
             Self::UnregisterLibraryVolume { .. } => "unregister_library_volume",
             Self::MoveModelToVolume { .. } => "move_model_to_volume",
             Self::CancelModelMove { .. } => "cancel_model_move",
+            Self::ChooseLibraryVolumeRecords { .. } => "choose_library_volume_records",
             Self::FindLibraryVolumes => "find_library_volumes",
             Self::OpenFoundLibraryVolume { .. } => "open_found_library_volume",
             Self::DismissFoundLibraryVolume { .. } => "dismiss_found_library_volume",
@@ -1007,6 +1013,7 @@ pub(crate) enum RpcOutcome {
     UnregisterLibraryVolume(UnregisterLibraryVolumeOutcome),
     OpenFoundLibraryVolume(Box<OpenFoundLibraryVolumeOutcome>),
     DismissFoundLibraryVolume(Box<DismissFoundLibraryVolumeOutcome>),
+    ChooseLibraryVolumeRecords(ChooseLibraryVolumeRecordsOutcome),
     ModelMove(Box<ModelMoveRequestOutcome>),
     IntentQueryModels(Box<QueryModelsOutcome>),
     IntentGetModel(Box<ObservedModelState>),
@@ -1158,6 +1165,7 @@ impl RpcOutcome {
             Self::UnregisterLibraryVolume(value) => serde_json::to_value(value),
             Self::OpenFoundLibraryVolume(value) => serde_json::to_value(value),
             Self::DismissFoundLibraryVolume(value) => serde_json::to_value(value),
+            Self::ChooseLibraryVolumeRecords(value) => serde_json::to_value(value),
             Self::ModelMove(value) => serde_json::to_value(value),
             Self::IntentQueryModels(value) => serde_json::to_value(value),
             Self::IntentGetModel(value) => serde_json::to_value(value),
@@ -9042,6 +9050,15 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::CancelModelMove { model_id })
         }),
+        "choose_library_volume_records" => parse_params::<ChooseLibraryVolumeRecordsParams>(params)
+            .and_then(|params| {
+                validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES).map(
+                    |volume_id| RpcCommand::ChooseLibraryVolumeRecords {
+                        volume_id,
+                        keep: params.keep,
+                    },
+                )
+            }),
         "find_library_volumes" => empty().map(|()| RpcCommand::FindLibraryVolumes),
         "open_found_library_volume" => parse_params::<OpenFoundLibraryVolumeParams>(params)
             .and_then(|params| {
@@ -11073,6 +11090,16 @@ mod tests {
             RpcCommand::UnregisterLibraryVolume { .. }
         ));
         assert!(matches!(
+            decode(
+                "choose_library_volume_records",
+                Some(json!({"volume_id": "v", "keep": "library"}))
+            ),
+            RpcCommand::ChooseLibraryVolumeRecords {
+                keep: pumas_library::model_library::VolumeRecordsChoice::Library,
+                ..
+            }
+        ));
+        assert!(matches!(
             decode("find_library_volumes", None),
             RpcCommand::FindLibraryVolumes
         ));
@@ -11101,6 +11128,11 @@ mod tests {
                 json!({"model_id": " ", "volume_id": "v"}),
             ),
             ("cancel_model_move", json!({})),
+            ("choose_library_volume_records", json!({"volume_id": "v"})),
+            (
+                "choose_library_volume_records",
+                json!({"volume_id": "v", "keep": "newest"}),
+            ),
             ("find_library_volumes", json!({"path": "/media"})),
             ("open_found_library_volume", json!({"found_id": " "})),
             ("open_found_library_volume", json!({"path": "/media/x"})),

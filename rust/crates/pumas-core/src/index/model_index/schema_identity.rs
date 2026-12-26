@@ -9,8 +9,12 @@
 
 use super::*;
 
-/// The model index schema this build reads and writes.
+/// The schema of an index whose models are all at home on the main drive.
+/// Releases 0.8.0 to 0.9.0 know only this one.
 pub(super) const INDEX_SCHEMA_VERSION: i64 = 1;
+
+/// The newest schema this build reads and writes.
+pub(super) const NEWEST_SCHEMA_VERSION: i64 = homes::HOMES_SCHEMA_VERSION;
 
 /// The `models` columns every Pumas Library release has written.
 pub(super) const MODEL_COLUMNS: [&str; 9] = [
@@ -32,6 +36,8 @@ pub(super) enum IndexSchemaIdentity {
     Unstamped,
     /// Stamped with [`INDEX_SCHEMA_VERSION`].
     Current,
+    /// Stamped with [`homes::HOMES_SCHEMA_VERSION`].
+    WithHomes,
 }
 
 impl ModelIndex {
@@ -45,9 +51,10 @@ impl ModelIndex {
                 Ok(IndexSchemaIdentity::Unstamped)
             }
             INDEX_SCHEMA_VERSION => Ok(IndexSchemaIdentity::Current),
-            newer if newer > INDEX_SCHEMA_VERSION => Err(index_schema_error(format!(
+            homes::HOMES_SCHEMA_VERSION => Ok(IndexSchemaIdentity::WithHomes),
+            newer if newer > NEWEST_SCHEMA_VERSION => Err(index_schema_error(format!(
                 "model index schema version {newer} was written by a newer Pumas Library; \
-                 this version supports schema {INDEX_SCHEMA_VERSION}. Open the library with \
+                 this version supports schema {NEWEST_SCHEMA_VERSION}. Open the library with \
                  that newer release"
             ))),
             other => Err(index_schema_error(format!(
@@ -86,10 +93,12 @@ impl ModelIndex {
     }
 
     /// Bring the index to the current schema and record its identity, as one
-    /// transaction. Returns the identity found before the change.
+    /// transaction. Returns the identity it has then. `with_homes` raises it
+    /// to the schema that names homes on other volumes.
     pub(super) fn ensure_index_schema(
         conn: &mut Connection,
         fts5_config: &FTS5Config,
+        with_homes: bool,
     ) -> Result<IndexSchemaIdentity> {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Another process may have stamped the database since the first look.
@@ -101,8 +110,19 @@ impl ModelIndex {
                 fts5.ensure_setup(&tx)?;
                 tx.pragma_update(None, "user_version", INDEX_SCHEMA_VERSION)?;
             }
-            IndexSchemaIdentity::Current => fts5.ensure_present(&tx)?,
+            IndexSchemaIdentity::Current | IndexSchemaIdentity::WithHomes => {
+                fts5.ensure_present(&tx)?
+            }
         }
+        let identity = if with_homes || identity == IndexSchemaIdentity::WithHomes {
+            Self::ensure_homes_schema(&tx)?;
+            if identity != IndexSchemaIdentity::WithHomes {
+                tx.pragma_update(None, "user_version", homes::HOMES_SCHEMA_VERSION)?;
+            }
+            IndexSchemaIdentity::WithHomes
+        } else {
+            IndexSchemaIdentity::Current
+        };
         tx.commit()?;
         Ok(identity)
     }

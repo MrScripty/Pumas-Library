@@ -714,26 +714,23 @@ impl ModelIndex {
 
     /// Set whether a model is excluded from linking for a given app.
     pub fn set_link_exclusion(&self, model_id: &str, app_id: &str, excluded: bool) -> Result<()> {
-        let conn = self.conn.lock().map_err(|_| PumasError::Database {
-            message: "Failed to acquire connection lock".to_string(),
-            source: None,
-        })?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         if excluded {
             let now = chrono::Utc::now().to_rfc3339();
-            conn.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO model_link_exclusions (model_id, app_id, excluded_at)
                  VALUES (?1, ?2, ?3)",
                 params![model_id, app_id, now],
             )?;
         } else {
-            conn.execute(
+            tx.execute(
                 "DELETE FROM model_link_exclusions WHERE model_id = ?1 AND app_id = ?2",
                 params![model_id, app_id],
             )?;
         }
-
-        Ok(())
+        self.commit_records(tx)
     }
 
     /// Check if a model is excluded from linking for a given app.

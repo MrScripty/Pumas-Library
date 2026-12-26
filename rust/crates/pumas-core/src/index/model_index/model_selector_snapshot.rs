@@ -88,6 +88,7 @@ impl ModelIndex {
              LIMIT ?4 OFFSET ?5"
         ))?;
 
+        let library = self.volume_library();
         let rows = stmt
             .query_map(
                 params![
@@ -100,7 +101,7 @@ impl ModelIndex {
                 |row| {
                     let metadata: String = row.get(25)?;
                     Ok((
-                        row_to_selector_snapshot_row(row)?,
+                        row_to_selector_snapshot_row(row, library.as_deref())?,
                         serde_json::from_str(&metadata).unwrap_or_default(),
                     ))
                 },
@@ -137,9 +138,14 @@ WHERE (?1 IS NULL OR m.model_type = ?1)
 
 fn row_to_selector_snapshot_row(
     row: &rusqlite::Row<'_>,
+    library: Option<&std::path::Path>,
 ) -> rusqlite::Result<ModelLibrarySelectorSnapshotRow> {
     let model_id: String = row.get(0)?;
-    let indexed_path: String = row.get(1)?;
+    let locate = |path: String| match library {
+        Some(library) => super::homes::located_path(&model_id, path, library),
+        None => path,
+    };
+    let indexed_path = locate(row.get(1)?);
     let cleaned_name: String = row.get(2)?;
     let official_name: String = row.get(3)?;
     let model_type: String = row.get(4)?;
@@ -148,7 +154,7 @@ fn row_to_selector_snapshot_row(
     let repo_id: Option<String> = row.get(7)?;
     let metadata_selected_artifact_id: Option<String> = row.get(8)?;
     let upstream_revision: Option<String> = row.get(9)?;
-    let metadata_entry_path: Option<String> = row.get(10)?;
+    let metadata_entry_path = row.get::<_, Option<String>>(10)?.map(locate);
     let storage_kind: Option<StorageKind> = parse_optional_snake_enum(row.get(11)?);
     let import_state: Option<String> = row.get(12)?;
     let validation_state: Option<AssetValidationState> = parse_optional_snake_enum(row.get(13)?);

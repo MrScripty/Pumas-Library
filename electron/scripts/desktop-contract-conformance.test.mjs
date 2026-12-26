@@ -510,6 +510,8 @@ test('library volume replies decode exactly, refusals in band', () => {
     ['unregister_library_volume_refused', contract.decodeUnregisterLibraryVolumeOutcome],
     ['move_model_to_volume_accepted', contract.decodeModelMoveRequestOutcome],
     ['move_model_to_volume_refused', contract.decodeModelMoveRequestOutcome],
+    ['choose_library_volume_records_chosen', contract.decodeChooseLibraryVolumeRecordsOutcome],
+    ['choose_library_volume_records_refused', contract.decodeChooseLibraryVolumeRecordsOutcome],
     ['open_found_library_volume_opened', contract.decodeOpenFoundLibraryVolumeOutcome],
     ['open_found_library_volume_refused', contract.decodeOpenFoundLibraryVolumeOutcome],
     ['dismiss_found_library_volume_recorded', contract.decodeDismissFoundLibraryVolumeOutcome],
@@ -1261,6 +1263,7 @@ test('model-library and link requests never admit what the backend refuses (SF-0
     unregister_library_volume: contract.decodeLibraryVolumeIdParams,
     move_model_to_volume: contract.decodeMoveModelToVolumeParams,
     cancel_model_move: contract.decodeCancelModelMoveParams,
+    choose_library_volume_records: contract.decodeChooseLibraryVolumeRecordsParams,
     open_found_library_volume: contract.decodeOpenFoundLibraryVolumeParams,
     dismiss_found_library_volume: contract.decodeDismissFoundLibraryVolumeParams,
   };

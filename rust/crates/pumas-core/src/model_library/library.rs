@@ -28,7 +28,7 @@ mod publication_observation;
 mod retained_publication;
 pub use retained_publication::RetainedImportOutcome;
 mod volume_moves;
-pub(crate) use volume_moves::VolumeService;
+pub(crate) use volume_moves::{is_volume_refusal, VolumeService};
 #[cfg(test)]
 mod record_durability_tests;
 #[cfg(test)]
@@ -340,6 +340,7 @@ impl ModelLibrary {
         link_registry.load().await?;
 
         let volumes = Arc::new(VolumeService::new(&library_root));
+        index.install_home_volumes(volumes.clone());
         let library = Self {
             store_lifetime,
             library_root,
@@ -1231,7 +1232,11 @@ impl ModelLibrary {
     ///
     /// * `model_dir` - Path to the model directory
     /// * `metadata` - Metadata to save
+    ///
+    /// Refused, with the reason, while the model's volume cannot take a
+    /// change.
     pub async fn save_metadata(&self, model_dir: &Path, metadata: &ModelMetadata) -> Result<()> {
+        self.require_changeable_dir(model_dir).await?;
         let _lock = self.write_lock.lock().await;
         match tokio::fs::metadata(model_dir).await {
             Ok(metadata) if metadata.is_dir() => {}
@@ -1287,6 +1292,9 @@ impl ModelLibrary {
         change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
         effect: MetadataProjectionEffect,
     ) -> Result<Option<MetadataRewrite>> {
+        if effect != MetadataProjectionEffect::Preview {
+            self.require_changeable_dir(model_dir).await?;
+        }
         let _lock = self.write_lock.lock().await;
         match tokio::fs::metadata(model_dir).await {
             Ok(metadata) if metadata.is_dir() => {}
@@ -1311,14 +1319,18 @@ impl ModelLibrary {
 
     /// Save user overrides to a model directory.
     pub async fn save_overrides(&self, model_dir: &Path, overrides: &ModelOverrides) -> Result<()> {
-        let _lock = self.write_lock.lock().await;
-        self.require_finalized_import_edit(model_dir, None)?;
-        save_overrides_projection_async(
-            self.store_lifetime.clone(),
-            model_dir.to_path_buf(),
-            overrides.clone(),
-        )
-        .await
+        self.require_changeable_dir(model_dir).await?;
+        {
+            let _lock = self.write_lock.lock().await;
+            self.require_finalized_import_edit(model_dir, None)?;
+            save_overrides_projection_async(
+                self.store_lifetime.clone(),
+                model_dir.to_path_buf(),
+                overrides.clone(),
+            )
+            .await?;
+        }
+        self.keep_home_up_to_date(model_dir).await
     }
 
     // ========================================
@@ -1332,12 +1344,17 @@ impl ModelLibrary {
     /// # Arguments
     ///
     /// * `model_dir` - Path to the model directory
+    ///
+    /// A model whose volume cannot take a change now is left as it is: its
+    /// row is the copy of the one on its volume.
     pub async fn index_model_dir(&self, model_dir: &Path) -> Result<()> {
+        if self.waits_for_its_volume(model_dir).await? {
+            return Ok(());
+        }
         self.validate_import_effect_async(model_dir).await?;
         let prepared = self.prepare_index_projection_async(model_dir).await?;
         self.persist_index_projection(model_dir, prepared).await?;
-
-        Ok(())
+        self.keep_home_up_to_date(model_dir).await
     }
 
     pub async fn model_scope_is_current(&self, model_dir: &Path) -> Result<bool> {
@@ -1971,7 +1988,7 @@ impl ModelLibrary {
     /// Existing finalized copied assets use bounded canonical/receipt checks.
     /// Cold adoption of an already Ready copied asset verifies its full payload.
     pub async fn rebuild_index(&self) -> Result<usize> {
-        self.replay_pending_review_projections().await?;
+        self.replay_pending_review_projections(false).await?;
         let existing = self.index.list_all()?;
         let mut discovered = HashSet::new();
         let mut count = 0;
@@ -1979,9 +1996,24 @@ impl ModelLibrary {
             if let Some(id) = self.get_model_id(&directory) {
                 discovered.insert(id);
             }
+            if self.waits_for_its_volume(&directory).await? {
+                continue;
+            }
             match self.prepare_index_projection_async(&directory).await {
                 Ok(prepared) => {
-                    self.persist_index_projection(&directory, prepared).await?;
+                    match self.persist_index_projection(&directory, prepared).await {
+                        // Its volume went away, or was changed elsewhere,
+                        // since it was asked above.
+                        Err(error) if is_volume_refusal(&error) => {
+                            tracing::info!(path = %directory.display(), %error, "A model waits for its volume");
+                            continue;
+                        }
+                        persisted => persisted?,
+                    };
+                    if let Err(error) = self.keep_home_up_to_date(&directory).await {
+                        // Reading the volume does it again.
+                        tracing::warn!(path = %directory.display(), %error, "A model's files on its volume were not brought up to date");
+                    }
                     count += 1;
                 }
                 Err(PumasError::DownloadRootBusy) => return Err(PumasError::DownloadRootBusy),
@@ -2497,6 +2529,7 @@ impl ModelLibrary {
             });
         }
 
+        self.require_changeable(model_id).await?;
         let model_dir = self.library_root.join(model_id);
         let current = self.load_effective_metadata_by_id(model_id)?;
         self.require_finalized_import_edit(&model_dir, current.as_ref())?;
@@ -2635,6 +2668,7 @@ impl ModelLibrary {
             });
         }
 
+        self.require_changeable(model_id).await?;
         let model_dir = self.library_root.join(model_id);
         let current = self.load_effective_metadata_by_id(model_id)?;
         self.require_finalized_import_edit(&model_dir, current.as_ref())?;
@@ -2678,12 +2712,11 @@ impl ModelLibrary {
 
     /// Finish review projections a failure or crash interrupted after the
     /// overlay committed. Each failure is logged and stays pending for the
-    /// next rebuild.
-    async fn replay_pending_review_projections(&self) -> Result<()> {
+    /// next rebuild. `reindex` is false when a rebuild of the index follows.
+    pub(super) async fn replay_pending_review_projections(&self, reindex: bool) -> Result<()> {
         for (model_id, token) in self.index.list_pending_metadata_projections()? {
-            // The rebuild that follows re-indexes every model directory.
             if let Err(error) = self
-                .project_reviewed_metadata(&model_id, &token, false)
+                .project_reviewed_metadata(&model_id, &token, reindex)
                 .await
             {
                 tracing::warn!(%model_id, %error, "Review projection stays pending");
@@ -3328,14 +3361,26 @@ impl ModelLibrary {
                 })
                 .await??;
         }
-        mutation.mark_started();
 
         // Remove from index first
         let deletion_index = self.index.clone();
         let deletion_model_id = model_id.to_string();
-        context
+        mutation = context
             .run_blocking("remove model index entry", move || {
-                deletion_index.delete_with_records(&deletion_model_id)
+                match deletion_index.delete_with_records(&deletion_model_id) {
+                    Ok(_) => {
+                        mutation.mark_started();
+                        Ok(mutation)
+                    }
+                    // Its volume could not take the change, for example. The
+                    // model is as it was, and can be deleted later.
+                    Err(error) => {
+                        if deletion_index.get(&deletion_model_id)?.is_some() {
+                            mutation.finish_unstarted()?;
+                        }
+                        Err(error)
+                    }
+                }
             })
             .await??;
 
@@ -3637,6 +3682,9 @@ impl ModelLibrary {
     /// Uses an acquired publication's exact primary role when present; legacy
     /// unselected models retain their largest-file compatibility behavior.
     pub fn get_primary_model_file(&self, model_id: &str) -> Option<PathBuf> {
+        if self.placed_files_problem(model_id).is_some() {
+            return None;
+        }
         let model_dir = self.library_root.join(model_id);
         match super::importer::publication::acquired_primary_model_file(self, &model_dir) {
             Ok(Some(primary)) => Some(primary),
@@ -4821,6 +4869,7 @@ impl ModelLibrary {
                 message: "Choose a category, or clear the choice to re-detect it".into(),
             });
         }
+        self.require_changeable(model_id).await?;
         let model_dir = self.library_root.join(model_id);
         let authority = self.mutation_authority()?;
         let destination = authority.root().resolve(&model_dir)?;
@@ -5209,6 +5258,7 @@ impl ModelLibrary {
             new_family,
             action,
         } = plan;
+        self.require_changeable(&model_id).await?;
         metadata.model_id = Some(model_id.clone());
         // Before the old ID in the metadata of a hand-moved folder is gone.
         self.carry_records_of_moved_folder(&model_id, &model_dir, &original_metadata)?;
@@ -5861,6 +5911,18 @@ impl ModelLibrary {
                     if crate::model_library::volumes::placement::has_placed_payload(
                         &duplicate.model_dir,
                     ) {
+                        unresolved = true;
+                        report.unresolved_duplicate_dirs += 1;
+                        continue;
+                    }
+
+                    // Only a person removes one of two copies on different
+                    // volumes.
+                    if duplicate.payload_file_count > 0
+                        && crate::model_library::volumes::placement::has_placed_payload(
+                            &preferred.model_dir,
+                        )
+                    {
                         unresolved = true;
                         report.unresolved_duplicate_dirs += 1;
                         continue;

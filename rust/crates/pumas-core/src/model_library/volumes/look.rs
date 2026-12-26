@@ -943,7 +943,7 @@ fn leads_to_another_volume(target: &Path) -> bool {
 /// The steps of a plain relative path with `/` between names, or why it is
 /// not one. The rule is the same on every platform, because a drive moves
 /// between them.
-fn plain_path(path: &str) -> std::result::Result<Vec<&str>, String> {
+pub(crate) fn plain_path(path: &str) -> std::result::Result<Vec<&str>, String> {
     if path.is_empty() {
         return Err("it is empty".into());
     }

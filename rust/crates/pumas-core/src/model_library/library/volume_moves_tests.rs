@@ -33,9 +33,7 @@ fn journal_count(library_root: &Path) -> usize {
 }
 
 fn payload_count(drive: &Path) -> usize {
-    std::fs::read_dir(payloads_root(drive))
-        .map(|entries| entries.count())
-        .unwrap_or(0)
+    copies_on(drive)
 }
 
 fn staging_count(root: &Path) -> usize {
@@ -70,7 +68,7 @@ async fn a_model_moves_to_a_volume_and_back_keeping_its_id_and_records() {
     for name in files {
         assert!(is_link(&dir.join(name)), "{name} is a placed link");
         let target = std::fs::read_link(dir.join(name)).unwrap();
-        assert!(target.starts_with(payloads_root(&fixture.drive.canonicalize().unwrap())));
+        assert!(target.starts_with(volume_library(&fixture.drive.canonicalize().unwrap())));
     }
     assert!(is_regular(&dir.join("config.json")), "descriptors stay");
     assert!(is_regular(&dir.join("metadata.json")), "records stay");
@@ -246,7 +244,7 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     move_and_wait(&fixture.library, MODEL, &volume).await;
     let other = "llm/acme/other";
     let other_dir = add_model(&fixture.library, other, &["other.gguf"]).await;
-    move_and_wait(&fixture.library, other, &volume).await;
+    place_as_v0_9(&fixture, other, &volume);
     assert_eq!(payload_count(&fixture.drive), 2);
     let source = dir.join("model.gguf");
 
@@ -344,9 +342,20 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     // not relocated.
     assert!(fixture.library.volume_move_holds(MODEL, &dir));
 
-    // Deleting a model while its volume is away is allowed. Its placed
-    // copy is removed when the volume is connected; until then that waits
-    // without holding anything, and the report says so.
+    // The volume holds the records of a model that is at home there, so
+    // the model cannot be deleted while the volume is away.
+    let refused = fixture
+        .library
+        .delete_model(MODEL, false)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("not available"), "{refused}");
+    assert!(dir.join("metadata.json").exists());
+    assert_eq!(journal_count(&fixture.library_root), 0);
+
+    // A model that v0.9.0 placed has its records here and can be deleted.
+    // Its placed copy is removed when the volume is connected; until then
+    // that waits without holding anything, and the report says so.
     fixture.library.delete_model(other, false).await.unwrap();
     assert!(!other_dir.exists());
     assert_eq!(journal_count(&fixture.library_root), 1);
@@ -786,11 +795,11 @@ async fn a_failed_first_switch_that_cannot_discard_is_discarded_on_restart() {
     let volume = register(&fixture).await;
     let files = ["a.gguf", "b.gguf"];
     let dir = add_model(&fixture.library, MODEL, &files).await;
-    let payloads = payloads_root(&fixture.drive);
+    let payloads = fixture.drive.join(VOLUME_STATE_DIR).join(STAGING_DIR);
     let (locked_dir, locked_payloads) = (dir.clone(), payloads.clone());
     fixture.library.set_before_switch(Box::new(move |_| {
-        // The model folder refuses the link and the payload cannot be
-        // removed, so the discard leaves the journal for recovery.
+        // The model folder refuses the link and the copy cannot leave its
+        // staging, so the discard leaves the journal for recovery.
         for path in [&locked_dir, &locked_payloads] {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).unwrap();
         }
@@ -812,7 +821,8 @@ async fn a_failed_first_switch_that_cannot_discard_is_discarded_on_restart() {
         .collect();
     assert_eq!(journals.len(), 1, "the discard could not finish");
     assert_eq!(journals[0]["phase"], "verified", "{:?}", journals[0]);
-    assert_eq!(payload_count(&fixture.drive), 1);
+    assert_eq!(payload_count(&fixture.drive), 0);
+    assert_eq!(staging_count(&fixture.drive.join(VOLUME_STATE_DIR)), 1);
 
     restart(&mut fixture).await;
     for name in files {
@@ -821,7 +831,7 @@ async fn a_failed_first_switch_that_cannot_discard_is_discarded_on_restart() {
     assert_complete(&dir, &files);
     assert_eq!(journal_count(&fixture.library_root), 0);
     assert_eq!(
-        payload_count(&fixture.drive),
+        staging_count(&fixture.drive.join(VOLUME_STATE_DIR)),
         0,
         "recovery discards the copy"
     );
@@ -835,10 +845,8 @@ async fn a_copy_damaged_before_the_switch_is_not_switched_to() {
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
     let drive = fixture.drive.clone();
     fixture.library.set_before_switch(Box::new(move |_| {
-        let payloads = drive
-            .join(crate::model_library::volumes::VOLUME_STATE_DIR)
-            .join(crate::model_library::volumes::PAYLOADS_DIR);
-        let payload = std::fs::read_dir(payloads)
+        let staging = drive.join(VOLUME_STATE_DIR).join(STAGING_DIR);
+        let payload = std::fs::read_dir(staging)
             .unwrap()
             .next()
             .unwrap()
@@ -888,7 +896,7 @@ async fn a_payload_shared_by_two_models_is_kept_until_neither_uses_it() {
     let fixture = fixture().await;
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
-    move_and_wait(&fixture.library, MODEL, &volume).await;
+    place_as_v0_9(&fixture, MODEL, &volume);
     let copy = "llm/acme/copied";
     let copy_dir = add_model(&fixture.library, copy, &["model.gguf"]).await;
     std::fs::remove_file(copy_dir.join("model.gguf")).unwrap();
@@ -946,7 +954,7 @@ async fn unreferenced_payloads_and_unreadable_journals_are_reported() {
     let fixture = fixture().await;
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
-    move_and_wait(&fixture.library, MODEL, &volume).await;
+    place_as_v0_9(&fixture, MODEL, &volume);
     // A re-download replaced the link with a regular file.
     std::fs::remove_file(dir.join("model.gguf")).unwrap();
     std::fs::write(dir.join("model.gguf"), weights("model.gguf")).unwrap();

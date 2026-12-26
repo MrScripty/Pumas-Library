@@ -244,7 +244,7 @@ fn own_schema() -> std::result::Result<&'static OwnSchema, FoundIndexError> {
 
 fn build_own_schema() -> Result<OwnSchema> {
     let mut conn = Connection::open_in_memory()?;
-    ModelIndex::ensure_index_schema(&mut conn, &FTS5Config::default())?;
+    ModelIndex::ensure_index_schema(&mut conn, &FTS5Config::default(), true)?;
     ModelIndex::ensure_intent_schema(&mut conn)?;
     let mut statement = conn.prepare("SELECT type, name, sql FROM sqlite_schema")?;
     let objects = statement
@@ -277,6 +277,12 @@ fn foreign(kind: &str, name: &str) -> FoundIndexError {
     )
 }
 
+/// Refuse the database at `path` unless it is one Pumas makes. It is not
+/// opened for that. For a volume that comes from elsewhere.
+pub(crate) fn require_own_schema(path: &Path) -> std::result::Result<(), FoundIndexError> {
+    check_schema(path).map(|_| ())
+}
+
 /// Refuse a version this build does not know, any object it does not create
 /// itself, and any whose code reading `models` could run that differs from
 /// this build's. SQLite has not seen the file yet. Returns the names of the
@@ -285,13 +291,13 @@ fn check_schema(path: &Path) -> std::result::Result<HashSet<String>, FoundIndexE
     let own = own_schema()?;
     let schema = read_rows(path, own.len())?;
     let version = i64::from(schema.user_version);
-    if version > schema_identity::INDEX_SCHEMA_VERSION {
+    if version > schema_identity::NEWEST_SCHEMA_VERSION {
         return Err(FoundIndexError::new(
             FoundIndexProblem::NewerVersion,
             format!(
                 "a newer Pumas wrote this library (database version {version}; this Pumas reads \
                  up to {}). Update Pumas to open it",
-                schema_identity::INDEX_SCHEMA_VERSION
+                schema_identity::NEWEST_SCHEMA_VERSION
             ),
         ));
     }
@@ -361,7 +367,7 @@ fn read_rows(path: &Path, own: usize) -> std::result::Result<Schema, FoundIndexE
         ));
     }
     let limits = Limits {
-        newest_version: schema_identity::INDEX_SCHEMA_VERSION,
+        newest_version: schema_identity::NEWEST_SCHEMA_VERSION,
         // Each object is there at most once.
         rows: own,
         row_bytes: MAX_SQL_BYTES.unsigned_abs() as usize,

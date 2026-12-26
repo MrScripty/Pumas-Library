@@ -100,6 +100,39 @@ pub struct LibraryVolume {
     /// Recorded bytes of model files placed on this volume (additional
     /// volumes only).
     pub payload_bytes: u64,
+    /// Why nothing about the models on this volume can be changed now,
+    /// although it is online and they can be used. Absent when it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_refused: Option<VolumeRefusal>,
+    /// Models on this volume whose records and small files are not there
+    /// yet, as v0.9.0 left them. Pumas completes them by itself. Absent when
+    /// there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completing: Option<VolumeCompletion>,
+}
+
+/// How far the models of a v0.9.0 volume are completed (ADR 0019 §9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct VolumeCompletion {
+    /// Models completed since Pumas started.
+    pub completed: u32,
+    /// Models still to do, with the ones in `held_back`.
+    pub remaining: u32,
+    /// The model being completed now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// Models that cannot be completed now, and why. They work as before,
+    /// and Pumas tries again by itself.
+    pub held_back: Vec<HeldBackModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct HeldBackModel {
+    pub model_id: String,
+    pub code: VolumeRefusalCode,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,6 +242,25 @@ pub enum VolumeRefusalCode {
     /// A model file is open in another program in a way that stops it being
     /// replaced (Windows). The reason names the file; nothing was changed.
     FileInUse,
+    /// The volume holds other records than the ones this library knows, as
+    /// after restoring an older copy of the drive. Nothing on it is changed
+    /// until a person chooses with `choose_library_volume_records`.
+    RecordsDiverged,
+    /// The volume's own records cannot be read.
+    RecordsUnreadable,
+    /// Pumas has not read the volume's records yet. It does so by itself.
+    RecordsNotRead,
+    /// The folder a model would get on the volume already exists, or another
+    /// model there uses the same files.
+    ModelExistsOnVolume,
+    /// A model file is not there, or has another size than recorded.
+    FilesDiffer,
+    /// The filesystem may lose a folder that is renamed while the drive is
+    /// pulled out (FAT, exFAT, or one Pumas does not recognise).
+    UnsafeRename,
+    /// There is nothing to choose: the volume continues from the records
+    /// this library knows.
+    RecordsNotDiverged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -531,6 +583,25 @@ pub enum LibraryVolumeIssueCode {
     UnreferencedPayload,
     /// A staging directory on an online volume that no move owns.
     UnreferencedStaging,
+    /// A model of this library is also on a volume. The one the library uses
+    /// already stays in use; `bytes` is the size of the other.
+    ModelOnTwoVolumes,
+    /// A model is no longer on the volume that was its home.
+    ModelGone,
+    /// A file of a model on a volume is not there or has another size than
+    /// recorded. The model is not used.
+    FilesDiffer,
+    /// A file of a model on a volume has another content than recorded.
+    ContentDiffers,
+    /// Files of a model that are not on its volume, so a volume opened alone
+    /// lacks them.
+    NotOnVolume,
+    /// A model folder on a volume that is not used: its database does not
+    /// list it, or it could not be added.
+    UnlistedModel,
+    /// The volume's records do not continue from the ones this library
+    /// knows. A person chooses which to keep.
+    RecordsDiverged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,6 +620,8 @@ pub struct LibraryVolumeIssue {
     pub reason: String,
 }
 
+// One is made for each request; a `Box` would change the type for callers.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
@@ -573,6 +646,39 @@ pub enum UnregisterVolumeOutcome {
         code: VolumeRefusalCode,
         reason: String,
     },
+}
+
+/// Whose records stay when a volume went another way than this library knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum VolumeRecordsChoice {
+    /// The records on the volume replace the ones this library knows.
+    Volume,
+    /// The records this library knows replace the ones on the volume.
+    Library,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum VolumeRecordsOutcome {
+    Chosen {
+        volume_id: String,
+    },
+    Refused {
+        code: VolumeRefusalCode,
+        reason: String,
+    },
+}
+
+impl From<VolumeRefusal> for VolumeRecordsOutcome {
+    fn from(refusal: VolumeRefusal) -> Self {
+        Self::Refused {
+            code: refusal.code,
+            reason: refusal.reason,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

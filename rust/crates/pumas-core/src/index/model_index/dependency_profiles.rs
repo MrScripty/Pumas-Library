@@ -347,7 +347,7 @@ impl ModelIndex {
             None,
             Some(record.attached_at.clone()),
         )?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         self.publish_model_library_update_event_with_conn(&conn, event_id)?;
         Ok(true)
     }

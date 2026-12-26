@@ -7,7 +7,7 @@
 
 use pumas_library::model_library::{
     DismissFoundVolumeOutcome, LibraryVolumesReport, ModelMoveOutcome, OpenFoundVolumeOutcome,
-    RegisterVolumeOutcome, UnregisterVolumeOutcome,
+    RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeRecordsChoice, VolumeRecordsOutcome,
 };
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,16 @@ pub(crate) struct MoveModelToVolumeParams {
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct CancelModelMoveParams {
     pub(crate) model_id: String,
+}
+
+/// `choose_library_volume_records` request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ChooseLibraryVolumeRecordsParams {
+    pub(crate) volume_id: String,
+    /// The side whose records stay.
+    pub(crate) keep: VolumeRecordsChoice,
 }
 
 /// `open_found_library_volume` request.
@@ -129,6 +139,23 @@ impl UnregisterLibraryVolumeOutcome {
     }
 }
 
+/// `choose_library_volume_records` reply.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ChooseLibraryVolumeRecordsOutcome {
+    success: bool,
+    result: VolumeRecordsOutcome,
+}
+
+impl ChooseLibraryVolumeRecordsOutcome {
+    pub(crate) fn new(result: VolumeRecordsOutcome) -> Self {
+        Self {
+            success: matches!(result, VolumeRecordsOutcome::Chosen { .. }),
+            result,
+        }
+    }
+}
+
 /// `move_model_to_volume` and `cancel_model_move` reply.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -187,11 +214,12 @@ pub(crate) fn library_volumes_fixtures(
     use pumas_library::model_library::{
         FoundLeftOut, FoundModel, FoundModelFile, FoundModelFileState, FoundVolume,
         FoundVolumeCode, FoundVolumeContents, FoundVolumeKind, FoundVolumeOwner, FoundVolumeSearch,
-        FoundVolumeSearchState, LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode,
-        LibraryVolumeKind, LibraryVolumeState, MainDriveMarker, MainDriveMarkerState,
-        ModelMoveDirection, ModelMovePhase, ModelMoveStatus, ModelPlacement, ModelPlacementState,
-        UncheckedDrive, VolumeOfflineCategory, VolumeOfflineCode, VolumeRefusalCode,
-        LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
+        FoundVolumeSearchState, HeldBackModel, LibraryVolume, LibraryVolumeIssue,
+        LibraryVolumeIssueCode, LibraryVolumeKind, LibraryVolumeState, MainDriveMarker,
+        MainDriveMarkerState, ModelMoveDirection, ModelMovePhase, ModelMoveStatus, ModelPlacement,
+        ModelPlacementState, UncheckedDrive, VolumeCompletion, VolumeOfflineCategory,
+        VolumeOfflineCode, VolumeRefusal, VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION,
+        PRIMARY_VOLUME_ID,
     };
     let volume_id = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
     let travel_id = "0b5c3d1e-2f4a-4b6c-8d9e-0f1a2b3c4d5e";
@@ -209,6 +237,17 @@ pub(crate) fn library_volumes_fixtures(
         available_bytes: Some(200_000_000_000),
         model_count: 1,
         payload_bytes: 4_000_000_000,
+        changes_refused: None,
+        completing: Some(VolumeCompletion {
+            completed: 2,
+            remaining: 1,
+            current: Some("llm/example/next".into()),
+            held_back: vec![HeldBackModel {
+                model_id: "llm/example/on-second-drive".into(),
+                code: VolumeRefusalCode::InsufficientSpace,
+                reason: "Second drive has 1.0 MiB free; 7.5 MiB are needed".into(),
+            }],
+        }),
     };
     let found = FoundVolume {
         found_id: "5f1d7c2e9b8a4d3c".into(),
@@ -256,6 +295,7 @@ pub(crate) fn library_volumes_fixtures(
                 available_bytes: Some(50_000_000_000),
                 model_count: 60,
                 payload_bytes: 0,
+                completing: None,
                 ..second_drive.clone()
             },
             second_drive.clone(),
@@ -270,6 +310,11 @@ pub(crate) fn library_volumes_fixtures(
                 total_bytes: None,
                 available_bytes: None,
                 payload_bytes: 1_000_000_000,
+                changes_refused: Some(VolumeRefusal::new(
+                    VolumeRefusalCode::VolumeOffline,
+                    travel_reason,
+                )),
+                completing: None,
                 ..second_drive.clone()
             },
         ],
@@ -381,6 +426,25 @@ pub(crate) fn library_volumes_fixtures(
                 code: VolumeRefusalCode::InsufficientSpace,
                 reason: "Second drive has 1.0 GiB free; the move needs 7.5 GiB".into(),
             }))?,
+        ),
+        (
+            "choose_library_volume_records_chosen",
+            serde_json::to_value(ChooseLibraryVolumeRecordsOutcome::new(
+                VolumeRecordsOutcome::Chosen {
+                    volume_id: volume_id.into(),
+                },
+            ))?,
+        ),
+        (
+            "choose_library_volume_records_refused",
+            serde_json::to_value(ChooseLibraryVolumeRecordsOutcome::new(
+                VolumeRecordsOutcome::Refused {
+                    code: VolumeRefusalCode::RecordsNotDiverged,
+                    reason: "there is nothing to choose: the records on Second drive continue \
+                             from the ones this library knows"
+                        .into(),
+                },
+            ))?,
         ),
         (
             "open_found_library_volume_opened",

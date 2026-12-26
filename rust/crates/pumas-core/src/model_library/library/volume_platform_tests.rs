@@ -79,7 +79,7 @@ fn assert_untouched(fixture: &Fixture, dir: &Path, files: &[&str]) {
     assert_eq!(count(state.join("moves")), 0, "no journal");
     let volume_state = fixture.drive.join(VOLUME_STATE_DIR);
     assert_eq!(count(volume_state.join(STAGING_DIR)), 0, "no staging");
-    assert_eq!(count(payloads_root(&fixture.drive)), 0, "no payload");
+    assert_eq!(copies_on(&fixture.drive), 0, "no copy");
     for name in files {
         assert!(is_regular(&dir.join(name)), "{name} stays a file");
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), weights(name));
@@ -112,7 +112,7 @@ fn assert_still_placed(fixture: &Fixture, dir: &Path, files: &[&str]) {
     let count = |path: PathBuf| std::fs::read_dir(path).map_or(0, |entries| entries.count());
     assert_eq!(count(state.join("moves")), 0, "no journal");
     assert_eq!(count(state.join(STAGING_DIR)), 0, "no staging");
-    assert_eq!(count(payloads_root(&fixture.drive)), 1, "the payload stays");
+    assert_eq!(copies_on(&fixture.drive), 1, "the copy stays");
     for name in files {
         assert!(is_link(&dir.join(name)), "{name} stays placed");
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), weights(name));
@@ -168,11 +168,7 @@ async fn a_model_moves_to_a_volume_and_back_through_this_platforms_links() {
         assert!(is_regular(&dir.join(name)), "{name} is back");
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), weights(name));
     }
-    assert_eq!(
-        std::fs::read_dir(payloads_root(&fixture.drive)).map_or(0, |entries| entries.count()),
-        0,
-        "the placed copy is removed"
-    );
+    assert_eq!(copies_on(&fixture.drive), 0, "the placed copy is removed");
 }
 
 #[tokio::test]
@@ -386,7 +382,7 @@ async fn windows_originals_held_or_read_only_fail_the_move_whole() {
         assert!(is_regular(&dir.join(name)), "{name} stays the original");
     }
     assert_eq!(count(state.join("moves")), 0, "no journal");
-    assert_eq!(count(payloads_root(&fixture.drive)), 0, "no payload");
+    assert_eq!(copies_on(&fixture.drive), 0, "no copy");
 
     // Still held when the next move is planned: refused before any copy.
     let (code, _) = refused(&fixture.library, MODEL, &volume).await;

@@ -81,7 +81,7 @@ export function NetworkAccess({ onCopy }: { onCopy: Copies }) {
       )}
       {/* Also while it is off: to replace one that has ended, or bring your own first. */}
       {!editing && settings?.encryption !== 'none' && (status.certificate ?? !status.set_by_flags) && (
-        <Certificate certificate={status.certificate} busy={busy || status.set_by_flags} change={change} onCopy={onCopy} />
+        <Certificate certificate={status.certificate} canMake={Boolean(settings)} busy={busy || status.set_by_flags} change={change} onCopy={onCopy} />
       )}
     </section>
   );
@@ -209,8 +209,10 @@ function CopyLine({ text, label, what, onCopy, block = false }: {
   );
 }
 
-function Certificate({ certificate, busy, change, onCopy }: {
+function Certificate({ certificate, canMake, busy, change, onCopy }: {
   certificate: NetworkEndpointStatus['certificate'];
+  /** Pumas makes one for an address, so that comes first. */
+  canMake: boolean;
   busy: boolean;
   change: Change;
   onCopy: Copies;
@@ -242,10 +244,10 @@ function Certificate({ certificate, busy, change, onCopy }: {
       ) : (
         <div className="confirm-actions">
           {certificate && (
-            <>
-              <button type="button" className="btn" onClick={() => onCopy(certificate.pem, 'Certificate')}>Copy the certificate</button>
-              <button type="button" className="btn quiet" disabled={busy} onClick={() => setAsking(true)}>Make a new one</button>
-            </>
+            <button type="button" className="btn" onClick={() => onCopy(certificate.pem, 'Certificate')}>Copy the certificate</button>
+          )}
+          {certificate && canMake && (
+            <button type="button" className="btn quiet" disabled={busy} onClick={() => setAsking(true)}>Make a new one</button>
           )}
           <button type="button" className="btn quiet" disabled={busy} onClick={() => setOwn(true)}>Use your own</button>
         </div>

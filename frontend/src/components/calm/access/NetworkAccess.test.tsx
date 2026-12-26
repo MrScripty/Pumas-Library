@@ -179,7 +179,7 @@ describe('NetworkAccess', () => {
   });
 
   it('takes your own certificate before the first use', async () => {
-    const { api, user } = open(off());
+    const { api, user } = open(off(), { success: true, reason: null, status: off({ certificate: CERTIFICATE }) });
     await user.click(await screen.findByText('Certificate', { exact: false, selector: 'summary' }));
     expect(screen.queryByRole('button', { name: 'Make a new one' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Use your own' }));
@@ -187,6 +187,9 @@ describe('NetworkAccess', () => {
     await user.type(screen.getByLabelText('Private key (PEM)'), 'KEY');
     await user.click(screen.getByRole('button', { name: 'Use it' }));
     expect(api.use_network_certificate).toHaveBeenCalledWith({ certificate_pem: 'CERT', private_key_pem: 'KEY' });
+    // Pumas can make one only once it has an address.
+    expect(await screen.findByRole('button', { name: 'Copy the certificate' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Make a new one' })).not.toBeInTheDocument();
   });
 
   it('looks again by itself, and stops when it is closed', async () => {

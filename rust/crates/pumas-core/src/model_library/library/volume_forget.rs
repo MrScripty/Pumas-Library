@@ -17,8 +17,10 @@
 //! forgetting is repeated, or undone by connecting the drive: its homes decide
 //! again, and models that were already removed are added again. Only between
 //! the last two steps, which follow each other at once, its copy of a model
-//! that stays would be a second one. Nothing on the volume is written, and
-//! every step stops when it is connected.
+//! that stays would be a second one. A model that v0.9.0 placed there and that
+//! was never completed has no records on the volume: its files are reported
+//! then, and its details are where they were saved. Nothing on the volume is
+//! written, and every step stops when it is connected.
 
 use super::volume_homes::{being_switched, change_refusal};
 use super::*;
@@ -89,16 +91,18 @@ impl ModelLibrary {
             Err(answer) => return Ok(answer),
         };
         let mut failed = BTreeMap::new();
+        // For all models together, so that the answer does not come too late.
+        let mut waited = Duration::ZERO;
         for model_id in &forgetting.removed {
-            let asked_at = Instant::now();
             let deleted = loop {
                 let forgotten = ForgottenVolume {
                     volume_id: volume_id.to_string(),
                     saved: forgetting.saved.clone(),
                 };
                 match delete(model_id.clone(), forgotten).await {
-                    Err(PumasError::DownloadRootBusy) if self.may_wait(asked_at) => {
+                    Err(PumasError::DownloadRootBusy) if self.may_wait(waited) => {
                         tokio::time::sleep(SWITCH_RETRY).await;
+                        waited += SWITCH_RETRY;
                     }
                     deleted => break deleted,
                 }
@@ -116,8 +120,8 @@ impl ModelLibrary {
             .map_err(join_error("forget a library volume"))?
     }
 
-    fn may_wait(&self, asked_at: Instant) -> bool {
-        asked_at.elapsed() < WAIT_FOR_LIBRARY && !self.volumes.closing.cancelled()
+    fn may_wait(&self, waited: Duration) -> bool {
+        waited < WAIT_FOR_LIBRARY && !self.volumes.closing.cancelled()
     }
 
     /// Do `work` while nothing else writes the library, waiting for it.
@@ -126,7 +130,7 @@ impl ModelLibrary {
         let asked_at = Instant::now();
         let _grant = loop {
             match authority.root().try_acquire_execution_grant() {
-                Err(PumasError::DownloadRootBusy) if self.may_wait(asked_at) => {
+                Err(PumasError::DownloadRootBusy) if self.may_wait(asked_at.elapsed()) => {
                     std::thread::sleep(SWITCH_RETRY);
                 }
                 grant => break grant?,
@@ -268,9 +272,9 @@ impl ModelLibrary {
         forgetting: Forgetting,
         failed: &BTreeMap<String, String>,
     ) -> Result<ForgetVolumeOutcome> {
+        // Those that did go are not told otherwise.
+        let gone = forgetting.removed.len() - failed.len();
         let refused = |VolumeRefusal { code, reason }| {
-            // Those that did go are not told otherwise.
-            let gone = forgetting.removed.len() - failed.len();
             let reason = match gone {
                 0 => reason,
                 _ => format!(
@@ -325,14 +329,23 @@ impl ModelLibrary {
                     UnregisterVolumeOutcome::Unregistered { .. } => Ok(()),
                 },
             )
-        })?;
-        if let Err(refusal) = let_go {
-            return Ok(refused(refusal));
+        });
+        match let_go {
+            Ok(Ok(())) => {}
+            Ok(Err(refusal)) => return Ok(refused(refusal)),
+            Err(error) if gone == 0 => return Err(error),
+            Err(error) => {
+                return Ok(refused(VolumeRefusal::new(
+                    VolumeRefusalCode::VolumeInUse,
+                    format!("{} stays in the list for now: {error}", volume.label),
+                )))
+            }
         }
         self.volumes.changed.notify_one();
         Ok(ForgetVolumeOutcome::Forgotten {
             volume_id: volume.volume_id.clone(),
-            saved_to: (!forgetting.removed.is_empty())
+            // An earlier attempt may have saved all of them.
+            saved_to: exists(saved_for(&forgetting.saved))
                 .then(|| platform_display_path(saved_for(&forgetting.saved))),
             removed: forgetting.removed,
             kept: forgetting.kept,
@@ -530,8 +543,17 @@ impl ModelLibrary {
         Ok(None)
     }
 
-    /// Whether an unfinished move has, or may have, model files on its volume.
+    /// Whether an unfinished move has, or may have, model files on its volume
+    /// or on their way back from there.
     fn may_hold_a_copy(&self, journal: &MoveJournal, registered: &[RegisteredVolume]) -> bool {
+        let has_weights = |folder: &Path| {
+            exists(folder)
+                && ModelFiles::read(folder)
+                    .map_or(true, |files| files.regular.values().any(|weight| *weight))
+        };
+        if has_weights(&self.volumes.journals.primary_staging(&journal.move_id)) {
+            return true;
+        }
         let Some(volume) = registered
             .iter()
             .find(|volume| volume.volume_id == journal.volume_id)
@@ -548,11 +570,7 @@ impl ModelLibrary {
         };
         [here.volume_staging(), here.copy_dir()]
             .iter()
-            .filter(|folder| exists(folder))
-            .any(|folder| {
-                ModelFiles::read(folder)
-                    .map_or(true, |files| files.regular.values().any(|weight| *weight))
-            })
+            .any(|folder| has_weights(folder))
     }
 
     /// Settle a move or a cleanup that waits for a volume that is gone, with
@@ -714,13 +732,11 @@ impl ModelLibrary {
             .map_err(|error| PumasError::io_with_path(error, &library))?;
         self.index.save_records_to(model_id, &library)?;
         let main = self.library_root.join(model_id);
-        if !exists(&main) {
-            return Ok(());
-        }
         let folder = home_dir(saved, model_id);
         std::fs::create_dir_all(&folder)
             .map_err(|error| PumasError::io_with_path(error, &folder))?;
-        for entry in WalkDir::new(&main).min_depth(1) {
+        let entries = exists(&main).then(|| WalkDir::new(&main).min_depth(1));
+        for entry in entries.into_iter().flatten() {
             let entry = entry.map_err(|error| PumasError::Other(error.to_string()))?;
             if !entry.file_type().is_file() {
                 continue;
@@ -744,9 +760,9 @@ impl ModelLibrary {
             };
             homes::copy_file(&main, &folder, relative, in_place_of)?;
         }
-        sync_tree(saved)?;
+        sync_tree(&folder)?;
         // The folders above are new too.
-        let mut above = saved.parent();
+        let mut above = folder.parent();
         while let Some(folder) = above {
             sync_dir(folder)?;
             if folder == self.library_root {

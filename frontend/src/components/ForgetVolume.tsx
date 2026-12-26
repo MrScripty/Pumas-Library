@@ -31,8 +31,7 @@ function ForgottenText({ label, outcome }: { label: string; outcome: Forgotten }
         {label} is forgotten.
         {outcome.saved_to && (
           <>
-            {' '}The details of {outcome.removed.length === 1 ? '1 model' : `${outcome.removed.length} models`} that
-            left the library are saved in <span className="break-all">{outcome.saved_to}</span>
+            {' '}The details of the models that left the library are saved in <span className="break-all">{outcome.saved_to}</span>
           </>
         )}
       </p>

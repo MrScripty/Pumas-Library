@@ -595,7 +595,16 @@ async fn a_stopped_forgetting_is_repeated_or_undone_by_the_drive() {
             let (removed, kept, confirmation) = lost.ask().await;
             assert_eq!((removed.len(), kept.len()), (2, 2), "{when}");
             *lock(&lost.library().volumes.stop_at) = Some(step.to_string());
-            assert!(lost.forget(Some(&confirmation)).await.is_err(), "{when}");
+            // After the first model left, the answer says so.
+            let stopped = lost.forget(Some(&confirmation)).await;
+            match *step {
+                "forget: model kept" => assert!(
+                    matches!(&stopped, Ok(ForgetVolumeOutcome::Refused { reason, .. })
+                        if reason.contains("2 model(s) already left")),
+                    "{when}: {stopped:?}"
+                ),
+                _ => assert!(stopped.is_err(), "{when}: {stopped:?}"),
+            }
             if comes_back {
                 lost.plug_in().await;
                 let names = [
@@ -646,17 +655,19 @@ async fn a_stopped_forgetting_is_repeated_or_undone_by_the_drive() {
 /// the volume stays, and nothing is lost. What had left is added again.
 #[tokio::test]
 async fn a_drive_that_returns_while_it_is_forgotten_stops_it() {
-    for step in STEPS.iter().take(3) {
+    // The last one is after all models left: only letting go is to come.
+    for (step, time) in [(0, 1), (1, 1), (2, 1), (2, 2)] {
+        let step = &STEPS[step];
         let Some(mut lost) = with_everything().await else {
             return;
         };
         let (.., confirmation) = lost.ask().await;
         let (away, drive) = (lost.away(), lost.fixture.drive.clone());
-        let returns = std::sync::Once::new();
+        let times = std::sync::atomic::AtomicUsize::new(0);
         let at = *step;
         *lock(&lost.library().volumes.at_step) = Some(Arc::new(move |now: &str| {
-            if now == at {
-                returns.call_once(|| std::fs::rename(&away, &drive).unwrap());
+            if now == at && times.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == time {
+                std::fs::rename(&away, &drive).unwrap();
             }
         }));
         match lost.forget(Some(&confirmation)).await.unwrap() {
@@ -809,6 +820,66 @@ async fn a_cut_off_copy_of_a_home_without_hashes_is_removed() {
         assert!(is_link(&lost.dir.join(name)), "{name}");
         assert_eq!(std::fs::read(lost.dir.join(name)).unwrap(), weights(name));
     }
+}
+
+/// The drive has another version of a file, longer and with an older time than
+/// the move: what was copied of the old version is the last of it.
+#[tokio::test]
+async fn an_unlisted_copy_of_another_version_is_kept() {
+    let Some(mut lost) = Lost::homed().await else {
+        return;
+    };
+    lost.library()
+        .set_volume_crash_point(Some((JournalPhase::Copying, 1)));
+    move_and_wait(lost.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    let journals = &lost.library().volumes.journals;
+    let mut journal = journals.list().unwrap().remove(0);
+    let name = journal.files.remove(0).relative;
+    journals.write(&journal).unwrap();
+    let copy = journals.primary_staging(&journal.move_id).join(&name);
+    let old = std::fs::read(&copy).unwrap();
+    let on_drive = home_dir(&lost.fixture.drive, MODEL).join(&name);
+    std::fs::write(&on_drive, [b"new", old.as_slice()].concat()).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&on_drive)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
+    restart(&mut lost.fixture).await;
+    lost.library().recover_volume_moves().await.unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), old);
+}
+
+/// A move back from another drive stopped, the model got another version and
+/// went to the drive that is lost: what came back of the old one stays.
+#[tokio::test]
+async fn a_copy_on_its_way_back_from_another_volume_is_kept() {
+    let Some(mut lost) = Lost::homed().await else {
+        return;
+    };
+    let library = lost.library();
+    let mut journal = new_journal(
+        JournalKind::ToPrimary,
+        MODEL,
+        &lost.dir,
+        "a-volume-that-was-removed",
+        &lost.fixture.drive.with_file_name("other"),
+        "payload",
+        1,
+    );
+    let staging = library.volumes.journals.primary_staging(&journal.move_id);
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::write(staging.join(FILES[0]), b"an older version").unwrap();
+    journal.phase = JournalPhase::Verified;
+    journal.files = vec![not_verified(FILES[0].into(), 16)];
+    library.volumes.journals.write(&journal).unwrap();
+    lost.unplug().await;
+    let (removed, kept, _) = lost.ask().await;
+    assert!(removed.is_empty(), "{removed:?}");
+    assert!(kept[0].reason.contains("unfinished move"), "{kept:?}");
+    let copy = std::fs::read(staging.join(FILES[0])).unwrap();
+    assert_eq!(copy, b"an older version");
 }
 
 #[cfg(target_os = "linux")]

@@ -13,7 +13,7 @@ use crate::model_library::volumes::filesystem::{
     write_failure_code, FilesystemProbe,
 };
 use crate::model_library::volumes::finder::{self, OwnVolumes, VolumeFinder};
-use crate::model_library::volumes::homes::{missing_bytes, ModelFiles, Settled};
+use crate::model_library::volumes::homes::{is_beginning_of, missing_bytes, ModelFiles, Settled};
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, hash_file, new_journal, remove_dir_if_present,
     remove_file_if_present, replace_with_symlink, sync_dir, sync_tree, CopyControl, CopyError,
@@ -1174,7 +1174,9 @@ impl ModelLibrary {
                     bytes: Some(tree_bytes(&payload)),
                     reason: format!(
                         "model files on {} that no link in this library points to. Pumas keeps \
-                         them; {} can be removed if no other library or backup links to them",
+                         them. Before you remove {}, make sure that no other library or backup \
+                         links to them, and that their model did not leave this library while the \
+                         drive was away",
                         volume.label,
                         payload.display()
                     ),
@@ -2746,11 +2748,12 @@ impl ModelLibrary {
         let is_file = |path: PathBuf, size: u64| {
             std::fs::metadata(path).is_ok_and(|now| now.is_file() && now.len() == size)
         };
-        // A copy that was not verified may be cut off anywhere. It is no other
-        // version than a file it was made from that nobody has written since.
-        let is_source = |path: PathBuf, size: u64| {
-            std::fs::metadata(&path).is_ok_and(|now| now.is_file() && now.len() >= size)
-                && !self.volumes.journals.written_since(journal, &path)
+        // A copy that was not verified may be cut off anywhere. Only what it
+        // holds tells whether it is another version.
+        let is_source = |path: PathBuf, copy: &Path| {
+            Ok::<_, PumasError>(
+                path.is_file() && is_beginning_of(copy, &path, &self.volumes.closing)?,
+            )
         };
         let online = !from_volume || self.volume_still_online(journal).is_ok();
         for file in &files {
@@ -2760,8 +2763,9 @@ impl ModelLibrary {
                     // A person may have changed the original meanwhile.
                     true if !from_volume => here.is_file(),
                     true => {
-                        is_source(here, file.size)
-                            || is_source(journal.copy_dir().join(file.there()), file.size)
+                        let copy = staged.join(&file.relative);
+                        is_source(here, &copy)?
+                            || is_source(journal.copy_dir().join(file.there()), &copy)?
                     }
                     false => {
                         is_file(here, file.size)

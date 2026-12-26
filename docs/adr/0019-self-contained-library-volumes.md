@@ -166,11 +166,15 @@ if it is connected again it is offered as a found drive (§7).
   itself.
 - It is refused while the drive is connected, at its own place or another one
   and also when it cannot be used, and every step checks that again. The answer
-  then says which models already left and where their details are.
+  then says how many models already left and where their details are, one folder
+  for each.
 - The models that stay lose their links last, right before the registration goes.
   So a forgetting that was interrupted is repeated, or undone by connecting the
   drive. Only when Pumas was stopped between these two is the drive's copy of
-  such a model reported as a second one.
+  such a model reported as a second one. A model that v0.9.0 placed on the drive
+  and that was never completed (§9) has no records there. If it was already
+  removed when the drive comes back, its files are reported as files without a
+  model, and stay.
 
 ### 4. When a volume returns
 

@@ -70,7 +70,7 @@ The response contains one PNG:
 
 The example duration is illustrative, not a performance measurement. The PNG
 and the gateway JSON response are bounded by what an uncompressed picture of the
-requested size needs, so no picture of that size is refused for its bytes. Torch
+requested size needs, so this route refuses no picture of that size for its bytes. Torch
 serves any
 Diffusers image package through one generic adapter: `steps` and `guidance` are
 the pipeline call's own defaults (`guidance` is 0.0 for a pipeline that takes no

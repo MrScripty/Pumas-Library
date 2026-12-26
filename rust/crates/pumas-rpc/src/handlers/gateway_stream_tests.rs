@@ -236,6 +236,20 @@ async fn controlled_stream_body(
     (body, permits, backend, release)
 }
 
+#[test]
+fn an_event_split_between_chunks_is_known_to_be_whole() {
+    let whole = |chunks: &[&str]| {
+        let mut sent = gateway_stream::SentEnd::default();
+        chunks.iter().for_each(|chunk| sent.push(chunk.as_bytes()));
+        sent.is_whole()
+    };
+    assert!(whole(&[]));
+    assert!(whole(&["data: 1\n", "\n", ""]));
+    assert!(whole(&["data: 1\r\n", "\r", "\n"]));
+    assert!(!whole(&["data: 1\n\n", "data"]));
+    assert!(!whole(&["data: 1\r\n"]));
+}
+
 #[tokio::test]
 async fn progressive_body_retains_admission_and_reports_truncation_or_overflow() {
     for fault in [false, true] {

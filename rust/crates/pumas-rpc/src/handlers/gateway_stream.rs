@@ -117,10 +117,9 @@ pub(super) fn progressive_response(
             0usize,
             echo,
             caller,
-            // Whether what was sent so far ends with a whole event.
-            true,
+            SentEnd::default(),
         ),
-        move |(upstream, mut lifetime, count, mut echo, caller, whole)| async move {
+        move |(upstream, mut lifetime, count, mut echo, caller, mut sent)| async move {
             let mut stream = match upstream {
                 Upstream::Open(stream) => stream,
                 // The provider's end was seen; the echo's held line was flushed.
@@ -131,10 +130,10 @@ pub(super) fn progressive_response(
                 biased;
                 () = lifetime.cancelled() => {
                     caller.record(RequestRecord::stopped);
-                    let Some(event) = engine_exit_event(&lifetime, whole).await else {
+                    let Some(event) = engine_exit_event(&lifetime, &sent).await else {
                         return Err(transport_error());
                     };
-                    return Ok(Some((event, (Upstream::Lost, lifetime, count, echo, caller, true))));
+                    return Ok(Some((event, (Upstream::Lost, lifetime, count, echo, caller, sent))));
                 }
                 chunk = stream.next() => chunk,
             };
@@ -142,7 +141,7 @@ pub(super) fn progressive_response(
                 None => match echo.as_mut().map(SseModelEcho::finish) {
                     Some(rest) if !rest.is_empty() => Ok(Some((
                         Bytes::from(rest),
-                        (Upstream::Ended, lifetime, count, echo, caller, whole),
+                        (Upstream::Ended, lifetime, count, echo, caller, sent),
                     ))),
                     _ => Ok(None),
                 },
@@ -153,21 +152,18 @@ pub(super) fn progressive_response(
                         Some(echo) => Bytes::from(echo.push(&chunk)),
                         None => chunk,
                     };
-                    let whole = match &chunk[..] {
-                        [] => whole,
-                        sent => sent.ends_with(b"\n\n") || sent.ends_with(b"\r\n\r\n"),
-                    };
+                    sent.push(&chunk);
                     let upstream = Upstream::Open(stream);
                     Ok(Some((
                         chunk,
-                        (upstream, lifetime, count, echo, caller, whole),
+                        (upstream, lifetime, count, echo, caller, sent),
                     )))
                 }
                 Some(Ok(_)) => Err(transport_error()),
-                Some(Err(_)) => match engine_exit_event(&lifetime, whole).await {
+                Some(Err(_)) => match engine_exit_event(&lifetime, &sent).await {
                     Some(event) => Ok(Some((
                         event,
-                        (Upstream::Lost, lifetime, count, echo, caller, true),
+                        (Upstream::Lost, lifetime, count, echo, caller, sent),
                     ))),
                     None => Err(transport_error()),
                 },
@@ -193,11 +189,31 @@ enum Upstream {
     Lost,
 }
 
+/// The last bytes sent of an event stream, to know whether an event is open.
+#[derive(Default)]
+pub(super) struct SentEnd(Vec<u8>);
+
+impl SentEnd {
+    pub(super) fn push(&mut self, chunk: &[u8]) {
+        self.0.extend(&chunk[chunk.len().saturating_sub(4)..]);
+        self.0.drain(..self.0.len().saturating_sub(4));
+    }
+
+    /// Nothing was sent, or a blank line ended the last event.
+    pub(super) fn is_whole(&self) -> bool {
+        self.0.is_empty() || self.0.ends_with(b"\n\n") || self.0.ends_with(b"\r\n\r\n")
+    }
+}
+
 /// The `error` event for a stream whose engine died, in the shape of the
 /// OpenAI routes. `None` when the engine is not gone, or when the event would
 /// land inside an unfinished one.
-async fn engine_exit_event(lifetime: &GenerationTransport, whole: bool) -> Option<Bytes> {
-    let reason = lifetime.engine.as_ref().filter(|_| whole)?.exit_reason();
+async fn engine_exit_event(lifetime: &GenerationTransport, sent: &SentEnd) -> Option<Bytes> {
+    let reason = lifetime
+        .engine
+        .as_ref()
+        .filter(|_| sent.is_whole())?
+        .exit_reason();
     let error = serde_json::json!({"error": {
         "message": reason.await?,
         "type": "pumas_error",

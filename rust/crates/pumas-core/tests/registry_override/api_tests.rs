@@ -658,14 +658,51 @@ async fn a_running_process_keeps_the_instance_entry() {
     .unwrap();
     std::fs::write(&pid_file, std::process::id().to_string()).unwrap();
     let refused = api
-        .launch_runtime_profile(profile_id, "fake", &version_dir)
+        .launch_runtime_profile(profile_id.clone(), "fake", &version_dir)
         .await
         .unwrap();
     assert!(!refused.success);
+    // Another provider would have another PID file, and lose sight of it.
+    let refused = api.delete_runtime_profile(profile_id).await.unwrap_err();
+    assert!(refused
+        .to_string()
+        .contains("may still have a running process"));
     let error = api.shutdown_instance().await.unwrap_err().to_string();
     assert!(error.contains("instance shutdown incomplete"), "{error}");
     assert!(error.contains("not provably stale"), "{error}");
     assert_eq!(instance_entries(temp_dir.path()), 1);
+}
+
+/// Once the process that a PID file named is gone, nothing holds the entry.
+#[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+#[tokio::test]
+async fn an_older_process_that_ended_meanwhile_does_not_block_shutdown() {
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    let version_dir = temp_dir.path().join("llama-cpp-versions/fake");
+    let profile_id = engine_profile(&api, &version_dir, "exit 3").await;
+    let launched = api
+        .launch_runtime_profile(profile_id.clone(), "fake", &version_dir)
+        .await
+        .unwrap();
+    wait_for_failed(&api, &profile_id).await;
+    let log_path = launched.log_path.unwrap();
+    let pid_file = Path::new(&log_path).parent().unwrap().join("runtime.pid");
+    let mut older = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    std::fs::write(&pid_file, older.id().to_string()).unwrap();
+    let refused = api
+        .launch_runtime_profile(profile_id, "fake", &version_dir)
+        .await
+        .unwrap();
+    assert!(!refused.success);
+    older.kill().unwrap();
+    older.wait().unwrap();
+    api.shutdown_instance().await.unwrap();
+    assert_eq!(instance_entries(temp_dir.path()), 0);
 }
 
 /// A launch that never started a process leaves nothing to stop.

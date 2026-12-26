@@ -118,16 +118,29 @@ impl PumasApi {
             .snapshot(profile_id)
     }
 
-    /// What became of a profile's process, for a request that lost its
-    /// connection to it: an engine that ended by itself says how.
+    /// How much output a profile's process has written. A request notes it at
+    /// its start, to tell what the process said since.
+    pub fn owned_runtime_profile_output_length(
+        &self,
+        profile_id: &RuntimeProfileId,
+    ) -> Result<u64> {
+        self.try_primary()?
+            .runtime_profile_service
+            .process_owner
+            .output_length(profile_id)
+    }
+
+    /// What became of a profile's process on `endpoint`, for a request that
+    /// lost its connection to it: an engine that ended by itself says how.
     pub fn owned_runtime_profile_fate(
         &self,
         profile_id: &RuntimeProfileId,
+        endpoint: &crate::models::RuntimeEndpointUrl,
     ) -> Result<crate::runtime_profiles::OwnedRuntimeFate> {
         self.try_primary()?
             .runtime_profile_service
             .process_owner
-            .fate(profile_id)
+            .fate(profile_id, endpoint)
     }
 
     /// Prove that the current admitted child owns its configured loopback listener.

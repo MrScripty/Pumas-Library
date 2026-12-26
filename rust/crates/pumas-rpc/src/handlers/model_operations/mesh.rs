@@ -368,6 +368,7 @@ pub(super) async fn dispatch_mesh(
         log,
         log_start,
         stopped,
+        engine: EngineWatch::new(&state, served),
         events,
     };
     // The task owns the generation, the admission and any restart after it.
@@ -502,6 +503,7 @@ struct Generation {
     log: Option<PathBuf>,
     log_start: u64,
     stopped: tokio::sync::watch::Receiver<bool>,
+    engine: EngineWatch,
     events: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
 }
 
@@ -558,8 +560,7 @@ impl Generation {
             }
             Err(Failure::Report(rejection, admitted)) => {
                 self.store.discard(&self.artifact_id).await;
-                let engine = EngineWatch::new(&self.state, &self.served);
-                let rejection = engine.explain(rejection).await;
+                let rejection = self.engine.explain(rejection).await;
                 let _ = self.events.send(StreamEvent::Failed {
                     request_id,
                     error: OperationError::new(rejection, admitted),

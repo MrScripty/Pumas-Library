@@ -150,7 +150,9 @@ adapter declares neither.
 The PNG must match the requested dimensions. Its size is bounded by what a
 picture of those dimensions can need: four bytes a pixel, 1/64 of that for the
 container, and 64 KiB for metadata. The sidecar and the gateway derive the same
-bound. No picture of the requested size is refused for its bytes.
+bound, so neither refuses a picture of the requested size for its bytes. A typed
+operation's answer has a bound of its own, the `max_response_bytes` that the
+model's descriptor states.
 `steps`, `guidance`, and `memory_policy` are adapter-reported values the
 gateway relays into public metadata unchanged. These six canonical fields are
 required. Unknown additive private result fields are accepted within the

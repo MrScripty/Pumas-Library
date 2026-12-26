@@ -375,11 +375,53 @@ impl RuntimeProfileProcessOwner {
         Ok(())
     }
 
-    /// What became of the profile's process, for a request that lost its
-    /// connection to it.
-    pub(crate) fn fate(&self, id: &RuntimeProfileId) -> Result<OwnedRuntimeFate> {
-        let Some(observation) = self.snapshot(id)? else {
-            return Ok(OwnedRuntimeFate::NotOwned);
+    /// Refuse to change a profile while an ended session may have left a
+    /// process running: the change could move the PID file that names it.
+    pub(crate) fn ensure_settled(&self, profile_id: &RuntimeProfileId) -> Result<()> {
+        let registry = self
+            .registry
+            .lock()
+            .map_err(|_| failure("Runtime process registry poisoned"))?;
+        let Some(session) = registry.sessions.get(profile_id) else {
+            return Ok(());
+        };
+        let state = session
+            .state
+            .lock()
+            .map_err(|_| failure("Runtime process session poisoned"))?;
+        match &state.terminal {
+            Some(Err(reason)) => Err(failure(format!(
+                "Managed runtime profile {} may still have a running process: {reason}",
+                profile_id.as_str()
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// How much output the profile's process has written.
+    pub(crate) fn output_length(&self, id: &RuntimeProfileId) -> Result<u64> {
+        let log_file = self
+            .registry
+            .lock()
+            .map_err(|_| failure("Runtime process registry poisoned"))?
+            .sessions
+            .get(id)
+            .map(|session| session.spec.log_file.clone());
+        Ok(log_file
+            .and_then(|path| std::fs::metadata(path).ok())
+            .map_or(0, |metadata| metadata.len()))
+    }
+
+    /// What became of the profile's process on `endpoint`, for a request that
+    /// lost its connection to it.
+    pub(crate) fn fate(
+        &self,
+        id: &RuntimeProfileId,
+        endpoint: &RuntimeEndpointUrl,
+    ) -> Result<OwnedRuntimeFate> {
+        let observation = match self.snapshot(id)? {
+            Some(observation) if &observation.endpoint_url == endpoint => observation,
+            _ => return Ok(OwnedRuntimeFate::NotOwned),
         };
         {
             let registry = self
@@ -1098,11 +1140,19 @@ async fn drain_session(session: &Session) -> Result<bool> {
             session.observer_terminal.send_replace(Some(true));
         }
         {
-            let state = session
+            let mut state = session
                 .state
                 .lock()
                 .map_err(|_| failure("Runtime process session poisoned"))?;
             if state.joined && state.observer.is_none() && state.terminal_observer.is_none() {
+                // Nothing of this launch is left; only the process that the
+                // PID file names can still run.
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                if matches!(state.terminal, Some(Err(_)))
+                    && stale_pid_record(&session.spec.pid_file).is_ok()
+                {
+                    state.terminal = Some(Ok(matches!(state.launch, Some(Ok(_)))));
+                }
                 if let Some(error) = &state.observer_error {
                     return Err(failure(error.clone()));
                 }
@@ -2099,7 +2149,9 @@ mod tests {
     async fn an_ended_engine_says_how_and_makes_way_for_the_next_launch() {
         let fixture = Fixture::new();
         let id = RuntimeProfileId::parse("controlled-fixture").unwrap();
-        assert_eq!(fixture.owner.fate(&id).unwrap(), OwnedRuntimeFate::NotOwned);
+        let endpoint = RuntimeEndpointUrl::parse("http://127.0.0.1:39123").unwrap();
+        let fate = || fixture.owner.fate(&id, &endpoint).unwrap();
+        assert_eq!(fate(), OwnedRuntimeFate::NotOwned);
         fixture.owner.settle_ended(&id).await.unwrap();
         let (config, spec, guard) = fixture.launch(
             // A signal that leaves no core file.
@@ -2112,14 +2164,14 @@ mod tests {
             .await
             .unwrap();
         // It runs, but nothing listens on its endpoint.
-        assert_eq!(fixture.owner.fate(&id).unwrap(), OwnedRuntimeFate::Ending);
+        assert_eq!(fate(), OwnedRuntimeFate::Ending);
         fixture.owner.settle_ended(&id).await.unwrap();
         assert!(fixture.owner.ensure_inactive(&id).is_err());
 
         std::fs::write(fixture.root.path().join("end"), "").unwrap();
         let exit = tokio::time::timeout(Duration::from_secs(6), async {
             loop {
-                if let OwnedRuntimeFate::Exited(exit) = fixture.owner.fate(&id).unwrap() {
+                if let OwnedRuntimeFate::Exited(exit) = fate() {
                     break exit;
                 }
                 tokio::time::sleep(OBSERVATION_INTERVAL).await;
@@ -2127,7 +2179,13 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(exit.out_of_gpu_memory);
+        assert!(exit.out_of_gpu_memory_since(0));
+        // The profile now stands for another server; its end is not this one.
+        let other = RuntimeEndpointUrl::parse("http://127.0.0.1:39124").unwrap();
+        assert_eq!(
+            fixture.owner.fate(&id, &other).unwrap(),
+            OwnedRuntimeFate::NotOwned
+        );
         assert!(exit.status.contains("SIGUSR1"), "{}", exit.status);
 
         fixture.owner.settle_ended(&id).await.unwrap();
@@ -2143,7 +2201,7 @@ mod tests {
                 .success
         );
         assert!(fixture.owner.stop(&id).await.unwrap());
-        assert_eq!(fixture.owner.fate(&id).unwrap(), OwnedRuntimeFate::Stopped);
+        assert_eq!(fate(), OwnedRuntimeFate::Stopped);
     }
 
     #[tokio::test]

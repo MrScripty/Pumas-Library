@@ -63,6 +63,9 @@ fn fake_engine_entry() {
         }
         let job = request.starts_with("GET /sdcpp/v1/jobs/");
         if !job && !request.starts_with("POST ") {
+            if request.starts_with("GET /survived ") {
+                eprintln!("{OUT_OF_MEMORY}");
+            }
             answer(&mut socket, "{}");
             continue;
         }
@@ -74,8 +77,8 @@ fn fake_engine_entry() {
                  Transfer-Encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n",
                 event.len()
             );
-            // Let the first event through before the end.
-            std::thread::sleep(Duration::from_millis(200));
+            // The test read the event and connects to say so.
+            let _ = listener.accept();
         }
         if job || request.contains("huge") {
             eprintln!("{OUT_OF_MEMORY}");
@@ -138,12 +141,6 @@ impl FakeEngine {
             "Fake engine",
         );
         profile.endpoint_url = None;
-        // Tests run side by side; the port a profile gets by default follows
-        // from its id.
-        let vacant = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        profile.port = RuntimePort::parse(vacant.local_addr().unwrap().port()).ok();
-        drop(vacant);
-        state.api.upsert_runtime_profile(profile).await.unwrap();
         let served = ServedModelStatus {
             model_id: "models/llama".into(),
             model_alias: Some("llama".into()),
@@ -168,12 +165,27 @@ impl FakeEngine {
             served,
             root,
         };
-        engine.load().await;
-        engine
+        // Tests run side by side, and one may take the port another found
+        // vacant; the engine then ends before it listens.
+        for _ in 0..10 {
+            let vacant = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            profile.port = RuntimePort::parse(vacant.local_addr().unwrap().port()).ok();
+            drop(vacant);
+            let api = &engine.state.api;
+            api.upsert_runtime_profile(profile.clone()).await.unwrap();
+            if engine.try_load().await {
+                return engine;
+            }
+        }
+        panic!("the fake engine found no port");
     }
 
     /// Start the engine and record its model as served, as a load does.
     async fn load(&mut self) {
+        assert!(self.try_load().await, "the fake engine listens");
+    }
+
+    async fn try_load(&mut self) -> bool {
         let api = &self.state.api;
         let profile_id = self.served.profile_id.clone();
         let launched = api
@@ -188,18 +200,30 @@ impl FakeEngine {
         assert!(launched.success, "{:?}", launched.error);
         let owned = api.observe_owned_runtime_profile(&profile_id).unwrap();
         let owned = owned.unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while !api
-                .owned_runtime_profile_has_listener(&profile_id, &owned)
-                .unwrap()
-            {
-                tokio::time::sleep(Duration::from_millis(20)).await;
+        let listens = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match api.owned_runtime_profile_has_listener(&profile_id, &owned) {
+                    Ok(true) => break true,
+                    Ok(false) => tokio::time::sleep(Duration::from_millis(20)).await,
+                    Err(_) => break false,
+                }
             }
         })
         .await
-        .expect("the fake engine listens");
+        .expect("the fake engine listens or ends");
+        if !listens {
+            return false;
+        }
         self.served.endpoint_url = Some(owned.endpoint_url);
         api.record_served_model(self.served.clone()).await.unwrap();
+        true
+    }
+
+    /// Let an engine that sent its first event end.
+    fn first_event_was_read(&self) {
+        let endpoint = self.served.endpoint_url.as_ref().unwrap().as_str();
+        let address = endpoint.trim_start_matches("http://").trim_end_matches('/');
+        std::net::TcpStream::connect(address).unwrap();
     }
 
     async fn wait_until_unloaded(&self) {
@@ -271,6 +295,10 @@ async fn a_request_learns_that_its_engine_ran_out_of_gpu_memory_and_a_new_load_w
         );
         engine.load().await;
     }
+    // What the engine survived earlier is not why it ends now.
+    let endpoint = engine.served.endpoint_url.clone().unwrap();
+    let survived = format!("{}/survived", endpoint.as_str().trim_end_matches('/'));
+    assert!(reqwest::get(survived).await.unwrap().status().is_success());
     let response = engine.chat("small", false).await;
     let body = json_body(response).await;
     let message = body["error"]["message"].as_str().unwrap();
@@ -291,7 +319,12 @@ async fn a_stream_ends_with_the_reason_before_it_breaks() {
     let mut stream = response.into_body().into_data_stream();
     let broken = loop {
         match futures::StreamExt::next(&mut stream).await {
-            Some(Ok(bytes)) => events.extend_from_slice(&bytes),
+            Some(Ok(bytes)) => {
+                if events.is_empty() {
+                    engine.first_event_was_read();
+                }
+                events.extend_from_slice(&bytes);
+            }
             Some(Err(_)) => break true,
             None => break false,
         }
@@ -327,8 +360,15 @@ async fn a_typed_operation_learns_why_its_engine_is_gone() {
     engine.load().await;
     request["stream"] = json!(true);
     let response = operation(engine.state.clone(), request).await;
-    let events = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-    let events = String::from_utf8(events.to_vec()).unwrap();
+    let mut stream = response.into_body().into_data_stream();
+    let mut events = String::new();
+    while let Some(event) = futures::StreamExt::next(&mut stream).await {
+        let event = String::from_utf8(event.unwrap().to_vec()).unwrap();
+        if event.contains("event: delta") {
+            engine.first_event_was_read();
+        }
+        events.push_str(&event);
+    }
     let failed = events.split("event: failed\ndata: ").nth(1).unwrap();
     let failed: Value = serde_json::from_str(failed.trim()).unwrap();
     assert_eq!(failed["error"]["outcome"], "unknown");

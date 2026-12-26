@@ -10,7 +10,7 @@ use crate::server::{AppState, ShutdownRequest};
 use axum::body::{to_bytes, Body};
 use axum::http::{header, StatusCode};
 use axum::response::Response;
-use pumas_library::models::{RuntimeProfileId, ServedModelStatus};
+use pumas_library::models::{RuntimeEndpointUrl, RuntimeProfileId, ServedModelStatus};
 use pumas_library::runtime_profiles::OwnedRuntimeFate;
 use pumas_library::PumasApi;
 use serde_json::Value;
@@ -28,10 +28,14 @@ pub(super) struct EngineWatch {
     api: Arc<PumasApi>,
     shutdown: ShutdownRequest,
     profile_id: RuntimeProfileId,
+    endpoint: Option<RuntimeEndpointUrl>,
+    /// How much the engine had said when the request began.
+    output_length: u64,
     name: String,
 }
 
 impl EngineWatch {
+    /// Begin to watch when the request begins, before it reaches the engine.
     pub(super) fn new(state: &AppState, served: &ServedModelStatus) -> Self {
         let name = state
             .provider_registry
@@ -43,6 +47,11 @@ impl EngineWatch {
             api: state.api.clone(),
             shutdown: state.shutdown_request.clone(),
             profile_id: served.profile_id.clone(),
+            endpoint: served.endpoint_url.clone(),
+            output_length: state
+                .api
+                .owned_runtime_profile_output_length(&served.profile_id)
+                .unwrap_or(0),
             name,
         }
     }
@@ -54,6 +63,8 @@ impl EngineWatch {
             api: state.api.clone(),
             shutdown: state.shutdown_request.clone(),
             profile_id: RuntimeProfileId::parse(profile_id).unwrap(),
+            endpoint: None,
+            output_length: 0,
             name: "The engine".into(),
         }
     }
@@ -61,10 +72,14 @@ impl EngineWatch {
     /// Why the engine is gone, when it ended by itself. `None` when it runs,
     /// when Pumas stopped it, and when it is not Pumas' own.
     pub(super) async fn exit_reason(&self) -> Option<String> {
+        let endpoint = self.endpoint.as_ref()?;
         let exit = async {
             let mut running = false;
             loop {
-                match self.api.owned_runtime_profile_fate(&self.profile_id) {
+                match self
+                    .api
+                    .owned_runtime_profile_fate(&self.profile_id, endpoint)
+                {
                     Ok(OwnedRuntimeFate::Exited(exit)) => return Some(exit),
                     // An engine that dies may still listen for an instant.
                     Ok(OwnedRuntimeFate::Running) if !running => running = true,
@@ -84,7 +99,7 @@ impl EngineWatch {
             exit = tokio::time::timeout(EXIT_WAIT, exit) => exit.ok().flatten(),
         }?;
         let name = &self.name;
-        Some(if exit.out_of_gpu_memory {
+        Some(if exit.out_of_gpu_memory_since(self.output_length) {
             format!(
                 "{name} ran out of GPU memory and stopped before it finished this request. \
                  Load the model again before the next request, and send a smaller one or free \

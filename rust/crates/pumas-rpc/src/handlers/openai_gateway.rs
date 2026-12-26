@@ -1646,6 +1646,7 @@ async fn handle_image_generation(
         marker.marker.store(true, Ordering::Release);
     }
     access.caller.record(RequestRecord::sent);
+    let engine = EngineWatch::new(state, &served);
     match torch_client
         .generate_image(&TorchImageRequest {
             model_id: provider_request_model_id(&served, &state.provider_registry),
@@ -1667,9 +1668,7 @@ async fn handle_image_generation(
                 access.caller.record(RequestRecord::result_unknown);
             }
             let response = super::openai_gateway_images::provider_error(&error);
-            EngineWatch::new(state, &served)
-                .explain_response(response)
-                .await
+            engine.explain_response(response).await
         }
     }
 }

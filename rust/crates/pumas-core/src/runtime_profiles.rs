@@ -982,6 +982,7 @@ impl RuntimeProfileService {
         let operation_guard = self.begin_profile_operation(profile.profile_id.clone())?;
         self.process_owner.settle_ended(&profile.profile_id).await?;
         self.process_owner.ensure_inactive(&profile.profile_id)?;
+        self.process_owner.ensure_settled(&profile.profile_id)?;
         validate_profile_config(&profile, &self.provider_registry, &self.provider_adapters).await?;
         let profile_id = profile.profile_id.clone();
         let launcher_root = self.launcher_root.clone();
@@ -1013,6 +1014,7 @@ impl RuntimeProfileService {
         let operation_guard = self.begin_profile_operation(profile_id.clone())?;
         self.process_owner.settle_ended(&profile_id).await?;
         self.process_owner.ensure_inactive(&profile_id)?;
+        self.process_owner.ensure_settled(&profile_id)?;
         self.mutate_config(move |config| {
             let _guard = operation_guard;
             config

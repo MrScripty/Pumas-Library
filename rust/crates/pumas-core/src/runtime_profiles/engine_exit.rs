@@ -14,31 +14,40 @@ const LAST_WORDS: u64 = 16 * 1024;
 pub struct EngineExit {
     /// The process' exit status, e.g. `signal: 6 (SIGABRT)`.
     pub status: String,
-    /// The engine's own output says that it ran out of GPU memory.
-    pub out_of_gpu_memory: bool,
+    /// Where the engine's output last says that it ran out of GPU memory, in
+    /// bytes from its start; `None` when its last words do not.
+    gpu_memory_at: Option<u64>,
 }
 
 impl EngineExit {
     pub(crate) fn observe(status: ExitStatus, log_file: Option<&Path>) -> Self {
+        let reported = log_file
+            .filter(|_| ended_by_itself(status))
+            .and_then(|path| {
+                gpu_memory_reported_at(path).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "Output of the ended runtime is unreadable");
+                    None
+                })
+            });
         Self {
-            out_of_gpu_memory: ended_by_itself(status)
-                && log_file.is_some_and(|path| match last_words(path) {
-                    Ok(output) => says_out_of_gpu_memory(&output),
-                    Err(error) => {
-                        tracing::warn!(%error, "Output of the ended runtime is unreadable");
-                        false
-                    }
-                }),
             status: status.to_string(),
+            gpu_memory_at: reported,
         }
+    }
+
+    /// Whether the engine said that it ran out of GPU memory after its output
+    /// was `output_length` bytes long. An engine can survive such a failure,
+    /// so what it said before a request does not explain that request's end.
+    pub fn out_of_gpu_memory_since(&self, output_length: u64) -> bool {
+        self.gpu_memory_at.is_some_and(|at| at >= output_length)
     }
 }
 
 impl std::fmt::Display for EngineExit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "Managed runtime exited: {}", self.status)?;
-        if self.out_of_gpu_memory {
-            formatter.write_str("; it ran out of GPU memory")?;
+        if self.gpu_memory_at.is_some() {
+            formatter.write_str("; its last output says that it ran out of GPU memory")?;
         }
         Ok(())
     }
@@ -63,6 +72,7 @@ pub enum OwnedRuntimeFate {
 
 /// An engine that finished normally, or that somebody ended from outside, did
 /// not end because of an earlier allocation failure still in its output.
+/// Windows does not tell an end from outside from any other failure.
 fn ended_by_itself(status: ExitStatus) -> bool {
     #[cfg(unix)]
     {
@@ -77,33 +87,38 @@ fn ended_by_itself(status: ExitStatus) -> bool {
     !status.success()
 }
 
-fn last_words(path: &Path) -> std::io::Result<String> {
+fn gpu_memory_reported_at(path: &Path) -> std::io::Result<Option<u64>> {
     let mut file = std::fs::File::open(path)?;
-    let length = file.metadata()?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(LAST_WORDS)))?;
+    let mut at = file.metadata()?.len().saturating_sub(LAST_WORDS);
+    file.seek(SeekFrom::Start(at))?;
     let mut bytes = Vec::new();
     file.take(LAST_WORDS).read_to_end(&mut bytes)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let mut reported = None;
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        if says_out_of_gpu_memory(&String::from_utf8_lossy(line)) {
+            reported = Some(at);
+        }
+        at += line.len() as u64;
+    }
+    Ok(reported)
 }
 
 /// Whether a line reports a failed GPU allocation. The words are those of the
 /// GPU interfaces (`cudaMalloc failed: out of memory`, `CUDA out of memory`,
 /// `ErrorOutOfDeviceMemory`), so no engine needs its own entry. A bare "out of
 /// memory" may be about main memory and does not count.
-fn says_out_of_gpu_memory(output: &str) -> bool {
+fn says_out_of_gpu_memory(line: &str) -> bool {
     const GPU_WORDS: [&str; 11] = [
         "cuda", "hip", "rocm", "xpu", "mps", "gpu", "vulkan", "vk", "metal", "sycl", "musa",
     ];
-    output.lines().any(|line| {
-        let line = line.to_ascii_lowercase();
-        let letters: String = line.chars().filter(char::is_ascii_alphanumeric).collect();
-        letters.contains("outofdevicememory")
-            || letters.contains("commandbuffercallbackerroroutofmemory")
-            || (letters.contains("outofmemory")
-                && line
-                    .split(|c: char| !c.is_ascii_alphanumeric())
-                    .any(|word| GPU_WORDS.iter().any(|gpu| word.starts_with(gpu))))
-    })
+    let line = line.to_ascii_lowercase();
+    let letters: String = line.chars().filter(char::is_ascii_alphanumeric).collect();
+    letters.contains("outofdevicememory")
+        || letters.contains("commandbuffercallbackerroroutofmemory")
+        || (letters.contains("outofmemory")
+            && line
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| GPU_WORDS.iter().any(|gpu| word.starts_with(gpu))))
 }
 
 #[cfg(test)]
@@ -114,7 +129,7 @@ mod tests {
     fn gpu_allocation_failures_are_recognised_whichever_engine_reports_them() {
         for output in [
             "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 9216.00 MiB on device 0: \
-             cudaMalloc failed: out of memory\nGGML_ASSERT(buffer) failed",
+             cudaMalloc failed: out of memory",
             "ggml-cuda.cu:128: CUDA error: out of memory",
             "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB.",
             "torch.OutOfMemoryError: HIP out of memory. Tried to allocate 2.00 GiB.",
@@ -134,7 +149,7 @@ mod tests {
             "",
             "error:0A000041:SSL routines::out of memory",
             "std::bad_alloc: out of memory",
-            "cuda device 0 ready\nmain: out of memory",
+            "main: out of memory",
             "CUDA error: invalid device ordinal",
             "the ship ran out of memory cards",
         ] {
@@ -151,17 +166,24 @@ mod tests {
         let mut output = vec![b'x'; 40 * 1024];
         output.extend_from_slice(b"\n\xffCUDA error: out of memory\n");
         std::fs::write(&log, output).unwrap();
-        let blamed = |raw| EngineExit::observe(ExitStatus::from_raw(raw), Some(&log));
-        assert!(blamed(libc::SIGABRT).out_of_gpu_memory);
-        assert!(blamed(1 << 8).out_of_gpu_memory);
-        assert!(!blamed(0).out_of_gpu_memory);
-        assert!(!blamed(libc::SIGTERM).out_of_gpu_memory);
-        assert!(!blamed(libc::SIGKILL).out_of_gpu_memory);
-        assert!(!EngineExit::observe(ExitStatus::from_raw(1 << 8), None).out_of_gpu_memory);
+        let ended = |raw| EngineExit::observe(ExitStatus::from_raw(raw), Some(&log));
+        let blamed = |raw| ended(raw).out_of_gpu_memory_since(0);
+        assert!(blamed(libc::SIGABRT));
+        assert!(blamed(1 << 8));
+        assert!(!blamed(0));
+        assert!(!blamed(libc::SIGTERM));
+        assert!(!blamed(libc::SIGKILL));
+        let silent = EngineExit::observe(ExitStatus::from_raw(1 << 8), None);
+        assert!(!silent.out_of_gpu_memory_since(0));
+        // A failure that the engine survived does not explain a later end.
+        let reported_at = 40 * 1024 + 1;
+        assert!(ended(1 << 8).out_of_gpu_memory_since(reported_at));
+        assert!(!ended(1 << 8).out_of_gpu_memory_since(reported_at + 1));
         // The conclusion only, not the output.
         assert_eq!(
-            blamed(1 << 8).to_string(),
-            "Managed runtime exited: exit status: 1; it ran out of GPU memory"
+            ended(1 << 8).to_string(),
+            "Managed runtime exited: exit status: 1; its last output says that it ran out of GPU \
+             memory"
         );
     }
 }

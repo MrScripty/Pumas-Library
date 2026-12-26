@@ -80,15 +80,20 @@ describe('CloudSharing', () => {
     expect(screen.getByTestId('connector-alias-openai:large')).toBeDisabled();
   });
 
-  it('stops sharing a model that was clicked while another change ran', async () => {
+  it('stops sharing all models that were unticked while another change ran', async () => {
     const user = userEvent.setup();
     const large = { model_id: 'openai:large', alias: 'big', offered: true };
-    const { run, sent, finish } = setup({ picked: [large, { ...large, model_id: 'openai:small', alias: 'small' }], busy: true });
-    await user.click(within(screen.getByTestId('connector-cloud-pick-openai:large')).getByRole('checkbox'));
+    const others = ['small', 'tiny', 'kept'].map((alias) => ({ ...large, model_id: `openai:${alias}`, alias }));
+    const { run, sent, finish } = setup({ picked: [large, ...others], busy: true });
+    const box = (id: string) => within(screen.getByTestId(`connector-cloud-pick-openai:${id}`)).getByRole('checkbox');
+    for (const id of ['large', 'small', 'tiny', 'kept', 'kept']) await user.click(box(id));
+    expect(box('small')).not.toBeChecked();
+    expect(box('kept')).toBeChecked();
+    expect(screen.getAllByText('Stopping…')).toHaveLength(3);
     expect(run).not.toHaveBeenCalled();
     finish();
     expect(run).toHaveBeenCalledTimes(1);
-    expect(await sent()).toEqual([expect.objectContaining({ picked_cloud_models: [{ model_id: 'openai:small', alias: 'small' }] })]);
+    expect(await sent()).toEqual([expect.objectContaining({ picked_cloud_models: [{ model_id: 'openai:kept', alias: 'kept' }] })]);
   });
 
   it('asks to accept the notice of each provider, with its terms, before a model can be shared', async () => {

@@ -56,6 +56,15 @@ export function CloudSharing({ descriptor, policy, busy, run }: CloudSharingProp
     }).then((done) => setRefused(done ? null : { at, reason }));
   };
   const picks = picked.map(({ model_id, alias }) => ({ model_id, alias }));
+  // Leaving a name field saves it, so models can be unticked while a change
+  // runs. They leave the list together: a list for each would share the others
+  // again.
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    if (stopping.size === 0 || busy) return;
+    setStopping(new Set());
+    setPicks(picks.filter((pick) => !stopping.has(pick.model_id)));
+  });
   // A budget that was set or removed changes what can be shared.
   const onEditing = useCallback((editing: boolean) => {
     if (!editing) reload();
@@ -81,7 +90,13 @@ export function CloudSharing({ descriptor, policy, busy, run }: CloudSharingProp
               onAlias={(alias) => setPicks(picks.map((other) => (
                 other.model_id === pick.model_id ? { model_id: pick.model_id, ...(alias && { alias }) } : other
               )))}
-              onStop={() => setPicks(picks.filter((other) => other.model_id !== pick.model_id))}
+              stopping={stopping.has(pick.model_id)}
+              onStop={(stop) => setStopping((current) => {
+                const next = new Set(current);
+                if (stop) next.add(pick.model_id);
+                else next.delete(pick.model_id);
+                return next;
+              })}
             />
           ))}
         </ul>
@@ -130,26 +145,20 @@ function mostText(amount: string | null | undefined): string | null {
   return amount ? `Up to ${money(amount, 'USD')} per request` : null;
 }
 
-function PickedRow({ pick, provider, busy, onAlias, onStop }: {
+function PickedRow({ pick, provider, busy, stopping, onAlias, onStop }: {
   pick: ConnectorPickedCloudModel;
   provider: string | undefined;
   busy: boolean;
+  stopping: boolean;
   onAlias: (alias: string) => void;
-  onStop: () => void;
+  onStop: (stop: boolean) => void;
 }) {
   const { model_id: modelId, alias, offered, refusal } = pick;
-  const detail = refusal?.reason ?? mostText(pick.most_per_request);
-  // Leaving the name field saves it, so this can be clicked while that runs.
-  const [stopping, setStopping] = useState(false);
-  useEffect(() => {
-    if (!stopping || busy) return;
-    setStopping(false);
-    onStop();
-  }, [stopping, busy, onStop]);
+  const detail = stopping ? 'Stopping…' : refusal?.reason ?? mostText(pick.most_per_request);
   return (
     <li className="li cloud-share" data-testid={`connector-cloud-pick-${modelId}`}>
       <label className="name pick">
-        <input type="checkbox" checked={!stopping} onChange={(event) => setStopping(!event.target.checked)} />
+        <input type="checkbox" checked={!stopping} onChange={(event) => onStop(!event.target.checked)} />
         <span>
           <span className="n1">{modelId}</span>
           {detail && <span className="n2">{detail}</span>}

@@ -194,6 +194,20 @@ pub(super) fn provider_error(failure: &TorchImageError) -> Response {
             "invalid_backend_response",
             "Image runtime returned an invalid image response",
         ),
+        TorchImageError::WrongSize { width, height } => error(
+            StatusCode::BAD_GATEWAY,
+            "invalid_backend_response",
+            &format!(
+                "The model made a {width}x{height} picture instead of the size the request asked for"
+            ),
+        ),
+        TorchImageError::TooManyBytes { max_bytes } => error(
+            StatusCode::BAD_GATEWAY,
+            "invalid_backend_response",
+            &format!(
+                "The finished picture is larger than the {max_bytes} bytes a picture of the requested size can take"
+            ),
+        ),
         TorchImageError::UnsupportedOption { option } => error(
             StatusCode::BAD_REQUEST,
             "unsupported_option",
@@ -428,6 +442,11 @@ mod tests {
             TorchImageError::Unreached,
             TorchImageError::Transport,
             TorchImageError::InvalidBackendResult,
+            TorchImageError::WrongSize {
+                width: 640,
+                height: 480,
+            },
+            TorchImageError::TooManyBytes { max_bytes: 80 },
         ] {
             let response = provider_error(&error);
             let body: Value =

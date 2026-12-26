@@ -240,6 +240,60 @@ async fn added_where_it_is_now(change: fn(&Path, &Path)) {
     ));
 }
 
+/// The volume was restored from a backup to another drive, and a person adds
+/// the folder there. It has older records than this library knows, so nothing
+/// is replaced until a person chooses.
+#[tokio::test]
+async fn an_older_copy_at_another_place_replaces_no_records_when_it_is_added() {
+    let Some((mut fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    let id = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &FILES).await;
+    move_and_wait(&fixture.library, MODEL, &id).await;
+    let library = fixture.library.clone();
+    let note = |text: &'static str| {
+        let (library, dir) = (library.clone(), dir.clone());
+        async move {
+            library
+                .update_metadata(&dir, move |metadata| metadata.notes = Some(text.into()))
+                .await?;
+            library.index_model_dir(&dir).await
+        }
+    };
+    note("first").await.unwrap();
+    let backup = place.with_file_name("backup");
+    for entry in WalkDir::new(&place) {
+        let entry = entry.unwrap();
+        let to = backup.join(entry.path().strip_prefix(&place).unwrap());
+        if entry.file_type().is_dir() {
+            std::fs::create_dir(to).unwrap();
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+    std::fs::write(backup.join(NAME), "9").unwrap();
+    note("second").await.unwrap();
+    std::fs::rename(&place, place.with_file_name("lost")).unwrap();
+    mount(&fixture, &[&backup]);
+
+    fixture.drive = backup.join("pumas");
+    assert_eq!(register(&fixture).await, id);
+    let refused = {
+        library
+            .look_after_volumes_now(&Arc::default())
+            .await
+            .unwrap();
+        let report = library.list_library_volumes().await.unwrap();
+        report.volumes[1].changes_refused.clone().unwrap()
+    };
+    assert_eq!(refused.code, VolumeRefusalCode::RecordsDiverged);
+    let row = library.index().get(MODEL).unwrap().unwrap();
+    assert_eq!(row.metadata["notes"], "second");
+    assert_works(&library, &fixture.drive);
+    note("third").await.unwrap_err();
+}
+
 /// Pumas was killed, or the drive pulled, after the links were pointed to its
 /// new place and before that was recorded. The drive is then back at the old one.
 #[tokio::test]

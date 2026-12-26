@@ -26,8 +26,8 @@ use crate::model_library::volumes::placement::{
     volume_library, PayloadEntry, PlacedCopy, PlacedTarget,
 };
 use crate::model_library::volumes::registry::{
-    library_identity, lock_registry, space, LibraryIdentity, RegisteredVolume, VolumeRegistry,
-    VolumeResolution,
+    library_identity, lock_registry, space, AddedVolume, LibraryIdentity, RegisteredVolume,
+    VolumeRegistry, VolumeResolution,
 };
 use crate::model_library::volumes::{
     bytes_text, DismissFoundVolumeOutcome, FoundVolumeContents, LibraryVolume, LibraryVolumeIssue,
@@ -105,8 +105,8 @@ pub(crate) struct VolumeService {
 struct MoveEntry {
     status: Arc<StdMutex<ModelMoveStatus>>,
     control: Arc<CopyControl>,
-    /// The name of the volume's filesystem when the move began.
-    filesystem: Option<u64>,
+    /// Windows, moving back: the files on the volume when the move began.
+    read: Arc<HashMap<PathBuf, FileOnWindows>>,
 }
 
 impl MoveEntry {
@@ -229,7 +229,15 @@ impl VolumeService {
 
     /// Admit a move, or refuse when one already holds the model.
     fn begin(&self, plan: &MovePlan) -> std::result::Result<MoveEntry, VolumeRefusal> {
-        let filesystem = self.registry().identity_of(&plan.journal.volume_root);
+        let read = plan
+            .files
+            .iter()
+            .filter(|file| file.link_target.is_some())
+            .filter_map(|file| {
+                let there = std::fs::canonicalize(plan.model_dir().join(&file.relative)).ok()?;
+                Some((file.relative.clone(), file_on_windows(&there)?))
+            })
+            .collect();
         let mut moves = lock(&self.moves);
         if moves
             .get(&plan.journal.model_id)
@@ -255,7 +263,7 @@ impl VolumeService {
                 finished_at: None,
             })),
             control: Arc::new(CopyControl::default()),
-            filesystem,
+            read: Arc::new(read),
         };
         moves.insert(plan.journal.model_id.clone(), entry.clone());
         Ok(entry)
@@ -316,6 +324,25 @@ enum MoveEnd {
     Cancelled,
     /// Stopped with its journal kept; recovery finishes or undoes it.
     Interrupted(String),
+}
+
+/// The drive's serial number, the file's number there and when it was written
+/// and created: a file put in its place has another one.
+type FileOnWindows = ((u64, u64), Option<SystemTime>, Option<SystemTime>);
+
+fn file_on_windows(path: &Path) -> Option<FileOnWindows> {
+    #[cfg(windows)]
+    {
+        let number = crate::model_library::volumes::filesystem::windows_file_number(path).ok()?;
+        let metadata = std::fs::symlink_metadata(path).ok()?;
+        // A filesystem that keeps no such number answers zero.
+        (number.1 != 0).then(|| (number, metadata.modified().ok(), metadata.created().ok()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 fn directory_identity(path: &Path) -> Option<(u64, u64)> {
@@ -687,25 +714,26 @@ impl ModelLibrary {
         self.store_lifetime
             .spawn_blocking(move || {
                 let registry = library.volumes.registry();
-                Ok(
-                    match registry.register(&path, label.as_deref(), take_over)? {
-                        Ok(volume) => {
-                            // Its records replace what is known of it here
-                            // (ADR 0019 §4).
+                Ok(match registry.add(&path, label.as_deref(), take_over)? {
+                    Ok(AddedVolume { volume, continues }) => {
+                        // Its records replace what is known of it here
+                        // (ADR 0019 §4). One this library had all the time
+                        // can be an older copy, which a person decides on.
+                        if !continues {
                             library.index.forget_volume_changes(&volume.volume_id)?;
-                            lock(&library.volumes.readings).remove(&volume.volume_id);
-                            let resolution = registry.resolve(&volume);
-                            if library.mutation_authority.get().is_some() {
-                                library.read_volumes(false)?;
-                            }
-                            library.volumes.changed.notify_one();
-                            RegisterVolumeOutcome::Registered {
-                                volume: registry.describe(&volume, &resolution, 0, 0),
-                            }
                         }
-                        Err(refusal) => refusal.into(),
-                    },
-                )
+                        lock(&library.volumes.readings).remove(&volume.volume_id);
+                        let resolution = registry.resolve(&volume);
+                        if library.mutation_authority.get().is_some() {
+                            library.read_volumes(false)?;
+                        }
+                        library.volumes.changed.notify_one();
+                        RegisterVolumeOutcome::Registered {
+                            volume: registry.describe(&volume, &resolution, 0, 0),
+                        }
+                    }
+                    Err(refusal) => refusal.into(),
+                })
             })
             .await
             .map_err(join_error("register library volume"))?
@@ -2767,13 +2795,12 @@ impl ModelLibrary {
                     ..*copied
                 } == now
             }
-            // Windows records none. A move that is still running read it from
-            // the drive that is there, unless that is another one now.
+            // Windows records none, but a move that is still running knows it.
             (None, None) => self
                 .volumes
                 .running_move(&journal.model_id)
-                .and_then(|entry| entry.filesystem)
-                .is_some_and(|read| self.volumes.registry().identity_of(there) == Some(read)),
+                .and_then(|entry| entry.read.get(&file.relative).cloned())
+                .is_some_and(|read| file_on_windows(there) == Some(read)),
             _ => false,
         };
         if known {

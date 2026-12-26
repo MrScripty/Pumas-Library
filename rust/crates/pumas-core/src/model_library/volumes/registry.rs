@@ -173,6 +173,15 @@ fn same_folder(left: &Path, right: &Path) -> bool {
     now(left).is_some_and(|folder| now(right) == Some(folder))
 }
 
+/// A folder that was registered as a volume.
+#[derive(Debug, Clone)]
+pub(crate) struct AddedVolume {
+    pub(crate) volume: RegisteredVolume,
+    /// This library had it already and never gave it up, so it knows what the
+    /// last change on it was. The folder may be an older copy of the volume.
+    pub(crate) continues: bool,
+}
+
 /// Where a registered volume is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VolumeResolution {
@@ -250,7 +259,7 @@ impl VolumeRegistry {
         self
     }
 
-    pub(crate) fn identity_of(&self, path: &Path) -> Option<u64> {
+    fn identity_of(&self, path: &Path) -> Option<u64> {
         (self.probe.identity)(path)
     }
 
@@ -333,9 +342,12 @@ impl VolumeRegistry {
         {
             return false;
         }
-        // Another library's folder there can have the number by chance.
-        let ids = [owner, &self.library_root].map(crate::model_library::library_id_at);
-        !matches!(ids, [Some(there), Some(here)] if there != here)
+        // Another folder there can have the number: the tops of two drives do.
+        let id = crate::model_library::library_id_at;
+        match (id(owner), id(&self.library_root)) {
+            (Some(there), Some(here)) => there == here,
+            _ => owner.join(super::INDEX_FILENAME).is_file(),
+        }
     }
 
     /// Whether the other library that owns `marker`'s volume still uses it.
@@ -363,18 +375,27 @@ impl VolumeRegistry {
         }
         if marker
             .library_identity
-            .is_some_and(|identity| library_identity(owner) != Some(identity))
+            .is_some_and(|identity| !is_numbered(owner, identity))
         {
             return OwnerStatus::Unknown(format!(
                 "{} is now another directory than the library that owns the volume",
                 owner.display()
             ));
         }
+        // Linux may name only a copy of its drive, and then this cannot be told
+        // from another folder with the same number.
+        let certain = marker
+            .library_identity
+            .is_none_or(|identity| library_identity(owner) == Some(identity));
         let other = VolumeRegistry::new(owner, self.allow_same_filesystem);
         match other.load() {
             Ok(volumes) if volumes.iter().any(|v| v.volume_id == marker.volume_id) => {
                 OwnerStatus::Live(owner.to_path_buf())
             }
+            Ok(_) if !certain => OwnerStatus::Unknown(format!(
+                "{} may be another directory than the library that owns the volume",
+                owner.display()
+            )),
             // Its registry may be lost while its models still link to the
             // volume: its payload records say so. Unreadable records prove
             // nothing either way.
@@ -517,13 +538,24 @@ impl VolumeRegistry {
             .find(|volume| volume.volume_id == volume_id))
     }
 
-    /// Register `path` as a library volume, or refuse with a reason.
+    #[cfg(test)]
     pub(crate) fn register(
         &self,
         path: &Path,
         label: Option<&str>,
         take_over: bool,
     ) -> Result<std::result::Result<RegisteredVolume, VolumeRefusal>> {
+        let added = self.add(path, label, take_over)?;
+        Ok(added.map(|added| added.volume))
+    }
+
+    /// Register `path` as a library volume, or refuse with a reason.
+    pub(crate) fn add(
+        &self,
+        path: &Path,
+        label: Option<&str>,
+        take_over: bool,
+    ) -> Result<std::result::Result<AddedVolume, VolumeRefusal>> {
         let refuse = |code, reason: String| Ok(Err(VolumeRefusal::new(code, reason)));
         let shown = path.display();
         if !path.is_absolute() {
@@ -625,7 +657,10 @@ impl VolumeRegistry {
                         volume.mount_relative = Some(relative);
                         let volume = volume.clone();
                         self.save(&volumes)?;
-                        return Ok(Ok(volume));
+                        return Ok(Ok(AddedVolume {
+                            volume,
+                            continues: true,
+                        }));
                     }
                 }
                 return refuse(
@@ -696,7 +731,11 @@ impl VolumeRegistry {
             // (network, no links): its models must be able to move home.
             // Each move to it is checked on its own. Adopting still rewrites
             // the marker, so a read-only volume cannot be adopted.
-            return self.adopt(&mut volumes, existing, &root, &marker.volume_id, label);
+            let adopted = self.adopt(&mut volumes, existing, &root, &marker.volume_id, label)?;
+            return Ok(adopted.map(|volume| AddedVolume {
+                volume,
+                continues: false,
+            }));
         }
         if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
             return refuse(
@@ -734,7 +773,10 @@ impl VolumeRegistry {
             let _ = std::fs::remove_dir(volume.root.join(VOLUME_STATE_DIR));
             return Err(error);
         }
-        Ok(Ok(volume))
+        Ok(Ok(AddedVolume {
+            volume,
+            continues: false,
+        }))
     }
 
     /// Whether this library's payload records name `volume_id`.
@@ -1440,6 +1482,7 @@ mod tests {
             // This temporary folder is on a filesystem without a name.
             return;
         }
+        std::fs::write(library.join(super::super::INDEX_FILENAME), "").unwrap();
         let copy = temp.path().join("copy");
         std::fs::create_dir_all(&copy).unwrap();
         let on_copy = VolumeRegistry::with_identity(&copy, true, registry.identity);
@@ -1454,6 +1497,22 @@ mod tests {
             named.volume ^= 1;
             let on_copy = VolumeRegistry::with_identity(&copy, true, renamed.library_identity);
             assert!(!on_copy.owns(&renamed));
+            assert!(matches!(
+                on_copy.owner_status(&renamed),
+                OwnerStatus::Live(owner) if owner == library
+            ));
+            // Another folder with the number that is no library.
+            let other = temp.path().join("other");
+            std::fs::create_dir(&other).unwrap();
+            renamed.library_root = Some(other.canonicalize().unwrap());
+            renamed.library_identity = library_identity(&other);
+            let moved = VolumeRegistry::with_identity(&copy, true, renamed.library_identity);
+            assert!(moved.owns(&renamed));
+            renamed.library_identity.as_mut().unwrap().volume ^= 1;
+            assert!(matches!(
+                on_copy.owner_status(&renamed),
+                OwnerStatus::Unknown(_)
+            ));
         }
         // The library itself at another place has left the old one.
         std::fs::rename(&library, temp.path().join("moved")).unwrap();

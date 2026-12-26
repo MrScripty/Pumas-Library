@@ -638,6 +638,8 @@ impl ModelLibrary {
     pub(super) fn read_volume_held(&self, volume: &RegisteredVolume, root: &Path) {
         // Edits are refused until this is done.
         lock(&self.volumes.readings).remove(&volume.volume_id);
+        // It points links here, which were seen to lead elsewhere.
+        lock(&self.volumes.followed).remove(&volume.volume_id);
         let mut reading = VolumeReading::default();
         if let Err(refusal) = self.take_volume(volume, root, &mut reading) {
             tracing::warn!(

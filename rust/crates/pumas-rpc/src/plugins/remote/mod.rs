@@ -115,7 +115,10 @@ impl Most {
                 .flat_map(|condition| condition.modalities.iter().copied());
             let made: Vec<_> = match &model.output_modalities {
                 Some(stated) => stated.clone(),
-                None => priced.chain([RemoteModality::Text]).collect(),
+                None => priced
+                    .chain([RemoteModality::Text])
+                    .chain(per_image.then_some(RemoteModality::Image))
+                    .collect(),
             };
             let silent = self.uncounted.is_none() && made.contains(&RemoteModality::Text);
             made.into_iter()

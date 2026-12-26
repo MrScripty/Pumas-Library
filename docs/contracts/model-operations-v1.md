@@ -897,27 +897,28 @@ stays charged to budgets for them; `held`, those that are running; and
 `overruns`, those that cost more than was reserved, with both amounts. Amounts
 are exact decimal text.
 
-A budget limits cloud use, and only its owner sets it. Its `limit` is
-`{"unit": "usd", "amount": "12.50"}`, or `tokens`, `images` or `requests` with a
-whole number. Its `period` is a `kind` of `day`, `week` (from Monday), `month`,
+A budget limits cloud use, and only its owner sets it. Its `limit` is `{"unit":
+"usd", "amount": "12.50"}`, or `tokens`, `images` or `requests` with a whole
+number. Its `period` is a `kind` of `day`, `week` (from Monday), `month`,
 `rolling_days` with `days`, or `none`, which never resets; days are those of the
 machine's time zone. It covers one `provider`, one `principal` or one `user`
 label of endpoint keys, or everything when it names none. Before a request is
 sent, the most it can use is reserved in every budget that covers it, on the
 disk, so requests at the same time cannot pass a limit together. A chat with a
-model that can put images in its answer fits no budget in images, because nothing
-says how many will come. A price that is not today's (`stale_reason`) neither
-fits a budget in money nor makes a cost known. After a request, what
-it did use stays charged. When Pumas is killed or the provider does not say
-what was used or what it cost in the budget's currency, the whole reservation
-stays charged. A request that the provider refused with a 4xx other than 408,
-or with 503 or 529, is not charged; its record in the ledger keeps the status as
-`refused_with`. A cloud request counts, in budgets and in reports, from the time
-it is sent. A budget that never resets counts from when it was made. Clearing
-records, or a retention that deletes them, does not clear what budgets count in
-their present periods. It does clear what the
-`X-Pumas-Group-Max-Cost` and `X-Pumas-App-Max-Cost` caps count, because the
-groups and apps are deleted with the records.
+model that can put images in its answer fits no budget in images, because
+nothing says how many will come; one that neither its provider nor its price
+says makes images is not held back, and its images count afterwards. A price
+that is not today's (`stale_reason`) neither fits a budget in money nor makes a
+cost known. After a request, what it did use stays charged. When Pumas is killed
+or the provider does not say what was used or what it cost in the budget's
+currency, the whole reservation stays charged. A request that the provider
+refused with a 4xx other than 408, or with 503 or 529, is not charged; its
+record in the ledger keeps the status as `refused_with`. A cloud request counts,
+in budgets and in reports, from the time it is sent. A budget that never resets
+counts from when it was made. Clearing records, or a retention that deletes
+them, does not clear what budgets count in their present periods. It does clear
+what the `X-Pumas-Group-Max-Cost` and `X-Pumas-App-Max-Cost` caps count, because
+the groups and apps are deleted with the records.
 
 The ledger does not grow with every request for ever. Records of days more than
 35 days ago become daily totals: one row for each combination of a day, the

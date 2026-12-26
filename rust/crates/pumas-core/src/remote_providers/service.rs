@@ -698,9 +698,12 @@ impl RemoteProviders {
             }
             if moved || new_key {
                 state.credential = None;
+                // Another key or gateway has no such wait.
+                if let Some(status) = &mut state.catalog.status {
+                    status.retry_at = None;
+                }
             }
-            // Turning a provider on does not cut a wait it asked for short;
-            // another key or gateway has no such wait.
+            // Turning a provider on does not cut a wait it asked for short.
             let read_again =
                 on && (moved || new_key || (!was_on && state.catalog.waits_until().is_none()));
             if moved || new_key || on != was_on {

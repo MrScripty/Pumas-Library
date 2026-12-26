@@ -899,10 +899,15 @@ async fn a_rate_limit_gives_its_retry_time_and_a_network_failure_its_reason() {
         assert!(!bench.set(change).await.unwrap().refreshing);
     }
     assert!(bench.api.seen().is_empty());
-    provider.lock().catalog.status.as_mut().unwrap().retry_at = None;
 
+    // Another key does not have to wait.
     bench.api.on("/v1/models", ok("not json"));
-    let (failed, reason) = state(&bench.refreshed().await);
+    let change = RemoteProviderChange {
+        credential: Some(CredentialChange::Save("another-key".into())),
+        ..Default::default()
+    };
+    assert!(bench.set(change).await.unwrap().refreshing);
+    let (failed, reason) = state(&bench.settled().await);
     assert_eq!(failed, ProviderState::ProviderError);
     assert!(reason.contains("not in a form Pumas knows"), "{reason}");
 }

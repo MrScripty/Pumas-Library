@@ -366,7 +366,7 @@ fn a_plugins_models_are_replaced_together_and_keep_their_order_and_ids() {
     let everything = policy
         .set_grant(GrantRequest::new(
             plugin.clone(),
-            ModelSelector::AllRemote {},
+            ModelSelector::AllLocal {},
         ))
         .unwrap();
     let first = policy
@@ -959,4 +959,43 @@ async fn a_key_given_in_place_of_its_id_is_not_repeated() {
     ] {
         assert!(!reason.contains(key), "{reason}");
     }
+}
+
+#[test]
+fn a_plugin_is_given_cloud_models_one_by_one_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = Principal::Plugin("community-tokens".into());
+    let remote = ModelRef::remote("openrouter", "example/one").unwrap();
+    let selectors = [
+        ModelSelector::AllRemote {},
+        ModelSelector::Provider {
+            provider: "openrouter".into(),
+        },
+    ];
+    let (policy, _) = open(dir.path());
+    policy.set_plugin("community-tokens", None).unwrap();
+    for selector in &selectors {
+        let request = GrantRequest::new(plugin.clone(), selector.clone());
+        let refused = policy.set_grant(request).unwrap_err();
+        assert!(refused.to_string().contains("one by one"), "{refused}");
+    }
+    // Nor does one that was written into the file by hand count.
+    for (index, selector) in selectors.into_iter().enumerate() {
+        let grant = Grant {
+            id: index.to_string(),
+            principal: plugin.clone(),
+            selector,
+            operations: None,
+            alias: None,
+            created_at: None,
+        };
+        assert!(!grant.covers_model(&remote), "{grant:?}");
+        let owner = Grant {
+            principal: Principal::Owner,
+            ..grant
+        };
+        assert!(owner.covers_model(&remote), "{owner:?}");
+    }
+    let one = ModelSelector::Model { model: remote };
+    policy.set_grant(GrantRequest::new(plugin, one)).unwrap();
 }

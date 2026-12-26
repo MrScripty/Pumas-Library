@@ -618,7 +618,8 @@ keep their shapes and are computed from the policy: a model is eligible when
 the decision would allow it and the connector can route one of its
 operations, and the reason is the decision's or the route's. The
 [contract](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/contract/connector_status.rs)
-does not change. No other mechanism decides model access.
+does not change for them; cloud models have their own list,
+`policy.picked_cloud_models`. No other mechanism decides model access.
 
 **Sharing remote models through a connector.** The owner may grant remote
 models to a connector. ADR 0017's other rules stay as they are for local
@@ -631,6 +632,53 @@ model can be shared only under a budget that covers the connector's principal
 (section 7), and the sharing notice gains what the owner accepts: strangers'
 prompts are sent to the provider on the owner's account and paid by the
 owner.
+
+As built in phase R5, where the callers are strangers and each request costs
+the owner money:
+
+- **One by one.** Only a grant that names the model shares it. A grant of a
+  whole provider or of all remote models is refused for a plugin, and does not
+  count if the file holds one.
+- **The connector's own budget.** A budget in US dollars whose principal is the
+  connector itself has to exist, for the provider or for all of them. One for
+  everybody would let strangers use up what the owner needs, and one in tokens
+  or requests does not limit the cost. Every other budget that covers the
+  connector still applies.
+- **A largest request.** A model is offered only when the longest prompt and
+  answer it takes have a known cost. A model without a price of today, or whose
+  provider states no context window, is not offered: today that is every model
+  of OpenAI and of Ollama's cloud. Nor is one that can do paid work by itself:
+  a model with a price for web searches, and one that OpenRouter lists without
+  a fixed price because it passes the request on to a model of its choice. A
+  web search that the owner's OpenRouter account adds to each request is turned
+  off for every caller but the owner, unless the account forbids that.
+- **No tools with Gemini.** Its tool calls go back only with a signature that
+  Google adds, which would show callers whose model it is. A shared request
+  with tools is refused for it with the reason. The same models behind
+  OpenRouter would need this too. They cannot be shared today only because
+  they have a price for web searches.
+- **Withdrawn before it refuses.** The model leaves the connector's list as
+  soon as what is spent leaves no room for that largest request, and returns
+  when the budget resets, is raised, or the price or provider comes back. What
+  running requests hold does not withdraw it: a caller is told to try again. A
+  request whose caller leaves early is charged at all it could have cost, so a
+  few of them can use up a small budget.
+- **Chat with text only.** The listener writes each request anew from a closed
+  list of fields, and each answer too, so a caller can neither add to the cost
+  nor read the cost, the provider or its words.
+- **A notice for each provider and connector**, beside the connector's own. The
+  owner accepts that strangers' prompts go to that provider under their
+  account, that they pay and answer for them, and that its terms may forbid
+  sharing.
+- **Taken back at once.** A call that runs ends when the owner turns off the
+  provider, the grant, the budget or sharing, also when its caller has stopped
+  reading. A notice whose text changes has to be accepted again.
+- **No loop.** Besides a provider that names the network it shares
+  (`remote.sharedNetwork`), no model is shared from an address the owner
+  entered for a provider, or from one that belongs to the connector's network.
+  A library model on an external server is not shared when that server is this
+  Pumas or the network. Only addresses are compared: another gateway or another
+  Pumas that leads back behind an address of its own cannot be told.
 
 ### 7. Usage metering and spend limits
 

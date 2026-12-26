@@ -143,7 +143,8 @@ def install_token_auth(app: FastAPI, api_token: str) -> None:
 
     @app.middleware("http")
     async def require_api_token(request, call_next):
-        if request.url.path == "/health":
+        # The path the router matches.
+        if request.scope["path"] == "/health":
             return await call_next(request)
 
         provided_token = request.headers.get("x-pumas-torch-token")

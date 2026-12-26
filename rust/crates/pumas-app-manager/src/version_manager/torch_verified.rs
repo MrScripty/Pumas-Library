@@ -75,12 +75,14 @@ const HOST_PLATFORM: &str = if cfg!(all(target_os = "linux", target_arch = "x86_
     "unsupported"
 };
 
+#[cfg(not(test))]
+const SOURCE: &str = include_str!("../../../../../torch-server/runtime/verified-runtimes.json");
+/// Records that Pumas offered once, so tests do not depend on the current ones.
+#[cfg(test)]
+const SOURCE: &str = include_str!("torch_verified_sample.json");
+
 static RECORDS: LazyLock<Vec<TorchVerifiedRuntime>> = LazyLock::new(|| {
-    parse(
-        include_str!("../../../../../torch-server/runtime/verified-runtimes.json"),
-        HOST_PLATFORM,
-    )
-    .expect("source-controlled verified Torch runtime records")
+    parse(SOURCE, HOST_PLATFORM).expect("source-controlled verified Torch runtime records")
 });
 
 fn parse(source: &str, platform: &str) -> Result<Vec<TorchVerifiedRuntime>, String> {
@@ -220,8 +222,16 @@ mod tests {
     }
 
     #[test]
-    fn the_source_record_parses_for_every_platform() {
-        let source = include_str!("../../../../../torch-server/runtime/verified-runtimes.json");
+    fn the_offered_records_parse() {
+        let offered = include_str!("../../../../../torch-server/runtime/verified-runtimes.json");
+        for platform in ["linux-x86_64", "windows-x86_64", "macos-arm64"] {
+            parse(offered, platform).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_record_parses_for_its_platform() {
+        let source = SOURCE;
         let linux = parse(source, "linux-x86_64").unwrap();
         assert_eq!(linux[0].tag, "v2.9.1");
         assert_eq!(linux[0].python, "python3.12");
@@ -246,7 +256,7 @@ mod tests {
 
     #[test]
     fn a_selection_is_verified_only_as_a_version_match_of_every_recorded_package() {
-        let source = include_str!("../../../../../torch-server/runtime/verified-runtimes.json");
+        let source = SOURCE;
         let records = parse(source, "linux-x86_64").unwrap();
         let record_with = |adapter: &str| {
             records
@@ -349,7 +359,7 @@ mod tests {
 
     #[test]
     fn verified_constraints_pin_exactly_the_matching_record() {
-        let source = include_str!("../../../../../torch-server/runtime/verified-runtimes.json");
+        let source = SOURCE;
         let records = parse(source, "linux-x86_64").unwrap();
         let nunchaku = &["nunchaku".to_owned()];
         let record = record_for(&records, "v2.9.1", "cu130", "python3.12", nunchaku).unwrap();

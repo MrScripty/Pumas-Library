@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- The two verified combinations of Torch 2.9.1 in the install dialog. Their
+  recorded packages are outdated. Torch 2.9.1 is still offered, also with
+  Nunchaku, and installs current packages. Nunchaku has not been tried with
+  those.
+
 ## [0.9.0] - 2026-12-23
 
 ### Deprecated

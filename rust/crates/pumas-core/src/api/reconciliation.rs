@@ -3389,6 +3389,215 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_panic_while_a_scan_reads_a_new_model_does_not_block_closing() {
+        let (_temp, api, registry) = registered_instance().await;
+        let library = api.primary().model_library.clone();
+        let steps = Arc::new(StdMutex::new(Vec::new()));
+        // Each scan panics one step later than the one before, until one of
+        // them registers the model.
+        let mut scans = 0..20;
+        loop {
+            let scan = scans.next().expect("a scan without a panic registers it");
+            let folder = library.library_root().join("llm/test/new");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("model.onnx"), b"data").unwrap();
+            let seen = steps.clone();
+            seen.lock().unwrap().clear();
+            *library.import_read_hook.lock().unwrap() = Some(Arc::new(move |step| {
+                let mut seen = seen.lock().unwrap();
+                seen.push(step);
+                if seen.len() == scan + 1 {
+                    drop(seen);
+                    panic!("synthetic panic while reading");
+                }
+            }));
+            let scope = ReconcileScope::Model("llm/test/new".into());
+            let done = start_scan(&api, scope).await.await.unwrap();
+            assert_eq!(done.is_ok(), folder.join("metadata.json").exists());
+            if done.is_ok() {
+                // Every step before the first change is one that only reads.
+                assert_eq!(
+                    steps.lock().unwrap().as_slice(),
+                    [
+                        "observe in-place publication readiness",
+                        "read model to import",
+                        "read model to import",
+                        "read model to import",
+                        "resolve imported model type",
+                        "read model to import",
+                        "read model to import",
+                        "record stored companion files",
+                    ]
+                );
+                break;
+            }
+        }
+        api.shutdown_instance().await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
+    }
+
+    /// A model whose record names another family than its folder: a scan moves
+    /// it to `audio/openai/whisper`.
+    #[cfg(unix)]
+    fn add_misplaced_model(api: &crate::PumasApi) -> (std::path::PathBuf, std::path::PathBuf) {
+        let bucket = api.primary().model_library.library_root().join("audio");
+        let folder = bucket.join("old/whisper");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("model.safetensors"), b"data").unwrap();
+        std::fs::write(
+            folder.join("config.json"),
+            r#"{"architectures":["WhisperForConditionalGeneration"],"model_type":"whisper"}"#,
+        )
+        .unwrap();
+        let metadata = ModelMetadata {
+            model_id: Some("audio/old/whisper".into()),
+            model_type: Some("audio".into()),
+            family: Some("openai".into()),
+            ..Default::default()
+        };
+        std::fs::write(
+            folder.join("metadata.json"),
+            serde_json::to_vec(&metadata).unwrap(),
+        )
+        .unwrap();
+        (folder, bucket.join("openai/whisper"))
+    }
+
+    #[cfg(unix)]
+    fn set_access(folder: &std::path::Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    async fn scan_misplaced_model(api: &crate::PumasApi) -> Result<Vec<(String, String)>> {
+        let scope = ReconcileScope::Model("audio/old/whisper".into());
+        start_scan(api, scope).await.await.unwrap()
+    }
+
+    /// A scan that cannot move the model, since the folder above is read-only.
+    /// `None` where permissions do not apply, as for root.
+    #[cfg(unix)]
+    async fn failed_move(
+        api: &crate::PumasApi,
+    ) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        let (old, new) = add_misplaced_model(api);
+        let bucket = old.ancestors().nth(2).unwrap().to_path_buf();
+        set_access(&bucket, 0o555);
+        let applies = std::fs::write(bucket.join("probe"), b"").is_err();
+        let failed = scan_misplaced_model(api).await;
+        set_access(&bucket, 0o755);
+        if !applies {
+            return None;
+        }
+        let error = failed.unwrap_err().to_string();
+        assert!(error.contains("Permission denied"), "{error}");
+        assert!(old.join("model.safetensors").exists() && !new.exists());
+        Some((old, new))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_move_that_moved_nothing_does_not_block_closing() {
+        let (_temp, api, registry) = registered_instance().await;
+        if failed_move(&api).await.is_none() {
+            return;
+        }
+        api.shutdown_instance().await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_move_that_moved_nothing_is_done_by_the_next_full_scan() {
+        let (_temp, api, _registry) = registered_instance().await;
+        // The files of a model that was at the new place are missing.
+        let library = api.primary().model_library.clone();
+        let index = library.index();
+        let missing = "audio/openai/whisper";
+        index
+            .upsert(&crate::index::ModelRecord {
+                id: missing.into(),
+                path: library.library_root().join(missing).display().to_string(),
+                cleaned_name: "whisper".into(),
+                official_name: "the missing model".into(),
+                model_type: "audio".into(),
+                tags: Vec::new(),
+                hashes: Default::default(),
+                metadata: serde_json::json!({}),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        library.settle_unfound_model_id(missing).await.unwrap();
+        assert!(index.get(missing).unwrap().unwrap().files_missing());
+        let Some((old, new)) = failed_move(&api).await else {
+            return;
+        };
+        assert!(index.get(missing).unwrap().unwrap().files_missing());
+        let scan = start_scan(&api, ReconcileScope::AllModels).await;
+        scan.await.unwrap().unwrap();
+        assert!(!old.exists() && new.join("model.safetensors").exists());
+        assert!(index.get("audio/old/whisper").unwrap().is_none());
+        assert!(!index.get(missing).unwrap().unwrap().files_missing());
+        assert!(index
+            .list_intent_model_deletion_claims()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_move_that_could_not_be_prepared_does_not_block_closing() {
+        let (temp, api, registry) = registered_instance().await;
+        let (old, new) = add_misplaced_model(&api);
+        // The folder that the model belongs in is a link to another place,
+        // which Pumas does not follow.
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, new.parent().unwrap()).unwrap();
+        assert!(scan_misplaced_model(&api).await.is_err());
+        assert!(old.join("model.safetensors").exists());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        let index = api.primary().model_library.index();
+        assert!(index
+            .list_intent_model_deletion_claims()
+            .unwrap()
+            .is_empty());
+        api.shutdown_instance().await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_move_that_failed_half_way_keeps_the_instance_registered() {
+        let (_temp, api, registry) = registered_instance().await;
+        let (old, new) = add_misplaced_model(&api);
+        let library = api.primary().model_library.clone();
+        // The model has moved. Now its folder refuses the new record, with the
+        // same error as a folder that refuses the move.
+        library.set_metadata_write_notifier(Some(Arc::new(|record: std::path::PathBuf| {
+            set_access(record.parent().unwrap(), 0o555)
+        })));
+        let failed = scan_misplaced_model(&api).await;
+        library.set_metadata_write_notifier(None);
+        assert!(!old.exists() && new.exists());
+        set_access(&new, 0o755);
+        // Permissions do not stop root.
+        let Err(error) = failed else { return };
+        assert!(error.to_string().contains("metadata.json"), "{error}");
+        assert_eq!(
+            library
+                .index()
+                .list_intent_model_deletion_claims()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(api.shutdown_instance().await.is_err());
+        assert_eq!(registry.list_instances().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn the_instance_stays_registered_while_a_scan_still_works() {
         let (_temp, api, registry) = registered_instance().await;
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();

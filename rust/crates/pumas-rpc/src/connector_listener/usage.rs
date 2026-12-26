@@ -217,6 +217,17 @@ impl Recorder {
         }
     }
 
+    /// The answer is, or ends with, an error.
+    fn fail(&mut self, error: Option<&Value>) {
+        self.finished = true;
+        self.record.watcher.abort();
+        // An answer came, so the engine had the request.
+        self.record.usage.record.sent();
+        let gone = self.record.gone();
+        let status = StatusCode::BAD_GATEWAY;
+        self.record.usage.finish_with_error(error, status, gone);
+    }
+
     /// Event lines as the caller gets them.
     fn told(&self, lines: Vec<u8>) -> Vec<u8> {
         match &self.record.retold {
@@ -232,15 +243,7 @@ impl Recorder {
             }
             match self.record.usage.record.event(line) {
                 Some(AnswerEnd::Completed) => self.finish(Outcome::Completed),
-                Some(AnswerEnd::Failed(error)) => {
-                    self.finished = true;
-                    self.record.watcher.abort();
-                    self.record.usage.finish_with_error(
-                        Some(&error),
-                        StatusCode::BAD_GATEWAY,
-                        self.record.gone(),
-                    );
-                }
+                Some(AnswerEnd::Failed(error)) => self.fail(Some(&error)),
                 None => {}
             }
         }
@@ -328,7 +331,11 @@ pub(crate) fn shared_answer(
                                 recorder.record.usage.record.report_answer(&answer);
                                 match &recorder.record.retold {
                                     Some(retold) => retold.whole(&buffer),
-                                    None if is_error(&answer) => failed().to_string().into_bytes(),
+                                    None if is_error(&answer) => {
+                                        let error = answer.get("error").cloned();
+                                        recorder.fail(error.as_ref());
+                                        failed().to_string().into_bytes()
+                                    }
                                     None => crate::handlers::echo_in_json(
                                         &buffer,
                                         &recorder.record.alias,

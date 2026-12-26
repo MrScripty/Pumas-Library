@@ -362,7 +362,7 @@ async fn check_body(
             ))
         }
     };
-    let parsing = if bytes.len() > PARSED_TOGETHER {
+    let mut parsing = if bytes.len() > PARSED_TOGETHER {
         Some(shared.admission.parsing.lock().await)
     } else {
         None
@@ -374,9 +374,33 @@ async fn check_body(
         }
         rules => match serde_json::from_slice::<Value>(&bytes) {
             Ok(mut body) => {
+                let arrived = bytes.len();
                 drop(bytes);
                 if let Err(reason) = request_rules::check(rules, Sender::Network, &mut body) {
                     return refuse(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, &reason);
+                }
+                // The model gets files that Pumas wrote. They wait for each
+                // other, not for the bodies that are still to be parsed.
+                let object = body.as_object_mut();
+                let files = object.map(|object| request_rules::files(rules, object));
+                if let Some(files) = files.filter(|files| !files.is_empty()) {
+                    drop(parsing.take());
+                    match handlers::rewrite_files(files, arrived).await {
+                        Ok(larger) if memory.grow(larger) => {}
+                        Ok(_) => {
+                            return at_capacity(
+                                super::admission::IN_FLIGHT,
+                                "requests from the network, some of them large",
+                            )
+                        }
+                        Err(reason) => {
+                            return refuse(
+                                StatusCode::BAD_REQUEST,
+                                ErrorCode::InvalidRequest,
+                                &reason,
+                            )
+                        }
+                    }
                 }
                 let wanted = Wanted::of(&body);
                 match Batch::of(rules, &mut body) {

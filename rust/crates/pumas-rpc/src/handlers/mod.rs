@@ -127,8 +127,10 @@ pub(crate) mod artifacts;
 pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_artifacts};
 #[cfg(feature = "inference-plugins")]
 pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
+#[cfg(all(test, feature = "inference-plugins"))]
+pub(crate) use model_operations::samples;
 #[cfg(feature = "inference-plugins")]
-pub(crate) use model_operations::{capability_name, enum_name};
+pub(crate) use model_operations::{capability_name, enum_name, rewrite_files};
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]

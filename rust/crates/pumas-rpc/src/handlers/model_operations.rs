@@ -2,6 +2,7 @@
 pub(super) mod audio;
 mod decision;
 pub(super) mod ffmpeg;
+mod fresh_media;
 mod generation;
 mod mesh;
 mod modality;
@@ -38,6 +39,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
+pub(crate) use fresh_media::rewrite_files;
+#[cfg(test)]
+pub(crate) use fresh_media::samples;
 use pumas_library::{
     models::{RuntimeProviderId, ServedModelStatus},
     remote_providers::DiscoveredRemoteModel,

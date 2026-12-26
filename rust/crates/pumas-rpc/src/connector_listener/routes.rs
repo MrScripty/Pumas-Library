@@ -516,6 +516,7 @@ async fn shared_call(
             )
         }
     };
+    let arrived = body.len();
     let mut decoded = match decode(endpoint, &parts.headers, body).await {
         Ok(decoded) => decoded,
         Err(response) => return response,
@@ -689,6 +690,15 @@ async fn shared_call(
         usage.finish(Outcome::Refused, Some(BUSY_CODE));
         drop(in_flight);
         return busy();
+    }
+    // The engine gets files that Pumas wrote. A cloud model gets text only.
+    if let Decoded::Json(object) = &mut decoded {
+        let files = request_rules::files(body_rules(endpoint), object);
+        if let Err(reason) = crate::handlers::rewrite_files(files, arrived).await {
+            let refused = refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+            drop(in_flight);
+            return refused;
+        }
     }
 
     // The generation lifetime's disconnect path: the caller leaving, or the

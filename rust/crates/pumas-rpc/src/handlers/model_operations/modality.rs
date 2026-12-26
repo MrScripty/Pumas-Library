@@ -1255,11 +1255,16 @@ fn valid_video(field: &str, encoding: VideoEncoding, data: &str) -> Result<(), R
     let head = base64::engine::general_purpose::STANDARD
         .decode(&data[..data.len().min(16)])
         .unwrap_or_default();
-    let name = match encoding {
-        VideoEncoding::Mp4 => "mp4",
-        VideoEncoding::Webm => "webm",
+    let (name, matches) = match encoding {
+        // ISO base media: the first box is `ftyp`.
+        VideoEncoding::Mp4 => ("mp4", head.get(4..8) == Some(b"ftyp".as_slice())),
+        // Matroska/WebM: the EBML header.
+        VideoEncoding::Webm => (
+            "webm",
+            head.get(..4) == Some([0x1a, 0x45, 0xdf, 0xa3].as_slice()),
+        ),
     };
-    if crate::inline_media::video_container(&head) != Some(name) {
+    if !matches {
         return Err(Rejection::invalid(format!(
             "{field} is not a {name} clip: its bytes do not start with that container's signature"
         )));

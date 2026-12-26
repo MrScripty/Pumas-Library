@@ -544,15 +544,18 @@ impl ObservedBody {
             Reading::Nothing => {}
         }
         if !std::mem::replace(&mut self.ended, true) {
-            if self.status.is_success() {
-                self.record.finish(Outcome::Completed, None);
-            } else {
-                self.record.finish_with_error(
-                    answer.error.as_ref(),
-                    self.status,
-                    self.ending.has_come(),
-                );
-            }
+            let error = answer.error.filter(|error| !error.is_null());
+            let status = match (self.status.is_success(), &error) {
+                (true, None) => return self.record.finish(Outcome::Completed, None),
+                (true, Some(_)) => {
+                    // A runtime's error in an answer that says it is none.
+                    self.record.sent();
+                    StatusCode::BAD_GATEWAY
+                }
+                (false, _) => self.status,
+            };
+            let gone = self.ending.has_come();
+            self.record.finish_with_error(error.as_ref(), status, gone);
         }
     }
 }

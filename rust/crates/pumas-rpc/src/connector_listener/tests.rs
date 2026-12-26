@@ -3,10 +3,14 @@
 use super::cloud::fake::{FakeCloud, MOST_OUTPUT};
 use super::*;
 use crate::contract::CloudSharingCode;
+use crate::handlers::samples;
+use crate::request_rules::BodyRules;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures::future::BoxFuture;
+use image::ImageFormat;
 use pumas_library::usage::{ConnectorScope, Outcome, UsageLedger, UsageUnit};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -107,6 +111,10 @@ impl ConnectorServingPath for StubPath {
                     axum::Json(json!({"error": error})),
                 )
                     .into_response();
+            }
+            if request["user"] == json!("whole error") {
+                let error = json!({"message": format!("cannot read {path_model}")});
+                return axum::Json(json!({"error": error})).into_response();
             }
             if request["stream"] == json!("fails") {
                 return (
@@ -833,7 +841,7 @@ async fn what_community_tokens_callers_send_is_passed_on() {
     let mut allowed = config(&[ConnectorEndpoint::Chat, ConnectorEndpoint::Images]);
     allowed.allow_tools = true;
     fixture.handle.update(allowed).unwrap();
-    let picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    let picture = data_url(ImageFormat::Png);
     let function = json!({"name": "f", "description": "d", "parameters": {"type": "object"}});
     let calls = json!([{"id": "1", "type": "function",
         "function": {"name": "f", "arguments": "{}"}}]);
@@ -866,6 +874,8 @@ async fn what_community_tokens_callers_send_is_passed_on() {
                     "function_call": {"name": "f", "arguments": "{}"}}],
                 "functions": [function], "function_call": {"name": "f"},
                 "metadata": {"a": "b"}, "service_tier": "auto", "store": false,
+                "thinking": {"type": "disabled"}, "options": {"stop": ["a"], "seed": 1},
+                "response_format": {"type": "json_object", "schema": {"type": "object"}},
                 "logit_bias": [[5, -1]], "a_new_number": 1, "a_new_list": [1, [2]], "a_new_switch": true}),
         ),
         (
@@ -894,8 +904,139 @@ async fn what_community_tokens_callers_send_is_passed_on() {
                     assert_eq!(&sent[name], value, "{name}");
                 }
             }
+            // An answer without text still says that it has none.
+            for (sent, message) in sent["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(body["messages"].as_array().unwrap())
+            {
+                assert_eq!(
+                    sent.get("content").is_some(),
+                    message.get("content").is_some()
+                );
+            }
         }
     }
+}
+
+#[tokio::test]
+async fn a_listed_field_is_checked_and_one_that_holds_nothing_is_left_out() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    for (field, value) in [
+        ("n", json!(2)),
+        ("messages", json!([1])),
+        (
+            "response_format",
+            json!({"type": "json_object", "schema": {"$ref": "other.json"}}),
+        ),
+        ("options", json!({"a": {"b": 1}})),
+    ] {
+        let mut body = json!({"model": "llama", "messages": []});
+        body[field] = value;
+        let (status, answer) = fixture.chat(body).await;
+        assert_eq!(status, 400, "{field}: {answer}");
+        assert_eq!(answer["error"]["code"], "field_not_allowed", "{field}");
+    }
+    let empty = json!({"model": "llama", "messages": [{"role": "user", "content": "a"}],
+        "options": {}, "response_format": {}, "something": {}});
+    assert_eq!(fixture.chat(empty).await.0, 200);
+    let refused = fixture
+        .count(ConnectorEndpoint::Chat, Outcome::Refused)
+        .await;
+    assert_eq!(refused, 4);
+}
+
+fn data_url(format: ImageFormat) -> String {
+    let file = samples::encoded(&samples::picture(), format);
+    format!("data:image/png;base64,{}", STANDARD.encode(file))
+}
+
+/// The engine never reads a caller's file, only one with the same picture or
+/// sound that Pumas wrote.
+#[tokio::test]
+async fn the_engine_gets_the_files_that_pumas_wrote() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let sent_on = async |part: Value| {
+        let body = json!({"model": "llama", "messages": [{"role": "user", "content": [part]}]});
+        let (status, answer) = fixture.chat(body.clone()).await;
+        assert_eq!(status, 200, "{answer}");
+        let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+        let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+        let mut own = body;
+        let object = own.as_object_mut().unwrap();
+        let files = crate::request_rules::files(BodyRules::Chat, object);
+        crate::handlers::rewrite_files(files, 0).await.unwrap();
+        assert_eq!(sent["messages"], own["messages"]);
+        sent["messages"][0]["content"][0].clone()
+    };
+    use ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
+    for format in [Png, Jpeg, WebP, Gif, Bmp] {
+        let url = data_url(format);
+        let part = sent_on(json!({"type": "image_url", "image_url": {"url": url}})).await;
+        let written = part["image_url"]["url"].as_str().unwrap();
+        let data = written.strip_prefix("data:image/png;base64,").unwrap();
+        let png = STANDARD.decode(data).unwrap();
+        let read = image::load_from_memory_with_format(&png, Png).unwrap();
+        for (read, own) in read.into_rgb8().pixels().zip(samples::picture().pixels()) {
+            let near = read
+                .0
+                .iter()
+                .zip(own.0)
+                .all(|(read, own)| read.abs_diff(own) < 10);
+            assert!(near, "{format:?}: {read:?} {own:?}");
+        }
+    }
+    let mut wav = vec![0; 3_200];
+    wav.splice(..0, *b"RIFF\xa4\x0c\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x80\x0c\0\0");
+    let mut recordings = vec![("a.wav", Some(wav))];
+    for (name, codec) in [
+        ("a.mp3", "libmp3lame"),
+        ("a.ogg", "libopus"),
+        ("a.flac", "flac"),
+        ("a.m4a", "aac"),
+    ] {
+        recordings.push((name, samples::recording(name, codec).await));
+    }
+    for (name, file) in recordings {
+        let Some(file) = file else {
+            eprintln!("skipping {name}: no ffmpeg on PATH");
+            continue;
+        };
+        let audio = json!({"data": STANDARD.encode(file), "format": &name[2..]});
+        let part = sent_on(json!({"type": "input_audio", "input_audio": audio})).await;
+        assert_eq!(part["input_audio"]["format"], "wav", "{name}");
+        let written = STANDARD.decode(part["input_audio"]["data"].as_str().unwrap());
+        assert!(written.unwrap().starts_with(b"RIFF"), "{name}");
+    }
+
+    let words = format!("data:image/png;base64,{}", STANDARD.encode("words"));
+    let part = json!({"type": "image_url", "image_url": {"url": words}});
+    let body = json!({"model": "llama", "messages": [{"role": "user", "content": [part]}]});
+    let (status, answer) = fixture.chat(body).await;
+    assert_eq!(status, 400, "{answer}");
+    let reason = answer["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("could not be read"), "{reason}");
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    let refused = fixture
+        .count(ConnectorEndpoint::Chat, Outcome::Refused)
+        .await;
+    assert_eq!(refused, 1);
+}
+
+#[tokio::test]
+async fn an_error_that_is_the_whole_answer_is_replaced_and_counted_as_failed() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let call = json!({"model": "llama", "messages": [], "user": "whole error"});
+    let (status, answer) = fixture.chat(call).await;
+    assert_eq!(status, 200);
+    assert_eq!(answer["error"]["code"], "call_failed", "{answer}");
+    assert!(!answer.to_string().contains("library"), "{answer}");
+    let failed = fixture
+        .count(ConnectorEndpoint::Chat, Outcome::Failed)
+        .await;
+    assert_eq!(failed, 1);
+    assert_eq!(fixture.total_calls().await, 1);
 }
 
 #[tokio::test]

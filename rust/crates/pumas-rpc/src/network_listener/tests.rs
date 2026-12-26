@@ -549,6 +549,52 @@ async fn a_runtime_gets_only_what_was_checked() {
 }
 
 #[tokio::test]
+async fn a_runtime_gets_files_that_pumas_wrote() {
+    use crate::handlers::samples;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let network = Network::plain().await;
+    let file = |format| STANDARD.encode(samples::encoded(&samples::picture(), format));
+    let with = |url: String| {
+        let mut body = chat("writer");
+        body["messages"][0]["content"] = json!([{"type": "image_url", "image_url": {"url": url}}]);
+        body
+    };
+    let jpeg = file(image::ImageFormat::Jpeg);
+    let mut sent = with(format!("data:image/jpeg;base64,{jpeg}"));
+    let (status, answer) = network.post("/v1/chat/completions", &sent).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let own = crate::request_rules::files(
+        crate::request_rules::BodyRules::Chat,
+        sent.as_object_mut().unwrap(),
+    );
+    crate::handlers::rewrite_files(own, 0).await.unwrap();
+    let got = network.pumas.sent_to_runtime();
+    assert!(
+        got[0].to_string().contains(&sent["messages"].to_string()),
+        "{got:?}"
+    );
+    assert!(!got[0].to_string().contains(&jpeg));
+
+    let words = STANDARD.encode("words");
+    let (status, refused) = network
+        .post(
+            "/v1/chat/completions",
+            &with(format!("data:image/png;base64,{words}")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(reason(&refused).contains("could not be read"), "{refused}");
+    // Pumas has no way to write a clip anew.
+    let mut clip = crate::access::tests::typed("writer");
+    clip["input"] = json!({"kind": "image_messages", "messages": [{"role": "user", "content":
+        [{"kind": "video", "encoding": "mp4", "data_base64": words}]}]});
+    let (status, refused) = network.post("/v1/model-operations", &clip).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(reason(&refused).contains("mp4"), "{refused}");
+    assert!(network.pumas.sent_to_runtime().is_empty());
+}
+
+#[tokio::test]
 async fn an_upload_waits_for_its_models_turn_and_reaches_the_route() {
     let network = Network::plain().await;
     // Larger than the framework's own bound for uploads, with the model last.

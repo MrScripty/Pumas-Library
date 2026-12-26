@@ -24,8 +24,6 @@ mod handlers;
 mod http_admission;
 mod http_rejection;
 mod http_transport;
-#[cfg(feature = "inference-plugins")]
-mod inline_media;
 mod launch;
 mod local_enumeration;
 #[cfg(feature = "inference-plugins")]

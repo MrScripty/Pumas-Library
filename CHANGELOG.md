@@ -211,6 +211,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- An answer that is an error is counted as failed in the usage records, not as
+  completed, also when the runtime sent it with a status of success.
 - A llama.cpp router you run yourself, used as an external preset, no longer
   needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one
@@ -333,14 +335,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- Files and addresses that a request names are no longer opened. An audio file is
-  decoded only when it is one of the known containers and the caller may use a
-  model that takes it, and FFmpeg is told which container it reads. Pictures,
-  sound and video inside a request must be what they say before a runtime gets
-  them. A caller of a shared local model can no longer make the runtime fetch
-  an address or a file: media must be inside the request, and a field Pumas does
-  not know is refused when it holds text. When an answer breaks off, such a
-  caller no longer gets the runtime's own words, which can hold a local path.
+- Requests of other callers, that is from the network and from a connector such as
+  Community Tokens, can no longer make a runtime open a file or an address. Media
+  must be inside the request, as strict base64, and the runtime never gets it as
+  it was sent: Pumas reads each PNG, JPEG, WebP, GIF or BMP picture and each
+  recording, and passes on a PNG or a WAV of its own. A request may hold 4
+  pictures and 4 recordings; a picture may have 4096 pixels on a side and
+  4,194,304 in all. Video and files that cannot be read are refused with the
+  reason. Your own apps on this computer can still send addresses.
+- A connector's callers can send only the fields Pumas knows for a route, and `n`
+  above 1 is refused. A field it does not know is refused when it holds text.
+  When an answer is an error or breaks off, such a caller no longer gets the
+  runtime's own words, which can hold a local path.
+- An audio file is decoded only when it is one of the known containers and the
+  caller may use a model that takes it, and FFmpeg is told which container it
+  reads. This applies to your own apps too.
 - zstd, which unpacks downloaded runtime archives, is updated to 1.6.0. It
   fixes CVE-2026-124851, where damaged data could expose uninitialized memory,
   and other memory errors. The JPEG decoder for image input gets two memory

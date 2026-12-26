@@ -224,6 +224,10 @@ The owner can open these routes to containers and other computers
 - A body may hold only the fields Pumas lists for the route; another one is
   refused with its name (400). Media must be in the request, never a URL or a
   path.
+- Pumas decodes each picture and recording itself and gives the runtime a PNG or
+  a WAV that it wrote. At most 4 pictures of up to 4096 pixels a side and 4
+  recordings; a file it cannot read is refused with the reason (400), and so is
+  video.
 - The number of requests at once is lower, in total and for each key: 503 with
   `Retry-After`.
 
@@ -828,10 +832,10 @@ errors keep the typed `code`, `outcome` and reason in
 HTTP status.
 
 - `POST /v1/audio/transcriptions` takes `multipart/form-data` with `file`
-  (an audio file in one of the formats above; WAV needs no FFmpeg), `model` (a served alias) and optional `language` and
-  `response_format` (`json`, the default, answering `{"text":"..."}`, or
-  `text`). Other or repeated fields and other formats are refused with the
-  supported ones named.
+  (an audio file in one of the formats above; WAV needs no FFmpeg), `model` (a
+  served alias) and optional `language` and `response_format` (`json`, the
+  default, answering `{"text":"..."}`, or `text`). Other or repeated fields and
+  other formats are refused with the supported ones named.
 - `POST /v1/audio/speech` takes a JSON object (`Content-Type: application/json`)
   with `model`, `input`, optional `voice`, and optional `response_format` and
   `speed` (`1` only). The audio is 16-bit PCM at the model's sample rate:

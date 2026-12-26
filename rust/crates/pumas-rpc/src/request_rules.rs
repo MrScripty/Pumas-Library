@@ -3,10 +3,10 @@
 //!
 //! A runtime acts on fields Pumas does not know, and some of them make it open
 //! a file or an address. So a body may hold only the fields listed for its
-//! route, and media must be inside the request. Whether that media is what it
-//! says is checked for every request ([`crate::inline_media`]).
+//! route, and media must be inside the request. An engine never gets such media
+//! as it came: Pumas reads it and writes a file of its own ([`files`]).
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::fmt::Write as _;
 
 /// What a field may hold.
@@ -18,6 +18,10 @@ enum Shape {
     Texts,
     /// An object of plain values.
     PlainObject,
+    /// The same, with a text or a list of texts in its "stop".
+    Options,
+    /// How likely each token is: an object, or llama.cpp's list of pairs.
+    LogitBias,
     /// One text, or one list of tokens: a runtime runs several at once.
     OnePrompt,
     /// Text, tokens, or a list of either.
@@ -68,7 +72,7 @@ const GENERATION: Fields = &[
     ("frequency_penalty", Shape::Plain),
     ("seed", Shape::Plain),
     ("stop", Shape::Texts),
-    ("logit_bias", Shape::PlainObject),
+    ("logit_bias", Shape::LogitBias),
     ("logprobs", Shape::Plain),
     ("n", Shape::One),
     ("user", Shape::Plain),
@@ -93,7 +97,8 @@ const CONNECTOR_CHAT: Fields = &[
     ("functions", Shape::Functions),
     ("function_call", Shape::FunctionChoice),
     ("think", Shape::Plain),
-    ("options", Shape::PlainObject),
+    ("thinking", Shape::PlainObject),
+    ("options", Shape::Options),
     ("keep_alive", Shape::Plain),
     ("metadata", Shape::PlainObject),
     ("modalities", Shape::Texts),
@@ -162,8 +167,8 @@ pub(crate) enum BodyRules {
     Image,
     Speech,
     /// The typed model operations: their contract refuses every field it does
-    /// not have, takes only inline media, and Pumas writes the runtime's
-    /// request from it.
+    /// not have and takes only inline media, and Pumas writes the runtime's
+    /// request from it. Only the kinds of media are checked here.
     Typed,
     /// An upload whose fields the route itself lists and reads; none of them
     /// is forwarded.
@@ -175,8 +180,10 @@ type Refusal = String;
 
 /// Check `body`, a JSON document, for a route with `rules`.
 pub(crate) fn check(rules: BodyRules, from: Sender, body: &mut Value) -> Result<(), Refusal> {
-    if matches!(rules, BodyRules::Typed | BodyRules::Upload) {
-        return Ok(());
+    match rules {
+        BodyRules::Upload => return Ok(()),
+        BodyRules::Typed => return body.get("input").map_or(Ok(()), typed_media),
+        _ => {}
     }
     let body = body
         .as_object_mut()
@@ -201,14 +208,15 @@ pub(crate) fn check_fields(
         BodyRules::Typed | BodyRules::Upload => return Ok(()),
     };
     drop_empty(body);
+    body.retain(|_, value| value.as_object().is_none_or(|object| !object.is_empty()));
     for (name, value) in body.iter_mut() {
         let listed = lists
             .iter()
             .flat_map(|fields| fields.iter())
             .find(|(field, _)| field == name);
         match listed {
-            _ if from == Sender::Connector && names_nothing(value) => {}
             Some((_, shape)) => check_shape(*shape, from, &shown(name), value)?,
+            None if from == Sender::Connector && names_nothing(value) => {}
             None => return Err(not_accepted(name)),
         }
     }
@@ -278,6 +286,21 @@ fn check_shape(shape: Shape, from: Sender, name: &str, value: &mut Value) -> Res
                 .is_some_and(|object| object.values().all(is_plain)),
             "an object of plain values",
         ),
+        Shape::Options => must(
+            value.as_object().is_some_and(|object| {
+                object.iter().all(|(name, value)| {
+                    is_plain(value) || (name == "stop" && all(value, Value::is_string))
+                })
+            }),
+            "an object of plain values, or a list of texts in \"stop\"",
+        ),
+        Shape::LogitBias => must(
+            all(value, |pair| all(pair, is_plain))
+                || value
+                    .as_object()
+                    .is_some_and(|object| object.values().all(is_plain)),
+            "an object of plain values or a list of pairs",
+        ),
         Shape::OnePrompt => must(
             value.is_string()
                 || all(value, Value::is_u64)
@@ -346,13 +369,15 @@ fn check_shape(shape: Shape, from: Sender, name: &str, value: &mut Value) -> Res
             }
         }
         Shape::ResponseFormat => {
-            let format = only(value, from, name, &["type", "json_schema"])?;
+            let format = only(value, from, name, &["type", "json_schema", "schema"])?;
             let kind = format.get("type").and_then(Value::as_str);
             if !matches!(kind, Some("text" | "json_object" | "json_schema")) {
                 return Err(format!(
                     "the \"type\" of {name} must be text, json_object or json_schema"
                 ));
             }
+            // llama.cpp also takes the schema here.
+            format.get("schema").map_or(Ok(()), local_references)?;
             match format.get_mut("json_schema") {
                 Some(schema) => {
                     let schema = only(
@@ -465,6 +490,11 @@ fn local_references(schema: &Value) -> Result<(), Refusal> {
 
 fn message(message: &mut Value, from: Sender) -> Result<(), Refusal> {
     const WITHIN: &str = "a message";
+    // A message that says nothing says so: a runtime may ask for the field.
+    let empty = message
+        .get("content")
+        .filter(|content| content.is_null() || *content == &json!([]))
+        .cloned();
     let message = only(
         message,
         from,
@@ -483,6 +513,9 @@ fn message(message: &mut Value, from: Sender) -> Result<(), Refusal> {
             "extra_content",
         ],
     )?;
+    if let Some(empty) = empty {
+        message.insert("content".into(), empty);
+    }
     for (key, value) in message.iter_mut() {
         match key.as_str() {
             "content" => content(value, from)?,
@@ -543,7 +576,7 @@ fn message(message: &mut Value, from: Sender) -> Result<(), Refusal> {
 
 fn content(content: &mut Value, from: Sender) -> Result<(), Refusal> {
     let parts = match content {
-        Value::String(_) => return Ok(()),
+        Value::String(_) | Value::Null => return Ok(()),
         Value::Array(parts) => parts,
         _ => return Err("the content of a message must be text or a list of parts".into()),
     };
@@ -645,6 +678,99 @@ fn is_inline_image(url: &str) -> bool {
         .is_some_and(|(format, data)| {
             matches!(format, "png" | "jpeg" | "jpg" | "webp" | "gif" | "bmp") && is_base64(data)
         })
+}
+
+/// A file in a body that was checked.
+pub(crate) enum File<'a> {
+    /// A picture, as a data URL.
+    Picture(&'a mut Value),
+    /// A recording: its "data" and its "format".
+    Recording(&'a mut Map<String, Value>),
+    /// A picture of a typed operation: its "encoding" and its "data_base64".
+    Typed(&'a mut Map<String, Value>),
+}
+
+/// The files in a body that was checked. The rules let none in elsewhere.
+pub(crate) fn files(rules: BodyRules, body: &mut Map<String, Value>) -> Vec<File<'_>> {
+    let mut found = Vec::new();
+    match rules {
+        BodyRules::Chat => {
+            let messages = body.get_mut("messages").and_then(Value::as_array_mut);
+            let fields = messages
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object_mut)
+                .flatten()
+                .filter(|(name, _)| matches!(name.as_str(), "content" | "images"));
+            for (_, parts) in fields {
+                let parts = parts.as_array_mut().into_iter().flatten();
+                found.extend(parts.filter_map(file));
+            }
+        }
+        BodyRules::Typed => {
+            if let Some(input) = body.get_mut("input") {
+                typed_files(input, &mut found);
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+fn file(part: &mut Value) -> Option<File<'_>> {
+    part.as_object_mut()?
+        .iter_mut()
+        .find_map(|(name, value)| match (name.as_str(), value) {
+            ("input_audio", Value::Object(audio)) => Some(File::Recording(audio)),
+            ("image_url", Value::Object(image)) => image.get_mut("url").map(File::Picture),
+            ("image_url", url) => Some(File::Picture(url)),
+            _ => None,
+        })
+}
+
+/// The caller's own words to a decision model, whatever is in them.
+const STATE: &str = "state";
+
+/// Refuse media in a typed operation's input that Pumas cannot write anew.
+/// Audio reaches every engine as samples in a WAV that Pumas writes.
+fn typed_media(input: &Value) -> Result<(), Refusal> {
+    match input {
+        Value::Array(items) => items.iter().try_for_each(typed_media),
+        Value::Object(object) if object.contains_key("data_base64") => {
+            match object.get("encoding").and_then(Value::as_str) {
+                None | Some("png" | "jpeg" | "pcm_s16le" | "pcm_f32le" | "file") => Ok(()),
+                Some(other) => Err(format!(
+                    "media with the encoding {} is not accepted from the network; send images or audio",
+                    shown(other)
+                )),
+            }
+        }
+        Value::Object(object) => object
+            .iter()
+            .filter(|(name, _)| *name != STATE)
+            .try_for_each(|(_, value)| typed_media(value)),
+        _ => Ok(()),
+    }
+}
+
+fn typed_files<'a>(input: &'a mut Value, found: &mut Vec<File<'a>>) {
+    match input {
+        Value::Array(items) => items.iter_mut().for_each(|item| typed_files(item, found)),
+        Value::Object(object) => {
+            let encoding = object.get("encoding").and_then(Value::as_str);
+            match object.contains_key("data_base64") {
+                true if matches!(encoding, Some("png" | "jpeg")) => {
+                    found.push(File::Typed(object));
+                }
+                true => {}
+                false => object
+                    .iter_mut()
+                    .filter(|(name, _)| *name != STATE)
+                    .for_each(|(_, value)| typed_files(value, found)),
+            }
+        }
+        _ => {}
+    }
 }
 
 fn is_base64(data: &str) -> bool {
@@ -760,6 +886,37 @@ mod tests {
             body,
             chat(json!({"messages": [{"role": "assistant", "content": "hi"}]}))
         );
+    }
+
+    #[test]
+    fn other_forms_that_clients_use_pass() {
+        let change = json!({"response_format": {"type": "json_object", "schema": {"type": "object"}},
+            "logit_bias": [[5, -100], ["a", false]],
+            "messages": [{"role": "assistant", "content": null, "reasoning": "a"},
+                {"role": "assistant", "content": []}]});
+        let mut body = chat(change.clone());
+        check(BodyRules::Chat, Sender::Network, &mut body).unwrap();
+        assert_eq!(body, chat(change));
+        // The rest are what more a connector's callers may send.
+        let more = json!({"thinking": {"type": "disabled"}, "options": {"stop": ["a"]}});
+        let mut body = chat(more.clone());
+        check(BodyRules::Chat, Sender::Connector, &mut body).unwrap();
+        assert_eq!(body, chat(more));
+    }
+
+    #[test]
+    fn what_a_listed_field_holds_is_checked_for_everybody() {
+        for change in [
+            json!({"n": 2}),
+            json!({"logit_bias": {"a": {"b": 1}}}),
+            json!({"logit_bias": [1]}),
+            json!({"response_format": {"type": "json_object", "schema": {"$ref": "other.json"}}}),
+        ] {
+            for from in [Sender::Network, Sender::Connector] {
+                let mut body = chat(change.clone());
+                assert!(check(BodyRules::Chat, from, &mut body).is_err(), "{change}");
+            }
+        }
     }
 
     #[test]

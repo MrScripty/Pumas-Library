@@ -246,7 +246,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   prompt, such as Qwen3-ASR. Pumas now reads from the model's own processor how
   it takes a recording. Every transcription with these models used to fail with
   a 502 that gave no reason. English-only Whisper models work too; they refused
-  every recording because Pumas named a language. A model that needs something
+  every recording because Pumas named a language, and now refuse only languages
+  other than English. A model that needs something
   Pumas does not have is refused when it loads, and a recording a model cannot
   process is answered with the reason.
 - A llama.cpp router you run yourself, used as an external preset, no longer

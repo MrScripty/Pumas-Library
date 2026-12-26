@@ -264,8 +264,9 @@ finite float32 PCM in [-1, 1], 8–192 kHz, one or two channels and at most 30
 seconds. The sidecar downmixes and resamples it to 16 kHz mono. `language` is
 one of `en de fr it es pt el nl pl vi zh ar ja ko` and defaults to `en`; it
 reaches the model's processor when it declares `language` or
-`source_language`, else `generate` when that declares `language` and the
-model's `generation_config` does not say it knows one language only. Unknown fields are rejected. The slot must be a
+`source_language`, else `generate` when that declares `language`. A model whose
+`generation_config` says it is not multilingual is told no language and refuses
+any but `en` with `invalid_request`. Unknown fields are rejected. The slot must be a
 `speech-recognition` slot.
 
 A successful result is `{"text": "...", "finish_reason": "stop" | "length"}`.

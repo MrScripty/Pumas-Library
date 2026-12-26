@@ -161,6 +161,7 @@ def recognizer(model, processor, limit=MAX_NEW_TOKENS):
 class ArchitectureTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("loaders.speech_loader._mappings", return_value=MAPPINGS))
+        self.model_class = self.enterContext(patch("loaders.speech_loader._seq2seq_class"))
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         (self.root / "model.safetensors").write_bytes(b"weights")
 
@@ -246,11 +247,6 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_a_model_that_takes_the_language_under_another_name_is_refused(self):
         class TranslationModel:
-            config = types.SimpleNamespace()
-
-            def eval(self):
-                pass
-
             def generate(self, input_features=None, tgt_lang=None, **kwargs):
                 raise AssertionError("refused at load")
 
@@ -258,11 +254,13 @@ class ArchitectureTests(unittest.TestCase):
         module = types.ModuleType("transformers")
         module.AutoProcessor = Mock()
         module.AutoProcessor.from_pretrained.return_value = PlainProcessor()
-        module.AutoModelForSpeechSeq2Seq = module.AutoModelForCTC = Mock()
-        module.AutoModelForSpeechSeq2Seq.from_pretrained.return_value = TranslationModel()
+        module.AutoModelForSpeechSeq2Seq = module.AutoModelForCTC = weights = Mock()
+        self.model_class.return_value = TranslationModel
         with patch.dict(sys.modules, {"transformers": module}):
             with self.assertRaisesRegex(ModelLoadRefusal, "TranslationModel needs tgt_lang"):
                 load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+        self.model_class.assert_called_once_with("seamless_m4t")
+        weights.from_pretrained.assert_not_called()
 
     def test_synthesizers_load_through_the_text_to_audio_pipeline(self):
         self.config("vits")
@@ -418,12 +416,15 @@ class TranscriptionTests(unittest.TestCase):
         transcribe(recognizer(model, PlainProcessor()), self.pcm, "de", threading.Event())
         self.assertNotIn("language", model.calls.call_args.kwargs)
 
-    def test_a_model_for_one_language_is_told_none(self):
-        # English-only Whisper models refuse any language, even "en".
+    def test_an_english_only_model_is_told_no_language_and_refuses_others(self):
+        # Such a Whisper model refuses to be told any language, even "en".
         model = fake_model([0, 7, EOS], language_in_generate=True)
         model.generation_config.is_multilingual = False
         transcribe(recognizer(model, PlainProcessor()), self.pcm, "en", threading.Event())
         self.assertIsNone(model.calls.call_args.kwargs["language"])
+        with self.assertRaisesRegex(ValueError, "English only, not language 'fr'"):
+            transcribe(recognizer(model, PlainProcessor()), self.pcm, "fr", threading.Event())
+        model.calls.assert_called_once()
 
     def test_ending_before_the_bound_is_stop_even_without_a_returned_eos(self):
         # Whisper's generate strips the end-of-sequence token it stopped on.

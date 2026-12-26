@@ -301,24 +301,37 @@ def transcription_call(processor) -> TranscriptionCall:
     return TranscriptionCall(entry, language, fixed)
 
 
-def _generate_language(model, call: TranscriptionCall) -> str | None:
-    """The parameter through which ``generate`` takes the language, if it does.
+def _seq2seq_class(model_type: str) -> type:
+    """The class Transformers' auto mapping names for a speech-to-text ``model_type``."""
+    import transformers
+    from transformers.models.auto import modeling_auto
 
-    A model that takes one Pumas has no value for would guess the language, so
-    it is refused.
+    return getattr(transformers, modeling_auto.MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES[model_type])
+
+
+def _check_generate_language(model_class: type, call: TranscriptionCall) -> None:
+    """Refuse a model whose ``generate`` takes a language Pumas has no value for.
+
+    Such a model would guess the language.
     """
-    if call.language is not None:
-        return None
-    declared = [name for name in _parameters(model.generate) if "lang" in name]
-    if "language" in declared:
-        # A model for one language refuses to be told any.
-        generation = getattr(model, "generation_config", None)
-        return None if getattr(generation, "is_multilingual", None) is False else "language"
-    if declared:
+    declared = [name for name in _parameters(model_class.generate) if "lang" in name]
+    if call.language is None and declared and "language" not in declared:
         raise ModelLoadRefusal(
-            f"{type(model).__name__} needs {', '.join(declared)} to transcribe, which Pumas "
+            f"{model_class.__name__} needs {', '.join(declared)} to transcribe, which Pumas "
             "does not provide"
         )
+
+
+def _generate_language(model, call: TranscriptionCall, language: str) -> str | None:
+    """The language to pass to ``generate``, or None when it is not to be told one."""
+    if call.language is not None or not _accepts(model.generate, "language"):
+        return None
+    generation = getattr(model, "generation_config", None)
+    if getattr(generation, "is_multilingual", None) is not False:
+        return language
+    # An English-only Whisper model refuses to be told any language, even its own.
+    if language != "en":
+        raise ValueError(f"This model transcribes English only, not language {language!r}")
     return None
 
 
@@ -328,7 +341,7 @@ def load_speech_model(model_path: Path, device: Any, task: str) -> SpeechModel:
     root, config = package_config(model_path)
     kind = architecture_task(config["model_type"], task)
     try:
-        return _load(root, device, kind)
+        return _load(root, device, kind, config["model_type"])
     except ImportError as error:
         # A package the architecture needs (librosa for some feature
         # extractors, for example) is missing from this runtime.
@@ -344,7 +357,7 @@ def load_speech_model(model_path: Path, device: Any, task: str) -> SpeechModel:
         ) from error
 
 
-def _load(root: Path, device: Any, kind: str) -> SpeechModel:
+def _load(root: Path, device: Any, kind: str, model_type: str) -> SpeechModel:
     if kind == "waveform":
         from transformers import pipeline
 
@@ -364,8 +377,10 @@ def _load(root: Path, device: Any, kind: str) -> SpeechModel:
     processor = AutoProcessor.from_pretrained(
         str(root), local_files_only=True, trust_remote_code=False
     )
-    # A processor Pumas cannot call is refused before its weights load.
+    # A model Pumas cannot call is refused before its weights load.
     call = transcription_call(processor)
+    if kind == "seq2seq":
+        _check_generate_language(_seq2seq_class(model_type), call)
     model_class = AutoModelForSpeechSeq2Seq if kind == "seq2seq" else AutoModelForCTC
     model = model_class.from_pretrained(
         str(root),
@@ -376,10 +391,7 @@ def _load(root: Path, device: Any, kind: str) -> SpeechModel:
         device_map=str(device),
     )
     model.eval()
-    limit = None
-    if kind == "seq2seq":
-        limit = _decoder_limit(model)
-        _generate_language(model, call)
+    limit = _decoder_limit(model) if kind == "seq2seq" else None
     return SpeechModel(SPEECH_RECOGNITION, model, processor, limit, call)
 
 
@@ -413,8 +425,8 @@ def _safe_failure(kind: type, owner, error: Exception, language: str | None = No
         return kind(f"{name} needs {missing}, which this Torch runtime does not include")
     if language is not None and isinstance(error, ValueError):
         return ValueError(
-            f"{name} did not take this recording with language {language!r}; the model may "
-            "not support that language (details are in the Torch runtime log)"
+            f"{name} did not take this recording with language {language!r}; the model or its "
+            "generation_config.json may not support it (details are in the Torch runtime log)"
         )
     return kind(
         f"{name} could not process the recording ({type(error).__name__}); "
@@ -519,9 +531,9 @@ def transcribe(
                 def __call__(self, input_ids, scores, **kwargs):
                     return cancel.is_set()
 
-            parameter = _generate_language(model, call)
-            if parameter is not None:
-                generate_options[parameter] = language
+            told = _generate_language(model, call, language)
+            if told is not None:
+                generate_options["language"] = told
         try:
             with torch.inference_mode():
                 if loaded.max_new_tokens is None:

@@ -319,6 +319,22 @@ async fn a_cloud_model_is_shared_only_under_the_connectors_own_budget_and_report
         .await
         .unwrap();
     assert_eq!(report.totals.outcomes[&Outcome::Completed], 1);
+    // One that is refused is still for a cloud model.
+    let (status, _) = sharing.call(json!({"service_tier": "priority"})).await;
+    assert_eq!(status, 400);
+    ledger.flush().await;
+    let refused = ledger
+        .report(UsageReportQuery {
+            filter: UsageFilter {
+                principal: Some(PRINCIPAL.into()),
+                execution_location: Some(pumas_library::access::ExecutionLocation::Remote),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(refused.totals.outcomes[&Outcome::Refused], 1);
     assert_eq!(report.totals.cost[0].amount, "0.001");
     assert_eq!(sharing.spent().await.spent, "0.001");
     sharing
@@ -657,7 +673,8 @@ async fn a_provider_at_an_address_the_owner_entered_is_not_shared() {
 async fn a_model_without_a_largest_request_is_not_shared() {
     for (provider, code) in [
         ("openai", Some(CloudSharingCode::CostUnknown)),
-        ("gemini", Some(CloudSharingCode::CostUnknown)),
+        // This one has a price for images it makes.
+        ("gemini", Some(CloudSharingCode::NotTextChat)),
         ("ollama-cloud", Some(CloudSharingCode::CostUnknown)),
         ("anthropic", None),
         ("openrouter", None),
@@ -674,4 +691,65 @@ async fn a_model_without_a_largest_request_is_not_shared() {
         assert_eq!(models[0].eligible, code.is_none(), "{provider}");
         assert_eq!(models[0].most_per_request.is_some(), code.is_none());
     }
+}
+
+#[tokio::test]
+async fn what_a_model_can_do_by_itself_has_to_have_a_limit_too() {
+    let pumas = Pumas::start(&case("openrouter")).await;
+    let state = &pumas.state;
+    let is =
+        |model: &DiscoveredRemoteModel| longest(state, model).map_err(|it| (it.code, it.reason));
+    let list = |pricing: Value| {
+        json!({"data": [{"id": "example/one", "context_length": 2000,
+            "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
+            "pricing": pricing}]})
+    };
+    let model = || state.remote_providers.model(&pumas.id).unwrap();
+    is(&model()).unwrap();
+    let free = json!({"prompt": "0.000002", "completion": "0.000004", "web_search": "0"});
+    pumas.lists("/api/v1/models", list(free)).await;
+    is(&model()).unwrap();
+
+    // It may search with every request, and each search costs.
+    let searching = json!({"prompt": "0.000002", "completion": "0.000004", "web_search": "0.01"});
+    pumas.lists("/api/v1/models", list(searching)).await;
+    let (code, reason) = is(&model()).unwrap_err();
+    assert_eq!(code, CloudSharingCode::CostUnknown);
+    assert!(reason.contains("web search"), "{reason}");
+    // The owner's own price does not hide that.
+    let own = json!({"provider_id": "openrouter", "owner_prices": {"example/one": {
+        "mode": "override", "prices": [{"unit": "input_token", "amount": "2"},
+            {"unit": "output_token", "amount": "4"}]}}});
+    let answer = super::super::remote_providers::set_remote_provider(state, &own);
+    assert_eq!(answer.await.unwrap()["success"], true);
+    assert!(is(&model()).unwrap_err().1.contains("web search"));
+
+    // One whose price the provider decides per request can be passed on to
+    // any other, whatever price the owner gives.
+    let router = json!({"prompt": "-1", "completion": "-1"});
+    pumas.lists("/api/v1/models", list(router)).await;
+    let (code, reason) = is(&model()).unwrap_err();
+    assert_eq!(code, CloudSharingCode::CostUnknown);
+    assert!(reason.contains("no fixed price"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_model_with_a_price_for_images_is_not_shared_as_text() {
+    let pumas = Pumas::start(&case("anthropic")).await;
+    let mut model = pumas.state.remote_providers.model(&pumas.id).unwrap();
+    longest(&pumas.state, &model).unwrap();
+    // As Gemini's: the list does not say what it makes, the prices do.
+    model.entry.model.output_modalities = None;
+    let pricing = model.entry.model.pricing.as_mut().unwrap();
+    let output = pricing
+        .prices
+        .iter()
+        .find(|it| it.unit == PriceUnit::OutputToken);
+    let mut image = output.unwrap().clone();
+    image.condition = Some(
+        serde_json::from_value(json!({"description": "images", "modalities": ["image"]})).unwrap(),
+    );
+    pricing.prices.push(image);
+    let refused = longest(&pumas.state, &model).unwrap_err();
+    assert_eq!(refused.code, CloudSharingCode::NotTextChat);
 }

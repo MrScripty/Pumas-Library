@@ -11,6 +11,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use pumas_library::access::ModelRef;
 use pumas_library::usage::Outcome;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -470,7 +471,7 @@ fn cloud_failure(status: StatusCode) -> Response {
         StatusCode::BAD_REQUEST => error(
             StatusCode::BAD_REQUEST,
             "call_failed",
-            "The model could not take this request.",
+            "The model could not take this request. A long prompt may need a lower max_tokens.",
         ),
         // What is held for other calls, or the provider's rate limit.
         StatusCode::PAYMENT_REQUIRED | StatusCode::TOO_MANY_REQUESTS => busy(),
@@ -558,7 +559,10 @@ async fn shared_call(
         .cloned()
     else {
         if let Some(model_id) = config.unserved_aliases.get(&alias) {
-            usage.record.set_meant_model(model_id);
+            // A cloud model is asked about below: it is never in this list.
+            usage
+                .record
+                .set_meant_model(ModelRef::Local(model_id.clone()));
             return unserved();
         }
         return refuse(
@@ -567,7 +571,12 @@ async fn shared_call(
             "That model is not offered on this box; see /v1/models.",
         );
     };
-    usage.record.set_meant_model(&model.model_id);
+    match model.model_id.parse() {
+        Ok(cloud) if model.is_cloud => usage.record.set_meant_model(cloud),
+        _ => usage
+            .record
+            .set_meant_model(ModelRef::Local(model.model_id.clone())),
+    }
     // Only the cost of a chat is counted, so a cloud model does nothing else.
     let fits = !model.is_cloud || endpoint == ConnectorEndpoint::Chat;
     if !fits || !model.endpoints.contains(&endpoint) {
@@ -590,13 +599,20 @@ async fn shared_call(
         let Decoded::Json(object) = &mut decoded else {
             return unserved();
         };
-        match cloud::request(object, offer.most_output, config.allow_tools) {
+        match cloud::request(object, &offer, config.allow_tools) {
             Ok(request) => *object = request,
             Err(Unfit::Tools) => {
                 return refuse(
                     StatusCode::BAD_REQUEST,
                     "tools_not_allowed",
                     "Tool calls are not offered on this box.",
+                )
+            }
+            Err(Unfit::Length) => {
+                return refuse(
+                    StatusCode::BAD_REQUEST,
+                    "max_tokens_required",
+                    "This prompt is long: say with max_tokens how long the answer may be.",
                 )
             }
             Err(Unfit::Field) => {
@@ -672,23 +688,21 @@ async fn shared_call(
         let preempted = preempted.clone();
         let mut preempt = preempt.clone();
         async move {
-            let owner = match cloud_changes {
-                Some(changes) => tokio::spawn(watch_cloud(
-                    shared,
-                    connector_id,
-                    served_id,
-                    preempted,
-                    tell,
-                    changes,
-                )),
-                None => tokio::spawn(watch_owner(shared, served_id, preempted, tell)),
+            // Dropped with this task: a call that ended is not watched on.
+            let owner = async {
+                match cloud_changes {
+                    Some(changes) => {
+                        watch_cloud(shared, connector_id, served_id, preempted, tell, changes).await
+                    }
+                    None => watch_owner(shared, served_id, preempted, tell).await,
+                }
+                std::future::pending::<()>().await;
             };
-            let owner_abort = owner.abort_handle();
             tokio::select! {
                 () = async { match caller { Some(caller) => caller.disconnected().await, None => std::future::pending().await } } => {}
                 _ = preempt.wait_for(|preempted| *preempted) => {}
+                () = owner => {}
             }
-            owner_abort.abort();
             signal.send_replace(true);
             std::future::pending::<()>().await;
         }

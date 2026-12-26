@@ -16,8 +16,9 @@ use chrono::Utc;
 use futures::future::BoxFuture;
 use pumas_library::access::{AccessQuery, ModelRef, Principal};
 use pumas_library::plugins::connector::ConnectorManifest;
-use pumas_library::plugins::remote_provider::RemoteModality;
+use pumas_library::plugins::remote_provider::{PriceUnit, PricingSource, RemoteModality};
 use pumas_library::remote_providers::cost::{upper_bound, Quote};
+use pumas_library::remote_providers::pricing::{Price, PriceOrigin};
 use pumas_library::remote_providers::{
     same_site, DiscoveredRemoteModel, SharedWith, SharingProvider,
 };
@@ -105,9 +106,11 @@ fn longest(
     let is_chat = remote_models::capabilities_of(state, model)
         .iter()
         .any(|it| it.capability == Capability::ChatGeneration && it.availability.available());
-    let only_text = facts.output_modalities.as_ref().is_none_or(|made| {
-        (made.iter()).all(|kind| matches!(kind, RemoteModality::Text | RemoteModality::Json))
-    });
+    // Where the provider does not state what the model makes, its prices tell.
+    let shape = longest_chat().shape(facts, u64::MAX);
+    let stated = facts.output_modalities.iter().flatten();
+    let only_text = (stated.chain(&shape.output))
+        .all(|kind| matches!(kind, RemoteModality::Text | RemoteModality::Json));
     if !is_chat || !only_text {
         return Err(refusal(
             CloudSharingCode::NotTextChat,
@@ -124,9 +127,45 @@ fn longest(
             model.provider_name
         )));
     }
-    let currency = (state.remote_providers.split_model_id(&facts.id))
-        .map_or("", |(manifest, _)| &*manifest.remote.currency);
-    let shape = longest_chat().shape(facts, u64::MAX);
+    let manifest = (state.remote_providers.split_model_id(&facts.id)).map(|(manifest, _)| manifest);
+    let currency = manifest.map_or("", |manifest| &*manifest.remote.currency);
+    // What the provider itself says, whether or not the owner's price is used.
+    let stated = match &facts.pricing {
+        Some(pricing) if pricing.source == PriceOrigin::Owner => {
+            model.entry.provider_pricing.as_ref()
+        }
+        pricing => pricing.as_ref(),
+    };
+    let in_list = manifest
+        .is_some_and(|manifest| matches!(manifest.remote.pricing, PricingSource::Catalog(_)));
+    if in_list && stated.is_none() {
+        // Such as one that passes a request on to a model of its choice.
+        return Err(unbounded(format!(
+            "{} lists no fixed price for this model, and yours does not limit what it does with a \
+             request",
+            model.provider_name
+        )));
+    }
+    let searches = stated.is_some_and(|pricing| {
+        let is_free = |price: &Price| {
+            price
+                .amount
+                .bytes()
+                .all(|digit| matches!(digit, b'0' | b'.'))
+        };
+        (pricing.prices.iter())
+            .filter(|price| !is_free(price))
+            .map(|price| Some(price.unit))
+            .chain(pricing.unread_prices.iter().map(|price| price.unit))
+            .any(|unit| unit == Some(PriceUnit::WebSearch))
+    });
+    if searches {
+        return Err(unbounded(format!(
+            "{} charges for each web search this model makes, and nothing says how many it makes \
+             by itself",
+            model.provider_name
+        )));
+    }
     let quote = Quote::new(facts.pricing.as_ref(), &shape, Utc::now());
     let bound = upper_bound(
         quote.as_ref(),
@@ -481,6 +520,7 @@ impl CloudSharing for AppCloudSharing {
                 context_length: facts.context_length,
                 // As `longest` counts an answer.
                 most_output: (facts.max_output_tokens.or(facts.context_length)).unwrap_or(0),
+                states_output: facts.max_output_tokens.is_some(),
                 most_cost: dollars(&longest),
             })
         })

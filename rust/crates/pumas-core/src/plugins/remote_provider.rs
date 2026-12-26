@@ -747,6 +747,11 @@ pub struct RequestRules {
     /// request can cost unknown.
     #[serde(default)]
     pub fields: BTreeSet<String>,
+    /// Fields sent for every caller but the owner, whatever that caller gives:
+    /// what turns off something the owner's account adds to each request and
+    /// is charged for.
+    #[serde(default)]
+    pub for_others: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -935,6 +940,7 @@ impl RemoteProviderManifest {
         for (endpoint, rules) in &pipeline.request {
             let named = |name: &String| {
                 rules.defaults.contains_key(name)
+                    || rules.for_others.contains_key(name)
                     || rules.rename.contains_key(name)
                     || rules.rename.values().any(|to| to == name)
                     || rules.fields.contains(name)

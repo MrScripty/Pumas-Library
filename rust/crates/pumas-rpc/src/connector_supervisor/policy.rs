@@ -392,11 +392,17 @@ fn valid_alias(alias: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
 }
 
-/// The picks of one kind, or why they are refused.
+/// The picks of one kind, or why they are refused. A cloud model without a
+/// name gets one that no other pick has, those `beside` included: the same
+/// model can come from two providers.
 pub(super) fn validate_picks(
     picks: &[crate::contract::ConnectorModelPick],
     is_cloud: bool,
+    beside: &[PickedModel],
 ) -> Result<Vec<PickedModel>, String> {
+    let given = picks.iter().filter_map(|pick| pick.alias.as_deref());
+    let beside = beside.iter().map(|model| &*model.alias);
+    let taken: BTreeSet<&str> = given.chain(beside).collect();
     let mut aliases = BTreeSet::new();
     let mut models = BTreeSet::new();
     let mut out = Vec::new();
@@ -408,7 +414,14 @@ pub(super) fn validate_picks(
         if !models.insert(model_id.to_owned()) {
             return Err(format!("{model_id} is picked twice"));
         }
-        let alias = shared_name(&model_ref(model_id, is_cloud)?, pick.alias.clone())?;
+        let mut alias = shared_name(&model_ref(model_id, is_cloud)?, pick.alias.clone())?;
+        if is_cloud && pick.alias.is_none() {
+            let is_free = |name: &str| !taken.contains(name) && !aliases.contains(name);
+            alias = std::iter::once(alias.clone())
+                .chain((2..).map(|number| format!("{alias}-{number}")))
+                .find(|name| is_free(name))
+                .unwrap_or(alias);
+        }
         if !aliases.insert(alias.clone()) {
             return Err(taken_twice(&alias));
         }

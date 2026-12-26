@@ -8,6 +8,8 @@
 
 mod openai;
 
+pub(crate) use openai::likely_tokens;
+
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{
     PriceUnit, RemoteFamily, RemoteModality, RemoteProviderManifest,

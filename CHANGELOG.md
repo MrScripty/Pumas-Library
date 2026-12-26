@@ -18,7 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   when it resets. Callers can send text chats only. They see neither the
   provider nor the cost, and calls that run end when you take back the model, the
   provider, the budget or sharing. A model that comes from the network itself is
-  never shared again.
+  never shared again. Models whose longest request has no known cost cannot be
+  shared: those of OpenAI and Ollama's cloud, whose lists do not say how long a
+  request can be, and those of OpenRouter with a price for web searches.
 - Budgets and the cost of cloud models in the app. The Usage page shows what
   requests cost and where each figure comes from, and says which requests have an
   unknown or unsettled cost. Budgets are set there, on the Cloud models page for

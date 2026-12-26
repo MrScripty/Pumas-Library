@@ -9,6 +9,7 @@
 
 use crate::contract::CloudSharingRefusal;
 use crate::handlers::cloud_sharing::Changes;
+use crate::plugins::remote::likely_tokens;
 use futures::future::BoxFuture;
 use serde_json::{json, Map, Value};
 
@@ -18,6 +19,8 @@ pub(crate) struct CloudOffer {
     pub(crate) context_length: Option<u64>,
     /// The longest answer that was counted when it was offered.
     pub(crate) most_output: u64,
+    /// The model has a limit of its own for that.
+    pub(crate) states_output: bool,
     /// What one request can cost at most, in US dollars. For the owner.
     pub(crate) most_cost: Option<String>,
 }
@@ -51,6 +54,8 @@ pub(super) enum Unfit {
     /// A field that shared callers cannot use, or a wrong value.
     Field,
     Tools,
+    /// So long that the caller has to say how long the answer may be.
+    Length,
 }
 
 pub(super) const FIELD_REASON: &str = "This model takes text only, with these fields: messages, \
@@ -60,12 +65,14 @@ pub(super) const FIELD_REASON: &str = "This model takes text only, with these fi
 type Checked<T> = Result<T, Unfit>;
 
 /// The caller's request with nothing in it but what a shared caller may ask,
-/// for an answer of at most `most_output` tokens. The model is not in it.
+/// for an answer no longer than the one that was counted for `offer`. The
+/// model is not in it.
 pub(super) fn request(
     body: &Map<String, Value>,
-    most_output: u64,
+    offer: &CloudOffer,
     allow_tools: bool,
 ) -> Checked<Map<String, Value>> {
+    let most_output = offer.most_output;
     let mut out = Map::new();
     for (name, value) in body.iter().filter(|(_, value)| !value.is_null()) {
         let kept = match name.as_str() {
@@ -110,6 +117,21 @@ pub(super) fn request(
     }
     if !out.contains_key("messages") {
         return Err(Unfit::Field);
+    }
+    let is_limited = ["max_tokens", "max_completion_tokens"]
+        .iter()
+        .any(|name| out.contains_key(*name));
+    if !is_limited && offer.states_output {
+        // Without one, a long prompt would be reserved as a longer answer than
+        // the one that was counted, and refused while the model is offered. One
+        // that does not fit beside the prompt is refused by the provider.
+        let prompt = likely_tokens(&out, 0);
+        let room = (offer.context_length).map_or(u64::MAX, |all| all.saturating_sub(prompt));
+        // Hardly any room would pay for the whole prompt and cut the answer.
+        if room < most_output / 8 || room == 0 {
+            return Err(Unfit::Length);
+        }
+        out.insert("max_tokens".into(), json!(most_output.min(room)));
     }
     Ok(out)
 }
@@ -274,6 +296,7 @@ pub(crate) struct Retold {
     model: String,
 }
 
+const CHAT: &str = "chatcmpl-";
 const FAILED: &str = "The model could not finish this answer.";
 
 impl Retold {
@@ -284,7 +307,7 @@ impl Retold {
             .take(24)
             .collect();
         Self {
-            id: format!("chatcmpl-{id}"),
+            id: format!("{CHAT}{id}"),
             created: chrono::Utc::now().timestamp(),
             model: alias,
         }
@@ -307,11 +330,9 @@ impl Retold {
                     _ => "stop",
                 });
                 let mut told = Map::new();
-                told.insert(
-                    "index".into(),
-                    json!(choice["index"].as_u64().unwrap_or(place as u64)),
-                );
-                told.insert(part.into(), said(&choice[part]));
+                let index = choice["index"].as_u64().unwrap_or(place as u64);
+                told.insert("index".into(), json!(index));
+                told.insert(part.into(), self.said(index, &choice[part]));
                 told.insert("finish_reason".into(), json!(reason));
                 Value::Object(told)
             })
@@ -327,6 +348,47 @@ impl Retold {
             told["usage"] = usage;
         }
         told
+    }
+
+    /// What answer number `answer` says.
+    fn said(&self, answer: u64, message: &Value) -> Value {
+        let id = self.id.trim_start_matches(CHAT);
+        let mut told = Map::new();
+        if message["role"].is_string() {
+            told.insert("role".into(), json!("assistant"));
+        }
+        for name in ["content", "refusal", "reasoning_content", "reasoning"] {
+            if message[name].is_string() || (name == "content" && message.get(name).is_some()) {
+                told.insert(name.into(), json!(message[name].as_str()));
+            }
+        }
+        if let Some(calls) = message["tool_calls"].as_array() {
+            let calls = calls.iter().enumerate().map(|(number, call)| {
+                let mut told = Map::new();
+                if call["index"].is_u64() {
+                    told.insert("index".into(), call["index"].clone());
+                }
+                if call["id"].is_string() {
+                    // The provider's own shows whose model it is, or names the
+                    // request. Whoever sends this one back sends it with its call.
+                    let number = call["index"].as_u64().unwrap_or(number as u64);
+                    told.insert("id".into(), json!(format!("call_{id}_{answer}_{number}")));
+                }
+                if call["type"].is_string() {
+                    told.insert("type".into(), json!("function"));
+                }
+                let mut function = Map::new();
+                for name in ["name", "arguments"] {
+                    if call["function"][name].is_string() {
+                        function.insert(name.into(), call["function"][name].clone());
+                    }
+                }
+                told.insert("function".into(), Value::Object(function));
+                Value::Object(told)
+            });
+            told.insert("tool_calls".into(), calls.collect());
+        }
+        Value::Object(told)
     }
 
     /// The complete `lines` of an event stream.
@@ -353,41 +415,6 @@ impl Retold {
         }
         out
     }
-}
-
-fn said(message: &Value) -> Value {
-    let mut told = Map::new();
-    if message["role"].is_string() {
-        told.insert("role".into(), json!("assistant"));
-    }
-    for name in ["content", "refusal", "reasoning_content", "reasoning"] {
-        if message[name].is_string() || (name == "content" && message.get(name).is_some()) {
-            told.insert(name.into(), json!(message[name].as_str()));
-        }
-    }
-    if let Some(calls) = message["tool_calls"].as_array() {
-        let calls = calls.iter().map(|call| {
-            let mut told = Map::new();
-            for (name, is) in [("index", Value::is_u64 as Kind), ("id", Value::is_string)] {
-                if is(&call[name]) {
-                    told.insert(name.into(), call[name].clone());
-                }
-            }
-            if call["type"].is_string() {
-                told.insert("type".into(), json!("function"));
-            }
-            let mut function = Map::new();
-            for name in ["name", "arguments"] {
-                if call["function"][name].is_string() {
-                    function.insert(name.into(), call["function"][name].clone());
-                }
-            }
-            told.insert("function".into(), Value::Object(function));
-            Value::Object(told)
-        });
-        told.insert("tool_calls".into(), calls.collect());
-    }
-    Value::Object(told)
 }
 
 /// How many tokens were used, without what they cost.
@@ -439,9 +466,15 @@ pub(crate) mod fake {
             let offer = CloudOffer {
                 context_length: Some(2_000),
                 most_output: MOST_OUTPUT,
+                states_output: true,
                 most_cost: Some("0.012".into()),
             };
             self.set(model_id, Ok(offer));
+        }
+
+        /// How many calls wait for a change.
+        pub(crate) fn watchers(&self) -> usize {
+            self.changed.receiver_count()
         }
 
         pub(crate) fn withhold(&self, model_id: &str, code: CloudSharingCode) {
@@ -491,5 +524,45 @@ pub(crate) mod fake {
         fn changes(&self) -> Changes {
             Changes::from_signals(vec![self.changed.subscribe()])
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_call_does_not_show_whose_model_made_it() {
+        let retold = Retold::new("cloudy".into());
+        let call = |name: &str| {
+            json!({"id": "call_responseId7_0_0", "type": "function",
+            "function": {"name": name, "arguments": "{}"}, "extra_content": {"google": "x"}})
+        };
+        let whole = json!({"choices": [{"index": 0, "finish_reason": "tool_calls",
+            "message": {"role": "assistant", "content": null, "tool_calls": [call("a"), call("b")]}}]});
+        let told = retold.whole(whole.to_string().as_bytes());
+        let told: Value = serde_json::from_slice(&told).unwrap();
+        let calls = &told["choices"][0]["message"]["tool_calls"];
+        assert_eq!(calls[1]["function"]["name"], "b");
+        assert_ne!(calls[0]["id"], calls[1]["id"]);
+
+        // A stream names a call once, by the same rule.
+        let mut second = call("b");
+        second["index"] = json!(1);
+        let event = json!({"choices": [{"index": 0, "delta": {"tool_calls": [second]}}]});
+        let events = retold.events(format!("data: {event}\n").as_bytes());
+        let event: Value = serde_json::from_slice(events.strip_prefix(b"data: ").unwrap()).unwrap();
+        let streamed = &event["choices"][0]["delta"]["tool_calls"][0]["id"];
+        assert_eq!(*streamed, calls[1]["id"]);
+        for text in [told.to_string(), event.to_string()] {
+            assert!(!text.contains("responseId7") && !text.contains("google"));
+        }
+        // Another answer's calls have other ids: both can be in one request.
+        let other = Retold::new("cloudy".into()).whole(whole.to_string().as_bytes());
+        let other: Value = serde_json::from_slice(&other).unwrap();
+        assert_ne!(
+            other["choices"][0]["message"]["tool_calls"][0]["id"],
+            calls[0]["id"]
+        );
     }
 }

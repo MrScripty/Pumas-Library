@@ -1200,6 +1200,32 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
             "max_tokens": MOST_OUTPUT, "temperature": 0.5, "stop": ["x"]})
     );
     assert_eq!(seen.origin.as_deref(), Some("plugin:community-tokens:box"));
+
+    // Without a limit it is the counted one, or what fits beside the prompt
+    // in the 2000 tokens that the model takes.
+    let limit = async |bytes: usize| {
+        fixture.stub.seen.lock().unwrap().clear();
+        let prompt = json!({"messages": [{"role": "user", "content": "a".repeat(bytes)}]});
+        let (status, body) = fixture.chat(cloudy(prompt)).await;
+        let seen = fixture.stub.seen.lock().unwrap();
+        let sent = seen.first().map(|seen| {
+            let sent: Value = serde_json::from_slice(&seen.body).unwrap();
+            sent["max_tokens"].as_u64().unwrap()
+        });
+        (status, body["error"]["code"].clone(), sent)
+    };
+    assert_eq!(limit(2).await.2, Some(MOST_OUTPUT));
+    let (status, _, fitting) = limit(3_800).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        fitting.is_some_and(|most| most > 0 && most <= 100),
+        "{fitting:?}"
+    );
+    let (status, code, sent) = limit(5_000).await;
+    assert_eq!(
+        (status, code, sent),
+        (StatusCode::BAD_REQUEST, json!("max_tokens_required"), None)
+    );
 }
 
 #[tokio::test]
@@ -1308,6 +1334,24 @@ async fn a_running_call_to_a_cloud_model_ends_when_the_owner_takes_it_back() {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(fixture.stub.cancelled.load(Ordering::SeqCst), 1);
     }
+}
+
+#[tokio::test]
+async fn a_call_that_ended_is_not_watched_on() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    let before = fixture.cloud.watchers();
+    for _ in 0..5 {
+        assert_eq!(fixture.chat(cloudy(json!({}))).await.0, StatusCode::OK);
+    }
+    let none_left = async {
+        while fixture.cloud.watchers() > before {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let limit = std::time::Duration::from_secs(5);
+    let ended = tokio::time::timeout(limit, none_left).await;
+    ended.expect("no call is watched after its end");
 }
 
 #[test]

@@ -192,6 +192,11 @@ impl Adapter for OpenAiCompatible {
                 .ok_or("stream_options must be an object")?
                 .insert("include_usage".into(), json!(true));
         }
+        for (name, value) in rules.iter().flat_map(|rules| &rules.for_others) {
+            if !is_owner {
+                body.insert(name.clone(), value.clone());
+            }
+        }
         body.insert("model".into(), json!(model.provider_model_id));
         Ok(Call {
             path: path.clone(),
@@ -283,7 +288,7 @@ fn limit_output(body: &mut Map<String, Value>, name: &str, model: &RemoteModel, 
 
 /// About how many tokens a prompt has, rather too many. Nothing is reserved by
 /// this.
-fn likely_tokens(body: &Map<String, Value>, images: u64) -> u64 {
+pub(crate) fn likely_tokens(body: &Map<String, Value>, images: u64) -> u64 {
     /// More than the providers' documents give for a photo.
     const IMAGE: u64 = 6_000;
     fn image_bytes(value: &Value) -> u64 {

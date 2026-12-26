@@ -44,7 +44,7 @@ pub(crate) struct VolumeFinder {
     scratch: PathBuf,
     limit: Duration,
     state: Arc<Mutex<State>>,
-    wake: tokio::sync::Notify,
+    wake: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Default)]
@@ -52,8 +52,11 @@ struct State {
     /// `None` until the search is started.
     source: Option<MountSource>,
     mounts: Arc<MountList>,
-    /// The mount list was read, and no new search was asked for.
-    listed: bool,
+    /// How many searches were asked for, which of them the last reading of the
+    /// mount list took up, and which one the last failed reading was for.
+    asked: u64,
+    taken: u64,
+    failed: u64,
     list_error: Option<String>,
     drives: BTreeMap<Mount, DriveState>,
     next_look: u64,
@@ -68,6 +71,8 @@ struct State {
 struct DriveState {
     /// Looks at this drive that have not ended.
     running: HashMap<u64, Running>,
+    /// Another look was asked for since the running ones started.
+    again: bool,
     looked: bool,
     sightings: Vec<Arc<Sighting>>,
     problem: Option<LookRefusal>,
@@ -88,7 +93,7 @@ impl DriveState {
     }
 
     fn searching(&self) -> bool {
-        self.running.values().any(|look| look.search) && !self.hangs()
+        (self.again || self.running.values().any(|look| look.search)) && !self.hangs()
     }
 }
 
@@ -104,12 +109,17 @@ struct RunningLook {
     state: Arc<Mutex<State>>,
     drive: Mount,
     look: u64,
+    until: Instant,
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl Drop for RunningLook {
     fn drop(&mut self) {
         if let Some(drive) = lock(&self.state).drives.get_mut(&self.drive) {
             drive.running.remove(&self.look);
+            if drive.again {
+                self.wake.notify_one();
+            }
         }
     }
 }
@@ -141,15 +151,21 @@ impl VolumeFinder {
             scratch,
             limit: DRIVE_LIMIT,
             state: Arc::default(),
-            wake: tokio::sync::Notify::new(),
+            wake: Arc::default(),
         }
     }
 
     /// Search now and keep up with the mount list until the task is dropped.
     pub(crate) async fn run(self: Arc<Self>, source: MountSource) {
-        lock(&self.state).source = Some(source.clone());
+        {
+            let mut state = lock(&self.state);
+            state.source = Some(source.clone());
+            state.asked += 1;
+        }
         self.remove_old_copies();
         loop {
+            // One asked for from here on needs the next reading.
+            let request = lock(&self.state).asked;
             let (sender, receiver) = tokio::sync::oneshot::channel();
             let list = source.clone();
             // On its own thread: Windows asks its volume manager for the list.
@@ -157,10 +173,10 @@ impl VolumeFinder {
                 .name("pumas-mounts".into())
                 .spawn(move || sender.send(list.list()).is_ok());
             match (spawned, receiver.await) {
-                (Ok(_), Ok(Ok(mounts))) => self.keep_up(mounts),
-                (Ok(_), Ok(Err(error))) => self.list_failed(&error.to_string()),
-                (Ok(_), Err(_)) => self.list_failed("the reader stopped"),
-                (Err(error), _) => self.list_failed(&error.to_string()),
+                (Ok(_), Ok(Ok(mounts))) => self.keep_up(mounts, request),
+                (Ok(_), Ok(Err(error))) => self.list_failed(&error.to_string(), request),
+                (Ok(_), Err(_)) => self.list_failed("the reader stopped", request),
+                (Err(error), _) => self.list_failed(&error.to_string(), request),
             }
             // Asked for a new search, or time to read the list again.
             let _ = tokio::time::timeout(MOUNT_LIST_PERIOD, self.wake.notified()).await;
@@ -190,16 +206,17 @@ impl VolumeFinder {
             if state.source.is_none() {
                 return false;
             }
-            state.listed = false;
+            state.asked += 1;
         }
         self.wake.notify_one();
         true
     }
 
-    fn list_failed(&self, error: &str) {
+    fn list_failed(&self, error: &str, request: u64) {
         let error = Some(format!("the mounted drives could not be listed: {error}"));
         let mut state = lock(&self.state);
-        state.listed = true;
+        // Reported with its reason; the next reading still serves the request.
+        state.failed = request;
         // It is tried again every few seconds; once in the log is enough.
         if state.list_error != error {
             tracing::warn!(error, "Library drives are not searched for");
@@ -209,60 +226,74 @@ impl VolumeFinder {
 
     /// Take a new reading of the mount list: forget drives that left, look
     /// at the ones that came, and at all of them after a request.
-    fn keep_up(&self, mounts: MountList) {
-        let drives = mounts.drives();
+    fn keep_up(&self, mounts: MountList, request: u64) {
         let mounts = Arc::new(mounts);
-        let mut due = Vec::new();
-        let mark;
-        {
-            let mut state = lock(&self.state);
-            let all = !state.listed;
-            // Again on request: the person may have changed its permissions.
-            mark = (all || state.main_drive_marker.is_none()) && !state.marking;
-            state.marking |= mark;
-            state.listed = true;
-            state.list_error = None;
-            state.mounts = Arc::clone(&mounts);
-            state.drives.retain(|drive, _| drives.contains(drive));
-            for drive in drives {
-                let known = state.drives.contains_key(&drive);
-                let entry = state.drives.entry(drive.clone()).or_default();
-                if (all || !known) && entry.running.is_empty() {
-                    due.push(drive);
-                }
-            }
-        }
-        for drive in due {
-            self.start_look(drive, Arc::clone(&mounts));
+        let (due, mark) = self.take_reading(&mounts, request);
+        for look in due {
+            self.start_look(look, Arc::clone(&mounts));
         }
         if mark {
             self.start_marking(mounts);
         }
     }
 
-    fn begin_look(&self, drive: &Mount, running: Running) -> Option<RunningLook> {
-        let mut state = lock(&self.state);
+    /// The looks that a new reading of the mount list asks for, and whether
+    /// the library's own drive is to be marked. The looks count as running from
+    /// here on, so no report calls the search finished before they start.
+    fn take_reading(&self, mounts: &Arc<MountList>, request: u64) -> (Vec<RunningLook>, bool) {
+        let drives = mounts.drives();
+        let mut due = Vec::new();
+        let mark;
+        {
+            let mut state = lock(&self.state);
+            let all = request > state.taken;
+            // Again on request: the person may have changed its permissions.
+            mark = (all || state.main_drive_marker.is_none()) && !state.marking;
+            state.marking |= mark;
+            state.taken = request;
+            state.list_error = None;
+            state.mounts = Arc::clone(mounts);
+            state.drives.retain(|drive, _| drives.contains(drive));
+            for drive in drives {
+                let known = state.drives.contains_key(&drive);
+                let entry = state.drives.entry(drive.clone()).or_default();
+                entry.again |= all || !known;
+                if entry.again && entry.running.is_empty() {
+                    entry.again = false;
+                    let look = Running {
+                        until: Instant::now() + self.limit,
+                        search: true,
+                    };
+                    due.extend(self.begin_look(&mut state, &drive, look));
+                }
+            }
+        }
+        (due, mark)
+    }
+
+    fn begin_look(
+        &self,
+        state: &mut State,
+        drive: &Mount,
+        running: Running,
+    ) -> Option<RunningLook> {
         state.next_look += 1;
         let look = state.next_look;
+        let until = running.until;
         state.drives.get_mut(drive)?.running.insert(look, running);
         Some(RunningLook {
             state: Arc::clone(&self.state),
             drive: drive.clone(),
             look,
+            until,
+            wake: Arc::clone(&self.wake),
         })
     }
 
-    fn start_look(&self, drive: Mount, mounts: Arc<MountList>) {
-        let until = Instant::now() + self.limit;
-        let look = Running {
-            until,
-            search: true,
-        };
-        let Some(running) = self.begin_look(&drive, look) else {
-            return;
-        };
+    fn start_look(&self, running: RunningLook, mounts: Arc<MountList>) {
+        let drive = running.drive.clone();
         let scratch = self.scratch.clone();
-        let deadline = Deadline(until);
+        let deadline = Deadline(running.until);
         let spawned = std::thread::Builder::new()
             .name("pumas-find-drive".into())
             .spawn(move || {
@@ -377,7 +408,9 @@ impl VolumeFinder {
             until,
             search: false,
         };
-        let running = self.begin_look(&drive, look).ok_or_else(not_found)?;
+        let running = self
+            .begin_look(&mut lock(&self.state), &drive, look)
+            .ok_or_else(not_found)?;
         let scratch = self.scratch.clone();
         let folder = marked.to_path_buf();
         let deadline = Deadline(until);
@@ -424,7 +457,8 @@ impl State {
                 ..FoundVolumeSearch::default()
             };
         }
-        let searching = !self.listed || self.drives.values().any(DriveState::searching);
+        let searching = self.asked > self.taken.max(self.failed)
+            || self.drives.values().any(DriveState::searching);
         let not_checked = self
             .drives
             .iter()
@@ -460,7 +494,9 @@ impl State {
 fn record(running: &RunningLook, found: DriveLook) {
     let mut state = lock(&running.state);
     state.finished_at = Some(chrono::Utc::now().to_rfc3339());
-    if let Some(drive) = state.drives.get_mut(&running.drive) {
+    let drive = state.drives.get_mut(&running.drive);
+    // A look from before the drive left and came back does not count.
+    if let Some(drive) = drive.filter(|drive| drive.running.contains_key(&running.look)) {
         drive.looked = true;
         drive.sightings = found.sightings.into_iter().map(Arc::new).collect();
         drive.problem = found.problem;
@@ -470,7 +506,8 @@ fn record(running: &RunningLook, found: DriveLook) {
 /// Keep what a second look at one folder found, so its offer is up to date.
 fn record_one(running: &RunningLook, marked: &Path, now: Option<&Sighting>) {
     let mut state = lock(&running.state);
-    let Some(drive) = state.drives.get_mut(&running.drive) else {
+    let drive = state.drives.get_mut(&running.drive);
+    let Some(drive) = drive.filter(|drive| drive.running.contains_key(&running.look)) else {
         return;
     };
     drive

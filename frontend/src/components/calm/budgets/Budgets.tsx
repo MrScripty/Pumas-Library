@@ -48,18 +48,22 @@ export function Budgets({ providers, callers, provider, principal, version, head
 
   const isEditing = editing !== null || busy;
   useEffect(() => onEditing?.(isEditing), [onEditing, isEditing]);
-  // A form or a row that goes takes the focus with it.
+  // A new form or a row that goes takes the focus with it. The answer can come
+  // when the owner is somewhere else already.
   const list = useRef<HTMLDivElement>(null);
   const add = useRef<HTMLButtonElement>(null);
   const [refocus, setRefocus] = useState<'list' | 'add' | null>(null);
   useEffect(() => {
     if (refocus === null) return;
-    (refocus === 'add' ? add : list).current?.focus();
+    const at = document.activeElement;
+    // The question whether to remove one is still on its way out.
+    const here = !at || at === document.body || list.current?.contains(at) || at.closest('[role="alertdialog"]');
+    if (here) (refocus === 'add' ? add : list).current?.focus();
     setRefocus(null);
   }, [refocus]);
 
   const close = () => {
-    setRefocus(editing === 'new' ? 'add' : 'list');
+    if (editing === 'new') setRefocus('add');
     setEditing(null);
     setRefusal(null);
   };
@@ -78,7 +82,7 @@ export function Budgets({ providers, callers, provider, principal, version, head
       }}
     />
   );
-  if (onlyWithBudgets && !budgets?.length) return null;
+  if (onlyWithBudgets && !error && !budgets?.length) return null;
 
   return (
     <div ref={list} tabIndex={-1} className="budgets" data-testid="budgets">

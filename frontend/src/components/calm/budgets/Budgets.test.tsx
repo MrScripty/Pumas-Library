@@ -140,6 +140,41 @@ describe('Budgets', () => {
     await waitFor(() => expect(add).toHaveFocus());
   });
 
+  it('goes back to the budget that was being changed', async () => {
+    const { user } = open([status({}), status({ id: 'b2', provider: 'gemini' })]);
+    const change = await screen.findByRole('button', { name: 'Change $5 each month for Gemini, everyone' });
+    for (const how of ['Cancel', 'Save']) {
+      await user.click(change);
+      await user.click(screen.getByRole('button', { name: how }));
+      await waitFor(() => expect(change).toHaveFocus());
+    }
+  });
+
+  it('leaves the owner where they went while a budget was saved', async () => {
+    const { api, user } = open([]);
+    const elsewhere = document.body.appendChild(document.createElement('input'));
+    let saved: (answer: BudgetsResponse) => void = () => undefined;
+    api.set_budget.mockImplementationOnce(() => new Promise((resolve) => { saved = resolve; }));
+    await user.click(await screen.findByRole('button', { name: 'Set a budget' }));
+    await user.type(screen.getByLabelText('At most'), '5');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(elsewhere);
+    saved({ success: true, reason: null, budgets: [status({})] });
+    await screen.findByTestId('budget');
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(elsewhere).toHaveFocus();
+    elsewhere.remove();
+  });
+
+  it('says that budgets cannot be read also where it shows only those there are', async () => {
+    const { api, readAgain } = open([], { onlyWithBudgets: true });
+    await waitFor(() => expect(api.get_budgets).toHaveBeenCalled());
+    expect(screen.queryByTestId('budgets')).toBeNull();
+    api.get_budgets.mockResolvedValueOnce({ success: false, reason: 'The saved budgets cannot be read.' });
+    readAgain();
+    expect(await screen.findByRole('alert')).toHaveTextContent('The saved budgets cannot be read.');
+  });
+
   it('keeps a saved budget when a read from before it answers later', async () => {
     const { api, user, readAgain } = open([]);
     await user.click(await screen.findByRole('button', { name: 'Set a budget' }));

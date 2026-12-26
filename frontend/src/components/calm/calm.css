@@ -594,6 +594,7 @@
 .calm .budget-row { display: grid; grid-template-columns: minmax(120px, 240px) minmax(120px, 1fr) auto auto; gap: 14px; align-items: center; }
 .calm .budget-row .name > * { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 720px) { .calm .budget-row { grid-template-columns: minmax(0, 1fr) auto; } .calm .budget-use { grid-column: 1 / -1; grid-row: 2; } .calm .budget-row .actions { grid-column: 1 / -1; } }
+@media (max-width: 480px) { .calm .budget-row { grid-template-columns: minmax(0, 1fr); } }
 .calm .budget-use { display: grid; gap: 4px; min-width: 0; }
 .calm .budget-use .bar { height: 8px; --hue: var(--text-2); }
 .calm .budget-use .bar.over { --hue: var(--error); }

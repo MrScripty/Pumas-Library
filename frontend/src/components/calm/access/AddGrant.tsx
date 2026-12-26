@@ -55,7 +55,8 @@ export function AddGrant({ name, operations, grants, libraryModels, cloud, onlyC
   const [model, setModel] = useState('');
   // A provider can be turned off while the form is open.
   const provider = [PROVIDER, ONE_OF].find((kind) => wanted.startsWith(kind));
-  const picked = provider && !cloud.some(({ id }) => wanted === provider + id) ? '' : wanted;
+  const gone = wanted === ALL_CLOUD ? cloud.length === 0 : provider && !cloud.some(({ id }) => wanted === provider + id);
+  const picked = gone ? '' : wanted;
   const oneOf = cloud.find(({ id }) => picked === ONE_OF + id);
   const choice = !oneOf ? picked : model.trim() && `${MODEL}${oneOf.id}:${model.trim()}`;
   const isCloud = picked === ALL_CLOUD || picked.startsWith(PROVIDER) || oneOf !== undefined;

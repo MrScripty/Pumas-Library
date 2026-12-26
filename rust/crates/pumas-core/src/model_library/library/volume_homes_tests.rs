@@ -325,6 +325,73 @@ fn edit_elsewhere(root: &Path, model_id: &str, notes: &str) {
     index.change_as_another_library(&record).unwrap();
 }
 
+/// The drive goes away after a model was moved back and before its home is
+/// removed. What another computer changes there meanwhile is not lost.
+#[tokio::test]
+async fn a_home_that_waits_for_removal_is_read_again_first() {
+    let stopped = || async {
+        let homed = Homed::new().await;
+        homed
+            .library()
+            .set_volume_crash_point(Some((JournalPhase::Cleaning, 0)));
+        let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+        homed
+    };
+    let mut homed = stopped().await;
+    edit_elsewhere(&homed.root(), MODEL, "edited elsewhere");
+    restart(&mut homed.fixture).await;
+    let there = VolumeIndex::open_to_read(&volume_library(&homed.root())).unwrap();
+    let kept = format!("{:?}", there.records(MODEL).unwrap());
+    assert!(kept.contains("edited elsewhere"), "{kept}");
+    let report = homed.report().await;
+    let folder = homed.home();
+    // An edit here would replace the one made there.
+    homed.note("edited here").await.unwrap_err();
+    let there = VolumeIndex::open_to_read(&volume_library(&homed.root())).unwrap();
+    let kept = format!("{:?}", there.records(MODEL).unwrap());
+    assert!(kept.contains("edited elsewhere"), "{kept}");
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.reason.contains(folder.to_str().unwrap())),
+        "{:?}",
+        report.issues
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+    restart(&mut homed.fixture).await;
+    assert!(homed.library().volumes.journals.list().unwrap().is_empty());
+
+    // It can still be deleted, with what is left of its home.
+    let mut homed = stopped().await;
+    edit_elsewhere(&homed.root(), MODEL, "edited elsewhere");
+    restart(&mut homed.fixture).await;
+    homed.library().delete_model(MODEL, false).await.unwrap();
+    assert!(!homed.home().exists());
+    assert!(homed.library().volumes.journals.list().unwrap().is_empty());
+
+    // Another choice made there is not in the library, and is told.
+    let mut homed = stopped().await;
+    let index =
+        crate::index::ModelIndex::new(volume_library(&homed.root()).join(INDEX_FILENAME)).unwrap();
+    index.set_link_exclusion(MODEL, "comfyui", false).unwrap();
+    drop(index);
+    restart(&mut homed.fixture).await;
+    assert!(homed.home().exists());
+
+    let mut homed = stopped().await;
+    let weight = homed.home().join(FILES[0]);
+    let retrained = vec![7; weights(FILES[0]).len()];
+    std::fs::write(&weight, &retrained).unwrap();
+    restart(&mut homed.fixture).await;
+    assert_eq!(std::fs::read(&weight).unwrap(), retrained);
+    assert_eq!(
+        std::fs::read(homed.dir.join(FILES[0])).unwrap(),
+        weights(FILES[0])
+    );
+}
+
 #[tokio::test]
 async fn a_returning_volume_replaces_adds_and_reports() {
     let homed = Homed::new().await;
@@ -1208,6 +1275,32 @@ async fn looking_after_volumes_does_not_hold_the_library_for_nothing() {
     assert!(passed.is_some());
 }
 
+/// Two links of a model were mixed up by hand. The home stays, because it has
+/// the only copy of the file that no link leads to.
+#[tokio::test]
+async fn a_move_back_with_mixed_up_links_loses_no_weight() {
+    let mut homed = Homed::new().await;
+    std::fs::rename(homed.dir.join(FILES[0]), homed.dir.join(FILES[1])).unwrap();
+    match homed
+        .library()
+        .move_model_to_volume(MODEL, PRIMARY_VOLUME_ID)
+        .await
+        .unwrap()
+    {
+        ModelMoveOutcome::Accepted { .. } => {
+            wait_for_move(homed.library(), MODEL).await;
+        }
+        ModelMoveOutcome::Refused { .. } => {}
+    }
+    restart(&mut homed.fixture).await;
+    let mut left = tree(&homed.dir);
+    left.extend(tree(&homed.root()));
+    for name in FILES {
+        let whole = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(weights(name)));
+        assert!(left.values().any(|hash| *hash == whole), "{name}");
+    }
+}
+
 /// Write `content` in place of `name` when the work comes to `step`.
 fn change_at(library: &ModelLibrary, step: &'static str, path: PathBuf, content: &'static [u8]) {
     let once = AtomicBool::new(false);
@@ -1242,7 +1335,13 @@ async fn a_weight_changed_during_the_switch_is_never_replaced() {
     assert_eq!(std::fs::read(&path).unwrap(), b"newer");
     assert_eq!(copies_on(&fixture.drive), 0);
     assert!(fixture.library.index().home_of(MODEL).unwrap().is_none());
-    assert!(fixture.library.volumes.journals.list().unwrap().is_empty());
+    // The finished copy is the last one of the old version now.
+    let journal = fixture.library.volumes.journals.list().unwrap().remove(0);
+    let old = journal.volume_staging();
+    assert_eq!(
+        std::fs::read(old.join("model.gguf")).unwrap(),
+        weights("model.gguf")
+    );
 
     // After that, both versions stay.
     let second = dir.join("sub/mmproj-model.gguf");
@@ -1261,6 +1360,26 @@ async fn a_weight_changed_during_the_switch_is_never_replaced() {
         weights("sub/mmproj-model.gguf")
     );
     *lock(&fixture.library.volumes.at_step) = None;
+
+    // The first copy waits for a person, and holds up nothing else.
+    let recover = || async {
+        fixture.library.recover_volume_moves().await.unwrap();
+        fixture.library.read_volumes(false).unwrap();
+    };
+    recover().await;
+    let report = fixture.library.list_library_volumes().await.unwrap();
+    let named = old.to_str().unwrap();
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.reason.contains(named)),
+        "{:?}",
+        report.issues
+    );
+    std::fs::remove_dir_all(&old).unwrap();
+    recover().await;
+    assert!(fixture.library.volumes.journals.list().unwrap().is_empty());
 
     // So the home is not given up before a person chooses one.
     let (code, reason) = refused(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;

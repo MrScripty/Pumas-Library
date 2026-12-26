@@ -69,6 +69,16 @@ pub(crate) struct ManifestFile {
     /// that very file (unix; absent elsewhere and in older records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<FileIdentity>,
+    /// Its name in the copy, when the library has it under another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_from: Option<PathBuf>,
+}
+
+impl ManifestFile {
+    /// Its place in the copy on the volume.
+    pub(crate) fn there(&self) -> &Path {
+        self.copied_from.as_deref().unwrap_or(&self.relative)
+    }
 }
 
 /// Device, inode and change time of a file. The change time cannot be set
@@ -118,6 +128,9 @@ pub(crate) struct MoveJournal {
     /// are in `payloads/`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub home: bool,
+    /// The model was deleted since, so what the move left goes with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_deleted: bool,
     pub phase: JournalPhase,
     /// Files and their verified hashes; empty until the copy is verified.
     #[serde(default)]
@@ -218,6 +231,17 @@ impl JournalStore {
         atomic_write_json(&self.journal_path(&journal.move_id), journal, false)
     }
 
+    /// Whether the file at `path` was written after `journal` was, or that
+    /// cannot be told. Copies keep no older time, so a file that the move put
+    /// in place is older than the journal's last step.
+    pub(crate) fn written_since(&self, journal: &MoveJournal, path: &Path) -> bool {
+        let written = |path: &Path| std::fs::metadata(path).and_then(|now| now.modified());
+        match (written(path), written(&self.journal_path(&journal.move_id))) {
+            (Ok(file), Ok(journal)) => file > journal,
+            _ => true,
+        }
+    }
+
     pub(crate) fn remove(&self, move_id: &str) -> Result<()> {
         remove_file_if_present(&self.journal_path(move_id))?;
         sync_dir(&self.moves_dir())
@@ -314,6 +338,7 @@ pub(crate) fn new_journal(
         volume_root: volume_root.to_path_buf(),
         payload_id: payload_id.to_string(),
         home: false,
+        model_deleted: false,
         phase: JournalPhase::Copying,
         files: Vec::new(),
         bytes_total,
@@ -452,6 +477,7 @@ pub(crate) fn copy_verified(
         size: copied,
         sha256: source_hash,
         source: file_identity(&before),
+        copied_from: None,
     })
 }
 
@@ -610,6 +636,7 @@ mod tests {
             size: 7,
             sha256: "0".repeat(64),
             source: None,
+            copied_from: None,
         };
         assert!(matches!(
             copy_verified(

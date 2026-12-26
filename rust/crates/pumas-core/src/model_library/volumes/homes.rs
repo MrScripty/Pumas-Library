@@ -556,6 +556,7 @@ pub(crate) fn settle(
                                 size,
                                 sha256,
                                 source: None,
+                                copied_from: None,
                             },
                             before,
                         }),

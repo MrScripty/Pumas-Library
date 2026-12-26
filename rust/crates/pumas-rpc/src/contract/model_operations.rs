@@ -577,6 +577,10 @@ pub enum OperationResult {
         /// Absent for a cloud model: its provider states none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seed: Option<u32>,
+        /// What became of the area the request's mask keeps. Present when
+        /// the request had a mask.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kept_area: Option<KeptArea>,
     },
     Decisions {
         answers: BTreeMap<String, DecisionAnswer>,
@@ -618,6 +622,26 @@ pub enum OperationResult {
         sample_count: u64,
         data_base64: String,
     },
+}
+/// How the area a mask keeps compares with the source image.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct KeptArea {
+    pub state: KeptAreaState,
+    /// Why the pixels are not the source's own. Absent when they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum KeptAreaState {
+    /// Every kept pixel equals the source's.
+    Exact,
+    /// The source's own pixels, scaled to the output's size.
+    Scaled,
+    /// The runtime's pixels, which are close to the source's.
+    NotKept,
 }
 /// A generated file in the Pumas artifact store, fetched with
 /// `GET /v1/artifacts/{id}`.

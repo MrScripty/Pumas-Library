@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   checks. A request that a provider refuses with 503 is not charged here but may
   still be on its bill, so the record of a refusal that is not charged keeps the
   HTTP status.
+- A web search that a provider makes by itself cannot pass a budget unseen. A
+  budget in dollars or tokens refuses the models that search whatever they are
+  asked, such as OpenAI's search models and Perplexity's on OpenRouter, and
+  OpenRouter's routers, such as Auto and Fusion, with the reason; a price you
+  enter yourself does not change that. The web search that an
+  OpenRouter account can add to every request is turned off for your own requests
+  too, unless they send `plugins`. A search that took place is in the recorded
+  cost where the provider reports it, and otherwise the cost is shown as unknown
+  or unsettled. The same goes for a request with a field Pumas does not know.
+  See [Web searches](docs/cloud-models.md#web-searches).
 - Budgets for cloud models, in US dollars, tokens, images or requests, for a
   day, a week, a month, a number of days or in total. A budget covers a
   provider, a caller, a user label or everything. What a request can cost at
@@ -97,6 +107,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   that a model, a capability or the source image cannot use is refused with
   the reason. The **Try it** panel lets you paint the mask over the image or
   load one from a file.
+- A masked image edit keeps the original pixels outside the mask, exactly, with
+  stable-diffusion.cpp and Torch models. Before, the whole picture came back
+  slightly changed. The edit starts inside the marked area over three pixels, so
+  its edge shows no line. Transparency, 16 bits per channel and the colour
+  profile of the source are kept. The answer's new `kept_area` says `exact`, or
+  `scaled` or `not_kept` with the reason, for example when the output's size is
+  not the source's.
 - Image editing with Torch models, with or without a mask. Z-Image,
   Qwen-Image, FLUX and other Diffusers packages that only made images from text
   now also take a source image, and a mask where Diffusers has an inpainting

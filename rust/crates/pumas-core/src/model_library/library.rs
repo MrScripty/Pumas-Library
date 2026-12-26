@@ -3441,11 +3441,12 @@ impl ModelLibrary {
                 })
                 .await??;
         }
-        if !placed_payloads.is_empty() {
+        {
             let volume_library = self.clone();
+            let deleted = model_id.to_string();
             context
                 .run_blocking("remove placed model payload", move || {
-                    volume_library.finish_placed_payload_delete(&placed_payloads)
+                    volume_library.finish_placed_payload_delete(&deleted, &placed_payloads)
                 })
                 .await?;
         }

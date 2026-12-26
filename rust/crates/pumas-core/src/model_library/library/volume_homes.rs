@@ -67,9 +67,14 @@ fn added_staging(root: &Path, payload_id: &str) -> PathBuf {
 /// Starts the names of those folders.
 pub(super) const ADDED: &str = "added-";
 
-/// Whether `journal` is about a model that gets or leaves its home.
+/// Whether `journal` is about a model that gets or leaves its home now. Before
+/// it switches, a move only has a copy in its own staging folder.
 pub(super) fn on_its_way(journal: &MoveJournal) -> bool {
     journal.home
+        && !matches!(
+            journal.phase,
+            JournalPhase::Copying | JournalPhase::Verified
+        )
 }
 
 type Checked<T> = std::result::Result<T, VolumeRefusal>;
@@ -204,8 +209,40 @@ impl HomeVolumes for VolumeService {
             .map_err(|refusal| change_refusal(refusal.reason))
     }
 
+    fn may_change(&self, model_id: &str) -> Result<()> {
+        // The home that waits for removal may have been changed elsewhere,
+        // and this would replace that.
+        match self.leaving_home(model_id)? {
+            Some(refusal) => Err(change_refusal(refusal.reason)),
+            None => Ok(()),
+        }
+    }
+
     fn reached(&self, step: &str) -> Result<()> {
         self.stop(step)
+    }
+}
+
+impl VolumeService {
+    /// Why a model whose home waits for its removal cannot be changed.
+    fn leaving_home(&self, model_id: &str) -> Result<Option<VolumeRefusal>> {
+        let journals = self.journals.list()?;
+        let Some(journal) = journals
+            .iter()
+            .find(|journal| journal.model_id == model_id && journal.home && leftover(journal))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(VolumeRefusal::new(
+            VolumeRefusalCode::MoveInProgress,
+            match self.recovery_failure(&journal.move_id) {
+                Some(reason) => format!("the former copy of {model_id} is kept: {reason}"),
+                None => format!(
+                    "the former copy of {model_id} on its volume is not removed yet. Try again \
+                     when that is done"
+                ),
+            },
+        )))
     }
 }
 
@@ -213,6 +250,14 @@ impl ModelLibrary {
     /// Why nothing about `model_id` can be changed now, when its volume is
     /// away, read-only, or holds records that must be settled first.
     pub(crate) fn volume_refusal(&self, model_id: &str) -> Result<Option<VolumeRefusal>> {
+        match self.deletion_refusal(model_id)? {
+            Some(refusal) => Ok(Some(refusal)),
+            None => self.volumes.leaving_home(model_id),
+        }
+    }
+
+    /// Why `model_id` cannot even be deleted now.
+    fn deletion_refusal(&self, model_id: &str) -> Result<Option<VolumeRefusal>> {
         if self
             .volumes
             .journals
@@ -259,16 +304,28 @@ impl ModelLibrary {
     }
 
     pub(crate) fn require_changeable_sync(&self, model_id: &str) -> Result<()> {
+        self.require_none(model_id, Self::volume_refusal)
+    }
+
+    pub(super) fn require_deletable(&self, model_id: &str) -> Result<()> {
+        self.require_none(model_id, Self::deletion_refusal)
+    }
+
+    fn require_none(
+        &self,
+        model_id: &str,
+        refused: impl Fn(&Self, &str) -> Result<Option<VolumeRefusal>>,
+    ) -> Result<()> {
         if let Some(home) = self.index.home_of(model_id)? {
             self.forget_outdated_reading(&home.volume_id)?;
         }
-        let mut refusal = self.volume_refusal(model_id)?;
+        let mut refusal = refused(self, model_id)?;
         if refusal
             .as_ref()
             .is_some_and(|refusal| refusal.code == VolumeRefusalCode::RecordsNotRead)
         {
             self.read_volumes(false)?;
-            refusal = self.volume_refusal(model_id)?;
+            refusal = refused(self, model_id)?;
         }
         match refusal {
             None => Ok(()),
@@ -1260,12 +1317,13 @@ impl ModelLibrary {
                 return Ok(None);
             };
             let folder = home_dir(&root, model_id);
-            let busy = self
-                .volumes
-                .journals
-                .list()?
-                .iter()
-                .any(|journal| &journal.model_id == model_id);
+            let busy = self.volumes.running_move(model_id).is_some()
+                || self
+                    .volumes
+                    .journals
+                    .list()?
+                    .iter()
+                    .any(|journal| &journal.model_id == model_id && on_its_way(journal));
             homes::require_real_folders(
                 &volume_library(&root),
                 &Path::new(model_id).join(relative.parent().unwrap_or(Path::new(""))),

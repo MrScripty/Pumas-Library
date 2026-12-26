@@ -17,7 +17,7 @@ pub(crate) use model_index::{
     AUTOMATIC_BINDING_ACTOR,
 };
 pub(crate) use model_index::{
-    portable_metadata, volume_index_problem, HomeVolumes, ModelHome, VolumeIndex,
+    portable_metadata, volume_index_problem, HomeVolumes, ModelHome, ModelRecords, VolumeIndex,
 };
 pub(crate) use model_index::{
     BoundTarget, IntentDeclarationRecord, IntentDeclarationRelease, IntentDeletionClaimResult,

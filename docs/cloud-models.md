@@ -23,9 +23,22 @@ The **Sharing** page can offer single cloud models to the callers of a connector
 - **Set a budget in US dollars for the network itself**, as much as you are ready to lose. A limit on the key at the provider holds even if Pumas counts wrongly.
 - **A model leaves the network** when the budget has no room for its longest request, and returns when the budget starts again. A caller who leaves early is charged at all the request could have cost, so a few of them can use up a small budget.
 - **Some models cannot be shared**, and the page says why: those without a known price or length, those that search the web at a price, and those that answer with more than text.
-- **OpenRouter:** if your account has the web plugin on with **Prevent overrides**, Pumas cannot turn it off for shared requests. Turn that off before you share.
+- **OpenRouter:** if your account has the web plugin on with **Prevent overrides**, Pumas cannot turn it off for shared requests. Turn that off before you share (see [Web searches](#web-searches)).
 - **To stop at once**, turn off sharing, the model, the provider or the budget.
 - **Do not share what comes back to you.** Pumas never offers the models of the network itself. It compares addresses only, so it cannot tell when another gateway, or another Pumas, leads back behind an address of its own.
+
+## Web searches
+
+A provider charges for each web search, on top of the tokens. Pumas cannot know beforehand how many searches there will be. So a request that can search, as far as Pumas can tell, fits no budget in dollars or tokens, and no spending cap. It is refused before it is sent, with the reason. A budget in requests still admits it.
+
+- **Most models search only when a request asks for it.** They work under a budget as usual, also those of OpenRouter that list a price for searches, such as its Claude, GPT and Gemini models.
+- **Some models search by themselves,** and nothing in a request can stop or limit it: OpenAI's search models, such as `gpt-5-search-api`, and the models on OpenRouter with search built in, such as Perplexity's Sonar. Pumas reads which ones they are from the provider's price page or model list. Until it has read OpenAI's price page once, it does not know. A model without a price then fits no budget in dollars, but it does fit one in tokens. So do not enter a price of your own for a search model, or rely on a budget in tokens, while the **Cloud models** page says that the price page could not be read.
+- **Routers choose for you.** OpenRouter's models without a fixed price, such as `openrouter/auto` and `openrouter/fusion`, pass a request on. Fusion asks several models and lets them search. None of them fits a budget in dollars or tokens, also not with a price of your own.
+- **OpenRouter can add a search to every request** if the web plugin is on in your account's settings. Pumas turns it off in each request that says nothing about plugins, yours included. It cannot if your account also has **Prevent overrides** on: then requests can cost more than was reserved, so turn that off.
+- **To let an OpenRouter model search,** send `plugins` yourself, for example `[{"id": "web"}]`. Only the owner can, and only where no budget in dollars or tokens covers the request.
+- **What a search cost** is in the record when the provider reports the cost, as OpenRouter does. The others report at most that a search took place. The cost of such a request is then shown as unknown or unsettled, and never as that of its tokens alone. OpenAI says it only through the pages that an answer cites.
+
+**Anthropic in the US only:** if your workspace has US inference as its default, Anthropic charges 10% more for its newer models than the price that Pumas reserves. The answer says where it ran, so Pumas shows the cost of such a request as unsettled, but it can pass a budget by that 10%.
 
 ## What stays charged
 

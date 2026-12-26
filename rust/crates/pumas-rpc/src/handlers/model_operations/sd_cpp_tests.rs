@@ -960,3 +960,66 @@ async fn a_result_past_the_byte_bound_is_refused_naming_the_setting_and_discards
         error.message
     );
 }
+
+/// The runtime answers with a picture that is grey all over. What the mask
+/// keeps comes back as the source's own pixels.
+#[tokio::test]
+async fn an_edit_keeps_the_sources_pixels_outside_its_mask() {
+    use image::{DynamicImage, GrayImage, Luma, Rgb, RgbImage};
+    let png = |image: DynamicImage| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        STANDARD.encode(bytes.into_inner())
+    };
+    let grey = png(RgbImage::from_pixel(64, 64, Rgb([9; 3])).into());
+    let completed = serde_json::json!({
+        "status": "completed", "result": {"images": [{"b64_json": grey}]}
+    });
+    let (endpoint, _) = job_runtime(completed).await;
+    let root = tempfile::tempdir().unwrap();
+    let (mut generation, _state, mut received) =
+        image_generation(root.path(), &endpoint, 1 << 20).await;
+    let part = |image: DynamicImage, role| ContentPart::Image {
+        encoding: ImageEncoding::Png,
+        data_base64: png(image),
+        role,
+    };
+    let right = GrayImage::from_fn(64, 64, |x, _| Luma([if x < 32 { 0 } else { 255 }]));
+    generation.request.input = OperationInput::Prompt {
+        parts: vec![
+            part(
+                RgbImage::from_pixel(64, 64, Rgb([200, 30, 40])).into(),
+                None,
+            ),
+            part(right.into(), Some(ImageRole::Mask)),
+        ],
+    };
+    if let OperationOptions::ImageGeneration { width, height, .. } = &mut generation.request.options
+    {
+        (*width, *height) = (64, 64);
+    }
+    generation.run().await;
+    let StreamEvent::Completed {
+        result:
+            Some(OperationResult::Image {
+                png_base64,
+                kept_area: Some(kept_area),
+                ..
+            }),
+        ..
+    } = received.recv().await.unwrap()
+    else {
+        panic!("the edit completes with what became of the kept area");
+    };
+    assert_eq!(kept_area.state, KeptAreaState::Exact);
+    let answer = image::load_from_memory(&STANDARD.decode(png_base64).unwrap())
+        .unwrap()
+        .into_rgb8();
+    for (x, _, pixel) in answer.enumerate_pixels() {
+        match x {
+            0..32 => assert_eq!(pixel.0, [200, 30, 40]),
+            35.. => assert_eq!(pixel.0, [9; 3]),
+            _ => {}
+        }
+    }
+}

@@ -174,6 +174,22 @@ again under their old IDs, because their files are on the volume.
 A volume that could not be read, for a reason that may pass, is read again every
 ten minutes and when a person looks for drives.
 
+A drive may return at another drive letter or mount point. Pumas knows it by a
+name that it keeps: the filesystem UUID on Linux, the volume UUID on macOS, and
+on Windows the volume GUID, which Windows assigns. It then looks for the folder
+on that drive, checks the marker, points the links of the models on that volume
+to the new place and records it. A volume registered by its path alone gets the
+name the next time it is online there, or when a person adds its folder again
+at another place. The marker always decides: a drive with the right name and the
+wrong marker is not the volume. Windows gives a drive another GUID on another
+computer and after it was installed again. When no connected drive has the
+recorded GUID, the folder at the recorded path is therefore taken by its marker.
+
+The main library may also be at another place. A copy of its drive has the same
+identity, so a library on such a copy does not use the volumes while the original
+is connected at its place. While the original is away, the two cannot be told
+apart.
+
 **Without the main drive.** Pumas can open one volume by itself (`pumas-rpc
 --library-volume <folder>`, or **Open by itself** at a found drive). Its
 `library/` is then the library, so an edit, an added model and a deletion commit
@@ -182,8 +198,8 @@ they are what this section describes.
 
 - The drive is looked through first and refused as a whole, with the reason, when
   anything in its library is a link, a pipe or a device, another mount, a name
-  that is no plain path, or a record larger than any Pumas writes. A volume with only v0.9.0 weights, a network drive and a read-only drive
-  are refused too.
+  that is no plain path, or a record larger than any Pumas writes. A volume with
+  only v0.9.0 weights, a network drive and a read-only drive are refused too.
 - Pumas holds the lock of the volume's folder until it closes. Every other Pumas
   takes that lock, shared, while it writes there, so both never write at once.
 - Paths in the records are kept relative to the volume. One that leads outside of
@@ -192,8 +208,8 @@ they are what this section describes.
   before its records are removed. If that stops half way, the main library
   reports the model as gone and the files as removable.
 - Unfinished work of the main library on that drive waits until it is closed.
-- Downloads, S3 imports, moves and adding drives wait until the own library is open again, and
-  say so. App links are recorded on this computer
+- Downloads, S3 imports, moves and adding drives wait until the own library is
+  open again, and say so. App links are recorded on this computer
   (`launcher-data/library-volumes/<volume id>/`).
 - It lasts until the next start.
 

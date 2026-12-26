@@ -269,6 +269,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   that is on the main drive again takes no changes, because its former copy is
   not removed yet. Removing its volume no longer says to move that model to the
   main drive, where it already is.
+- An additional library drive on Windows or macOS that comes back at another
+  drive letter or mount point is online without registering it again, and the
+  links to its models follow it. Before, only Linux knew a drive by itself. A
+  drive that 0.9.0 registered is known the first time Pumas sees it at its old
+  place, or when its folder is added again at the new one.
+- When two library drives changed places (mount points or drive letters), the
+  links to their models were mixed up. Each model now follows its own drive.
+- After a model was moved back to the main drive, its copy on the volume is only
+  removed when it is still the file that was copied. A copy of that drive with
+  another version of the file keeps it.
 - Speech recognition on Torch works with models that take a recording inside a
   prompt, such as Qwen3-ASR. Pumas now reads from the model's own processor how
   it takes a recording. Every transcription with these models used to fail with
@@ -277,6 +287,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   other than English. A model that needs something
   Pumas does not have is refused when it loads, and a recording a model cannot
   process is answered with the reason.
+- New Torch installs bring torchaudio and mistral-common, which speech models
+  such as Granite Speech and Voxtral need. An install downloads about 18 MB
+  more. A Torch version you already have gets them only when you remove it and
+  install it again. Where a package does not exist for your Torch build or
+  Python, the rest is installed, and a model that needs it says so instead of
+  advising a reinstall. An install also no longer fails when the official index
+  has no torchvision for it; image support is left out with the reason.
+- A Torch speech model that fails while speaking a text is answered with a reason
+  written by Pumas. The answer could contain the library's own error text, which
+  is now only in the runtime log.
+- `/v1/images/generations` takes OpenAI's `size`, such as `512x512`, for local
+  models. Apps that send only `size`, such as Open WebUI, were refused. A `size`
+  that contradicts `width` or `height` is refused with the reason.
 - A llama.cpp router you run yourself, used as an external preset, no longer
   needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one
@@ -368,6 +391,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   with "instance shutdown incomplete" and left an instance entry that blocked
   the next start. While an older engine process may still run, its profile
   cannot be edited or deleted; the refusal says why.
+- The same happened when Pumas was closed while a library scan ran, or after one
+  had failed. Closing works in both cases now.
 
 ### Documentation
 

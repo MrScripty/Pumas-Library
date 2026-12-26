@@ -21,6 +21,14 @@ moment can lose a folder. Those models work as before, but their details cannot
 be changed while the drive is away. Moving one to the main volume and back
 completes it.
 
+On Windows and macOS, 0.9.0 knew an additional drive only by its drive letter
+or mount point. Newer versions know the drive itself, so it may come back at
+another one. They learn that the first time they see the drive at its old
+place. A drive that is already somewhere else then has to be registered once
+more, or connected at its old place once. The same holds on Windows for a drive
+that has another letter after Windows was installed again, or on another
+computer.
+
 ## Use a library drive on another computer
 
 Connect the drive and open **Library maintenance → Library volumes**. Under
@@ -29,8 +37,8 @@ Connect the drive and open **Library maintenance → Library volumes**. Under
 - **Open by itself** restarts Pumas with only that drive. You can run, edit, add
   and delete its models. When the drive is back at its own library, that library
   shows the changes. A model you deleted is reported there as gone, until you
-  remove its entry. Downloads, S3 imports and moves are off meanwhile. **Open my library**,
-  or the next start of Pumas, goes back.
+  remove its entry. Downloads, S3 imports and moves are off meanwhile. **Open my
+  library**, or the next start of Pumas, goes back.
 - **Add to this library** makes it a drive of the library that is open. A drive
   belongs to one library at a time: where it came from, its models are listed but
   unavailable, until you add it there again.

@@ -250,25 +250,6 @@ impl JournalStore {
         }
     }
 
-    /// [`Self::written_since`], also for a file that got an older time, as
-    /// from `cp -p`.
-    pub(crate) fn touched_since(&self, journal: &MoveJournal, path: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let journal = std::fs::metadata(self.journal_path(&journal.move_id));
-            let newer = std::fs::metadata(path).is_ok_and(|now| {
-                journal.is_ok_and(|then| {
-                    (now.ctime(), now.ctime_nsec()) > (then.mtime(), then.mtime_nsec())
-                })
-            });
-            if newer {
-                return true;
-            }
-        }
-        self.written_since(journal, path)
-    }
-
     pub(crate) fn remove(&self, move_id: &str) -> Result<()> {
         remove_file_if_present(&self.journal_path(move_id))?;
         sync_dir(&self.moves_dir())

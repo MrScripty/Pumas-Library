@@ -233,6 +233,12 @@ pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
         || crate::platform::child_process_path(left) == crate::platform::child_process_path(right)
 }
 
+/// Whether `path` is `folder` or below it, in either form as in [`same_path`].
+pub(crate) fn is_within(path: &Path, folder: &Path) -> bool {
+    use crate::platform::child_process_path;
+    child_process_path(path).starts_with(child_process_path(folder))
+}
+
 /// The placed target of `path` when it is a placed payload link.
 pub(crate) fn placed_payload(path: &Path) -> Option<PlacedTarget> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
@@ -500,6 +506,8 @@ mod tests {
         let root = std::env::temp_dir().join("drive");
         assert!(same_path(&root, &root));
         assert!(!same_path(&root, &root.join("other")));
+        assert!(is_within(&root.join("other"), &root) && is_within(&root, &root));
+        assert!(!is_within(&root, &root.join("other")));
         #[cfg(windows)]
         {
             assert!(same_path(
@@ -509,6 +517,16 @@ mod tests {
             assert!(same_path(
                 Path::new(r"\\?\UNC\server\share\drive"),
                 Path::new(r"\\server\share\drive")
+            ));
+            for (link, folder) in [
+                (r"D:\models\drive\a.gguf", r"\\?\D:\models\drive"),
+                (r"\\?\D:\models\drive\a.gguf", r"D:\models\drive"),
+            ] {
+                assert!(is_within(Path::new(link), Path::new(folder)));
+            }
+            assert!(!is_within(
+                Path::new(r"D:\models\drive-2\a.gguf"),
+                Path::new(r"\\?\D:\models\drive")
             ));
             assert!(!same_path(
                 Path::new(r"\\?\D:\models\drive"),

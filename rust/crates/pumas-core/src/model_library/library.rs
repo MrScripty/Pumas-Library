@@ -94,6 +94,7 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::broadcast;
@@ -5456,12 +5457,14 @@ impl ModelLibrary {
             .run_owned(
                 "write model reclassification metadata",
                 move |context| async move {
-                    owned_mutation_outcome(
-                        async move {
+                    let unchanged = AtomicBool::new(false);
+                    let changed_id = model_id.clone();
+                    let outcome = owned_mutation_outcome(
+                        async {
                             let mutation_target = [(model_id, model_dir.clone())];
                             let metadata_root = authority.root().clone();
                             let metadata_path = model_dir.clone();
-                            let (mut mutation, destination) = context
+                            let (mut mutation, destination, original) = context
                                 .run_blocking("protect reclassification metadata", move || {
                                     let destination = metadata_root.resolve(&metadata_path)?;
                                     let mutation = authority
@@ -5480,17 +5483,17 @@ impl ModelLibrary {
                                             message: "Reclassification metadata disappeared".into(),
                                         });
                                     };
-                                    let metadata_matches = match (
+                                    let (held, original) = match (
                                         serde_json::to_value(held_metadata),
                                         serde_json::to_value(original_metadata),
                                     ) {
-                                        (Ok(held), Ok(original)) => held == original,
+                                        (Ok(held), Ok(original)) => (held, original),
                                         (Err(error), _) | (_, Err(error)) => {
                                             mutation.finish_unstarted()?;
                                             return Err(error.into());
                                         }
                                     };
-                                    if !metadata_matches {
+                                    if held != original {
                                         mutation.finish_unstarted()?;
                                         return Err(PumasError::Validation {
                                             field: "model_library.mutation".into(),
@@ -5499,18 +5502,27 @@ impl ModelLibrary {
                                                     .into(),
                                         });
                                     }
-                                    Ok::<_, PumasError>((mutation, destination))
+                                    Ok::<_, PumasError>((mutation, destination, original))
                                 })
                                 .await??;
                             mutation.mark_started();
                             library.notify_metadata_projection_write(
                                 &model_dir.join(METADATA_FILENAME),
                             );
-                            context
+                            let (written, kept) = context
                                 .run_blocking("publish reclassification metadata", move || {
-                                    destination.write_model_metadata(&metadata)
+                                    let written = destination.write_model_metadata(&metadata);
+                                    let kept = written.is_err()
+                                        && matches!(
+                                            destination.read_model_metadata(),
+                                            Ok(Some(record)) if serde_json::to_value(&record)
+                                                .is_ok_and(|record| record == original)
+                                        );
+                                    (written, kept)
                                 })
-                                .await??;
+                                .await?;
+                            unchanged.store(kept, Ordering::Release);
+                            written?;
                             library.index_model_dir(&model_dir).await?;
                             context
                                 .run_blocking("settle reclassification metadata guard", move || {
@@ -5520,7 +5532,18 @@ impl ModelLibrary {
                             Ok(result)
                         }
                         .await,
-                    )
+                    );
+                    match outcome {
+                        // The record is replaced in one step and before the
+                        // index. The old one is still there, such as in a
+                        // folder that Pumas cannot write to: nothing is half
+                        // done, so this must not fail shutdown.
+                        Err(error) if unchanged.load(Ordering::Acquire) => {
+                            tracing::warn!("Could not update the record of {changed_id}: {error}");
+                            Ok(Err(error))
+                        }
+                        outcome => outcome,
+                    }
                 },
             )
             .await?

@@ -37,9 +37,11 @@ pub(crate) mod diffusers_pipeline;
 mod directory_import;
 mod download_recovery;
 pub(crate) mod source_identification;
-#[cfg(unix)]
-pub(crate) use download_recovery::stable_volume;
+#[cfg(windows)]
+pub(crate) use download_recovery::volume_from_uuid;
 pub(crate) use download_recovery::STABLE_VOLUME;
+#[cfg(unix)]
+pub(crate) use download_recovery::{current_stable_volume, recorded_volume, stable_volume};
 mod download_resolution;
 pub use download_resolution::{
     DownloadLocalAcceptance, DownloadLocalCandidate, DownloadLocationReport,

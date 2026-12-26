@@ -90,7 +90,10 @@ fn stable_root_locator(locator: String) -> String {
             u64::from_str_radix(file, 16),
         ) {
             if locator == root_locator(Identity(volume, file)) {
-                return root_locator(Identity(crate::model_library::stable_volume(volume), file));
+                return root_locator(Identity(
+                    crate::model_library::recorded_volume(volume),
+                    file,
+                ));
             }
         }
     }
@@ -118,7 +121,7 @@ impl<'de> Deserialize<'de> for Identity {
     ) -> std::result::Result<Self, D::Error> {
         let (volume, file) = <(u64, u64)>::deserialize(deserializer)?;
         #[cfg(unix)]
-        let volume = crate::model_library::stable_volume(volume);
+        let volume = crate::model_library::recorded_volume(volume);
         Ok(Self(volume, file))
     }
 }

@@ -1239,7 +1239,17 @@ const MODALITY_PACKAGES: &[(&str, &[&str])] = &[
 /// Packages of a modality that a platform may lack without that modality, as
 /// `resolve_runtime.py`'s `COMPONENTS` lists them (a test keeps them equal):
 /// each is resolved with its modality or left out alone with a reason.
-const MODALITY_COMPONENTS: &[(&str, &str)] = &[("sdnq", "image"), ("av", "image")];
+const MODALITY_COMPONENTS: &[(&str, &str)] = &[
+    ("sdnq", "image"),
+    ("av", "image"),
+    ("torchaudio", "audio"),
+    ("mistral-common", "audio"),
+];
+
+/// Packages compiled against one Torch build, as `resolve_runtime.py`'s
+/// `CHANNEL_PACKAGES` lists them (a test keeps them equal), with the modality
+/// they belong to. They come from that build's official index, as Torch does.
+const CHANNEL_PACKAGES: &[(&str, &str)] = &[("torchvision", "image"), ("torchaudio", "audio")];
 
 fn modality_packages(modality: &str) -> impl Iterator<Item = &'static str> {
     let own = MODALITY_PACKAGES
@@ -1399,7 +1409,7 @@ fn trusted_macos_pypi_torch_wheel(
     macos_cpu: bool,
 ) -> bool {
     if !macos_cpu
-        || !matches!(name, "torch" | "torchvision")
+        || !(name == "torch" || CHANNEL_PACKAGES.iter().any(|(package, _)| *package == name))
         || url.host_str() != Some("files.pythonhosted.org")
         || !url.path().starts_with("/packages/")
         || version.contains('+')
@@ -1504,8 +1514,12 @@ fn validate_direct_torch_report(
         }
         let url = reqwest::Url::parse(&artifact.url)
             .map_err(|_| failed("Torch report contains an invalid artifact URL"))?;
+        let channel_modality = CHANNEL_PACKAGES
+            .iter()
+            .find(|(package, _)| *package == artifact.name)
+            .map(|(_, modality)| *modality);
         let trusted_source = plain_https_wheel_url(&url, &artifact.url)
-            && if artifact.name == "torch" || artifact.name == "torchvision" {
+            && if artifact.name == "torch" || channel_modality.is_some() {
                 (matches!(
                     url.host_str(),
                     Some("download.pytorch.org" | "download-r2.pytorch.org")
@@ -1543,11 +1557,11 @@ fn validate_direct_torch_report(
                 ));
             }
         }
-        if artifact.name == "torchvision"
-            && (!resolution
+        if channel_modality.is_some_and(|owner| {
+            !resolution
                 .modalities
                 .iter()
-                .any(|modality| modality == "image")
+                .any(|modality| modality == owner)
                 || !(artifact.version.ends_with(&format!("+{build}"))
                     || (cfg!(target_os = "macos")
                         && build == "cpu"
@@ -1555,11 +1569,12 @@ fn validate_direct_torch_report(
                         && artifact
                             .version
                             .bytes()
-                            .all(|byte| byte.is_ascii_digit() || byte == b'.'))))
-        {
-            return Err(failed(
-                "Torchvision build differs from selected Torch build",
-            ));
+                            .all(|byte| byte.is_ascii_digit() || byte == b'.')))
+        }) {
+            return Err(failed(format!(
+                "{} build differs from selected Torch build",
+                artifact.name
+            )));
         }
         let item = &entries[index];
         let report_name = item["metadata"]["name"]
@@ -3629,6 +3644,7 @@ mod managed_python_provenance_tests {
             "scipy",
             "numba",
             "llvmlite",
+            "torchaudio",
         ];
         let mut resolution = DirectTorchResolution {
             release: "2.14.0".into(),
@@ -3647,20 +3663,25 @@ mod managed_python_provenance_tests {
             )]
             .into_iter()
             .collect(),
-            omitted_packages: Default::default(),
+            omitted_packages: [(
+                "mistral-common".to_owned(),
+                "No compatible binary wheel for mistral-common".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
             extras: Vec::new(),
             artifacts: names
                 .iter()
                 .map(|name| crate::version_manager::TorchArtifact {
                     name: (*name).into(),
-                    version: if *name == "torch" {
-                        "2.14.0+cpu"
-                    } else {
-                        "1.0.0"
+                    version: match *name {
+                        "torch" => "2.14.0+cpu",
+                        "torchaudio" => "2.11.1+cpu",
+                        _ => "1.0.0",
                     }
                     .into(),
-                    url: if *name == "torch" {
-                        "https://download.pytorch.org/whl/cpu/torch/torch-fixture.whl".into()
+                    url: if matches!(*name, "torch" | "torchaudio") {
+                        format!("https://download.pytorch.org/whl/cpu/{name}-fixture.whl")
                     } else {
                         format!("https://files.pythonhosted.org/packages/{name}-fixture.whl")
                     },
@@ -3701,6 +3722,29 @@ mod managed_python_provenance_tests {
             .to_string()
             .contains("audio dependency"));
         resolution.artifacts = complete;
+
+        // Torchaudio is built for one Torch build and comes from its index.
+        let position = resolution
+            .artifacts
+            .iter()
+            .position(|artifact| artifact.name == "torchaudio")
+            .unwrap();
+        let official = resolution.artifacts[position].clone();
+        resolution.artifacts[position].version = "2.11.1+cu130".into();
+        assert!(check(&resolution)
+            .unwrap_err()
+            .to_string()
+            .contains("torchaudio build differs"));
+        resolution.artifacts[position] = crate::version_manager::TorchArtifact {
+            version: "2.11.1".into(),
+            url: "https://files.pythonhosted.org/packages/torchaudio-fixture.whl".into(),
+            ..official.clone()
+        };
+        assert!(check(&resolution)
+            .unwrap_err()
+            .to_string()
+            .contains("untrusted wheel source"));
+        resolution.artifacts[position] = official;
 
         // A modality is resolved or left out with a reason, never silently.
         let reason = resolution.omitted_modalities.remove("image").unwrap();
@@ -3850,6 +3894,15 @@ mod managed_python_provenance_tests {
             .flat_map(|(name, owner)| [(*name).to_owned(), (*owner).to_owned()])
             .collect();
         assert_eq!(own, components);
+        let channel: Vec<_> = CHANNEL_PACKAGES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(channel, tuple("CHANNEL_PACKAGES"));
+        for (name, owner) in CHANNEL_PACKAGES {
+            assert!(
+                MODALITY_COMPONENTS.contains(&(name, owner))
+                    || modality_packages(owner).any(|package| package == *name),
+                "{name}"
+            );
+        }
         assert!(modality_packages("image").any(|name| name == "transformers"));
         assert!(modality_packages("audio").any(|name| name == "jinja2"));
         assert!(!modality_packages("text").any(|name| name == "diffusers"));

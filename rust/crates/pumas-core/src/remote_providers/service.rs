@@ -2140,11 +2140,18 @@ fn priced(
         .zip(readings)
         .map(|((mut model, _), (reading, unasked))| {
             let last = last.get(model.id.as_str()).copied();
-            // What it was charged for still holds while not all was read again.
-            let kept = last
-                .filter(|_| matches!(reading, PriceReading::Unreadable(_)) || !missing.is_empty());
-            model.charges_unasked =
-                unasked.or_else(|| kept.and_then(|last| last.charges_unasked.clone()));
+            // What it was charged for still holds while not all was read again,
+            // also for a version of it that is new.
+            let unreadable = matches!(reading, PriceReading::Unreadable(_));
+            let kept = last.filter(|_| unreadable || !missing.is_empty());
+            let id = &model.provider_model_id;
+            model.charges_unasked = unasked
+                .or_else(|| kept.and_then(|last| last.charges_unasked.clone()))
+                .or_else(|| {
+                    (previous.iter().filter(|_| unreadable))
+                        .filter(|other| price_list::is_version(id, &other.provider_model_id))
+                        .find_map(|other| other.charges_unasked.clone())
+                });
             let last = last.and_then(|last| last.pricing.as_ref());
             (model.pricing, model.pricing_reason) = match (reading, last) {
                 (PriceReading::None(reason), _) | (PriceReading::Unreadable(reason), None) => {

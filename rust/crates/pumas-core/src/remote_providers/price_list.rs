@@ -614,15 +614,18 @@ pub(super) fn join<'a>(
         .collect()
 }
 
+/// Whether `id` names a version of the model `name`, such as
+/// `name-2026-01-31`.
+pub(super) fn is_version(id: &str, name: &str) -> bool {
+    id.strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
 /// Why a model without a row is charged for work no request asks for, if it
-/// is: it is a version of one that has a row, such as `name-2026-01-31`.
+/// is: it is a version of one that has a row.
 pub(super) fn unasked_by_version(reading: &PriceListReading, id: &str) -> Option<String> {
-    let is_version = |name: &str| {
-        id.strip_prefix(name)
-            .is_some_and(|rest| rest.starts_with('-'))
-    };
     (reading.rows.iter())
-        .find(|(name, row)| row.unasked.is_some() && is_version(name))
+        .find(|(name, row)| row.unasked.is_some() && is_version(id, name))
         .and_then(|(_, row)| row.unasked.clone())
 }
 

@@ -1897,10 +1897,17 @@ async fn what_a_model_is_charged_for_unasked_outlives_its_price() {
 
     // The page has moved, or no longer has the table.
     let moved = page.replace("specialized-models", "other-models");
+    // A version that is new then is known by the model it is one of.
+    let list = json!({"data": [{"id": "example-search"}, {"id": "example-mini"},
+        {"id": "example-search-2026-02-28"}, {"id": "example-mini-2026-02-28"}],
+        "has_more": false});
+    bench.api.on("/v1/models", ok(list));
     for answer in [answer(500, ""), ok(moved)] {
         bench.page.on("/pricing", answer);
         bench.refreshed().await;
         assert!(why("example-search").is_some());
+        assert!(why("example-search-2026-02-28").is_some());
+        assert_eq!(why("example-mini-2026-02-28"), None);
         assert_eq!(why("example-mini"), None);
     }
     // Its row was read, and other tables that the manifest names were not.

@@ -600,12 +600,22 @@ async fn torch_image_receives_saved_steps_guidance_and_seed() {
 
     // A seed the request states wins over the saved one.
     openai_proxy_json(
-        state,
+        state.clone(),
         "/v1/images/generations",
         json!({"model": "image", "prompt": "a bird", "width": 64, "height": 64, "seed": 9}),
     )
     .await;
     assert_eq!(received.recv().await.unwrap()["seed"], 9);
+
+    // A caller that sends only OpenAI's size gets that width and height.
+    openai_proxy_json(
+        state,
+        "/v1/images/generations",
+        json!({"model": "image", "prompt": "a bird", "size": "64x32"}),
+    )
+    .await;
+    let sent = received.recv().await.unwrap();
+    assert_eq!((&sent["width"], &sent["height"]), (&json!(64), &json!(32)));
 }
 
 #[tokio::test]

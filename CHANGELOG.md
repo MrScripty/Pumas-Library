@@ -250,6 +250,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   other than English. A model that needs something
   Pumas does not have is refused when it loads, and a recording a model cannot
   process is answered with the reason.
+- New Torch installs bring torchaudio and mistral-common, which speech models
+  such as Granite Speech and Voxtral need. An install downloads about 18 MB
+  more. A Torch version you already have gets them only when you remove it and
+  install it again. Where a package does not exist for your Torch build or
+  Python, the rest is installed, and a model that needs it says so instead of
+  advising a reinstall. An install also no longer fails when the official index
+  has no torchvision for it; image support is left out with the reason.
+- A Torch speech model that fails while speaking a text is answered with a reason
+  written by Pumas. The answer could contain the library's own error text, which
+  is now only in the runtime log.
+- `/v1/images/generations` takes OpenAI's `size`, such as `512x512`, for local
+  models. Apps that send only `size`, such as Open WebUI, were refused. A `size`
+  that contradicts `width` or `height` is refused with the reason.
 - A llama.cpp router you run yourself, used as an external preset, no longer
   needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one

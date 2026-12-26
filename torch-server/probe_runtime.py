@@ -42,7 +42,13 @@ TEXT_IMPORTS = (
 # Modality components (resolve_runtime.COMPONENTS): a package a platform may
 # lack without its modality. Each is reported as its own capability, under the
 # name its users look for, with the resolver's reason when it was left out.
-COMPONENT_CAPABILITIES = {"sdnq": ("sdnq_backend", "sdnq"), "av": ("video_io", "av")}
+# The entries are the capability, the module to import and the modality.
+COMPONENT_CAPABILITIES = {
+    "sdnq": ("sdnq_backend", "sdnq", "image"),
+    "av": ("video_io", "av", "image"),
+    "torchaudio": ("torchaudio_backend", "torchaudio", "audio"),
+    "mistral-common": ("mistral_backend", "mistral_common", "audio"),
+}
 MODALITY_IMPORTS = {
     "text": TEXT_IMPORTS,
     "image": (*TEXT_IMPORTS, "torchvision", "diffusers", "accelerate", "peft"),
@@ -350,9 +356,9 @@ def probe(runtime: Path, sidecar: Path) -> dict:
     for modality in MODALITY_IMPORTS:
         capabilities[f"{modality}_modality"] = modality_probe(modality, omitted)
     omitted_packages = resolution.get("omitted_packages", {})
-    for name, (capability, module) in COMPONENT_CAPABILITIES.items():
+    for name, (capability, module, owner) in COMPONENT_CAPABILITIES.items():
         capabilities[capability] = component_probe(
-            name, module, omitted_packages, omitted.get("image")
+            name, module, omitted_packages, omitted.get(owner)
         )
     # What every install can serve is probed on every install; an extra is
     # probed only when it was requested.

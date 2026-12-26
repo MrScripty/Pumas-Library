@@ -364,7 +364,12 @@ class AdapterImportProbeTests(TestCase):
         with patch.object(probe_runtime.importlib, "import_module", return_value=object()):
             present = probe_runtime.component_probe("sdnq", "sdnq", {}, None)
         self.assertEqual(present["status"], "inconclusive")
-        self.assertEqual(set(probe_runtime.COMPONENT_CAPABILITIES), {"sdnq", "av"})
+        # The names and modalities resolve_runtime.COMPONENTS gives them; that
+        # script needs pip, which an installed runtime does not have.
+        self.assertEqual(
+            {name: owner for name, (_, _, owner) in probe_runtime.COMPONENT_CAPABILITIES.items()},
+            {"sdnq": "image", "av": "image", "torchaudio": "audio", "mistral-common": "audio"},
+        )
         self.assertIn("compressed_tensors", probe_runtime.TEXT_IMPORTS)
 
     def test_mps_is_a_runtime_capability_with_a_reason(self):

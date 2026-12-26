@@ -44,13 +44,15 @@ instead discover models through `GET /v1/served-models` and request the
 
 `model`, a nonblank `prompt`, `width`, and `height` are required (`model` 256
 and `prompt` 4,000 characters maximum; dimensions required positive integers
-with no defaults). Other fields use the illustrated defaults, except omitted
+with no defaults). OpenAI's `size`, such as `"512x768"` (width first), can state
+the dimensions instead: it fills in `width` and `height` where they are missing,
+and a `size` that contradicts one that was sent is refused. `"auto"` counts as
+not sent. Other fields use the illustrated defaults, except omitted
 `seed`, which is random. Seed accepts integers from 0 through 4,294,967,295.
 Dimensions are passed to the backend unchanged; the backend rejects resolutions
 it cannot produce with its normal backend error. There is no allowlist and no
-universal resolution support. The former `size` string is rejected. Unknown
-fields, batches, and URL responses are rejected before backend admission.
-Request bodies are limited to 32 KiB.
+universal resolution support. Unknown fields, batches, and URL responses are
+rejected before backend admission. Request bodies are limited to 32 KiB.
 
 The response contains one PNG:
 

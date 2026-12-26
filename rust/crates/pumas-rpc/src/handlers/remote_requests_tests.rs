@@ -1214,7 +1214,20 @@ async fn a_refusal_by_a_budget_says_that_no_limit_was_set() {
     let (status, body) = asked(open.clone()).await;
     assert_eq!(status, 402, "{body}");
     assert!(body.to_string().contains("sets no max_tokens"), "{body}");
-    let (status, body) = asked(with(open, "max_tokens", json!(5))).await;
+    let (status, body) = asked(with(open.clone(), "max_tokens", json!(5))).await;
+    assert_eq!(status, 402, "{body}");
+    assert!(!body.to_string().contains("max_tokens"), "{body}");
+
+    // A shorter answer is a request too.
+    let pumas = Pumas::granted(&case("openrouter")).await;
+    pumas
+        .set_budget(json!({"limit": {"unit": "requests", "amount": 1}}))
+        .await;
+    pumas.api.answers_with(answered("openrouter"));
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+    let mut open = open;
+    open["model"] = json!(pumas.id);
+    let (status, body) = pumas.ask(open).await;
     assert_eq!(status, 402, "{body}");
     assert!(!body.to_string().contains("max_tokens"), "{body}");
 }

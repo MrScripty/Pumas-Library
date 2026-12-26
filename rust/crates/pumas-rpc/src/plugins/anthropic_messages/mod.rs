@@ -557,11 +557,12 @@ impl Events for Stream {
                 let delta = &event["delta"];
                 self.wrote = true;
                 for name in ["thinking", "signature"] {
-                    if let Some(part) = delta[name].as_str().filter(|part| !part.is_empty()) {
-                        if let Value::String(text) = &mut self.thinking[name] {
-                            text.push_str(part);
-                        } else {
-                            self.thinking[name] = part.into();
+                    if let (Some(block), Some(part)) =
+                        (self.thinking.as_object_mut(), delta[name].as_str())
+                    {
+                        match block.entry(name).or_insert_with(|| "".into()) {
+                            Value::String(text) => text.push_str(part),
+                            wrong => *wrong = part.into(),
                         }
                     }
                 }

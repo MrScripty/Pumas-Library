@@ -185,6 +185,23 @@ fn an_image_in_an_answer_is_given_on_and_counted_as_one() {
 }
 
 #[test]
+fn what_a_stream_sends_in_parts_can_be_put_together() {
+    let manifest = manifest("gemini");
+    let mut stream = Gemini.events(&manifest, GatewayEndpointKey::Chat, 1, false);
+    let mut delta = |signature: &str| {
+        let event = json!({"candidates": [{"content": {"parts": [
+            {"text": "a", "thoughtSignature": signature},
+            {"inlineData": {"mimeType": "image/png", "data": "AAAA"}}]}}]});
+        stream.read(&event.to_string()).unwrap()[0]["choices"][0]["delta"].clone()
+    };
+    let (first, second) = (delta("s1"), delta("s2"));
+    assert_eq!(first["images"][0]["index"], 0);
+    assert_eq!(second["images"][0]["index"], 1);
+    assert_eq!(first["extra_content"]["google"]["thought_signature"], "s1");
+    assert_eq!(second.get("extra_content"), None);
+}
+
+#[test]
 fn an_earlier_refusal_is_sent_as_text() {
     let call = chat(
         "gemini",

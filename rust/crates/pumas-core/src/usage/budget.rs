@@ -495,6 +495,9 @@ pub struct SpendRefusal {
     pub kind: SpendRefusalKind,
     /// For the caller.
     pub reason: String,
+    /// There is too little left for the longest answer: a lower output limit
+    /// may fit.
+    pub too_long: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -515,6 +518,14 @@ impl SpendRefusal {
         Self {
             kind,
             reason: reason.into(),
+            too_long: false,
+        }
+    }
+
+    fn too_long(self, measure: Measure) -> Self {
+        Self {
+            too_long: matches!(measure, Measure::Usd | Measure::Tokens),
+            ..self
         }
     }
 }
@@ -563,7 +574,8 @@ pub(super) fn fits_budget(
         measure.words(need),
         measure.words(limit.saturating_sub(spent + held)),
         budget.period.reset_words(next)
-    )))
+    ))
+    .too_long(measure))
 }
 
 /// The header that caps one request, in US dollars.
@@ -731,6 +743,7 @@ impl Cap {
             "this request can cost up to {}, and {header} leaves {left} of {}{reset}",
             Measure::Usd.words(need),
             Measure::Usd.words(limit),
-        )))
+        ))
+        .too_long(Measure::Usd))
     }
 }

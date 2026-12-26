@@ -159,6 +159,30 @@ fn a_streamed_tool_call_and_thinking_come_in_openai_chunks() {
 }
 
 #[test]
+fn a_block_in_no_known_form_is_passed_over() {
+    for block in [
+        json!("text"),
+        json!([1]),
+        json!({"thinking": 1}),
+        Value::Null,
+    ] {
+        let (chunks, _) = events(
+            &[
+                json!({"type": "content_block_start", "content_block": block}),
+                json!({"type": "content_block_delta",
+                    "delta": {"type": "thinking_delta", "thinking": "hm", "signature": "s"}}),
+                json!({"type": "content_block_stop"}),
+            ],
+            true,
+        );
+        let deltas: Vec<_> = (chunks.iter())
+            .map(|chunk| &chunk["choices"][0]["delta"])
+            .collect();
+        assert_eq!(deltas, [&json!({"reasoning_content": "hm"})], "{block}");
+    }
+}
+
+#[test]
 fn signed_thinking_goes_back_with_the_tool_call_it_led_to() {
     let content = json!([
         {"type": "thinking", "thinking": "hm", "signature": "s"},

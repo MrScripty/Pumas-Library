@@ -259,10 +259,10 @@ pub(super) async fn answer(
         facts.pricing_reason.as_deref(),
     );
     let free = quote.as_ref().is_some_and(Quote::is_free);
-    let no_limit = no_limit && bound.cost.is_ok();
     record.reserve(bound, free).await.map_err(|refusal| {
+        let too_long = refusal.too_long;
         let mut refusal = Refusal::from(refusal);
-        if no_limit && refusal.code == ErrorCode::BudgetExceeded {
+        if no_limit && too_long {
             refusal.message.push_str(
                 ". The request sets no max_tokens, so the longest possible answer was counted",
             );

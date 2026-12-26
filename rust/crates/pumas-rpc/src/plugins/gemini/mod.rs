@@ -390,6 +390,11 @@ struct Reader {
     pictured: bool,
     /// Tool calls so far, by answer.
     calls: HashMap<u64, u64>,
+    /// Images so far, by answer.
+    images: HashMap<u64, u64>,
+    /// The answers whose text came with a signature. OpenAI's clients would
+    /// join a second one to the first.
+    signed: BTreeSet<u64>,
     finished: BTreeSet<u64>,
 }
 
@@ -436,7 +441,7 @@ impl Reader {
                         Some(true) => thoughts.push_str(words),
                         _ => {
                             text.push_str(words);
-                            if !signature.is_null() && !message.contains_key("extra_content") {
+                            if !signature.is_null() && self.signed.insert(index) {
                                 message.insert("extra_content".into(), signed(signature));
                             }
                         }
@@ -452,10 +457,14 @@ impl Reader {
                         ));
                     };
                     self.pictured = true;
+                    // OpenAI's clients put a list together by its indexes.
+                    let number = self.images.entry(index).or_default();
                     let mut image = json!({
+                        "index": number,
                         "type": "image_url",
                         "image_url": {"url": format!("data:{kind};base64,{bytes}")},
                     });
+                    *number += 1;
                     if !signature.is_null() {
                         image["extra_content"] = signed(signature);
                     }

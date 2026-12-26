@@ -99,6 +99,8 @@ struct Connections {
 
 /// The listener's bounds and its open connections.
 pub(super) struct Admission {
+    /// Held while a body is parsed, which takes many times its size.
+    pub(super) parsing: tokio::sync::Mutex<()>,
     connections: Mutex<Connections>,
     next_id: AtomicU64,
     wrong_keys: Mutex<HashMap<Source, WrongKeys>>,
@@ -117,6 +119,7 @@ impl Default for Admission {
             in_flight: Arc::new(Semaphore::new(IN_FLIGHT)),
             in_flight_by_key: Arc::default(),
             bodies: Arc::default(),
+            parsing: tokio::sync::Mutex::default(),
             turns: Mutex::default(),
         }
     }
@@ -462,7 +465,7 @@ struct TurnState {
     running: usize,
     /// How many may run, and when the runtime said so.
     limit: Option<(usize, Instant)>,
-    slots: bool,
+    texts_apart: bool,
     /// Who waits for a turn, first come first served.
     line: VecDeque<u64>,
     next_ticket: u64,
@@ -505,16 +508,15 @@ impl Turns {
             .is_none_or(|(_, read)| read.elapsed() > CAPACITY_KNOWN_FOR)
     }
 
-    /// Whether the runtime says how many requests it takes at once. One that
-    /// does runs each text of a list as a request of its own.
-    pub(super) fn has_slots(&self) -> bool {
-        lock(&self.state).slots
+    /// Whether the runtime runs each text of a list as a request of its own.
+    pub(super) fn takes_texts_apart(&self) -> bool {
+        lock(&self.state).texts_apart
     }
 
-    pub(super) fn set_capacity(&self, slots: Option<u32>) {
+    pub(super) fn set_capacity(&self, slots: Option<u32>, texts_apart: bool) {
         let mut state = lock(&self.state);
         state.limit = Some((share(slots), Instant::now()));
-        state.slots = slots.is_some();
+        state.texts_apart = texts_apart;
         drop(state);
         self.freed.notify_waiters();
     }
@@ -753,7 +755,7 @@ mod tests {
         let admission = Admission::default();
         let turns = admission.turns("writer");
         assert!(turns.capacity_is_old());
-        turns.set_capacity(Some(3));
+        turns.set_capacity(Some(3), true);
         assert!(!turns.capacity_is_old());
         let first = turns.take().await;
         let _second = turns.take().await;

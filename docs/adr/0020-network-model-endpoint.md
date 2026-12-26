@@ -146,8 +146,10 @@ rebinding does not work.
 than the gateway's, with a share for each key. For each local model, they leave
 the owner a slot when its runtime has more than one, and run one at a time when
 it has not. Others wait their turn in the listener, not in the runtime's queue.
-A list of texts to embed or rerank is given to a runtime with slots in parts of
-that size, because it runs each text as a request of its own.
+Turns are given in the order they were asked for. llama.cpp runs each text to
+embed or rerank, and each question to a decision model, as a request of its own,
+so it gets a list in parts of that size, and no further part once the caller has
+left.
 
 **One key cannot hold up another.** Memory for bodies is counted as they
 arrive, with a share for each key. A client that takes nothing of its answer

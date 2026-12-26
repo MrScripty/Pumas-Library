@@ -11,6 +11,8 @@ from typing import Any
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from loaders import tokenizer_options
+
 logger = logging.getLogger(__name__)
 
 
@@ -31,7 +33,10 @@ def load_dllm(
     logger.info("Loading DLLM model from %s onto %s", path_str, device)
 
     tokenizer = AutoTokenizer.from_pretrained(
-        path_str, trust_remote_code=False, local_files_only=True
+        path_str,
+        trust_remote_code=False,
+        local_files_only=True,
+        **tokenizer_options(model_path),
     )
 
     model = AutoModelForCausalLM.from_pretrained(

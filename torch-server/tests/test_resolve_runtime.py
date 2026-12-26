@@ -2210,6 +2210,49 @@ class ResolverTests(unittest.TestCase):
                 self.assertEqual(list(resolution["omitted_packages"]), ["mistral-common"])
                 self.assertIn(reason, resolution["omitted_packages"]["mistral-common"])
 
+    def test_only_the_components_at_fault_are_left_out_each_with_its_reason(self):
+        def fake_run(command, **_kwargs):
+            if "mistral-common" in command:
+                stderr = "ERROR: No matching distribution found for tiktoken"
+                return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+            if "torchaudio<=2.10.0" in command:
+                return SimpleNamespace(
+                    returncode=1, stdout="", stderr="ERROR: ResolutionImpossible"
+                )
+            fixture = report()
+            fixture["install"] = [
+                item
+                for item in fixture["install"]
+                if item["metadata"]["name"] not in {"mistral-common", "torchaudio"}
+            ]
+            pathlib.Path(command[command.index("--report") + 1]).write_text(
+                json.dumps(fixture), encoding="utf-8"
+            )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        code, resolution = self.run_resolution(fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(resolution["omitted_modalities"], {})
+        left_out = resolution["omitted_packages"]
+        self.assertEqual(set(left_out), {"mistral-common", "torchaudio"})
+        self.assertIn("needs tiktoken", left_out["mistral-common"])
+        self.assertIn("conflict", left_out["torchaudio"])
+
+    def test_a_network_failure_while_looking_for_the_cause_leaves_nothing_out(self):
+        commands = []
+
+        def fake_run(command, **_kwargs):
+            commands.append(command)
+            stderr = (
+                "ERROR: No matching distribution found for tiktoken"
+                if len(commands) == 1
+                else "Read timed out."
+            )
+            return SimpleNamespace(returncode=1, stdout="", stderr=stderr)
+
+        self.assertEqual(self.run_resolution(fake_run), (75, None))
+        self.assertEqual(len(commands), 2)
+
     def test_a_conflict_no_component_causes_fails(self):
         def fake_run(command, **_kwargs):
             return SimpleNamespace(
@@ -2262,6 +2305,33 @@ class ResolverTests(unittest.TestCase):
                     "No official torchaudio wheel for Torch 2.10.0+cpu",
                     resolution["omitted_packages"]["torchaudio"],
                 )
+
+    def test_a_torchaudio_that_stays_unofficial_is_left_out_alone(self):
+        attempts = []
+
+        def fake_run(command, **_kwargs):
+            fixture = report()
+            (audio,) = (
+                item for item in fixture["install"] if item["metadata"]["name"] == "torchaudio"
+            )
+            if "torchaudio<=2.10.0" in command:
+                attempts.append(command)
+                audio["metadata"]["version"] = f"2.9.{len(attempts)}"
+                audio["download_info"]["url"] = (
+                    "https://files.pythonhosted.org/packages/ta/torchaudio-2.9-py3-none-any.whl"
+                )
+            else:
+                fixture["install"].remove(audio)
+            pathlib.Path(command[command.index("--report") + 1]).write_text(
+                json.dumps(fixture), encoding="utf-8"
+            )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        code, resolution = self.run_resolution(fake_run)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(attempts), resolver.MAX_UNOFFICIAL_EXCLUSIONS + 1)
+        self.assertEqual(resolution["modalities"], ["text", "image", "audio"])
+        self.assertIn("official index", resolution["omitted_packages"]["torchaudio"])
 
     def test_only_a_component_can_be_left_out_and_never_silently(self):
         fixture = report()

@@ -235,8 +235,12 @@ never newer than it. Where one of the last two has no wheel, or cannot be
 installed with the rest, only that package is left out and the installation
 records why; the probe reports them as `torchaudio_backend` and
 `mistral_backend`. The refusal for a missing package repeats that reason,
-advises a reinstall only when the installation does not record it as left out,
-and says so when Pumas does not install the package at all.
+and advises a reinstall only for a package Pumas asks for that the installation
+does not record as left out.
+
+mistral-common changes no text model: a package with `tokenizer.json` or
+`tokenizer.model` is read from those, although Transformers would prefer a
+`tekken.json` beside them once mistral-common is installed.
 
 How a recognition model takes a recording is read from its processor's own
 signature, never from a list of models. A processor with Transformers'
@@ -298,7 +302,8 @@ whose forward pass takes `speaker_id` (a model without one refuses it with
 `invalid_request`). A `voice` name is refused: voices reach Torch only as
 declared speaker ids. A model that fails on the text is answered as for a
 transcription: `invalid_request` when it refuses the value sent with a
-`speaker_id`, else `model_failure` (502), without the library's own text. The
+`speaker_id`, `package_unavailable` (503) when a package is missing, else
+`model_failure` (502), without the library's own text. The
 result is the audio primitive as float PCM at the model's own rate:
 `{"encoding": "pcm_f32le", "sample_rate_hz", "channels", "sample_count",
 "data_base64"}`, samples clipped to [-1, 1], at most 24 MiB of samples so the

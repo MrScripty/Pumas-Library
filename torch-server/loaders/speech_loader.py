@@ -61,7 +61,8 @@ class SpeechCancelled(RuntimeError):
 
 
 class SpeechCallRefused(RuntimeError):
-    """The processor did not take a recording, so no inference ran.
+    """The processor did not take a recording, or a package is missing, so the
+    call produced nothing.
 
     The message is written here and names classes and types only. The
     library's own text, which can carry local paths, goes to the log.
@@ -226,25 +227,30 @@ def _missing_package(name: str | None) -> str:
         )
 
     def spelled(value: str) -> str:
-        return value.lower().replace("-", "_")
+        # The distribution protobuf is the module google.protobuf.
+        return value.lower().replace("-", "_").rpartition(".")[2]
 
-    components = {
-        spelled(package): package
-        for package, (_, _, owner) in COMPONENT_CAPABILITIES.items()
-        if owner == "audio"
-    }
+    module = spelled(name)
     needs = f"This speech model needs {name}, which this Torch runtime does not include"
-    # Reinstalling helps only with a package an install would now bring.
-    if spelled(name) not in {*components, *map(spelled, MODALITY_IMPORTS["audio"])}:
-        return f"{needs}; Pumas does not install that package"
     installation = _installation()
+    omitted = installation.get("omitted_modalities") or {}
     left_out = installation.get("omitted_packages") or {}
-    reason = left_out.get(components.get(spelled(name))) or (
-        installation.get("omitted_modalities") or {}
-    ).get("audio")
+    owners = [
+        modality
+        for modality, modules in MODALITY_IMPORTS.items()
+        if module in map(spelled, modules)
+    ]
+    reasons = [omitted.get(modality) for modality in owners]
+    for package, (_, _, owner) in COMPONENT_CAPABILITIES.items():
+        if module == spelled(package):
+            owners.append(owner)
+            reasons += [left_out.get(package), omitted.get(owner)]
+    if not owners:
+        return f"{needs}, and reinstalling it may not bring that package"
+    reason = next(filter(None, reasons), None)
     if reason:
         return f"{needs}: {reason}. Another Torch version, build or Python may have it"
-    return f"{needs}; reinstall the runtime so it carries the audio packages"
+    return f"{needs}; reinstall the runtime to add it"
 
 
 def _parameters(callable_) -> dict[str, inspect.Parameter]:
@@ -464,13 +470,17 @@ def _safe_failure(
 
     ``language`` or ``speaker_id`` is the one this call passed. It is the only
     value of the call the caller chose besides what was ``given``, so a
-    ``ValueError`` is answered as a request refusal.
+    ``ValueError`` is answered as a request refusal. A package this runtime
+    lacks is ``SpeechCallRefused`` whoever asked for it.
     """
     name = type(owner).__name__
     logger.warning("%s failed on a speech request", name, exc_info=error)
     if isinstance(error, ImportError):
         missing = error.name or _named_library(str(error)) or "a package"
-        return kind(f"{name} needs {missing}, which this Torch runtime does not include")
+        return SpeechCallRefused(
+            f"{name} needs {missing}, which this Torch runtime does not include "
+            "(details are in the Torch runtime log)"
+        )
     if language is not None and isinstance(error, ValueError):
         return ValueError(
             f"{name} did not take this recording with language {language!r}; the model or its "
@@ -641,8 +651,9 @@ def synthesize(loaded: SpeechModel, text: str, speaker_id: int | None, cancel: E
     The result is ``{"encoding": "pcm_f32le", "sample_rate_hz", "channels",
     "sample_count", "data_base64"}`` at the model's own sample rate, with
     samples clipped to [-1, 1]. A model that fails on the text raises
-    ``SpeechModelFailed``, or ``ValueError`` when the speaker may be the cause,
-    without the library's own text.
+    ``SpeechModelFailed``, ``ValueError`` when the speaker may be the cause, or
+    ``SpeechCallRefused`` when a package is missing, without the library's own
+    text.
     """
     _check_cancel(cancel)
     if loaded.task != SPEECH_SYNTHESIS:

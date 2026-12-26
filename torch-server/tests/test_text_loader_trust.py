@@ -2,11 +2,13 @@
 
 import importlib.util
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 LOADERS = (
     ("safetensors_loader", "load_safetensors", "text-generation"),
@@ -49,6 +51,30 @@ class TextLoaderTrustTests(unittest.TestCase):
                 self.assertIs(model_factory.call_args.kwargs["local_files_only"], True)
                 self.assertEqual(model_factory.call_count, 1)
                 model.eval.assert_called_once_with()
+
+    def test_a_package_keeps_its_ordinary_tokenizer_beside_mistral_common(self):
+        # Transformers would read tekken.json first once mistral-common is there.
+        for ordinary, installed, expected in (
+            ("tokenizer.json", True, {"mistral_format": False}),
+            ("tokenizer.model", True, {"mistral_format": False}),
+            ("tokenizer.json", False, {}),
+            (None, True, {}),
+        ):
+            for module_name, function_name, _ in LOADERS:
+                with (
+                    self.subTest(loader=module_name, ordinary=ordinary, installed=installed),
+                    tempfile.TemporaryDirectory() as folder,
+                    patch("importlib.util.find_spec", return_value=object() if installed else None),
+                ):
+                    path = Path(folder)
+                    (path / "tekken.json").touch()
+                    if ordinary:
+                        (path / ordinary).touch()
+                    module, tokenizer_factory, _ = self.load_fixture(module_name)
+                    getattr(module, function_name)(path, "cpu")
+                    tokenizer_factory.assert_called_once_with(
+                        folder, trust_remote_code=False, local_files_only=True, **expected
+                    )
 
     def test_custom_code_refusal_is_preserved_without_retry_or_trust_escalation(self):
         for module_name, function_name, _ in LOADERS:

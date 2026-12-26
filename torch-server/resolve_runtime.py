@@ -1865,33 +1865,65 @@ def resolve_lock(
             ],
         )
 
-    def blamed_components(missing: list[str]) -> list[str]:
-        """The components without which the resolution no longer fails this way.
+    def explain(attempt: subprocess.CompletedProcess) -> tuple[int, str]:
+        requested = requested_packages(tuple(modalities), args.extras)
+        return resolution_failure(
+            attempt.stderr, args.version, args.build, requested, torch_requirement
+        )
+
+    def failure(attempt: subprocess.CompletedProcess) -> set[str] | None:
+        """What a resolution lacks: names without a wheel, none for a conflict.
+
+        ``None`` when it succeeded. One that failed without an answer, such as
+        for the network, stops the install: nothing follows from it.
+        """
+        if not attempt.returncode:
+            return None
+        code, message = explain(attempt)
+        if code != 2:
+            parser.exit(code, f"{message}\n")
+        return set(missing_requirement_names(attempt.stderr))
+
+    def component_failures() -> dict[str, str]:
+        """The components that break this resolution, each with its reason.
 
         pip names neither the package that brings in a dependency without a
-        wheel nor which side of a conflict can go, so this asks it again, first
-        without any component.
+        wheel nor which side of a conflict can go. So this resolves without any
+        component and then adds them one at a time; one is at fault when the
+        resolution then fails in a way it did not without it.
         """
-
-        def fails_without(names: list[str]) -> bool:
-            retry = resolve(modalities, dict.fromkeys(names, "tried without it"))
-            if not missing:
-                return retry.returncode != 0
-            return retry.returncode != 0 and bool(
-                set(missing) & set(missing_requirement_names(retry.stderr))
-            )
-
         optional = [
             name
             for name, owner in COMPONENTS.items()
             if owner in modalities and name not in omitted_packages
         ]
-        if not optional or fails_without(optional):
-            return []
+        waiting = dict.fromkeys(optional, "not added yet")
+        if not optional:
+            return {}
+        without_any = failure(resolve(modalities, waiting))
+        if without_any == failure(completed):
+            return {}
+        at_fault: dict[str, str] = {}
         for name in optional:
-            if not fails_without([name]):
-                return [name]
-        return optional
+            del waiting[name]
+            lacks = failure(resolve(modalities, {**waiting, **at_fault}))
+            if lacks is None or lacks == without_any:
+                continue
+            if name in lacks:
+                at_fault[name] = no_wheel_reason(name)
+            elif lacks:
+                at_fault[name] = (
+                    f"{name} needs {', '.join(sorted(lacks))}, which has no compatible binary "
+                    "wheel for this Torch build and Python"
+                )
+            else:
+                at_fault[name] = (
+                    f"The requirements of {name} conflict with those of the other packages"
+                )
+        return at_fault
+
+    def no_wheel_reason(name: str) -> str:
+        return f"No compatible binary wheel for {name} matches this Torch build and Python"
 
     def leave_out_component(name: str, reason: str) -> None:
         omitted_packages[name] = reason
@@ -1908,9 +1940,7 @@ def resolve_lock(
     completed = resolve(modalities)
     while completed.returncode:
         requested = requested_packages(tuple(modalities), args.extras)
-        code, message = resolution_failure(
-            completed.stderr, args.version, args.build, requested, torch_requirement
-        )
+        code, message = explain(completed)
         missing = missing_requirement_names(completed.stderr)
         if code != 2 or any(
             name == "torch" or name in CORE or name in args.extras for name in missing
@@ -1920,26 +1950,16 @@ def resolve_lock(
         if named in COMPONENTS and named not in omitted_packages:
             # A component without a wheel here is left out alone; its
             # modality keeps every other package.
-            leave_out_component(
-                named,
-                f"No compatible binary wheel for {named} matches this Torch build and Python",
-            )
+            leave_out_component(named, no_wheel_reason(named))
             completed = resolve(modalities)
             continue
         if named is None and (missing or requirements_conflict(completed.stderr)):
             # An indirect dependency or a conflict: a component that causes it
             # goes before a whole modality does.
-            blamed = blamed_components(missing)
-            who = " or ".join(blamed)
-            for name in blamed:
-                leave_out_component(
-                    name,
-                    f"{who} needs {missing[0]}, which has no compatible binary wheel for "
-                    "this Torch build and Python"
-                    if missing
-                    else f"The requirements of {who} conflict with those of the other packages",
-                )
-            if blamed:
+            at_fault = component_failures()
+            for name, reason in at_fault.items():
+                leave_out_component(name, reason)
+            if at_fault:
                 completed = resolve(modalities)
                 continue
         if not missing:
@@ -1989,6 +2009,13 @@ def resolve_lock(
             break
         name, unofficial_version = unofficial
         passed_over = sum(excluded == name for excluded, _ in unofficial_exclusions)
+        if passed_over >= MAX_UNOFFICIAL_EXCLUSIONS and name in COMPONENTS:
+            leave_out_component(name, f"{name} kept resolving outside the official index")
+            completed = resolve(modalities)
+            if completed.returncode:
+                code, message = explain(completed)
+                parser.exit(code, f"{message}\n")
+            continue
         if passed_over >= MAX_UNOFFICIAL_EXCLUSIONS:
             parser.exit(
                 3,
@@ -2009,13 +2036,7 @@ def resolve_lock(
             # until this release was passed over, so a conflict means that no
             # official one fits: pip calls it that when a constraint rules out
             # the last candidate.
-            code, message = resolution_failure(
-                completed.stderr,
-                args.version,
-                args.build,
-                requested_packages(tuple(modalities), args.extras),
-                torch_requirement,
-            )
+            code, message = explain(completed)
             missing = missing_requirement_names(completed.stderr)
             if code != 2 or not (name in missing or requirements_conflict(completed.stderr)):
                 parser.exit(code, f"{message}\n")
@@ -2029,10 +2050,7 @@ def resolve_lock(
                 modalities = [modality for modality in modalities if modality != "image"]
             completed = resolve(modalities)
             if completed.returncode:
-                requested = requested_packages(tuple(modalities), args.extras)
-                code, message = resolution_failure(
-                    completed.stderr, args.version, args.build, requested, torch_requirement
-                )
+                code, message = explain(completed)
                 parser.exit(code, f"{message}\n")
             if name not in COMPONENTS:
                 omitted["image"] = reason

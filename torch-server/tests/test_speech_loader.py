@@ -299,9 +299,12 @@ class ArchitectureTests(unittest.TestCase):
         self.assertNotIn("reinstall", message)
         message = refused("librosa", {"omitted_modalities": {"audio": "No wheel for llvmlite"}})
         self.assertIn("No wheel for llvmlite", message)
-        # Pumas does not install these.
-        for package in ("phonemizer", "sdnq"):
-            self.assertIn("Pumas does not install", refused(package, older))
+        without_image = {"omitted_modalities": {"image": "No wheel for diffusers"}}
+        for package in ("Torchvision", "sdnq"):
+            self.assertIn("No wheel for diffusers", refused(package, without_image))
+        for package in ("protobuf", "torchvision"):
+            self.assertIn("reinstall the runtime", refused(package, older))
+        self.assertIn("may not bring", refused("phonemizer", older))
         self.assertIn("details are in the Torch runtime log", refused(None, older))
         with patch.object(sys, "prefix", str(self.root / "elsewhere" / "venv")):
             self.assertIn("reinstall", speech_loader._missing_package("torchaudio"))
@@ -698,7 +701,7 @@ class SynthesisTests(unittest.TestCase):
             loaded.model.side_effect = error
             with (
                 self.assertLogs("loaders.speech_loader", "WARNING") as logged,
-                self.assertRaises((SpeechModelFailed, ValueError)) as refused,
+                self.assertRaises((SpeechModelFailed, SpeechCallRefused, ValueError)) as refused,
             ):
                 synthesize(loaded, "hi", speaker_id, threading.Event())
             self.assertNotIn("/private/path", str(refused.exception))
@@ -716,6 +719,7 @@ class SynthesisTests(unittest.TestCase):
         self.assertIsInstance(failed, ValueError)
         self.assertIn("speaker_id 99", str(failed))
         failed = attempt(ImportError("no /private/path", name="phonemizer"))
+        self.assertIsInstance(failed, SpeechCallRefused)
         self.assertIn("SomeModel needs phonemizer", str(failed))
 
     def test_unusable_outputs_and_inputs_are_refused(self):

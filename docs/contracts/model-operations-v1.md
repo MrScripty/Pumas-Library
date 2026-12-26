@@ -904,7 +904,10 @@ whole number. Its `period` is a `kind` of `day`, `week` (from Monday), `month`,
 machine's time zone. It covers one `provider`, one `principal` or one `user`
 label of endpoint keys, or everything when it names none. Before a request is
 sent, the most it can use is reserved in every budget that covers it, on the
-disk, so requests at the same time cannot pass a limit together. After it, what
+disk, so requests at the same time cannot pass a limit together. A chat with a
+model that can put images in its answer fits no budget in images, because nothing
+says how many will come. A price that is not today's (`stale_reason`) neither
+fits a budget in money nor makes a cost known. After a request, what
 it did use stays charged. When Pumas is killed or the provider does not say
 what was used or what it cost in the budget's currency, the whole reservation
 stays charged. A request that the provider refused with a 4xx other than 408,

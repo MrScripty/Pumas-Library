@@ -320,13 +320,17 @@ impl Provider {
 
     /// Takes over what a request showed. `false` when that is nothing new, or
     /// the settings have changed since it was sent.
-    fn observe(&self, generation: u64, status: ProviderStatus) -> bool {
+    pub(super) fn observe(&self, generation: u64, status: ProviderStatus) -> bool {
         let mut state = self.lock();
         let same = |last: &ProviderStatus| {
             (last.state, &last.reason, &last.retry_at)
                 == (status.state, &status.reason, &status.retry_at)
         };
         if state.generation() != generation || state.catalog.status.as_ref().is_some_and(same) {
+            return false;
+        }
+        // Another request's answer does not end the wait the provider asked for.
+        if state.catalog.waits_until() > super::service::still_ahead(status.retry_at.as_deref()) {
             return false;
         }
         state.catalog.status = Some(status);

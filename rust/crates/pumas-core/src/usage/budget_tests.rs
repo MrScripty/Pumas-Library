@@ -317,6 +317,31 @@ async fn what_has_no_bound_fits_no_budget_in_money() {
 }
 
 #[tokio::test]
+async fn a_group_that_is_forgotten_no_longer_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let caps = SpendCaps::read(|name| (name == GROUP_MAX_COST_HEADER).then_some(b"1")).unwrap();
+    let send = || async {
+        let start = RequestStart {
+            group: Label::parse("night"),
+            ..from(Principal::Owner)
+        };
+        let record = request(&ledger, start);
+        record.reserve(bound("0.90"), caps.clone(), false).await?;
+        record.may_be_charged();
+        record.finish(Outcome::Unknown, None);
+        Ok::<_, SpendRefusal>(())
+    };
+    send().await.unwrap();
+    assert!(send().await.is_err());
+    let days = |days| chrono::Local::now() + chrono::TimeDelta::days(days);
+    ledger.tidy_as_at(days(399)).await;
+    assert!(send().await.is_err());
+    ledger.tidy_as_at(days(402)).await;
+    send().await.unwrap();
+}
+
+#[tokio::test]
 async fn caps_only_tighten_and_hold_for_requests_at_once() {
     let directory = tempfile::tempdir().unwrap();
     let ledger = open(directory.path());

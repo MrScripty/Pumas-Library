@@ -174,6 +174,8 @@ impl Store {
         self.prune(&budget_starts)?;
         for folding in &fold::FOLDINGS {
             if folding.fold_next(&mut self.connection, newest, &budget_starts)? {
+                // A sum for a group may count records that no longer name it.
+                self.spend.clear();
                 return Ok(true);
             }
         }

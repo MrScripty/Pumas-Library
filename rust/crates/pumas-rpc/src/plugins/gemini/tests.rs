@@ -166,6 +166,7 @@ fn an_image_in_an_answer_is_given_on_and_counted_as_one() {
     let details = json!([{"modality": "TEXT", "tokenCount": 10},
         {"modality": "IMAGE", "tokenCount": 1290}]);
     let made = picture("image/png", details).unwrap();
+    assert_eq!(made.images, 1);
     let message = &made.body["choices"][0]["message"];
     assert_eq!(message["content"], "here");
     assert_eq!(
@@ -199,6 +200,7 @@ fn what_a_stream_sends_in_parts_can_be_put_together() {
     assert_eq!(second["images"][0]["index"], 1);
     assert_eq!(first["extra_content"]["google"]["thought_signature"], "s1");
     assert_eq!(second.get("extra_content"), None);
+    assert_eq!(stream.images(), 2);
 }
 
 #[test]

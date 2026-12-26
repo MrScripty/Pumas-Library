@@ -1022,6 +1022,55 @@ async fn a_stream_that_breaks_after_its_figures_stays_unsettled() {
 }
 
 #[tokio::test]
+async fn an_answer_that_never_finished_leaves_a_stream_unsettled() {
+    let other = |finish: Value| {
+        let choice = json!({"index": 1, "delta": {"content": "b"}, "finish_reason": finish});
+        format!("data: {}\n\n", json!({"choices": [choice]}))
+    };
+    for (second, whole) in [
+        (Some(other(Value::Null)), false),
+        (Some(other(json!("stop"))), true),
+        // Some providers give one answer however many are asked for.
+        (None, true),
+    ] {
+        let pumas = Pumas::granted(&case("openrouter")).await;
+        let mut answer = streamed("openrouter");
+        if let Some(second) = second {
+            answer.pieces.insert(0, second);
+        }
+        pumas.api.answers_with(answer);
+        let request = with(with(chat(&pumas.id), "stream", json!(true)), "n", json!(2));
+        let text = pumas.stream(CHAT, request).await;
+        assert_eq!(text.contains("[DONE]"), whole, "{text}");
+        assert_eq!(text.contains("pumas_error"), !whole, "{text}");
+        let totals = pumas.report().await.totals;
+        assert_eq!(totals.unsettled.is_none(), whole);
+    }
+}
+
+#[tokio::test]
+async fn images_in_an_answer_are_counted() {
+    let image = json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}});
+    let pumas = Pumas::granted(&case("openrouter")).await;
+    let mut whole = serde_json::from_str::<Value>(&answered("openrouter").pieces[0]).unwrap();
+    whole["choices"][0]["message"]["images"] = json!([image, image]);
+    pumas.api.answers_with(ModelAnswer {
+        pieces: vec![whole.to_string()],
+        ..answered("openrouter")
+    });
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+    let mut answer = streamed("openrouter");
+    let chunk = json!({"choices": [{"index": 0, "delta": {"images": [image]}}]});
+    answer.pieces.insert(0, format!("data: {chunk}\n\n"));
+    pumas.api.answers_with(answer);
+    let request = with(chat(&pumas.id), "stream", json!(true));
+    assert!(pumas.stream(CHAT, request).await.contains("[DONE]"));
+    let totals = pumas.report().await.totals;
+    assert_eq!(totals.usage[&pumas_library::usage::UsageUnit::Images], 3.0);
+    assert!(totals.unsettled.is_none());
+}
+
+#[tokio::test]
 async fn figures_that_turn_false_leave_a_stream_unsettled() {
     let pumas = Pumas::granted(&case("openrouter")).await;
     let mut answer = streamed("openrouter");

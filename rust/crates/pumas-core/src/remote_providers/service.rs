@@ -139,7 +139,7 @@ impl StoredCatalog {
 
     /// Until when the provider asked not to be contacted. `None` when that is
     /// over.
-    fn waits_until(&self) -> Option<DateTime<Utc>> {
+    pub(super) fn waits_until(&self) -> Option<DateTime<Utc>> {
         still_ahead(self.status.as_ref()?.retry_at.as_deref())
     }
 
@@ -507,7 +507,7 @@ fn now_text() -> String {
     time_text(Utc::now())
 }
 
-fn still_ahead(time: Option<&str>) -> Option<DateTime<Utc>> {
+pub(super) fn still_ahead(time: Option<&str>) -> Option<DateTime<Utc>> {
     time.and_then(parsed).filter(|time| *time > Utc::now())
 }
 
@@ -1093,13 +1093,17 @@ impl RemoteProviders {
     }
 
     /// Takes over what was read, unless a setting has changed since.
-    async fn keep(&self, provider: &Provider, catalog: StoredCatalog, generation: u64) -> bool {
+    async fn keep(&self, provider: &Provider, mut catalog: StoredCatalog, generation: u64) -> bool {
         {
             let mut state = provider.lock();
             if state.generation() != generation {
                 return false;
             }
             state.read_generation = Some(generation);
+            // A request was told to wait while this was read.
+            if state.catalog.waits_until() > catalog.waits_until() {
+                catalog.status = state.catalog.status.clone();
+            }
             state.catalog = catalog.clone();
         }
         let path = provider.dir.join("catalog.json");

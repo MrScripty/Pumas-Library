@@ -187,6 +187,8 @@ pub(crate) trait Events: Send {
     fn finished(&self) -> bool;
     /// The last figures reported.
     fn usage(&self) -> Option<Usage>;
+    /// How many images the answers hold so far.
+    fn images(&self) -> u64;
 }
 
 /// An API family.

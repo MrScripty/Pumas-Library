@@ -9,6 +9,7 @@
 use super::{error, parts, reject, stream, types::*};
 use crate::artifacts::{ArtifactRecord, ArtifactStore, PublishError};
 use crate::handlers::artifacts::store;
+use crate::handlers::engine_exit::EngineWatch;
 use crate::handlers::openai_gateway::{self, TorchWork};
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
@@ -457,6 +458,7 @@ fn streamed(
         profile: served.profile_id.as_str().to_owned(),
     };
     let _ = events.send(started);
+    let engine = EngineWatch::new(&state, served);
     tokio::spawn(async move {
         let request_id = request.request_id.clone();
         let progress = events.clone();
@@ -495,7 +497,7 @@ fn streamed(
                 let (_, rejection, admitted) = failure(failed);
                 StreamEvent::Failed {
                     request_id,
-                    error: OperationError::new(rejection, admitted),
+                    error: OperationError::new(engine.explain(rejection).await, admitted),
                 }
             }
         };

@@ -60,6 +60,10 @@ provider may have charged for it, so its whole reservation stays charged.
   claims compute stopped and never replays automatically. A
   connection-establishment failure is an unavailable/connect outcome, never
   proof that admitted generation was cancelled or completed.
+- When a managed engine dies, the message of the failure says so (see
+  [errors](model-operations-v1.md#errors)). A forwarded `/v1` event stream gets
+  one more event, `data: {"error": {...}}` with code `transport_lost`, before it
+  breaks off. The outcome is still unknown.
 - There is no public cancellation API and no automatic retry after an
   uncertain result.
 

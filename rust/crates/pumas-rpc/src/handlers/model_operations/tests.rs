@@ -490,7 +490,7 @@ async fn record_model(
         .await
         .unwrap();
 }
-pub(super) async fn operation(state: Arc<AppState>, value: Value) -> Response {
+pub(in crate::handlers) async fn operation(state: Arc<AppState>, value: Value) -> Response {
     handle_model_operations(
         State(state),
         crate::access::Caller::owner(),
@@ -1551,6 +1551,7 @@ async fn stop_and_shutdown_gate_buffered_typed_events_and_release_original_permi
             disconnect: None,
             shutdown: signal.clone(),
             session_stop: Some(stopped),
+            engine: None,
             _permit: admission.clone().acquire_owned().await.unwrap(),
         };
         let cancellation = lifetime.cancellation();

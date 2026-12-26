@@ -4,6 +4,7 @@ Supports standard HuggingFace models, DLLM, Sherry formats, text encoders and
 speech models (recognition and synthesis).
 """
 
+import importlib.util
 import json
 import logging
 from pathlib import Path
@@ -12,6 +13,19 @@ from typing import Any, Optional
 import torch
 
 logger = logging.getLogger(__name__)
+
+
+def tokenizer_options() -> dict:
+    """What a text model's ``AutoTokenizer`` call takes beside the package.
+
+    With mistral-common installed, Transformers hands every package with a
+    ``tekken.json`` to it, and that tokenizer takes control tokens written in a
+    prompt, such as ``[INST]``, as plain text. Without it Transformers reads the
+    package itself, a lone ``tekken.json`` included, so text models keep that.
+    """
+    if importlib.util.find_spec("mistral_common") is not None:
+        return {"mistral_format": False}
+    return {}
 
 
 def load_model(

@@ -404,8 +404,18 @@ MODALITIES = tuple(MODALITY_PACKAGES)
 # sdnq is the backend of SDNQ-quantized diffusers packages (quant_method
 # "sdnq"); the video adapter imports it before loading such a package. av
 # (PyAV) is the video I/O diffusers' video pipelines import at call time, for
-# example LTX-2 image conditioning's H.264 re-compression.
-COMPONENTS = {"sdnq": "image", "av": "image"}
+# example LTX-2 image conditioning's H.264 re-compression. torchaudio and
+# mistral-common are what the feature extractors and processors of some speech
+# models import (Granite Speech and Voxtral, for example).
+COMPONENTS = {
+    "sdnq": "image",
+    "av": "image",
+    "torchaudio": "audio",
+    "mistral-common": "audio",
+}
+# Compiled against one Torch build, so taken only from that build's official
+# index, as Torch itself is.
+CHANNEL_PACKAGES = ("torchvision", "torchaudio")
 # Model-family floors, never pins. Cohere ASR's native Transformers support
 # starts at 5.4.0 and needs Torch >=2.4. A floor is skipped where the selected
 # Torch or a verified-version constraint excludes it; the probe then reports
@@ -443,12 +453,19 @@ def modality_requirements(
     modalities: tuple[str, ...] | list[str],
     floors: dict[str, str],
     omitted_packages: dict[str, str] | None = None,
+    torch_version: str | None = None,
 ) -> list[str]:
     """Requirement strings for the resolved modalities, each package once.
 
-    A modality's components come with it unless they were left out.
+    A modality's components come with it unless they were left out. A torchaudio
+    release carries the number of the Torch it was built for and works with
+    later ones, but not every wheel declares that, so none newer than
+    ``torch_version`` is taken.
     """
     omitted_packages = omitted_packages or {}
+    limits = {name: f">={floor}" for name, floor in floors.items()}
+    if torch_version is not None:
+        limits["torchaudio"] = f"<={torch_version}"
     names = []
     for modality in modalities:
         for name in (
@@ -457,7 +474,7 @@ def modality_requirements(
         ):
             if name not in names and name not in omitted_packages:
                 names.append(name)
-    return [f"{name}>={floors[name]}" if name in floors else name for name in names]
+    return [f"{name}{limits.get(name, '')}" for name in names]
 
 
 def extras_from_arguments(adapter: str, extras: list[str]) -> tuple[str, ...]:
@@ -1102,7 +1119,7 @@ def trusted_wheel_url(
         or not parsed.path.lower().endswith(".whl")
     ):
         return False
-    if name in {"torch", "torchvision"}:
+    if name == "torch" or name in CHANNEL_PACKAGES:
         if official_torch_url(url, build):
             return True
         # PyTorch publishes plain-version macOS CPU wheels on PyPI. Match the
@@ -1263,16 +1280,16 @@ def requirements_from_report(
             raise ValueError(f"No SHA-256 provenance for {name}")
         if not trusted_wheel_url(url, build, name, extras, target, item["metadata"]["version"]):
             raise ValueError(f"Untrusted or non-binary artifact for {name}: {url}")
-        if name == "torchvision":
-            vision_version = item["metadata"]["version"]
-            local_build = vision_version.endswith(f"+{build}")
+        if name in CHANNEL_PACKAGES:
+            channel_version = item["metadata"]["version"]
+            local_build = channel_version.endswith(f"+{build}")
             plain_mac_cpu = (
                 target == "macos"
                 and build == "cpu"
-                and re.fullmatch(r"\d+\.\d+\.\d+", vision_version)
+                and re.fullmatch(r"\d+\.\d+\.\d+", channel_version)
             )
             if not (local_build or plain_mac_cpu):
-                raise ValueError("Torchvision build differs from the selected Torch build")
+                raise ValueError(f"{name.capitalize()} build differs from the selected Torch build")
         if name == "nunchaku" and ("nunchaku" not in extras or digest.lower() != NUNCHAKU_SHA256):
             raise ValueError("Nunchaku artifact differs from the qualified wheel")
         artifact = {
@@ -1311,30 +1328,29 @@ def requirements_from_report(
     }
 
 
-# Bounds how many newer torchvision releases from outside the official index a
-# resolution may pass over before it settles on the official one.
-MAX_UNOFFICIAL_VISION_EXCLUSIONS = 8
+# Bounds how many newer releases of one channel package from outside the
+# official index a resolution may pass over before it settles on the official one.
+MAX_UNOFFICIAL_EXCLUSIONS = 8
 
 
-def unofficial_torchvision(
+def unofficial_channel_package(
     report: dict, build: str, extras: tuple[str, ...], target: str
-) -> str | None:
-    """The torchvision version a pip report took from outside the official index.
+) -> tuple[str, str] | None:
+    """The channel package a pip report took from outside the official index.
 
     pip picks the highest version across the official index and PyPI. When
-    PyPI carries a newer torchvision than the official index publishes for
-    this build (PyPI's is built for another CUDA version), pip selects it and
-    the lock would refuse it. Returns that version so the resolution can be
-    repeated without it, or None when torchvision is trusted or absent.
+    PyPI carries a newer torchvision or torchaudio than the official index
+    publishes for this build (PyPI's is built for another CUDA version), pip
+    selects it and the lock would refuse it. Returns its name and version so the
+    resolution can be repeated without it, or None when each is trusted or absent.
     """
     for item in report.get("install", []):
-        if item["metadata"]["name"].lower() != "torchvision":
-            continue
+        name = item["metadata"]["name"].lower()
         version = item["metadata"]["version"]
-        url = item["download_info"]["url"]
-        if trusted_wheel_url(url, build, "torchvision", extras, target, version):
-            return None
-        return version
+        if name in CHANNEL_PACKAGES and not trusted_wheel_url(
+            item["download_info"]["url"], build, name, extras, target, version
+        ):
+            return name, version
     return None
 
 
@@ -1458,6 +1474,11 @@ def missing_requirement_names(stderr: str) -> list[str]:
     """Distribution names pip reports it found no compatible wheel for."""
     missing = MISSING_REQUIREMENT.findall(stderr.lower())
     return [re.match(r"[a-z0-9][a-z0-9._-]*", requirement).group() for requirement in missing]
+
+
+def requirements_conflict(stderr: str) -> bool:
+    """Whether pip reports requirements that cannot be met together."""
+    return "resolutionimpossible" in stderr.lower()
 
 
 def missing_requested_package(stderr: str, requested: set[str]) -> str | None:
@@ -1798,20 +1819,26 @@ def resolve_lock(
     except (OSError, InvalidVersion) as error:
         parser.exit(3, f"Invalid version constraints: {error}\n")
 
-    def write_vision_exclusions() -> Path:
+    def exclusion_constraint(requested: set[str]) -> list[str]:
+        """Constrain the requested channel packages to pass over unofficial ones."""
+        lines = [
+            f"{name}!={version}\n" for name, version in unofficial_exclusions if name in requested
+        ]
+        if not lines:
+            return []
         cache_dir.mkdir(parents=True, exist_ok=True)
-        path = cache_dir / "unofficial-torchvision-exclusions.txt"
-        path.write_text(
-            "".join(f"torchvision!={version}\n" for version in vision_exclusions),
-            encoding="utf-8",
-        )
-        return path
+        path = cache_dir / "unofficial-exclusions.txt"
+        path.write_text("".join(lines), encoding="utf-8")
+        return ["--constraint", str(path)]
 
     # Every install resolves all general modalities together. When a package
     # a modality needs, directly or through its dependencies, has no
     # compatible wheel here, that modality is left out with its reason and the
     # rest resolve; core packages, Torch and requested extras never degrade.
-    def resolve(selected: list[str]) -> subprocess.CompletedProcess:
+    def resolve(
+        selected: list[str], left_out: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess:
+        left_out = {**omitted_packages, **(left_out or {})}
         return run_pip(
             args,
             [
@@ -1824,11 +1851,7 @@ def resolve_lock(
                 str(report_path),
                 "--ignore-installed",
                 *(["--constraint", str(args.constraints)] if args.constraints is not None else []),
-                *(
-                    ["--constraint", str(write_vision_exclusions())]
-                    if vision_exclusions and "image" in selected
-                    else []
-                ),
+                *exclusion_constraint(requested_packages(tuple(selected), ()) - set(left_out)),
                 "--only-binary=:all:",
                 "--index-url",
                 f"https://download.pytorch.org/whl/{args.build}",
@@ -1837,15 +1860,51 @@ def resolve_lock(
                 f"torch @ {torch_source}"
                 + (f"#sha256={args.torch_sha256}" if args.torch_sha256 is not None else ""),
                 *CORE,
-                *modality_requirements(selected, floors, omitted_packages),
+                *modality_requirements(selected, floors, left_out, args.version),
                 *extras,
             ],
+        )
+
+    def blamed_components(missing: list[str]) -> list[str]:
+        """The components without which the resolution no longer fails this way.
+
+        pip names neither the package that brings in a dependency without a
+        wheel nor which side of a conflict can go, so this asks it again, first
+        without any component.
+        """
+
+        def fails_without(names: list[str]) -> bool:
+            retry = resolve(modalities, dict.fromkeys(names, "tried without it"))
+            if not missing:
+                return retry.returncode != 0
+            return retry.returncode != 0 and bool(
+                set(missing) & set(missing_requirement_names(retry.stderr))
+            )
+
+        optional = [
+            name
+            for name, owner in COMPONENTS.items()
+            if owner in modalities and name not in omitted_packages
+        ]
+        if not optional or fails_without(optional):
+            return []
+        for name in optional:
+            if not fails_without([name]):
+                return [name]
+        return optional
+
+    def leave_out_component(name: str, reason: str) -> None:
+        omitted_packages[name] = reason
+        print(
+            f"Leaving out {name} ({COMPONENTS[name]} support keeps the rest): {reason}",
+            file=sys.stderr,
+            flush=True,
         )
 
     modalities = list(MODALITIES)
     omitted = {}
     omitted_packages: dict[str, str] = {}
-    vision_exclusions: list[str] = []
+    unofficial_exclusions: list[tuple[str, str]] = []
     completed = resolve(modalities)
     while completed.returncode:
         requested = requested_packages(tuple(modalities), args.extras)
@@ -1853,25 +1912,38 @@ def resolve_lock(
             completed.stderr, args.version, args.build, requested, torch_requirement
         )
         missing = missing_requirement_names(completed.stderr)
-        if (
-            code != 2
-            or not missing
-            or any(name == "torch" or name in CORE or name in args.extras for name in missing)
+        if code != 2 or any(
+            name == "torch" or name in CORE or name in args.extras for name in missing
         ):
             parser.exit(code, f"{message}\n")
         named = missing_requested_package(completed.stderr, requested)
         if named in COMPONENTS and named not in omitted_packages:
             # A component without a wheel here is left out alone; its
             # modality keeps every other package.
-            reason = f"No compatible binary wheel for {named} matches this Torch build and Python"
-            omitted_packages[named] = reason
-            print(
-                f"Leaving out {named} ({COMPONENTS[named]} support keeps the rest): {reason}",
-                file=sys.stderr,
-                flush=True,
+            leave_out_component(
+                named,
+                f"No compatible binary wheel for {named} matches this Torch build and Python",
             )
             completed = resolve(modalities)
             continue
+        if named is None and (missing or requirements_conflict(completed.stderr)):
+            # An indirect dependency or a conflict: a component that causes it
+            # goes before a whole modality does.
+            blamed = blamed_components(missing)
+            who = " or ".join(blamed)
+            for name in blamed:
+                leave_out_component(
+                    name,
+                    f"{who} needs {missing[0]}, which has no compatible binary wheel for "
+                    "this Torch build and Python"
+                    if missing
+                    else f"The requirements of {who} conflict with those of the other packages",
+                )
+            if blamed:
+                completed = resolve(modalities)
+                continue
+        if not missing:
+            parser.exit(code, f"{message}\n")
         if named is not None:
             candidates = [
                 [modality for modality in modalities if named in MODALITY_PACKAGES[modality]]
@@ -1903,34 +1975,40 @@ def resolve_lock(
             break
         else:
             parser.exit(code, f"{message}\n")
-    # Torchvision must come from the official index for this build. Pass over
-    # newer releases published only elsewhere until pip settles on the
-    # official one; without one, image support is left out with its reason.
-    while "image" in modalities:
+    # Torchvision and torchaudio must come from the official index for this
+    # build. Pass over newer releases published only elsewhere until pip settles
+    # on the official one; without one, image support or torchaudio is left out
+    # with its reason.
+    while True:
         try:
             report = json.loads(report_path.read_text(encoding="utf-8"))
-            unofficial = unofficial_torchvision(report, args.build, args.extras, target)
+            unofficial = unofficial_channel_package(report, args.build, args.extras, target)
         except (KeyError, TypeError, ValueError, OSError):
             break  # The report check below classifies an unreadable report.
         if unofficial is None:
             break
-        if len(vision_exclusions) >= MAX_UNOFFICIAL_VISION_EXCLUSIONS:
+        name, unofficial_version = unofficial
+        passed_over = sum(excluded == name for excluded, _ in unofficial_exclusions)
+        if passed_over >= MAX_UNOFFICIAL_EXCLUSIONS:
             parser.exit(
                 3,
-                f"Invalid wheel resolution: torchvision kept resolving outside the official "
+                f"Invalid wheel resolution: {name} kept resolving outside the official "
                 f"{args.build} index\n",
             )
-        vision_exclusions.append(unofficial)
+        unofficial_exclusions.append(unofficial)
         print(
-            f"Torchvision {unofficial} is not on the official {args.build} index; "
-            "resolving again without it",
+            f"{name.capitalize()} {unofficial_version} is not on the official {args.build} "
+            "index; resolving again without it",
             file=sys.stderr,
             flush=True,
         )
         completed = resolve(modalities)
         if completed.returncode:
-            # Only a conclusive missing torchvision leaves image support out;
-            # a network or other inconclusive failure stops the install.
+            # Only a conclusively missing package is left out; a network or other
+            # inconclusive failure stops the install. The resolution worked
+            # until this release was passed over, so a conflict means that no
+            # official one fits: pip calls it that when a constraint rules out
+            # the last candidate.
             code, message = resolution_failure(
                 completed.stderr,
                 args.version,
@@ -1938,13 +2016,17 @@ def resolve_lock(
                 requested_packages(tuple(modalities), args.extras),
                 torch_requirement,
             )
-            if code != 2 or "torchvision" not in missing_requirement_names(completed.stderr):
+            missing = missing_requirement_names(completed.stderr)
+            if code != 2 or not (name in missing or requirements_conflict(completed.stderr)):
                 parser.exit(code, f"{message}\n")
             reason = (
-                f"No official torchvision wheel for Torch {args.version}+{args.build} "
+                f"No official {name} wheel for Torch {args.version}+{args.build} "
                 "matches this Python"
             )
-            modalities = [modality for modality in modalities if modality != "image"]
+            if name in COMPONENTS:
+                leave_out_component(name, reason)
+            else:
+                modalities = [modality for modality in modalities if modality != "image"]
             completed = resolve(modalities)
             if completed.returncode:
                 requested = requested_packages(tuple(modalities), args.extras)
@@ -1952,8 +2034,9 @@ def resolve_lock(
                     completed.stderr, args.version, args.build, requested, torch_requirement
                 )
                 parser.exit(code, f"{message}\n")
-            omitted["image"] = reason
-            print(f"Leaving out image support: {reason}", file=sys.stderr, flush=True)
+            if name not in COMPONENTS:
+                omitted["image"] = reason
+                print(f"Leaving out image support: {reason}", file=sys.stderr, flush=True)
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
         requirements, resolution = requirements_from_report(

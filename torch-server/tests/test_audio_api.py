@@ -191,6 +191,21 @@ class SpeechRouteTests(unittest.TestCase):
         self.assertEqual(result, {**audio, "model": "speech-model", "text": "hello there"})
         self.assertEqual(LEASED, ["speech-synthesis"])
 
+    def test_a_model_that_fails_on_the_text_is_answered_with_the_reason(self):
+        from loaders.speech_loader import SpeechModelFailed
+
+        payload = SpeechRequest(model_id="tts", text="hello there")
+        with (
+            patch("loaders.speech_loader.synthesize", side_effect=SpeechModelFailed("the reason")),
+            patch.object(audio_api.torch.cuda, "OutOfMemoryError", MemoryError, create=True),
+            self.assertRaises(HTTPException) as failed,
+        ):
+            asyncio.run(synthesize_speech(payload, request(ready_lease)))
+        self.assertEqual(failed.exception.status_code, 502)
+        self.assertEqual(
+            failed.exception.detail, {"code": "model_failure", "message": "the reason"}
+        )
+
     def test_blank_text_and_voices_are_refused_with_reasons(self):
         for payload in (
             SpeechRequest(model_id="tts", text="   "),

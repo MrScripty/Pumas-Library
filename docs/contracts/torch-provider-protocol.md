@@ -229,6 +229,15 @@ or when the runtime lacks a package the architecture needs, the load is
 refused (`model_rejected`) with the reason. The slot's `model_type` reports
 the task it was loaded for.
 
+Every install brings librosa, torchaudio and mistral-common for those
+architectures. torchaudio comes from the same official index as Torch and is
+never newer than it. Where one of the last two has no wheel, or cannot be
+installed with the rest, only that package is left out and the installation
+records why; the probe reports them as `torchaudio_backend` and
+`mistral_backend`. The refusal for a missing package repeats that reason,
+advises a reinstall only when the installation does not record it as left out,
+and says so when Pumas does not install the package at all.
+
 How a recognition model takes a recording is read from its processor's own
 signature, never from a list of models. A processor with Transformers'
 `apply_transcription_request` is called through it, since it writes the
@@ -287,10 +296,13 @@ the kind of error, and the library's own text stays in the runtime log.
 resolves the caller's voice name to it, and the sidecar passes it to a model
 whose forward pass takes `speaker_id` (a model without one refuses it with
 `invalid_request`). A `voice` name is refused: voices reach Torch only as
-declared speaker ids. The result is the audio primitive as float PCM at the
-model's own rate: `{"encoding": "pcm_f32le", "sample_rate_hz", "channels",
-"sample_count", "data_base64"}`, samples clipped to [-1, 1], at most 24 MiB
-of samples so the typed response fits its 32 MiB bound.
+declared speaker ids. A model that fails on the text is answered as for a
+transcription: `invalid_request` when it refuses the value sent with a
+`speaker_id`, else `model_failure` (502), without the library's own text. The
+result is the audio primitive as float PCM at the model's own rate:
+`{"encoding": "pcm_f32le", "sample_rate_hz", "channels", "sample_count",
+"data_base64"}`, samples clipped to [-1, 1], at most 24 MiB of samples so the
+typed response fits its 32 MiB bound.
 
 ## Private video generation endpoint
 
@@ -506,7 +518,7 @@ never forwarded:
 | `output_unavailable` | Video staging root not configured (`PUMAS_TORCH_OUTPUT_ROOT`) |
 | `encoder_unavailable` | The host `ffmpeg` or both video encoders are missing |
 | `package_unavailable` | The runtime lacks a package the model needs during the call, or a speech model's processor does not take the recording; the message says which |
-| `model_failure` | A speech model failed on a recording it was given; the message is safe to pass on (public 502 `provider_failure`) |
+| `model_failure` | A speech model failed on a recording or a text it was given; the message is safe to pass on (public 502 `provider_failure`) |
 
 ## Lifetime and cancellation ownership
 

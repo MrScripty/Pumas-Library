@@ -366,6 +366,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   cannot be edited or deleted; the refusal says why.
 - The same happened when Pumas was closed while a library scan ran, or after one
   had failed. Closing works in both cases now.
+- When a scan could not move a model to another folder, for example because the
+  folder above it is read-only, Pumas could not close, and no later scan moved
+  the model. If nothing was moved, Pumas closes now, and the next full scan
+  tries again.
 
 ### Documentation
 

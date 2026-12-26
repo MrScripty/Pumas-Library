@@ -87,6 +87,15 @@ fn a_bound_is_the_most_the_request_can_use() {
     assert!(bound(&old, &shape(1, 1))
         .unwrap_err()
         .contains("page moved"));
+    // Nor is it what the request did cost.
+    let used = Used {
+        input_tokens: 1,
+        output_tokens: 1,
+        ..Default::default()
+    };
+    let quote = Quote::new(Some(&old), &shape(1, 1), Utc::now()).unwrap();
+    let cost = quote.cost(&used).unwrap();
+    assert_eq!((cost.amount, cost.source), (None, CostSource::Unknown));
     let none = upper_bound(None, &shape(1, 1), "USD", Some("not listed"));
     assert!(none.cost.unwrap_err().contains("(not listed)"));
     let free = ModelPricing {
@@ -216,6 +225,22 @@ fn a_cost_is_computed_from_what_was_used() {
         ..used
     };
     assert!(quote.cost(&absurd).unwrap_err().contains("too large"));
+}
+
+#[test]
+fn an_answer_that_can_hold_images_has_no_bound_for_them() {
+    let images = |shape: &RequestShape| upper_bound(None, shape, "USD", None).images;
+    let answer = RequestShape {
+        output: [RemoteModality::Text, RemoteModality::Image].into(),
+        ..shape(500, 100)
+    };
+    assert!(images(&answer).unwrap_err().contains("any number"));
+    assert_eq!(images(&shape(500, 100)), Ok(0));
+    let two = RequestShape {
+        images: 2,
+        ..answer
+    };
+    assert_eq!(images(&two), Ok(2));
 }
 
 #[test]

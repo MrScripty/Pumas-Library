@@ -629,6 +629,10 @@ impl Events for Stream {
     fn usage(&self) -> Option<Usage> {
         self.figures.usage(self.wrote)
     }
+
+    fn images(&self) -> u64 {
+        0
+    }
 }
 
 #[cfg(test)]

@@ -242,7 +242,8 @@ async fn with_runtime() -> (Network, Runtime) {
 
 /// The routes `server.rs` gives its router, constants resolved.
 fn main_server_routes() -> Vec<String> {
-    let source = include_str!("../server.rs");
+    // A Windows checkout can have CRLF line ends.
+    let source = include_str!("../server.rs").replace("\r\n", "\n");
     let source = source.split("\n#[cfg(test)]\n").next().unwrap();
     let mut routes = Vec::new();
     for rest in source.split(".route(").skip(1) {

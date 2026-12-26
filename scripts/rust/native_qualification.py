@@ -157,6 +157,8 @@ GROUPS = (
             # exact asset names, and the AMD targets read from KFD topology.
             f("strata_distribution::tests"),
             f("platform::amd_gpu::tests"),
+            # Loopback is among the adapters Windows lists for network access.
+            f("platform::windows_adapters::tests", WINDOWS),
             # Library volumes (ADR 0013): filesystem facts (FAT, network,
             # read-only), the symbolic-link probe, links replacing files in
             # one rename (Windows file symbolic links), native libraries
@@ -287,6 +289,11 @@ GROUPS = (
             # declaration the recipe does not fit with the reason.
             f("handlers::serving_sd_cpp::tests"),
             f("sd_cpp_runtime::tests"),
+            # Network access (ADR 0020) over real loopback sockets: this
+            # host's own addresses are listed (Windows adapters are read
+            # directly), and the key check, route list, limits and turning
+            # off hold with its sockets and files.
+            f("network_listener::"),
         ),
         # As the shutdown step before it builds this package.
         features=("--features", "test-support"),

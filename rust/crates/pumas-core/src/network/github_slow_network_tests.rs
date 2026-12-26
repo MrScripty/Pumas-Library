@@ -86,7 +86,7 @@ fn listing_json(tags: &[&str]) -> Vec<u8> {
                 "tag_name": tag,
                 "name": tag,
                 "published_at": "2026-01-02T00:00:00Z",
-                "html_url": format!("https://github.com/ollama/ollama/releases/tag/{tag}"),
+                "html_url": format!("https://github.com/pytorch/pytorch/releases/tag/{tag}"),
                 "body": format!("Release notes for {tag}: {}", "fixes and features. ".repeat(20)),
                 "assets": [],
             })
@@ -180,7 +180,7 @@ fn cached_release(tag: &str) -> GitHubRelease {
         zipball_url: None,
         prerelease: false,
         assets: vec![],
-        html_url: format!("https://github.com/ollama/ollama/releases/tag/{tag}"),
+        html_url: format!("https://github.com/pytorch/pytorch/releases/tag/{tag}"),
         total_size: None,
         archive_size: None,
         dependencies_size: None,
@@ -204,7 +204,7 @@ async fn a_listing_that_arrives_slowly_but_steadily_finishes() {
     let started = std::time::Instant::now();
 
     let releases = client
-        .get_releases(AppId::Ollama.github_repo(), true)
+        .get_releases(AppId::Torch.github_repo(), true)
         .await
         .unwrap();
 
@@ -228,14 +228,14 @@ async fn a_listing_that_stops_arriving_fails_with_the_reason_after_its_retries()
     let server = SlowServer::start(vec![Reply::Stall]).await;
     let root = TempDir::new().unwrap();
     let client = server.client(&root);
-    let repo = AppId::Ollama.github_repo();
+    let repo = AppId::Torch.github_repo();
 
     let error = client.get_releases(repo, true).await.unwrap_err();
 
     assert!(matches!(error, PumasError::Network { .. }), "{error:?}");
     let reason = error.to_string();
     assert!(
-        reason.contains("GitHub stopped sending the ollama/ollama release list (page 1)"),
+        reason.contains("GitHub stopped sending the pytorch/pytorch release list (page 1)"),
         "{reason}"
     );
     // A stalled body is retried like a failed connection.
@@ -260,7 +260,7 @@ async fn a_failed_refresh_lists_the_cached_releases_with_the_reason() {
     .await;
     let root = TempDir::new().unwrap();
     let client = server.client(&root);
-    let repo = AppId::Ollama.github_repo();
+    let repo = AppId::Torch.github_repo();
     client
         .cache
         .set_disk(repo, &[cached_release("v0.1.0")])
@@ -268,7 +268,7 @@ async fn a_failed_refresh_lists_the_cached_releases_with_the_reason() {
     let cached_at = client.cache.get_disk(repo).unwrap().last_fetched;
 
     let listing = client
-        .release_listing_for_app(AppId::Ollama, true)
+        .release_listing_for_app(AppId::Torch, true)
         .await
         .expect("a cached listing outlives a failed refresh");
 
@@ -287,7 +287,7 @@ async fn a_failed_refresh_lists_the_cached_releases_with_the_reason() {
 
     // The next refresh that succeeds replaces the listing and the reason.
     let listing = client
-        .release_listing_for_app(AppId::Ollama, true)
+        .release_listing_for_app(AppId::Torch, true)
         .await
         .unwrap();
     assert_eq!(listing.releases[0].tag_name, "v0.2.0");
@@ -302,7 +302,7 @@ async fn a_server_that_never_answers_fails_with_the_reason() {
     let client = server.client(&root);
 
     let error = client
-        .get_releases(AppId::Ollama.github_repo(), true)
+        .get_releases(AppId::Torch.github_repo(), true)
         .await
         .unwrap_err();
 
@@ -322,7 +322,7 @@ async fn without_a_cache_a_failed_listing_is_an_error_with_the_reason() {
     let client = server.client(&root);
 
     let error = client
-        .release_listing_for_app(AppId::Ollama, false)
+        .release_listing_for_app(AppId::Torch, false)
         .await
         .unwrap_err();
 
@@ -334,11 +334,11 @@ async fn a_failed_background_refresh_keeps_the_stale_listing_with_the_reason() {
     let server = SlowServer::start(vec![Reply::Stall]).await;
     let root = TempDir::new().unwrap();
     let client = server.client(&root);
-    let repo = AppId::Ollama.github_repo();
+    let repo = AppId::Torch.github_repo();
     let stale = write_stale_cache(&client, repo);
 
     let listing = client
-        .release_listing_for_app(AppId::Ollama, false)
+        .release_listing_for_app(AppId::Torch, false)
         .await
         .unwrap();
     assert_eq!(listing.releases[0].tag_name, "v0.1.0");
@@ -356,7 +356,7 @@ async fn a_failed_background_refresh_keeps_the_stale_listing_with_the_reason() {
     // starting another refresh.
     for _ in 0..3 {
         let listing = client
-            .release_listing_for_app(AppId::Ollama, false)
+            .release_listing_for_app(AppId::Torch, false)
             .await
             .unwrap();
         assert_eq!(listing.releases[0].tag_name, "v0.1.0");
@@ -415,15 +415,15 @@ async fn a_refresh_after_a_failed_one_says_it_is_running_and_its_success_replace
     .await;
     let root = TempDir::new().unwrap();
     let client = server.client(&root);
-    let repo = AppId::Ollama.github_repo();
+    let repo = AppId::Torch.github_repo();
     write_stale_cache(&client, repo);
     client
-        .release_listing_for_app(AppId::Ollama, false)
+        .release_listing_for_app(AppId::Torch, false)
         .await
         .unwrap();
     background_refresh_failure(&client, repo).await;
     let listing = client
-        .release_listing_for_app(AppId::Ollama, false)
+        .release_listing_for_app(AppId::Torch, false)
         .await
         .unwrap();
     assert!(listing.refresh_failure.is_some());
@@ -433,7 +433,7 @@ async fn a_refresh_after_a_failed_one_says_it_is_running_and_its_success_replace
     // earlier failure as if it were this refresh's outcome.
     client.cache.memory_cache.invalidate(repo);
     let listing = client
-        .release_listing_for_app(AppId::Ollama, false)
+        .release_listing_for_app(AppId::Torch, false)
         .await
         .unwrap();
     assert_eq!(listing.releases[0].tag_name, "v0.1.0");
@@ -456,7 +456,7 @@ async fn a_refresh_after_a_failed_one_says_it_is_running_and_its_success_replace
     .await
     .expect("the background refresh succeeds");
     let listing = client
-        .release_listing_for_app(AppId::Ollama, false)
+        .release_listing_for_app(AppId::Torch, false)
         .await
         .unwrap();
     assert_eq!(listing.releases[0].tag_name, "v0.2.0");
@@ -470,13 +470,13 @@ async fn a_body_cut_short_fails_with_its_cause_in_the_reason() {
     let server = SlowServer::start(vec![Reply::CutShort]).await;
     let root = TempDir::new().unwrap();
     let client = server.client(&root);
-    let repo = AppId::Ollama.github_repo();
+    let repo = AppId::Torch.github_repo();
 
     let error = client.get_releases(repo, true).await.unwrap_err();
 
     let reason = error.to_string();
     let failed =
-        "Network error: Reading the ollama/ollama release list (page 1) from GitHub failed: ";
+        "Network error: Reading the pytorch/pytorch release list (page 1) from GitHub failed: ";
     assert!(reason.starts_with(failed), "{reason}");
     assert!(reason.len() > failed.len(), "{reason}");
     assert_eq!(server.connections(), 2, "a cut-short body is retried");
@@ -496,13 +496,13 @@ async fn damaged_gzip_fails_with_the_decoder_error_in_the_reason() {
     .await;
     let root = TempDir::new().unwrap();
     let client = server.client(&root);
-    let repo = AppId::Ollama.github_repo();
+    let repo = AppId::Torch.github_repo();
 
     let error = client.get_releases(repo, true).await.unwrap_err();
 
     let reason = error.to_string();
     assert!(
-        reason.contains("GitHub sent the ollama/ollama release list (page 1) as damaged gzip: invalid gzip header"),
+        reason.contains("GitHub sent the pytorch/pytorch release list (page 1) as damaged gzip: invalid gzip header"),
         "{reason}"
     );
     assert_eq!(
@@ -521,7 +521,7 @@ async fn a_rate_limited_forced_refresh_lists_the_cache_with_the_retry_after() {
     .await;
     let root = TempDir::new().unwrap();
     let client = server.client(&root);
-    let repo = AppId::Ollama.github_repo();
+    let repo = AppId::Torch.github_repo();
     // The usual case: refresh is pressed on a listing that has expired.
     let stale = write_stale_cache(&client, repo);
     let expected = ReleaseRefreshFailure {
@@ -533,7 +533,7 @@ async fn a_rate_limited_forced_refresh_lists_the_cache_with_the_retry_after() {
     };
 
     let listing = client
-        .release_listing_for_app(AppId::Ollama, true)
+        .release_listing_for_app(AppId::Torch, true)
         .await
         .expect("a cached listing outlives a rate-limited refresh");
 
@@ -549,7 +549,7 @@ async fn a_rate_limited_forced_refresh_lists_the_cache_with_the_retry_after() {
     // The follow-up listing from the stale cache keeps the rate limit's
     // details instead of starting another refresh GitHub would refuse.
     let listing = client
-        .release_listing_for_app(AppId::Ollama, false)
+        .release_listing_for_app(AppId::Torch, false)
         .await
         .unwrap();
     assert_eq!(listing.releases[0].tag_name, "v0.1.0");

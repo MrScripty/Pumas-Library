@@ -52,7 +52,7 @@ describe('getInstallationDownloadPresentation', () => {
     expect(getInstallationDownloadPresentation('torch', {
       stage: 'dependencies', download_speed: 12 * 1024 * 1024, completed_at: 'done',
     })).toBeNull();
-    expect(getInstallationDownloadPresentation('ollama', {
+    expect(getInstallationDownloadPresentation('llama-cpp', {
       stage: 'dependencies', download_speed: null, download_active: false,
     })).toBeNull();
   });

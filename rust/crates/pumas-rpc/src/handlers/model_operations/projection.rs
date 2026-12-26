@@ -692,7 +692,7 @@ fn rerank_result(request: &OperationRequest, value: &Value) -> Option<OperationR
 }
 
 /// Matryoshka truncation for providers that ignore a requested dimension
-/// (llama.cpp, Ollama): keep the leading `dimensions` values and renormalize.
+/// (llama.cpp): keep the leading `dimensions` values and renormalize.
 /// A provider that already returned `dimensions` values is passed through; a
 /// shorter vector than requested cannot be extended.
 fn truncate_embedding(mut vector: Vec<f32>, dimensions: usize) -> Option<Vec<f32>> {

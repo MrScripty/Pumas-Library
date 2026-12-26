@@ -11,8 +11,7 @@ use tempfile::TempDir;
 /// Every runtime with a version manager. A runtime added later reaches the
 /// same guards through `install_version_with_preview` and
 /// `install_version_with_torch_input`; add it here so the test names it.
-const APPS: [AppId; 6] = [
-    AppId::Ollama,
+const APPS: [AppId; 5] = [
     AppId::LlamaCpp,
     AppId::Torch,
     AppId::OnnxRuntime,

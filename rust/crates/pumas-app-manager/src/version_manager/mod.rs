@@ -4,8 +4,7 @@
 //! - Tracking installed, active, and default versions
 //! - Installing new versions from GitHub releases
 //! - Managing Python virtual environments and dependencies
-//! - Installing pre-built binaries (Ollama)
-//! - Launching application instances
+//! - Installing pre-built binaries (llama.cpp and other native runtimes)
 //! - Installation progress tracking and cancellation
 //!
 //! # Architecture
@@ -14,10 +13,8 @@
 //! - `state`: Version state tracking (active, installed, default)
 //! - `installer`: Version installation with progress reporting
 //! - `dependencies`: Python dependency management (uv/pip)
-//! - `launcher`: Process launching with health checks
 //! - `progress`: Installation progress tracking
 //! - `constraints`: PyPI constraint resolution
-//! - `ollama`: Ollama-specific binary installation
 //!
 //! # Example
 //!
@@ -27,7 +24,7 @@
 //!
 //! #[tokio::main]
 //! async fn main() -> pumas_library::Result<()> {
-//!     let manager = VersionManager::new("/path/to/pumas", AppId::Ollama).await?;
+//!     let manager = VersionManager::new("/path/to/pumas", AppId::LlamaCpp).await?;
 //!
 //!     // Get installed versions
 //!     let installed = manager.get_installed_versions().await?;
@@ -53,7 +50,6 @@ mod install_failure_tests;
 mod install_tag_tests;
 mod installed_devices;
 mod installer;
-mod launcher;
 mod managed_depot_lease;
 mod managed_python;
 #[cfg(all(test, unix))]
@@ -84,7 +80,6 @@ pub struct VersionRepair {
     pub download_bytes: u64,
     pub packages: Vec<CudaRepairPackage>,
 }
-pub use launcher::VersionLauncher;
 pub use progress::{InstallationProgressTracker, PackageWeights, ProgressUpdate};
 pub use size_calculator::{ReleaseSize, SizeBreakdown, SizeCalculator};
 pub use state::VersionState;
@@ -400,14 +395,6 @@ impl VersionManager {
         self.python_server = Some(Arc::new(spec));
         self
     }
-
-    /// Whether this runtime's installs run under the shared install control
-    /// (cancellation serialized with publication).
-    fn uses_install_control(&self) -> bool {
-        self.app_id == AppId::Torch
-            || self.app_id.uses_native_archive_installer()
-            || self.app_id.uses_python_server_installer()
-    }
 }
 
 fn active_version_path(root: &Path, app_id: AppId) -> PathBuf {
@@ -422,7 +409,7 @@ fn active_version_path(root: &Path, app_id: AppId) -> PathBuf {
         AppId::Strata => ".active-version-strata",
         AppId::Vllm => ".active-version-vllm",
         AppId::Sglang => ".active-version-sglang",
-        AppId::Ollama | AppId::LlamaCpp => ".active-version",
+        AppId::LlamaCpp => ".active-version",
     })
 }
 
@@ -1350,7 +1337,7 @@ impl VersionManager {
             return Ok(false);
         }
 
-        if self.uses_install_control() && !self.torch_control.request_cancel() {
+        if !self.torch_control.request_cancel() {
             return Ok(false);
         }
 
@@ -1576,9 +1563,7 @@ impl VersionManager {
                 });
             }
             self.cancel_flag.store(false, Ordering::SeqCst);
-            if self.uses_install_control() {
-                self.torch_control.start();
-            }
+            self.torch_control.start();
             *installing = Some(tag.to_string());
             // A new attempt replaces the last failed one.
             *lock_failure(&self.last_failure) = None;
@@ -2211,34 +2196,6 @@ impl VersionManager {
             .install_dependencies(tag, &constraints_manager, progress_tx)
             .await
     }
-
-    // ========================================
-    // Launch operations
-    // ========================================
-
-    /// Launch a version.
-    pub async fn launch_version(
-        &self,
-        tag: &str,
-        extra_args: Option<Vec<String>>,
-    ) -> Result<LaunchResult> {
-        // Ensure version is active
-        self.set_active_version(tag).await?;
-
-        // Check dependencies
-        let deps = self.check_dependencies(tag).await?;
-        if !deps.missing.is_empty() {
-            warn!("Missing dependencies for {}: {:?}", tag, deps.missing);
-            // Install missing deps
-            self.install_dependencies(tag, None).await?;
-        }
-
-        // Create launcher
-        let launcher =
-            VersionLauncher::new(self.launcher_root.clone(), self.app_id, self.logs_dir());
-
-        launcher.launch_version(tag, extra_args).await
-    }
 }
 
 /// Status report for all versions.
@@ -2266,15 +2223,6 @@ pub struct ValidationResult {
     pub removed_tags: Vec<String>,
     pub orphaned_dirs: Vec<PathBuf>,
     pub valid_count: usize,
-}
-
-/// Result of launching a version.
-#[derive(Debug)]
-pub struct LaunchResult {
-    pub success: bool,
-    pub log_file: Option<PathBuf>,
-    pub error: Option<String>,
-    pub ready: Option<bool>,
 }
 
 #[cfg(test)]
@@ -2308,21 +2256,6 @@ mod tests {
         );
         // The consumer scope belongs to the manager and drains with it.
         manager.shutdown_installations().await.unwrap();
-
-        let refused = match VersionManager::new_with_acquisition(
-            root.path(),
-            AppId::Ollama,
-            acquisition.clone(),
-        )
-        .await
-        {
-            Err(error) => error.to_string(),
-            Ok(_) => panic!("Ollama has no shared acquisition consumer"),
-        };
-        assert!(
-            refused.contains("serves llama.cpp, ONNX Runtime and Torch"),
-            "{refused}"
-        );
         acquisition.shutdown().await.unwrap();
     }
 
@@ -2414,9 +2347,9 @@ mod tests {
         // Create required directories
         std::fs::create_dir_all(temp_dir.path().join("launcher-data/cache")).unwrap();
         std::fs::create_dir_all(temp_dir.path().join("launcher-data/metadata")).unwrap();
-        std::fs::create_dir_all(temp_dir.path().join("ollama-versions")).unwrap();
+        std::fs::create_dir_all(temp_dir.path().join("llama-cpp-versions")).unwrap();
 
-        let manager = VersionManager::new(temp_dir.path(), AppId::Ollama)
+        let manager = VersionManager::new(temp_dir.path(), AppId::LlamaCpp)
             .await
             .unwrap();
         (manager, temp_dir)
@@ -2729,148 +2662,6 @@ mod tests {
             stop_server,
             digest,
         )
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    #[tokio::test]
-    async fn ollama_shutdown_cancels_stalled_headers_and_body() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        for send_headers in [false, true] {
-            let root = TempDir::new().unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/archive", listener.local_addr().unwrap());
-            let releases = pumas_library::network::ReleasesCache::new(
-                root.path().join("launcher-data/cache"),
-                Duration::from_secs(3600),
-            );
-            releases
-                .set_disk(
-                    AppId::Ollama.github_repo(),
-                    &[pumas_library::network::GitHubRelease {
-                        tag_name: "v0.1.2".into(),
-                        name: "Ollama fixture".into(),
-                        published_at: "2026-09-29T00:00:00Z".into(),
-                        body: None,
-                        tarball_url: None,
-                        zipball_url: None,
-                        prerelease: false,
-                        assets: vec![pumas_library::network::GitHubAsset {
-                            name: "ollama-linux-amd64.tgz".into(),
-                            size: 100,
-                            download_url: url.clone(),
-                            content_type: Some("application/gzip".into()),
-                        }],
-                        html_url: "https://github.com/ollama/ollama/releases/tag/v0.1.2".into(),
-                        total_size: Some(100),
-                        archive_size: Some(100),
-                        dependencies_size: None,
-                        unavailable_reason: None,
-                        install_availability: None,
-                        target_commitish: None,
-                        asset_release_tag: None,
-                    }],
-                )
-                .unwrap();
-            let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
-            let (release_tx, release_rx) = tokio::sync::oneshot::channel();
-            let base_url = url.trim_end_matches("/archive").to_owned();
-            let metadata_url = url.clone();
-            let server = tokio::spawn(async move {
-                // Fresh release metadata supplies the publisher digest that
-                // authorizes the archive; the stall happens on the archive.
-                let (mut metadata, _) = listener.accept().await.unwrap();
-                let mut request = [0; 4096];
-                assert!(metadata.read(&mut request).await.unwrap() > 0);
-                let body = serde_json::to_vec(&serde_json::json!({
-                    "tag_name": "v0.1.2", "assets": [{
-                        "id": 12, "name": "ollama-linux-amd64.tgz", "size": 100,
-                        "browser_download_url": metadata_url,
-                        "digest": format!("sha256:{}", "0".repeat(64)),
-                    }]
-                }))
-                .unwrap();
-                metadata
-                    .write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-                metadata.write_all(&body).await.unwrap();
-                drop(metadata);
-                let (mut stream, _) = listener.accept().await.unwrap();
-                assert!(stream.read(&mut request).await.unwrap() > 0);
-                if send_headers {
-                    stream
-                        .write_all(
-                            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx",
-                        )
-                        .await
-                        .unwrap();
-                }
-                entered_tx.send(()).unwrap();
-                release_rx.await.unwrap();
-            });
-            let manager = VersionManager::new_with_github_client(
-                root.path().to_path_buf(),
-                AppId::Ollama,
-                Some(Arc::new(
-                    GitHubClient::with_loopback_api(
-                        root.path().join("launcher-data/cache"),
-                        Duration::from_secs(3600),
-                        base_url,
-                    )
-                    .unwrap(),
-                )),
-            )
-            .await
-            .unwrap();
-            let mut updates = manager.install_version("v0.1.2").await.unwrap();
-            tokio::time::timeout(FIXTURE_READINESS_TIMEOUT, entered_rx)
-                .await
-                .unwrap()
-                .unwrap();
-            if send_headers {
-                // Prove that body handling has started, rather than merely
-                // testing the header cancellation branch twice.
-                tokio::time::timeout(Duration::from_secs(2), async {
-                    while let Some(update) = updates.recv().await {
-                        if matches!(update, ProgressUpdate::Download { downloaded_bytes, .. } if downloaded_bytes > 0) {
-                            return;
-                        }
-                    }
-                    panic!("Ollama transfer ended without receiving its body");
-                })
-                .await
-                .unwrap();
-            }
-            let error =
-                tokio::time::timeout(Duration::from_secs(2), manager.shutdown_installations())
-                    .await
-                    .unwrap()
-                    .unwrap_err()
-                    .to_string();
-            assert!(error.contains("cancelled"), "{error}");
-            assert_eq!(
-                manager
-                    .shutdown_installations()
-                    .await
-                    .unwrap_err()
-                    .to_string(),
-                error
-            );
-            assert!(!manager.version_path("v0.1.2").unwrap().exists());
-            assert!(manager
-                .metadata_manager
-                .get_installed_version("v0.1.2", Some(AppId::Ollama))
-                .unwrap()
-                .is_none());
-            release_tx.send(()).unwrap();
-            server.await.unwrap();
-        }
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -6558,6 +6349,7 @@ mod tests {
     async fn native_cancelled_shutdown_waiter_does_not_interrupt_cancellation() {
         let (manager, _root) = create_test_manager().await;
         *manager.installing_tag.lock().await = Some("owned-attempt".into());
+        assert!(manager.torch_control.start());
         let tracker = manager.progress_tracker.write().await;
         let (completed, observed) = tokio::sync::oneshot::channel();
         let flag = manager.cancel_flag.clone();
@@ -8050,7 +7842,7 @@ mod tests {
     #[tokio::test]
     async fn test_manager_creation() {
         let (manager, _temp) = create_test_manager().await;
-        assert!(manager.versions_dir().ends_with("ollama-versions"));
+        assert!(manager.versions_dir().ends_with("llama-cpp-versions"));
     }
 
     #[tokio::test]
@@ -8124,12 +7916,15 @@ mod tests {
     async fn test_path_helpers() {
         let (manager, temp) = create_test_manager().await;
 
-        assert_eq!(manager.versions_dir(), temp.path().join("ollama-versions"));
+        assert_eq!(
+            manager.versions_dir(),
+            temp.path().join("llama-cpp-versions")
+        );
         assert_eq!(manager.logs_dir(), temp.path().join("launcher-data/logs"));
         assert_eq!(manager.cache_dir(), temp.path().join("launcher-data/cache"));
         assert_eq!(
             manager.version_path("v1.0.0").unwrap(),
-            temp.path().join("ollama-versions/v1.0.0")
+            temp.path().join("llama-cpp-versions/v1.0.0")
         );
     }
 }

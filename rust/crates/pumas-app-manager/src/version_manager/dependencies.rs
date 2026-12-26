@@ -234,7 +234,7 @@ impl DependencyManager {
         }
 
         // Nothing is created for a version that declares no Python
-        // dependencies, such as a native Ollama or llama.cpp runtime.
+        // dependencies, such as a native llama.cpp runtime.
         let requirements_path = version_path.join("requirements.txt");
         if !path_exists(&requirements_path).await? {
             info!("No requirements.txt found for {}", tag);
@@ -531,7 +531,7 @@ optional-package
     fn native_manager(temp: &TempDir) -> DependencyManager {
         DependencyManager::new(
             temp.path().to_path_buf(),
-            AppId::Ollama,
+            AppId::LlamaCpp,
             temp.path().join("pip-cache"),
         )
     }

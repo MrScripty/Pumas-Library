@@ -726,7 +726,7 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
             stopped: vec![],
             skipped: vec![pumas_library::process::RuntimeStopSkip {
                 pid: Some(4242),
-                pid_file: "/fixture/ollama.pid".into(),
+                pid_file: "/fixture/torch-2.pid".into(),
                 reason: "skipped: not owned by Pumas".into(),
             }],
         },
@@ -1233,12 +1233,10 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         GeneratedArtifactsReply,
         DeleteGeneratedArtifactParams,
         DeleteGeneratedArtifactReply,
-        OllamaConnectionParams,
-        OllamaModelsOutcome,
-        OllamaRunningModelsOutcome,
-        OllamaCreateModelParams,
-        OllamaCreateModelOutcome,
-        OllamaModelNameParams,
+        LocalOllamaRemovalOutcome,
+        AcceptLocalOllamaProposalParams,
+        RemoveLocalOllamaVersionsParams,
+        LocalOllamaVersionsRemovedOutcome,
         GetAvailableVersionsParams,
         RuntimeVersionParams,
         CalculateReleaseSizeParams,
@@ -1258,15 +1256,14 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
     use pumas_library::models::{
         DownloadOption, FileGroup, HuggingFaceModel, ModelRuntimeRoute, ModelServeError,
         ModelServeErrorCode, RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeLifecycleState,
-        RuntimeProfileConfig, RuntimeProfileId, RuntimeProfileStatus, RuntimeProfilesSnapshot,
-        RuntimeProviderId, ServedModelLoadState, ServedModelStatus, ServingEndpointMode,
-        ServingEndpointStatus, ServingStatusSnapshot,
+        RuntimeProfileId, RuntimeProfileStatus, RuntimeProfilesSnapshot, RuntimeProviderId,
+        ServedModelLoadState, ServedModelStatus, ServingEndpointMode, ServingEndpointStatus,
+        ServingStatusSnapshot,
     };
-    let profile = RuntimeProfileConfig::default_ollama();
     let endpoint =
-        RuntimeEndpointUrl::parse("http://127.0.0.1:11434").map_err(anyhow::Error::msg)?;
-    let mut llama = RuntimeProfileConfig::default_ollama();
-    llama.profile_id = RuntimeProfileId::parse("llama-default").map_err(anyhow::Error::msg)?;
+        RuntimeEndpointUrl::parse("http://127.0.0.1:18080").map_err(anyhow::Error::msg)?;
+    let profile = runtime_family::profile_fixture("llama-cpp-default")?;
+    let mut llama = runtime_family::profile_fixture("llama-tuned")?;
     llama.device.device_id = Some("cuda:0".into());
     llama.device.gpu_layers = Some(-1);
     llama.device.tensor_split = Some(vec![0.5, 0.5]);
@@ -1278,17 +1275,18 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
         snapshot: RuntimeProfilesSnapshot {
             default_profile_id: Some(profile.profile_id.clone()),
             routes: vec![ModelRuntimeRoute {
-                provider: RuntimeProviderId::Ollama,
+                provider: RuntimeProviderId::LlamaCpp,
                 model_id: "llm/example/model".into(),
                 profile_id: Some(profile.profile_id.clone()),
                 auto_load: true,
+                model_alias: Some("example".into()),
             }],
             statuses: vec![RuntimeProfileStatus {
                 profile_id: profile.profile_id.clone(),
                 state: RuntimeLifecycleState::Running,
                 endpoint_url: Some(endpoint.clone()),
                 pid: Some(4242),
-                log_path: Some("/fixture/logs/ollama.log".into()),
+                log_path: Some("/fixture/logs/llama-cpp.log".into()),
                 last_error: Some("fixture error".into()),
                 runtime_version: None,
             }],
@@ -1299,7 +1297,7 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
     let error = ModelServeError::non_critical(ModelServeErrorCode::InsufficientMemory, "fixture")
         .for_model("llm/example/model")
         .for_profile(profile.profile_id.clone())
-        .for_provider(RuntimeProviderId::Ollama);
+        .for_provider(RuntimeProviderId::LlamaCpp);
     let serving = ServingStatusResponse {
         success: true,
         error: None,
@@ -1313,7 +1311,7 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
             served_models: vec![ServedModelStatus {
                 model_id: "llm/example/model".into(),
                 model_alias: Some("example".into()),
-                provider: RuntimeProviderId::Ollama,
+                provider: RuntimeProviderId::LlamaCpp,
                 profile_id: profile.profile_id,
                 load_state: ServedModelLoadState::Loaded,
                 device_mode: RuntimeDeviceMode::Gpu,
@@ -1334,7 +1332,7 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
         },
         request_capacity: vec![pumas_library::models::ServedRequestCapacity {
             model_id: "llm/example/model".into(),
-            profile_id: RuntimeProfileId::parse("ollama-default").expect("fixture profile id"),
+            profile_id: RuntimeProfileId::parse("llama-cpp-default").expect("fixture profile id"),
             model_alias: Some("example".into()),
             slots: Some(4),
             busy: Some(1),
@@ -1347,7 +1345,6 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
         "text-generation",
         &["gguf".to_string()],
         &pumas_library::providers::ProviderRegistry::from_behaviors([
-            pumas_library::providers::ProviderBehavior::ollama(),
             pumas_library::providers::ProviderBehavior::llama_cpp(),
             pumas_library::providers::ProviderBehavior::trellis_cpp(),
         ]),
@@ -1486,8 +1483,8 @@ fn update_stream_fixtures() -> anyhow::Result<Value> {
                 error: None,
                 version: "0.8.0".into(),
                 message: "Ready".into(),
-                ollama_running: true,
-                torch_running: false,
+                ollama_running: false,
+                torch_running: true,
                 last_launch_error: None,
                 last_launch_log: None,
                 app_resources: Some(AppResources {

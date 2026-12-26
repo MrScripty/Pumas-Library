@@ -335,9 +335,11 @@ async fn image_descriptor_requires_selected_semantics_supported_profile_and_live
                     .record_unserved_model("models/llama", None, None, None)
                     .await
                     .unwrap();
-                config.provider = RuntimeProviderId::Ollama;
-                config.provider_mode = RuntimeProviderMode::OllamaServe;
-                served.provider = RuntimeProviderId::Ollama;
+                config.provider = RuntimeProviderId::OnnxRuntime;
+                config.provider_mode = RuntimeProviderMode::OnnxServe;
+                config.management_mode = RuntimeManagementMode::Managed;
+                config.endpoint_url = None;
+                served.provider = RuntimeProviderId::OnnxRuntime;
                 state
                     .api
                     .upsert_runtime_profile(config.clone())

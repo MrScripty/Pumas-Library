@@ -85,9 +85,12 @@ async fn router_endpoint_after_launch_waits_for_delayed_readiness() {
 
 #[test]
 fn llama_cpp_router_launch_overrides_leave_context_to_model_preset() {
-    let mut profile = RuntimeProfileConfig::default_ollama();
-    profile.provider = RuntimeProviderId::LlamaCpp;
-    profile.provider_mode = RuntimeProviderMode::LlamaCppRouter;
+    let mut profile = RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("llama-router").unwrap(),
+        RuntimeProviderId::LlamaCpp,
+        RuntimeProviderMode::LlamaCppRouter,
+        "Router",
+    );
     profile.device.mode = RuntimeDeviceMode::Gpu;
     profile.device.gpu_layers = Some(20);
     profile.device.tensor_split = Some(vec![1.0, 1.0]);
@@ -987,4 +990,77 @@ async fn a_failed_load_releases_the_router_only_when_the_model_is_known_to_be_un
         asked.get() == 1
     };
     assert!(!settled_after_failure(failed, false, changes).await);
+}
+
+/// A router someone else runs is served through with no llama.cpp installed
+/// here, under the name the model's route keeps for clients.
+#[tokio::test]
+async fn an_external_router_needs_no_installed_llama_cpp_and_keeps_the_routes_name() {
+    use pumas_library::models::{ModelRuntimeRoute, RuntimeEndpointUrl};
+    const MODEL: &str = "llm/test/tiny";
+    let temp = tempfile::TempDir::new().unwrap();
+    let state = crate::handlers::test_support::build_test_app_state(temp.path()).await;
+    let directory = state.api.model_library().library_root().join(MODEL);
+    std::fs::create_dir_all(&directory).unwrap();
+    // A GGUF v3 header with no tensors and no keys.
+    let mut gguf = b"GGUF".to_vec();
+    gguf.extend(3u32.to_le_bytes());
+    gguf.extend([0u8; 16]);
+    std::fs::write(directory.join("tiny.gguf"), gguf).unwrap();
+    std::fs::write(
+        directory.join("metadata.json"),
+        serde_json::json!({"model_id": MODEL, "model_type": "llm"}).to_string(),
+    )
+    .unwrap();
+    state.api.model_library().rebuild_index().await.unwrap();
+    let app = axum::Router::new()
+        .route(
+            "/v1/models",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "data": [{"id": MODEL, "status": {"value": "loaded"}}]
+                }))
+            }),
+        )
+        .route(
+            "/models/load",
+            axum::routing::post(|| async { axum::Json(serde_json::json!({"success": true})) }),
+        );
+    let (endpoint, stop, server) = mock_router(app).await;
+    let profile_id = RuntimeProfileId::parse("someone-elses").unwrap();
+    let mut profile = RuntimeProfileConfig::managed(
+        profile_id.clone(),
+        RuntimeProviderId::LlamaCpp,
+        RuntimeProviderMode::LlamaCppRouter,
+        "Someone else's",
+    );
+    profile.management_mode = RuntimeManagementMode::External;
+    profile.endpoint_url = Some(RuntimeEndpointUrl::parse(&endpoint).unwrap());
+    state.api.upsert_runtime_profile(profile).await.unwrap();
+    state
+        .api
+        .set_model_runtime_route(ModelRuntimeRoute {
+            provider: RuntimeProviderId::LlamaCpp,
+            model_id: MODEL.into(),
+            profile_id: Some(profile_id),
+            auto_load: true,
+            model_alias: Some("tiny-from-before".into()),
+        })
+        .await
+        .unwrap();
+
+    let reply = super::super::serving::serve_model(
+        &state,
+        &serde_json::json!({"request": {"model_id": MODEL, "config": {
+            "provider": "llama_cpp", "profile_id": "someone-elses",
+            "device_mode": "auto", "keep_loaded": true,
+        }}}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(reply["loaded"], true, "{reply}");
+    assert_eq!(reply["status"]["model_alias"], "tiny-from-before");
+    let _ = stop.send(());
+    server.await.unwrap();
 }

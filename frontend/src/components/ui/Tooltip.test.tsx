@@ -83,13 +83,13 @@ describe('Tooltip', () => {
   it('opens on hover and closes when the pointer leaves', async () => {
     const user = userEvent.setup();
     render(
-      <Tooltip content="Remove from Ollama">
+      <Tooltip content="Remove from library">
         <button type="button">Remove</button>
       </Tooltip>
     );
 
     await user.hover(screen.getByRole('button', { name: 'Remove' }));
-    expect(screen.getByRole('tooltip')).toHaveTextContent('Remove from Ollama');
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Remove from library');
 
     await user.unhover(screen.getByRole('button', { name: 'Remove' }));
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();

@@ -690,10 +690,9 @@ impl VersionInstaller {
             .resolve_release_asset(&pattern.repo, upstream, &asset.name)
             .await
             .map_err(|error| failed(format!("Could not verify {}: {error}", asset.name)))?;
-        let expected = ExpectedArchive::from_selection(&selection)?;
         Ok(VerifiedWheel {
             url: selection.download_url().to_owned(),
-            sha256: expected.sha256,
+            sha256: publisher_sha256(&selection)?,
             local: None,
         })
     }

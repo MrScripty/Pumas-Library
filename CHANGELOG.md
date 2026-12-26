@@ -153,6 +153,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A llama.cpp router you run yourself, used as an external preset, no longer
+  needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one
   (`Q6_K_L`) from the same repository, and its size counts only its own files.
 - An S3 import whose main GGUF file is empty or shorter than a GGUF header is
@@ -228,6 +230,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- **Local Ollama.** Pumas no longer installs, starts, stops, imports into or
+  serves through a local Ollama. llama.cpp runs the GGUF models in your
+  library, and Ollama's own models are available through Ollama Cloud under
+  cloud models. An install that used Ollama is told once, and keeps
+  everything:
+  - each model with a saved Ollama route gets a llama.cpp preset proposed with
+    the same device, settings and name for clients. Nothing changes until you
+    accept it, and a model llama.cpp cannot run says why. Run any other model
+    you used on Ollama from the library, on an engine that can run it;
+  - old Ollama presets stay until you delete them, and refuse to start with
+    the reason;
+  - the Ollama versions Pumas installed are shown with their size and removed
+    only when you ask. Ollama's own models are never touched;
+  - an Ollama that Pumas itself had started is stopped at the first start. One
+    you started is left alone, and you can keep using it directly.
+- The methods for local Ollama (`launch_ollama`, `stop_ollama`,
+  `is_ollama_running` and `ollama_*`) answer with the reason, and
+  `ollama_running` is always `false`. New methods show and settle what is
+  left: `get_local_ollama_removal`, `accept_local_ollama_proposal`,
+  `acknowledge_local_ollama_removal` and `remove_local_ollama_versions`.
+- For Rust callers, `RuntimeProfileConfig::default_ollama`,
+  `ProviderBehavior::ollama`, `AppId::Ollama`, `OllamaClient` and
+  `VersionManager::launch_version` are gone. `RuntimeProfileConfig::managed`
+  makes a preset for any engine.
 - The `.spdx.json` package lists (SBOMs) in each release. They named the
   packages a build could draw on, not what each download contains, and
   nothing read them. The third-party notices, `LICENSE.txt` and checksums
@@ -384,7 +410,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   upstream's add-on zips (ROCm, MLX) are not offered. Pumas's install,
   launch, health and stop handling is verified in Windows CI against a stub;
   it has never been run on real Ollama or a GPU
-  ([evidence/ollama-windows.json](launcher-data/plugins/evidence/ollama-windows.json)).
+  ([evidence/ollama-windows.json](https://github.com/MrScripty/Pumas-Library/blob/v0.9.0/launcher-data/plugins/evidence/ollama-windows.json)).
   The CI runners are x64: arm64 is covered by the archive selection tests
   only.
 

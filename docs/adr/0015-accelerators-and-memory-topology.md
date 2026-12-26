@@ -3,7 +3,9 @@
 Status: Proposed (2026-12-14). Owner answers of 2026-12-14 are included.
 Nothing in it is implemented. The work gets its own implementation branch,
 `feat/memory-topology`, which merges to `main` at each phase exit. It does
-not wait for the plugin system.
+not wait for the plugin system. Local Ollama was removed in v0.10.0
+([ADR 0018](0018-remote-providers-access-policy.md), section 11), so the parts
+about Ollama no longer apply.
 
 ## Summary
 

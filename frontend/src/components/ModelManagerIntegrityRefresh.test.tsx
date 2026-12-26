@@ -221,7 +221,7 @@ function HarnessContent() {
         excludedModels={new Set()}
         onToggleStar={vi.fn()}
         onToggleLink={vi.fn()}
-        selectedAppId="ollama"
+        selectedAppId="llama-cpp"
         onChooseExistingLibrary={vi.fn()}
         onModelsImported={fetchModels}
       />

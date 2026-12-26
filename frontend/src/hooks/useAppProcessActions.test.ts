@@ -4,11 +4,6 @@ import { useAppProcessActions } from './useAppProcessActions';
 
 function createOptions() {
   return {
-    ollamaRunning: false,
-    launchOllama: vi.fn().mockResolvedValue(undefined),
-    stopOllama: vi.fn().mockResolvedValue(undefined),
-    ollamaLaunchLogPath: '/logs/ollama.log',
-    openOllamaLogPath: vi.fn().mockResolvedValue(undefined),
     torchRunning: false,
     launchTorch: vi.fn().mockResolvedValue(undefined),
     stopTorch: vi.fn().mockResolvedValue(undefined),
@@ -33,11 +28,11 @@ describe('useAppProcessActions', () => {
     const { result } = renderHook(() => useAppProcessActions(options));
 
     await act(async () => {
-      await result.current.handleLaunchApp('ollama');
+      await result.current.handleLaunchApp('torch');
     });
 
-    expect(options.launchOllama).toHaveBeenCalledTimes(1);
-    expect(options.stopOllama).not.toHaveBeenCalled();
+    expect(options.launchTorch).toHaveBeenCalledTimes(1);
+    expect(options.stopTorch).not.toHaveBeenCalled();
     expect(options.refetchStatus).toHaveBeenCalledWith();
 
     await act(async () => {
@@ -49,16 +44,16 @@ describe('useAppProcessActions', () => {
 
   it('stops a running app and routes log opens by app id', async () => {
     const options = createOptions();
-    options.ollamaRunning = true;
+    options.torchRunning = true;
     const { result } = renderHook(() => useAppProcessActions(options));
 
     await act(async () => {
-      await result.current.handleStopApp('ollama');
+      await result.current.handleStopApp('torch');
       await result.current.handleOpenLog('torch');
     });
 
-    expect(options.stopOllama).toHaveBeenCalledTimes(1);
-    expect(options.launchOllama).not.toHaveBeenCalled();
+    expect(options.stopTorch).toHaveBeenCalledTimes(1);
+    expect(options.launchTorch).not.toHaveBeenCalled();
     expect(options.openTorchLogPath).toHaveBeenCalledWith('/logs/torch.log');
   });
 });

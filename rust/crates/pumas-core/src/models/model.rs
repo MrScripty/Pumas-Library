@@ -767,7 +767,7 @@ fn default_kind() -> String {
 /// Detect compatible inference engines based on model formats.
 ///
 /// Maps file formats to the inference engines that can load them:
-/// - GGUF: Ollama, llama.cpp
+/// - GGUF: llama.cpp
 /// - SafeTensors: Candle, Diffusers, transformers, vLLM, MLX
 /// - ONNX: ONNX Runtime
 /// - Basalt: Basalt
@@ -780,7 +780,6 @@ pub fn detect_compatible_engines(formats: &[String]) -> Vec<String> {
     for format in formats {
         match format.to_lowercase().as_str() {
             "gguf" => {
-                engines.insert("ollama");
                 engines.insert("llama.cpp");
             }
             "ggml" => {

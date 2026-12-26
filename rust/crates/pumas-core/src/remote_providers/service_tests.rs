@@ -1813,3 +1813,43 @@ async fn ids_split_at_the_first_colon() {
     assert!(bench.service.split_model_id("example-a:70b").is_none());
     assert!(bench.service.split_model_id("llm/example/one").is_none());
 }
+
+#[tokio::test]
+async fn sharing_is_accepted_for_each_provider_and_connector_and_kept() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    let with = |id: &str| SharedWith {
+        id: id.into(),
+        network: "Example Network".into(),
+    };
+    let sharing = |service: &RemoteProviders, id: &str| service.sharing("anthropic", &with(id));
+    let before = sharing(&bench.service, "one").unwrap();
+    assert!(before.is_on && !before.notice.accepted && !before.is_elsewhere);
+    let text = before.notice.lines.join(" ");
+    for part in ["under your account", "You pay", "Example Network", "terms"] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(before.notice.terms_url.starts_with("https://"));
+    let accept = |id: &str, version: &str| RemoteProviderChange {
+        accept_sharing_notice: Some((with(id), version.to_owned())),
+        ..Default::default()
+    };
+    let refused = bench.set(accept("one", "1-earlier")).await.unwrap_err();
+    assert!(refused.contains("changed since"), "{refused}");
+    bench
+        .set(accept("one", &before.notice.version))
+        .await
+        .unwrap();
+    assert!(sharing(&bench.service, "one").unwrap().notice.accepted);
+    // Another connector asks again, and so does another network behind it.
+    assert!(!sharing(&bench.service, "two").unwrap().notice.accepted);
+    let renamed = SharedWith {
+        network: "Other Network".into(),
+        ..with("one")
+    };
+    let renamed = bench.service.sharing("anthropic", &renamed).unwrap();
+    assert!(!renamed.notice.accepted);
+    let after = bench.restarted();
+    assert!(sharing(&after, "one").unwrap().notice.accepted);
+    assert!(bench.service.sharing("nobody", &with("one")).is_none());
+}

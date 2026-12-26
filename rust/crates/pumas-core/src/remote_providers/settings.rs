@@ -40,6 +40,10 @@ pub(super) struct ProviderSettings {
     /// By the provider's own model id.
     #[serde(default)]
     pub owner_prices: BTreeMap<String, OwnerPrice>,
+    /// What the owner accepted about sharing this provider's models, by the
+    /// connector they are shared through.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sharing_notices: BTreeMap<String, NoticeAcceptance>,
 }
 
 impl Default for ProviderSettings {
@@ -53,6 +57,7 @@ impl Default for ProviderSettings {
             refresh_interval_seconds: None,
             data_controls: BTreeMap::new(),
             owner_prices: BTreeMap::new(),
+            sharing_notices: BTreeMap::new(),
         }
     }
 }
@@ -123,8 +128,16 @@ pub(super) fn notice_lines(manifest: &RemoteProviderManifest) -> Vec<String> {
 
 /// Changes when the notice's text or links do, so the owner is asked again.
 pub(super) fn notice_version(manifest: &RemoteProviderManifest) -> String {
+    version_of(NOTICE_REVISION, manifest, &notice_lines(manifest))
+}
+
+pub(super) fn version_of(
+    revision: u32,
+    manifest: &RemoteProviderManifest,
+    lines: &[String],
+) -> String {
     let mut hasher = Sha256::new();
-    for part in notice_lines(manifest)
+    for part in lines
         .iter()
         .chain([&manifest.remote.terms, &manifest.remote.privacy_policy])
     {
@@ -132,7 +145,7 @@ pub(super) fn notice_version(manifest: &RemoteProviderManifest) -> String {
         hasher.update([0]);
     }
     let digest = hex::encode(hasher.finalize());
-    format!("{NOTICE_REVISION}-{}", &digest[..12])
+    format!("{revision}-{}", &digest[..12])
 }
 
 fn settings_path(dir: &Path) -> PathBuf {

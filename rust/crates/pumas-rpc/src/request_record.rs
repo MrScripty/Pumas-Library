@@ -116,10 +116,8 @@ impl RequestRecord {
     }
 
     /// The library model that was meant, when no served one was selected.
-    pub(crate) fn set_meant_model(&self, model_id: &str) {
-        self.0
-            .open
-            .set_meant_model(ModelRef::Local(model_id.to_owned()));
+    pub(crate) fn set_meant_model(&self, model: ModelRef) {
+        self.0.open.set_meant_model(model);
     }
 
     /// The cloud model the request is for, whether or not it can be used.

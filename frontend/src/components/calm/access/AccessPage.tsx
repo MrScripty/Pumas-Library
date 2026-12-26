@@ -358,7 +358,6 @@ function PrincipalRow({
         )}
       </div>
       <div className="actions">
-        {principal.shares_by_name && cloud.length > 0 && <span className="note">Cloud models cannot be shared yet</span>}
         {principal.shares_by_name ? (
           <button type="button" className="btn quiet" onClick={onShowSharing}>Choose in Sharing</button>
         ) : (

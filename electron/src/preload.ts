@@ -859,6 +859,7 @@ const electronAPI = {
   get_connector_status: (connectorId?: string) => apiCall('get_connector_status', connectorId ? { connector_id: connectorId } : {}),
   install_connector: (connectorId: string, version?: string) => apiCall('install_connector', { connector_id: connectorId, ...(version ? { version } : {}) }),
   list_connector_versions: (connectorId: string, forceRefresh = false) => apiCall('list_connector_versions', { connector_id: connectorId, force_refresh: forceRefresh }),
+  list_connector_cloud_models: (connectorId: string) => apiCall('list_connector_cloud_models', { connector_id: connectorId }),
   start_connector_enrollment: (connectorId: string, inviteCode: string, server?: string) => apiCall('start_connector_enrollment', { connector_id: connectorId, invite_code: inviteCode, ...(server ? { server } : {}) }),
   cancel_connector_enrollment: (connectorId: string) => apiCall('cancel_connector_enrollment', { connector_id: connectorId }),
   accept_connector_notice: (connectorId: string, version: string) => apiCall('accept_connector_notice', { connector_id: connectorId, version }),

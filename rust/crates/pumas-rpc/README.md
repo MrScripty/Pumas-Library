@@ -149,6 +149,16 @@ its clients are unchanged.
 - A pipeline error reaches the shared caller only as its status with the
   neutral code `call_failed`, because the pipeline's reasons may name local
   models.
+- A cloud model (ADR 0018 section 6) is asked about with each use, by
+  `src/handlers/cloud_sharing.rs`: it is listed and called only while it is
+  granted, its provider and notice allow it, and the connector's own budget has
+  room for its longest request. Otherwise a call gets 503 `model_unavailable`.
+  It takes chats with text only. The request is written anew from a closed list
+  of fields (`field_not_allowed` names them), with an answer no longer than the
+  one that was counted, and the answer too, without the provider, its ids or
+  the cost. These calls do not wait for the owner's generations; as many run at
+  once as the connector's `concurrency` control allows. One that runs ends when
+  the owner takes back anything it needs, or turns sharing off.
 - Results are returned inline only; nothing is persisted. Answers name the
   model by its shared alias, in JSON answers and in each streamed event.
 - Status counts shared calls per endpoint and outcome this session, and the

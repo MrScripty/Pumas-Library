@@ -1,5 +1,6 @@
 //! The ledger's file, the thread that owns it, and the records still open.
 
+use super::allowance::{is_own_in_money, Allowance};
 use super::budget::{
     fits_budget, Budget, BudgetInput, BudgetStatus, Scope, SpendCaps, SpendRefusal,
     SpendRefusalKind, Sum, Totals, UpperBound,
@@ -90,6 +91,8 @@ struct Store {
     totals: HashMap<(&'static str, String), ConnectorTotals>,
     /// How often records were deleted.
     deleted: Arc<watch::Sender<u64>>,
+    /// How often a budget or what counts against one changed.
+    spending: Arc<watch::Sender<u64>>,
     budgets: Budgets,
     /// Each scope and period start that a limit was checked for, summed once
     /// and kept up like `totals`.
@@ -118,6 +121,11 @@ impl Store {
         self.totals.clear();
         self.spend.clear();
         self.deleted.send_modify(|count| *count += 1);
+        self.spending_changed();
+    }
+
+    fn spending_changed(&self) {
+        self.spending.send_modify(|count| *count += 1);
     }
 
     /// Delete the records older than the owner's retention, and keep what they
@@ -228,6 +236,7 @@ impl Store {
             self.count(&scope, state.started_ms, |totals| {
                 totals.settled.add(&charged);
             });
+            self.spending_changed();
         }
         if let (Some(scope), Some((_, outcome, code))) = (state.start.connector, end) {
             for key in [(ENROLMENT, scope.enrolment), (SESSION, scope.session)] {
@@ -265,6 +274,7 @@ impl Store {
     fn release(&mut self, id: i64) {
         if let Some((scope, started_ms, charge)) = self.held.remove(&id) {
             self.count(&scope, started_ms, |totals| totals.held.subtract(&charge));
+            self.spending_changed();
         }
     }
 
@@ -396,6 +406,7 @@ impl Store {
         saved?;
         self.count(&scope, state.started_ms, |totals| totals.held.add(&charge));
         self.held.insert(id, (scope, state.started_ms, charge));
+        self.spending_changed();
         Ok(Ok(state))
     }
 
@@ -409,6 +420,7 @@ impl Store {
             [BUDGETS, &text],
         )?;
         *self.budgets.write().unwrap_or_else(PoisonError::into_inner) = Ok(budgets);
+        self.spending_changed();
         Ok(())
     }
 
@@ -448,6 +460,25 @@ impl Store {
             // Which periods matter is not known.
             Err(_) => vec![i64::MIN],
         }
+    }
+
+    /// What the budgets that cover `caller` leave it at `now`.
+    fn allowance(
+        &mut self,
+        caller: &Scope,
+        now: chrono::DateTime<chrono::Local>,
+    ) -> Result<Allowance, UsageError> {
+        let budgets = self
+            .budgets_at(now)?
+            .into_iter()
+            .filter(|budget| budget.scope().covers(caller))
+            .map(|budget| {
+                let (from, _) = budget.period_at(now);
+                let totals = self.spend(budget.scope(), from.timestamp_millis())?;
+                Ok((budget, totals))
+            })
+            .collect::<Result<_, UsageError>>()?;
+        Ok(Allowance { budgets, at: now })
     }
 
     fn budget_statuses(&mut self) -> Result<Vec<BudgetStatus>, UsageError> {
@@ -565,6 +596,8 @@ struct Inner {
     last_id: AtomicI64,
     /// How often records were deleted.
     deleted: Arc<watch::Sender<u64>>,
+    /// How often a budget or what counts against one changed.
+    spending: Arc<watch::Sender<u64>>,
     budgets: Budgets,
     /// How many ended requests could not be saved, and why the last.
     unsaved: Mutex<Option<(u64, String)>>,
@@ -664,6 +697,7 @@ impl UsageLedger {
         tidy_every: Duration,
     ) -> Self {
         let deleted = Arc::new(watch::Sender::new(0));
+        let spending = Arc::new(watch::Sender::new(0));
         let budgets = Budgets::new(RwLock::new(Ok(Vec::new())));
         let mut last_id = 0;
         let worker = connect(directory).and_then(|connection| {
@@ -678,6 +712,7 @@ impl UsageLedger {
                 directory: directory.to_owned(),
                 totals: HashMap::new(),
                 deleted: deleted.clone(),
+                spending: spending.clone(),
                 budgets: budgets.clone(),
                 spend: HashMap::new(),
                 held: HashMap::new(),
@@ -693,6 +728,7 @@ impl UsageLedger {
                 worker,
                 last_id: AtomicI64::new(last_id),
                 deleted,
+                spending,
                 budgets,
                 unsaved: Mutex::new(None),
             }),
@@ -720,6 +756,12 @@ impl UsageLedger {
     /// Changes each time records are deleted, so totals became smaller.
     pub fn subscribe_deleted(&self) -> watch::Receiver<u64> {
         self.inner.deleted.subscribe()
+    }
+
+    /// Changes each time what [`Self::allowance`] or
+    /// [`Self::own_budget_missing`] answers may, except when only time passes.
+    pub fn subscribe_spending(&self) -> watch::Receiver<u64> {
+        self.inner.spending.subscribe()
     }
 
     fn next_id(&self) -> i64 {
@@ -913,6 +955,56 @@ impl UsageLedger {
             store.budget_statuses()
         })
         .await
+    }
+
+    /// What the budgets that cover `principal`'s use of `provider` leave it.
+    pub async fn allowance(
+        &self,
+        principal: &Principal,
+        provider: &str,
+    ) -> Result<Allowance, UsageError> {
+        self.allowance_at(principal, provider, chrono::Local::now)
+            .await
+    }
+
+    pub(super) async fn allowance_at(
+        &self,
+        principal: &Principal,
+        provider: &str,
+        now: impl FnOnce() -> chrono::DateTime<chrono::Local> + Send + 'static,
+    ) -> Result<Allowance, UsageError> {
+        let caller = Scope {
+            provider: Some(provider.to_owned()),
+            principal: Some(principal.to_string()),
+            ..Scope::default()
+        };
+        self.ask(move |store| store.allowance(&caller, now())).await
+    }
+
+    /// Why others may not spend the owner's money as `principal` at
+    /// `provider`: the owner has set no budget in US dollars for that
+    /// principal itself. One for everybody would let them use up what the
+    /// owner's own requests need, and one in requests does not limit the cost.
+    pub fn own_budget_missing(&self, principal: &Principal, provider: &str) -> Option<String> {
+        if let Some(reason) = self.unavailable() {
+            return Some(reason.to_owned());
+        }
+        let budgets = self
+            .inner
+            .budgets
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &*budgets {
+            Err(reason) => Some(reason.clone()),
+            Ok(budgets) => (!budgets
+                .iter()
+                .any(|budget| is_own_in_money(budget, principal, provider)))
+            .then(|| {
+                format!(
+                    "it needs a budget in US dollars that is for {principal} and covers {provider}"
+                )
+            }),
+        }
     }
 
     /// Why a caller may not use the models of `provider` whatever it asks:

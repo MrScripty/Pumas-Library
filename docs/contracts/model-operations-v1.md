@@ -868,6 +868,19 @@ operation is a capability of this contract, or an OpenAI endpoint name such as
 OpenAI route asks for the main capability of its endpoint: `/v1/chat/completions`
 needs `chat_generation` or `chat`, also when a request has an image.
 
+A connector's callers get cloud models one by one only, for chat with text.
+`list_connector_cloud_models` (`connector_id`) returns the `providers` that are
+on, each with the `notice` to accept, the `budget_missing`, or why it is
+`refused` altogether; and their `models`, each `eligible` or with the `refusal`
+(`code` and `reason`) and the `most_per_request` in US dollars. The notice is
+accepted with `accept_sharing_notice` (`connector_id`, `version`) of
+`set_remote_provider`. `picked_cloud_models` of `set_connector_policy` replaces
+the shared cloud models and leaves the library's, as `picked_models` leaves
+these. The connector's status then has them in `policy.picked_cloud_models`,
+with whether each is `offered` now and, if not, the `refusal`: `unknown_model`,
+`leads_back`, `not_text_chat`, `cost_unknown`, `notice_not_accepted`,
+`no_budget`, `budget_too_small`, `budget_spent` or `unavailable`.
+
 The usage ledger has these methods:
 
 | Method | Params | Answer |

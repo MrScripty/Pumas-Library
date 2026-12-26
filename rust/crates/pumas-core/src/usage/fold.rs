@@ -168,8 +168,8 @@ impl Folding {
             "SELECT MIN(started_ms) FROM requests
              WHERE started_ms < ?1 AND ended_ms IS NOT NULL AND started_ms >= COALESCE(
                  (SELECT CAST(value AS INTEGER) FROM settings
-                  WHERE name = ?2 AND CAST(value AS INTEGER) <= ?1), started_ms)",
-            params![before, self.done_to],
+                  WHERE name = ?2 AND CAST(value AS INTEGER) <= ?1), ?3)",
+            params![before, self.done_to, i64::MIN],
             |row| row.get(0),
         )?;
         let Some(from) = next else {
@@ -228,6 +228,14 @@ impl Folding {
         } else {
             "app_label, group_label, "
         };
+        // Callers choose how much a request reserves. Once it is given back,
+        // nothing asks for it.
+        connection.execute(
+            "UPDATE requests SET details = json_remove(details, '$.reserved')
+             WHERE id IN (SELECT id FROM temp.step)
+                   AND json_extract(details, '$.settlement') = 'released'",
+            [],
+        )?;
         // Requests that differ in anything a report, a connector's totals or
         // a budget tells apart stay apart. So do those with and without a
         // figure: a sum of both would hide that some are not known.

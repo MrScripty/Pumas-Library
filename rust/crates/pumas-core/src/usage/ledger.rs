@@ -4,7 +4,7 @@ use super::budget::{
     fits_budget, Budget, BudgetInput, BudgetStatus, Scope, SpendCaps, SpendRefusal,
     SpendRefusalKind, Sum, Totals, UpperBound,
 };
-use super::charge::{Charge, Details, Settlement};
+use super::charge::{Charge, Details, Settlement, MOST_COST};
 use super::fold;
 use super::report::{self, millis};
 use super::{
@@ -34,8 +34,9 @@ const TIDY_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// `id` is the time the request arrived in microseconds, made unique.
 /// `calls` is 1, except for totals taken over from an earlier version's
-/// counters and the daily totals that old records are made into ([`fold`]).
-/// `route` and `provider_request_id` are not in those. `ended_ms` is null while the request runs. `details` is a JSON
+/// counters and the daily totals that old records are made into ([`fold`]),
+/// which have no `provider_request_id`. `ended_ms` is null while the request
+/// runs. `details` is a JSON
 /// object for what no question here groups by: [`Details`], what a remote
 /// request reserved and cost.
 const SCHEMA: &str = "
@@ -119,13 +120,13 @@ impl Store {
         self.deleted.send_modify(|count| *count += 1);
     }
 
-    /// Delete the records older than the owner's retention.
-    fn prune(&mut self) -> rusqlite::Result<()> {
+    /// Delete the records older than the owner's retention, and keep what they
+    /// were charged since `budget_starts`.
+    fn prune(&mut self, budget_starts: &[i64]) -> rusqlite::Result<()> {
         if let Some(days) = read_settings(&self.connection)?.retention_days {
             let oldest = now_ms() - i64::from(days) * 24 * 60 * 60 * 1000;
-            let budget_starts = self.budget_starts();
             let transaction = self.connection.transaction()?;
-            let pruned = fold::delete_keeping_spend(&transaction, oldest, &budget_starts)?;
+            let pruned = fold::delete_keeping_spend(&transaction, oldest, budget_starts)?;
             transaction.commit()?;
             if pruned > 0 {
                 self.records_deleted();
@@ -141,7 +142,7 @@ impl Store {
             self.connection
                 .query_row("SELECT MAX(started_ms) FROM requests", [], |row| row.get(0))?;
         // Age is counted from the newest record, so a clock that is years
-        // ahead for a moment makes nothing old.
+        // ahead makes nothing old until a request is recorded then.
         let newest = newest
             .and_then(chrono::DateTime::from_timestamp_millis)
             .map_or(now, |time| time.with_timezone(&chrono::Local).min(now));
@@ -156,15 +157,23 @@ impl Store {
         now: chrono::DateTime<chrono::Local>,
         newest: chrono::DateTime<chrono::Local>,
     ) -> rusqlite::Result<bool> {
-        self.prune()?;
-        let Ok(budgets) = self.budgets_at(now) else {
-            // Where to split a day is not known.
+        let budgets = self.read_budgets();
+        let mut set = budgets.iter().flatten();
+        if set.any(|budget| budget.clone().start_by(now)) {
+            // The clock is wrong now, or was. What a budget counts is not
+            // changed for a tidying that can wait.
+            return Ok(false);
+        }
+        let Ok(budgets) = budgets else {
+            // Which periods matter, and where to split a day, is not known.
+            self.prune(&[i64::MIN])?;
             return Ok(false);
         };
         let budget_starts: Vec<i64> = budgets
             .iter()
             .map(|budget| budget.period_at(now).0.timestamp_millis())
             .collect();
+        self.prune(&budget_starts)?;
         for folding in &fold::FOLDINGS {
             if folding.fold_next(&mut self.connection, newest, &budget_starts)? {
                 return Ok(true);
@@ -200,7 +209,7 @@ impl Store {
         let charged_though_free_by = state
             .reserved
             .as_ref()
-            .filter(|reserved| reserved.free && details.overrun)
+            .filter(|reserved| reserved.free && reserved.states_a_cost())
             .and(state.provider.as_deref());
         if let Some(provider) = charged_though_free_by {
             transaction.execute(
@@ -330,6 +339,13 @@ impl Store {
                     "{provider} says it charges nothing, and an answer from it stated a cost"
                 ));
             }
+        }
+        if bound
+            .cost
+            .as_ref()
+            .is_ok_and(|cost| cost.get() >= MOST_COST)
+        {
+            bound.cost = Err("it asks for more than any request can cost".into());
         }
         for budget in &covering {
             let (from, _) = budget.period_at(now);
@@ -833,7 +849,8 @@ impl UsageLedger {
                     connection.execute("DELETE FROM settings WHERE name = 'retention_days'", [])?
                 }
             };
-            Ok(store.prune()?)
+            let budget_starts = store.budget_starts();
+            Ok(store.prune(&budget_starts)?)
         })
         .await
     }
@@ -1028,6 +1045,16 @@ struct Reserved {
     /// The provider may have the request.
     sent: bool,
     settlement: Option<Settlement>,
+}
+
+impl Reserved {
+    /// The provider charged for it, whether or not the figure can be right.
+    fn states_a_cost(&self) -> bool {
+        match &self.settlement {
+            Some(Settlement::Used { cost, .. }) => cost.amount.is_some_and(|cost| cost.get() > 0),
+            _ => false,
+        }
+    }
 }
 
 impl State {

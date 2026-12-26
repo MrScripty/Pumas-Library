@@ -35,7 +35,7 @@ pub struct Charge {
 pub(super) const MOST_COUNTED: u64 = 1_000_000_000_000_000;
 
 /// Nor does any cost a million.
-const MOST_COST: u64 = 1_000_000_000_000_000;
+pub(super) const MOST_COST: u64 = 1_000_000_000_000_000;
 
 /// `stated`, unless no request can have used that many.
 fn count(stated: Option<u64>) -> Option<u64> {

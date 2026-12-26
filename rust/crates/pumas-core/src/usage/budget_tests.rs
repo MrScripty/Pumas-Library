@@ -398,6 +398,13 @@ async fn an_overrun_is_counted_and_shown_with_both_figures() {
 
 #[tokio::test]
 async fn a_free_provider_that_charges_is_no_longer_free() {
+    // Also when no request can cost what it states.
+    for stated in ["0.02", "1000000"] {
+        a_free_provider_charges(stated).await;
+    }
+}
+
+async fn a_free_provider_charges(stated: &str) {
     let directory = tempfile::tempdir().unwrap();
     let ledger = open(directory.path());
     let limit = budget(BudgetPeriod::Day, dollars("1"));
@@ -415,7 +422,7 @@ async fn a_free_provider_that_charges_is_no_longer_free() {
     free.settle(used("0"));
     free.finish(Outcome::Completed, None);
     let charged = send().await.unwrap();
-    charged.settle(used("0.02"));
+    charged.settle(used(stated));
     charged.finish(Outcome::Completed, None);
     let refusal = send().await.unwrap_err();
     assert!(refusal.reason.contains("charges nothing"), "{refusal:?}");

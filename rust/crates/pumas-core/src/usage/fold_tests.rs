@@ -441,6 +441,62 @@ async fn a_new_app_for_each_request_makes_no_more_rows_in_the_end() {
 }
 
 #[tokio::test]
+async fn what_callers_reserve_makes_no_more_rows() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let day = BudgetInput {
+        limit: BudgetLimit::Requests { amount: 100 },
+        ..budget(BudgetPeriod::Day)
+    };
+    ledger.set_budget(day).await.unwrap();
+    for number in 0..40 {
+        // More than a sum can hold, and less.
+        for cost in ["5000000000", "900000"] {
+            let record = remote(&ledger, RequestStart::new("chat", Principal::Owner));
+            reserve(&record, cost).await;
+            if number % 2 == 0 {
+                record.settle(Settlement::Released);
+            }
+            record.finish(Outcome::Failed, None);
+        }
+    }
+    // A budget in dollars has no room for such a request.
+    ledger.set_budget(budget(BudgetPeriod::None)).await.unwrap();
+    let record = remote(&ledger, RequestStart::new("chat", Principal::Owner));
+    let bound = UpperBound {
+        cost: Ok(Nanos::parse("5000000000").unwrap()),
+        currency: "USD".into(),
+        tokens: Ok(1_000),
+        images: Ok(0),
+    };
+    let refusal = record.reserve(bound, SpendCaps::default(), false).await;
+    let reason = refusal.unwrap_err().reason;
+    assert!(reason.contains("any request can cost"), "{reason}");
+    record.finish(Outcome::Refused, None);
+    ledger.tidy_as_at(later(402)).await;
+    let rows = rows(directory.path());
+    // Released, unsettled with and without a bound, and the refusal.
+    assert!(rows <= 2 * 4, "{rows}");
+    let report = ledger.report(UsageReportQuery::default()).await.unwrap();
+    assert_eq!(report.totals.requests, 81);
+}
+
+#[tokio::test]
+async fn a_clock_that_is_behind_does_not_change_what_a_budget_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let record = remote(&ledger, RequestStart::new("chat", Principal::Owner));
+    reserve(&record, "5").await;
+    record.finish(Outcome::Completed, None);
+    ledger.flush().await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let set = ledger.set_budget(budget(BudgetPeriod::None)).await.unwrap();
+    assert_eq!(set[0].spent, "0.00");
+    ledger.tidy_as_at(later(-365)).await;
+    assert_eq!(ledger.budgets().await.unwrap()[0].spent, "0.00");
+}
+
+#[tokio::test]
 async fn a_clock_that_was_wrong_makes_nothing_old_and_stops_nothing() {
     let directory = tempfile::tempdir().unwrap();
     let ledger = open(directory.path());

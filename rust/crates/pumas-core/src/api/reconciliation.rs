@@ -3346,21 +3346,42 @@ mod tests {
         let scan = start_scan(&api, ReconcileScope::Model("llm/test/copied".into()));
         assert!(scan.await.await.unwrap().is_err());
         assert!(!copied.join("metadata.json").exists());
-        // A model in a folder that Pumas cannot write to.
+        // Folders that Pumas cannot write to: a new model, and a known one
+        // whose record a scan would update.
         #[cfg(unix)]
-        {
+        for known in [false, true] {
             use std::os::unix::fs::PermissionsExt;
-            let locked = copied.with_file_name("locked");
-            std::fs::create_dir_all(&locked).unwrap();
-            std::fs::write(locked.join("model.onnx"), b"data").unwrap();
+            let id = format!("llm/test/read-only-{known}");
+            let folder = api.primary().model_library.library_root().join(&id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("model.onnx"), b"data").unwrap();
+            let record = folder.join("metadata.json");
+            if known {
+                let metadata = ModelMetadata {
+                    model_id: Some(id.clone()),
+                    model_type: Some("llm".into()),
+                    family: Some("test".into()),
+                    ..Default::default()
+                };
+                std::fs::write(&record, serde_json::to_vec(&metadata).unwrap()).unwrap();
+            }
+            let before = std::fs::read(&record).ok();
             let access = |mode| {
-                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap()
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap()
             };
             access(0o555);
-            let scan = start_scan(&api, ReconcileScope::Model("llm/test/locked".into()));
-            let failed = scan.await.await.unwrap().is_err();
+            // Permissions do not stop root.
+            let probe = folder.join("probe");
+            if std::fs::write(&probe, b"").is_ok() {
+                access(0o755);
+                std::fs::remove_dir_all(&folder).unwrap();
+                continue;
+            }
+            let scan = start_scan(&api, ReconcileScope::Model(id)).await.await;
             access(0o755);
-            assert!(failed && !locked.join("metadata.json").exists());
+            let error = scan.unwrap().unwrap_err().to_string();
+            assert!(error.contains("metadata.json"), "{error}");
+            assert_eq!(std::fs::read(&record).ok(), before);
         }
         let _ = start_scan(&api, ReconcileScope::AllModels).await.await;
         api.shutdown_instance().await.unwrap();

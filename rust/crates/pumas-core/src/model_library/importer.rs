@@ -1428,7 +1428,8 @@ impl ModelImporter {
         let authority = self.library.mutation_authority()?;
         // An unavailable copied publication is an ordinary read-only refusal,
         // not failed owned work. This grants no authority: the guarded effects
-        // still enforce their readiness fence and retain every later failure.
+        // still enforce their readiness fence and retain every failure that
+        // may leave a change half done.
         self.preflight_in_place_publication(&spec.model_dir).await?;
         let tasks = authority.tasks();
         let importer = self.clone();

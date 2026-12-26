@@ -133,6 +133,23 @@ pub(crate) fn admit_volume(
     linked.map(|()| facts)
 }
 
+/// Filesystems known to write a folder's rename to a journal, or to make it
+/// one atomic change, so that pulling the drive leaves the old name or the
+/// new one. FAT and exFAT do neither.
+const SAFE_RENAME: &[&str] = &[
+    "ext3", "ext4", "xfs", "btrfs", "bcachefs", "zfs", "f2fs", "jfs", "nilfs2", "ntfs", "ntfs3",
+    "refs", "apfs", "hfs",
+];
+
+/// Whether a folder on this filesystem keeps its old or gets its new name
+/// when the drive is pulled during a rename. Unknown counts as no.
+pub(crate) fn keeps_renamed_folders(facts: &FilesystemFacts) -> bool {
+    facts
+        .name
+        .as_deref()
+        .is_some_and(|name| SAFE_RENAME.contains(&name.to_ascii_lowercase().as_str()))
+}
+
 /// Prove that `dir` accepts a new file now: a volume that turned read-only,
 /// is full or is failing refuses with `not_writable` before a copy starts.
 pub(crate) fn admit_writes(
@@ -432,7 +449,7 @@ pub(crate) fn in_use_hint(error: &std::io::Error) -> Option<&'static str> {
             error.raw_os_error(),
             Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_USER_MAPPED_FILE)
         ))
-    .then_some("it may be open in another program (an app or a runtime using the model); close it")
+    .then_some("it may be open in another program (an app or a runtime using the model), or Pumas has no right to change it; close that program")
 }
 
 /// Shared libraries are loaded as code, not read as data, so they never move:

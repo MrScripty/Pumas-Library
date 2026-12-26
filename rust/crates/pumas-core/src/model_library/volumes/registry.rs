@@ -824,6 +824,8 @@ impl VolumeRegistry {
             available_bytes,
             model_count,
             payload_bytes,
+            changes_refused: None,
+            completing: None,
         }
     }
 }

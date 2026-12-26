@@ -172,7 +172,11 @@ async fn builder_requires_download_restore_grant_but_no_client_reads_do_not() {
         .with_process_manager(false)
         .build()
         .await;
-    assert!(matches!(busy, Err(PumasError::DownloadRootBusy)));
+    assert!(
+        matches!(busy, Err(PumasError::DownloadRootBusy)),
+        "{:?}",
+        busy.err()
+    );
     assert_eq!(std::fs::read(&store_path).ok(), store_before);
 
     drop(grant);

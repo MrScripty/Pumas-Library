@@ -1,6 +1,6 @@
 use super::{ModelIndex, ModelMetadataHistoryRecord, ModelMetadataOverlayRecord};
 use crate::{PumasError, Result};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 impl ModelIndex {
@@ -59,15 +59,13 @@ impl ModelIndex {
     /// Confirm a projection. A newer request for the same model carries a
     /// different token and stays pending.
     pub(crate) fn confirm_metadata_projection(&self, model_id: &str, token: &str) -> Result<()> {
-        let conn = self.conn.lock().map_err(|_| PumasError::Database {
-            message: "Failed to acquire connection lock".to_string(),
-            source: None,
-        })?;
-        conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "DELETE FROM model_metadata_projection_pending WHERE model_id = ?1 AND token = ?2",
             params![model_id, token],
         )?;
-        Ok(())
+        self.commit_records(tx)
     }
 
     /// Return the active metadata overlay row for a model, if present.
@@ -167,7 +165,13 @@ impl ModelIndex {
             message: "Failed to acquire connection lock".to_string(),
             source: None,
         })?;
+        Self::effective_metadata_json_on(&conn, model_id)
+    }
 
+    pub(super) fn effective_metadata_json_on(
+        conn: &Connection,
+        model_id: &str,
+    ) -> Result<Option<String>> {
         let baseline_json: Option<String> = conn
             .query_row(
                 "SELECT baseline_json
@@ -330,7 +334,7 @@ impl ModelIndex {
         )?;
 
         let token = Self::mark_metadata_projection_pending(&tx, model_id, &now)?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         Ok(token)
     }
 
@@ -402,7 +406,7 @@ impl ModelIndex {
         )?;
 
         let token = Self::mark_metadata_projection_pending(&tx, model_id, &now)?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         Ok(Some(token))
     }
 

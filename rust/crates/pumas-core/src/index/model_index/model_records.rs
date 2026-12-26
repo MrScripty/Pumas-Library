@@ -177,7 +177,7 @@ impl ModelIndex {
             });
         }
         let event = Self::delete_row_in_tx(&tx, id)?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         self.publish_events(&conn, event)?;
         Ok(event.is_some())
     }
@@ -196,7 +196,7 @@ impl ModelIndex {
             params![id],
         )?;
         tx.execute("DELETE FROM person_deletes", [])?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         self.publish_events(&conn, event)?;
         Ok(event.is_some())
     }
@@ -246,7 +246,7 @@ impl ModelIndex {
             }]);
             self.upsert_with_conn(&tx, &marked)?.1
         };
-        tx.commit()?;
+        self.commit_records(tx)?;
         self.publish_events(&conn, event)?;
         Ok(event.is_some())
     }
@@ -342,8 +342,14 @@ impl ModelIndex {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let removable = {
             let mut statement = tx.prepare(&format!(
-                "SELECT id FROM models WHERE NOT {} ORDER BY id ASC",
-                person_records_sql("models.id")
+                "SELECT id FROM models WHERE NOT {}{} ORDER BY id ASC",
+                person_records_sql("models.id"),
+                // The files of these are elsewhere, and so are their records.
+                if Self::homes_schema_on(&tx)? {
+                    " AND id NOT IN (SELECT model_id FROM model_homes)"
+                } else {
+                    ""
+                }
             ))?;
             let ids = statement
                 .query_map([], |row| row.get::<_, String>(0))?
@@ -354,7 +360,7 @@ impl ModelIndex {
         for id in removable {
             events.extend(Self::delete_row_in_tx(&tx, &id)?);
         }
-        tx.commit()?;
+        self.commit_records(tx)?;
         self.publish_events(&conn, events)?;
         debug!("Cleared model index");
         Ok(())

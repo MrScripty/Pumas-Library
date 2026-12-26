@@ -802,7 +802,8 @@ architecture implements. The package's `config.json` `model_type` must be a
 speech-to-text or CTC architecture (recognition) or a text-to-waveform
 architecture (synthesis) in the installed Transformers; otherwise the load
 is refused with that reason, as it is when the runtime lacks a package the
-architecture needs (for example librosa). Models load from local files only,
+architecture needs (for example librosa), or when its processor needs
+something for a recording that Pumas does not have. Models load from local files only,
 without repository code. Pumas holds no per-model code.
 
 Availability reasons: `model_task_mismatch` when the model does the other

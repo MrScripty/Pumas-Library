@@ -19,6 +19,7 @@ from test_validation_and_app import (  # noqa: E402
 
 _install_dependency_stubs()
 
+import audio_api  # noqa: E402
 import serve  # noqa: E402
 from audio_api import (  # noqa: E402
     SpeechRequest,
@@ -145,6 +146,24 @@ class AudioRouteTests(unittest.TestCase):
             self.assertEqual(failed.exception.status_code, status)
             self.assertEqual(failed.exception.detail["code"], code)
             self.assertTrue(failed.exception.detail["message"])
+
+    def test_a_call_the_model_does_not_take_is_answered_with_its_reason(self):
+        from loaders.speech_loader import SpeechCallRefused, SpeechModelFailed
+
+        payload = TranscriptionRequest(model_id="asr", audio=pcm())
+        for error, status, code in (
+            (SpeechCallRefused("the reason"), 503, "package_unavailable"),
+            (SpeechModelFailed("the reason"), 502, "model_failure"),
+        ):
+            with (
+                self.subTest(code=code),
+                patch("loaders.speech_loader.transcribe", side_effect=error),
+                patch.object(audio_api.torch.cuda, "OutOfMemoryError", MemoryError, create=True),
+                self.assertRaises(HTTPException) as failed,
+            ):
+                asyncio.run(transcribe_audio(payload, request(ready_lease)))
+            self.assertEqual(failed.exception.status_code, status)
+            self.assertEqual(failed.exception.detail, {"code": code, "message": "the reason"})
 
     def test_disconnect_cancels_and_discards_the_late_result(self):
         def slow(model, data, language, cancel):

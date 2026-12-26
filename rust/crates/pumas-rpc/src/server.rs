@@ -914,7 +914,11 @@ pub(crate) async fn start_server_with_startup(
 
     let handle = ServerHandle::new(actual_addr, task, shutdown_signal);
     #[cfg(feature = "inference-plugins")]
-    let handle = ServerHandle { network, ..handle };
+    let handle = {
+        let mut handle = handle;
+        handle.network = network;
+        handle
+    };
     #[cfg(test)]
     let handle = {
         let mut handle = handle;

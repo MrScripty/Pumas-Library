@@ -5,6 +5,7 @@ pub(super) mod ffmpeg;
 mod fresh_media;
 mod fresh_picture;
 mod generation;
+mod kept_area;
 mod mesh;
 mod modality;
 mod parts;
@@ -898,6 +899,10 @@ async fn operate(
             }
             projection::result(&request, value, served.provider)
         });
+    let result = match result {
+        Ok(result) => kept_area::restore(&request, result).await,
+        Err(code) => Err(code.into()),
+    };
     match result {
         Ok(result) => {
             let response = ModelOperationReply::Completed(OperationResponse {

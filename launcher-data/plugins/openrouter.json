@@ -181,6 +181,14 @@
           "reason": "a price per search unit, and one request can hold several"
         }
       ],
+      "unasked": [
+        {
+          "field": "web_search",
+          "list": "/supported_parameters",
+          "value": "web_search_options",
+          "reason": "this model searches the web by itself, OpenRouter charges for each search, and nothing limits how many it makes"
+        }
+      ],
       "overrides": {
         "field": "overrides",
         "minPromptTokens": "min_prompt_tokens",
@@ -305,7 +313,7 @@
     },
     "request": {
       "chat": {
-        "forOthers": {
+        "defaults": {
           "plugins": [
             {
               "id": "web",
@@ -328,7 +336,7 @@
         ]
       },
       "completion": {
-        "forOthers": {
+        "defaults": {
           "plugins": [
             {
               "id": "web",

@@ -182,6 +182,7 @@ fn result(request: &OperationRequest, mut answer: Value) -> Result<OperationResu
         Value::String(image) if image.starts_with(PNG) => Ok(OperationResult::Image {
             png_base64: image,
             seed: None,
+            kept_area: None,
         }),
         _ => Err(Rejection::new(
             ErrorCode::InvalidProviderResult,

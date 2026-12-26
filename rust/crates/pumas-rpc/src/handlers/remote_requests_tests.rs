@@ -1282,3 +1282,189 @@ async fn a_refusal_by_a_budget_says_that_no_limit_was_set() {
     assert_eq!(status, 402, "{body}");
     assert!(!body.to_string().contains("max_tokens"), "{body}");
 }
+
+/// OpenRouter's list of the one model `example/one`, which has a price for web
+/// searches and takes `parameters`.
+fn searching(parameters: Value) -> Case {
+    let mut case = case("openrouter");
+    let entry = &mut case.list.1["data"][0];
+    entry["pricing"]["web_search"] = json!("0.01");
+    entry["supported_parameters"] = parameters;
+    case
+}
+
+fn answers(pumas: &Pumas, provider: &str, edit: impl FnOnce(&mut Value)) {
+    let mut answer = serde_json::from_str(&answered(provider).pieces[0]).unwrap();
+    edit(&mut answer);
+    pumas.api.answers_with(ModelAnswer {
+        pieces: vec![answer.to_string()],
+        ..answered(provider)
+    });
+}
+
+#[tokio::test]
+async fn a_search_price_alone_does_not_stop_a_budget_and_no_search_is_added() {
+    let pumas = Pumas::granted(&searching(json!(["max_tokens", "tools"]))).await;
+    pumas.api.answers_with(answered("openrouter"));
+    pumas
+        .set_budget(json!({"limit": {"unit": "usd", "amount": "1"}}))
+        .await;
+    let policy = pumas.state.api.access_policy().unwrap();
+    let issued = policy.create_endpoint_key("Laptop", None).await.unwrap();
+    let principal = Principal::EndpointKey(issued.record.id.clone());
+    pumas.grant(principal.clone(), ModelSelector::AllRemote {});
+    let limit = json!({"unit": "usd", "amount": "1"});
+    pumas
+        .set_budget(json!({"principal": principal.to_string(), "limit": limit}))
+        .await;
+    for key in [None, Some(issued.key.expose())] {
+        let (status, body) = pumas.send(key, CHAT, Some(chat(&pumas.id))).await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let posted = pumas.api.posted();
+    assert_eq!(posted.len(), 2);
+    for request in &posted {
+        let off = json!([{"id": "web", "enabled": false}]);
+        assert_eq!(request.body["plugins"], off);
+    }
+    // A search that is asked for has no bound.
+    for (field, value) in [
+        ("plugins", json!([{"id": "web"}])),
+        ("tools", json!([{"type": "openrouter:web_search"}])),
+        ("web_search_options", json!({})),
+    ] {
+        let (status, body) = pumas.ask(with(chat(&pumas.id), field, value)).await;
+        assert_eq!(status, 402, "{field}: {body}");
+    }
+    assert!(pumas.api.posted().is_empty());
+}
+
+#[tokio::test]
+async fn a_model_that_searches_by_itself_is_refused_under_a_cost_budget() {
+    let mut openai = case("openai");
+    openai.list.1 = json!({"data": [{"id": "example-search", "created": 1_700_000_000}]});
+    openai.model = "example-search";
+    let openrouter = searching(json!(["max_tokens", "web_search_options"]));
+    for case in [openai, openrouter] {
+        let pumas = Pumas::granted(&case).await;
+        answers(&pumas, case.provider, |answer| {
+            let source = json!([{"type": "url_citation",
+                "url_citation": {"url": "https://example.com", "title": "Example"}}]);
+            answer["choices"][0]["message"]["annotations"] = source;
+            if case.provider == "openrouter" {
+                answer["usage"]["cost"] = json!(0.05);
+            }
+        });
+        // The owner's own price does not make the searches free.
+        let own = json!({"provider_id": case.provider, "owner_prices": {case.model: {
+            "mode": "override", "prices": [{"unit": "input_token", "amount": "2"},
+                {"unit": "output_token", "amount": "4"}]}}});
+        for owner_price in [false, true] {
+            if owner_price {
+                let answer =
+                    super::super::remote_providers::set_remote_provider(&pumas.state, &own);
+                assert_eq!(answer.await.unwrap()["success"], true);
+            }
+            for limit in [
+                json!({"unit": "usd", "amount": "100"}),
+                json!({"unit": "tokens", "amount": 1_000_000}),
+            ] {
+                pumas.set_budget(json!({"limit": limit})).await;
+                let (status, body) = pumas.ask(chat(&pumas.id)).await;
+                assert_eq!(status, 402, "{}: {body}", case.provider);
+                let reason = body["error"]["message"].as_str().unwrap();
+                assert!(reason.contains("searches the web"), "{reason}");
+                let id = pumas.budget().await.budget.id;
+                let ledger = pumas.state.api.usage_ledger().unwrap();
+                ledger.remove_budget(&id).await.unwrap();
+            }
+        }
+        assert!(pumas.api.posted().is_empty());
+
+        // A limit on the number of requests still works. What the searches
+        // cost is recorded where the provider says so, and unknown elsewhere.
+        pumas
+            .set_budget(json!({"limit": {"unit": "requests", "amount": 1}}))
+            .await;
+        assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+        assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 402);
+        let totals = pumas.report().await.totals;
+        if case.provider == "openrouter" {
+            assert_eq!(totals.known_cost["USD"], "0.05");
+        } else {
+            assert_eq!((totals.unknown_cost, totals.cost.len()), (1, 0));
+        }
+    }
+}
+
+/// A search nobody asked for, by a model of which it is not known, is never
+/// taken for a request that cost only its tokens.
+#[tokio::test]
+async fn a_search_that_happened_all_the_same_is_not_left_out_of_the_cost() {
+    type Edit = fn(&mut Value);
+    let ways: [(&str, Edit); 4] = [
+        ("openrouter", |answer| {
+            answer["usage"]["server_tool_use_details"] = json!({"web_search_requests": 2});
+            answer["usage"].as_object_mut().unwrap().remove("cost");
+        }),
+        ("openai", |answer| {
+            answer["choices"][0]["message"]["annotations"] = json!([{"type": "url_citation"}]);
+        }),
+        ("anthropic", |answer| {
+            answer["usage"]["server_tool_use"] = json!({"web_search_requests": 1});
+        }),
+        ("gemini", |answer| {
+            answer["candidates"][0]["groundingMetadata"] = json!({"webSearchQueries": ["a"]});
+        }),
+    ];
+    for (provider, edit) in ways {
+        let pumas = Pumas::granted(&case(provider)).await;
+        pumas
+            .set_budget(json!({"limit": {"unit": "usd", "amount": "1"}}))
+            .await;
+        answers(&pumas, provider, edit);
+        assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200, "{provider}");
+        let totals = pumas.report().await.totals;
+        assert_eq!(totals.unsettled.unwrap().requests, 1, "{provider}");
+        assert!(totals.known_cost.is_empty(), "{provider}");
+    }
+    // With the cost it states, all of it counts, above what was held too.
+    let pumas = Pumas::granted(&case("openrouter")).await;
+    answers(&pumas, "openrouter", |answer| {
+        answer["usage"]["server_tool_use_details"] = json!({"web_search_requests": 2});
+        answer["usage"]["cost"] = json!(0.05);
+    });
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+    let totals = pumas.report().await.totals;
+    assert_eq!(totals.known_cost["USD"], "0.05");
+    assert_eq!(totals.overruns.unwrap().requests, 1);
+}
+
+/// A router can ask several models and let them search, whatever the owner
+/// says it costs.
+#[tokio::test]
+async fn a_router_is_refused_under_a_budget_in_dollars_or_tokens() {
+    let mut case = case("openrouter");
+    case.list.1["data"][0]["pricing"] = json!({"prompt": "-1", "completion": "-1"});
+    let pumas = Pumas::granted(&case).await;
+    pumas.api.answers_with(answered("openrouter"));
+    let own = json!({"provider_id": "openrouter", "owner_prices": {case.model: {
+        "mode": "override", "prices": [{"unit": "input_token", "amount": "2"},
+            {"unit": "output_token", "amount": "4"}]}}});
+    let answer = super::super::remote_providers::set_remote_provider(&pumas.state, &own);
+    assert_eq!(answer.await.unwrap()["success"], true);
+    let ledger = pumas.state.api.usage_ledger().unwrap();
+    for limit in [
+        json!({"unit": "usd", "amount": "100"}),
+        json!({"unit": "tokens", "amount": 1_000_000}),
+    ] {
+        pumas.set_budget(json!({"limit": limit})).await;
+        let (status, body) = pumas.ask(chat(&pumas.id)).await;
+        assert_eq!(status, 402, "{body}");
+        assert!(body.to_string().contains("which models"), "{body}");
+        let id = pumas.budget().await.budget.id;
+        ledger.remove_budget(&id).await.unwrap();
+    }
+    assert!(pumas.api.posted().is_empty());
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+}

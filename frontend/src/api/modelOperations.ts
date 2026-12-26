@@ -72,7 +72,14 @@ export type OperationResult =
   | { kind: 'audio'; encoding: 'pcm_s16le' | 'pcm_f32le'; sample_rate_hz: number; channels: number; sample_count: number; data_base64: string }
   | { kind: 'video'; artifact: ArtifactRef; width: number; height: number; frames: number; fps: number; seed: number }
   | { kind: 'mesh'; artifact: ArtifactRef; vertices: number; faces: number; seed: number }
-  | { kind: 'image'; png_base64: string; /** Null for a cloud model. */ seed: number | null };
+  | {
+      kind: 'image';
+      png_base64: string;
+      /** Null for a cloud model. */
+      seed: number | null;
+      /** Why the area a mask keeps is not the source's own pixels; absent when it is, or without a mask. */
+      kept_area_reason?: string;
+    };
 
 export interface ArtifactRecord {
   id: string;
@@ -131,7 +138,7 @@ type Field =
   | 'file' | 'created_unix' | 'facts' | 'max_bytes' | 'max_bytes_source' | 'max_bytes_unavailable_reason'
   | 'max_age_seconds' | 'max_age_source' | 'max_age_unavailable_reason' | 'artifacts' | 'total_bytes'
   | 'retention' | 'recent_evictions' | 'evicted_unix' | 'deleted' | 'status' | 'path'
-  | 'execution_location' | 'remote' | 'provider_name';
+  | 'execution_location' | 'remote' | 'provider_name' | 'kept_area';
 type Fields = Partial<Record<Field, unknown>>;
 
 function record(value: unknown, what: string): Fields {
@@ -313,7 +320,13 @@ function result(value: unknown): OperationResult {
       const png = str(raw.png_base64, 'result.png_base64');
       // A PNG starts with 0x89 'P' 'N' 'G', which base64 encodes as "iVBORw0KGgo".
       if (!png.startsWith('iVBORw0KGgo')) return fail('result.png_base64 is not a PNG');
-      return { kind: 'image', png_base64: png, seed: raw.seed === undefined ? null : num(raw.seed, 'result.seed') };
+      const reason = raw.kept_area === undefined ? undefined : record(raw.kept_area, 'result.kept_area').reason;
+      return {
+        kind: 'image',
+        png_base64: png,
+        seed: raw.seed === undefined ? null : num(raw.seed, 'result.seed'),
+        ...(reason === undefined ? {} : { kept_area_reason: str(reason, 'result.kept_area.reason') }),
+      };
     }
     case 'mesh':
       return {

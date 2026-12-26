@@ -36,6 +36,7 @@ fn shape(input: u64, output: u64) -> RequestShape {
         cache_writes: CacheWrites::None,
         tier: None,
         uncounted: None,
+        unmetered: None,
     }
 }
 
@@ -752,4 +753,28 @@ fn text_and_images_in_one_answer_cost_what_each_costs() {
     assert_eq!(cost(Some(1_000)).unwrap(), "0.111");
     // Which tokens were which is not known.
     assert!(cost(None).is_err());
+}
+
+#[test]
+fn figures_that_leave_out_a_charge_are_no_cost() {
+    let plain = pricing(text());
+    let used = Used {
+        input_tokens: 1_000,
+        output_tokens: 100,
+        ..Used::default()
+    };
+    let cost = |shape: &RequestShape| {
+        let quote = Quote::new(Some(&plain), shape, Utc::now()).unwrap();
+        quote.cost(&used).unwrap()
+    };
+    assert!(cost(&shape(1_000, 100)).amount.is_some());
+    let searches = RequestShape {
+        unmetered: Some("it searches the web".into()),
+        ..shape(1_000, 100)
+    };
+    let unknown = cost(&searches);
+    assert_eq!(
+        (unknown.amount, unknown.source),
+        (None, CostSource::Unknown)
+    );
 }

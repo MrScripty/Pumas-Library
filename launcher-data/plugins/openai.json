@@ -809,6 +809,13 @@
             "ignoreColumns": [
               "Category"
             ],
+            "unasked": [
+              {
+                "column": "Category",
+                "value": "Search",
+                "reason": "this model searches the web before every answer, OpenAI charges for each search, and nothing limits how many it makes"
+              }
+            ],
             "columns": [
               {
                 "header": "Input",
@@ -846,6 +853,13 @@
             "modelColumn": "Model",
             "ignoreColumns": [
               "Category"
+            ],
+            "unasked": [
+              {
+                "column": "Category",
+                "value": "Search",
+                "reason": "this model searches the web before every answer, OpenAI charges for each search, and nothing limits how many it makes"
+              }
             ],
             "columns": [
               {

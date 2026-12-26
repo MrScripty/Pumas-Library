@@ -449,3 +449,37 @@ fn only_community_tokens_lets_the_owner_change_its_origin() {
         );
     }
 }
+
+#[test]
+fn a_charge_nobody_asks_for_is_found_by_known_fields_and_has_a_reason() {
+    for (field, value) in [
+        ("field", json!("nope")),
+        ("list", json!("no-pointer")),
+        ("value", json!("")),
+        ("reason", json!("")),
+    ] {
+        refused(
+            "openrouter.json",
+            |manifest| manifest["remote"]["pricing"]["unasked"][0][field] = value,
+            "remote.pricing.unasked",
+        );
+    }
+    for (field, value) in [
+        ("column", json!("Input")),
+        ("value", json!("Web search")),
+        ("reason", json!("")),
+    ] {
+        refused(
+            "openai.json",
+            |manifest| {
+                let tables = manifest["remote"]["pricing"]["rows"]["tables"].as_array_mut();
+                let table = tables
+                    .unwrap()
+                    .iter_mut()
+                    .find(|table| !table["unasked"].is_null());
+                table.unwrap()["unasked"][0][field] = value;
+            },
+            "remote.pricing.rows unasked",
+        );
+    }
+}

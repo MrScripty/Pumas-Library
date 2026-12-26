@@ -52,3 +52,16 @@ Speech and transcription
 | Model | Use case | Audio input | Text input | Text output | Estimated cost |
 | --- | --- | --- | --- | --- | --- |
 | example-listen | Transcription | - | - | - | $0.02 / minute |
+
+<a id="specialized-models"></a>
+
+Specialized models
+
+Standard
+
+### Grouped Pricing Table data
+
+| Category | Model | Input | Output | Cached input | 30m write | 12h write |
+| --- | --- | --- | --- | --- | --- | --- |
+| <a id="research"></a>Research: [Example](https://example.com/research/) | example-research | $4.00 | $16.00 | $0.40 | - | - |
+| Search | example-search | $1.00 | $8.00 | $0.10 | - | - |

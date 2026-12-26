@@ -831,6 +831,7 @@ pub fn result(
             Ok(OperationResult::Image {
                 png_base64,
                 seed: Some(seed),
+                kept_area: None,
             })
         }
         _ => Err(invalid),

@@ -138,6 +138,22 @@ which component slots a model has and what it can do (its built-in
   without reference images, so inpainting recipes work. A video carries sound when the declaration fills
   the audio VAE slot, and its descriptor then lists `audio` among its outputs.
   Sizes, frame alignment and defaults come from the recipe.
+- **A masked edit keeps the original pixels outside the mask.** The owner
+  decided this on 2026-12-26 ("image edits keep the original pixels outside the
+  masked area"). It replaces this ADR's earlier choice to leave the area as the
+  runtime returned it, a few levels off, because pasting would show a seam at
+  the mask's edge. Pumas now puts the source's pixels back after the engine
+  returns, in one step that every engine shares (Torch's too), and the answer
+  says what was done ([contract](../contracts/model-operations-v1.md#masks)).
+  The seam is dealt with inside the marked area, over its first three pixels,
+  so what is kept stays exact. On real edits a cut without that fade showed a
+  line, a fade of 8 pixels or more let the old picture show through, and
+  spreading the colour difference into the marked area discoloured the edit.
+  A model that paints a plain area in another colour still shows the mask's
+  shape; no fade that keeps the edit whole hides that.
+  There is no option for the engine's untouched picture: a black pixel means
+  "keep", no known caller wants it changed, and an option can be added later
+  without breaking anyone.
 - **Generations are runtime jobs.** Pumas submits a job to the native API,
   streams its progress (stage, step, total), cancels it through the job API
   when the caller leaves, and publishes videos (WebM, written by the runtime
@@ -151,11 +167,6 @@ which component slots a model has and what it can do (its built-in
   upstream's binaries.
 - **One model per component file.** Rejected: a VAE or text encoder alone is
   not runnable, and the library would show unusable models.
-
-- **Pasting the source's pixels back over the area a mask keeps.** Not done:
-  the kept area drifts evenly by a few levels, so pasting would add a seam at
-  the mask's edge that the runtime's image does not have. A caller that needs
-  identical pixels can composite with its own mask.
 
 ## Consequences
 

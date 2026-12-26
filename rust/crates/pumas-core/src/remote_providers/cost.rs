@@ -51,6 +51,10 @@ pub struct RequestShape {
     /// the shape has to say it of all that has no count here: a provider's own
     /// tools, such as a web search, and input or output of unknown kinds.
     pub uncounted: Option<String>,
+    /// Why the figures of an answer can leave out part of what it cost, if so:
+    /// work with a price of its own, which only a cost the provider states
+    /// holds.
+    pub unmetered: Option<String>,
 }
 
 impl RequestShape {
@@ -113,6 +117,8 @@ pub struct Quote {
     input_images: u64,
     tier: Option<String>,
     cache_writes: CacheWrites,
+    /// The answer's figures can leave out part of the cost.
+    unmetered: bool,
     /// The longest prompt it can be.
     prompt: Option<u64>,
     at: DateTime<Utc>,
@@ -151,6 +157,7 @@ impl Quote {
             input_images: shape.input_images,
             tier: shape.tier.clone(),
             cache_writes: shape.cache_writes,
+            unmetered: shape.unmetered.is_some(),
             prompt: shape.input_tokens.clone().ok(),
             at,
         })
@@ -483,8 +490,8 @@ impl Quote {
         if self.is_free() {
             return Ok(cost(Nanos::ZERO, CostSource::Free, None));
         }
-        // Nobody knows what it costs today.
-        if self.pricing.stale_reason.is_some() {
+        // Nobody knows what it costs today, or what else it was charged for.
+        if self.pricing.stale_reason.is_some() || self.unmetered {
             return Ok(RequestCost {
                 amount: None,
                 unit: self.currency().to_owned(),

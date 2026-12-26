@@ -238,6 +238,9 @@ describe('model operation decoders', () => {
     const image = decodeOperationReply({ result: { kind: 'image', png_base64: 'iVBORw0KGgoAAAA', seed: 9 } });
     expect(image.ok === true && image.value).toEqual({ kind: 'image', png_base64: 'iVBORw0KGgoAAAA', seed: 9 });
     expect(decodeOperationReply({ result: { kind: 'image', png_base64: '/9j/4AAQ', seed: 9 } }).ok).toBe(false);
+    const edit = (kept_area: unknown) => decodeOperationReply({ result: { kind: 'image', png_base64: 'iVBORw0KGgoAAAA', seed: 9, kept_area } });
+    expect(edit({ state: 'exact' })).toEqual(image);
+    expect(edit({ state: 'scaled', reason: 'another size' })).toMatchObject({ value: { kept_area_reason: 'another size' } });
   });
 
   it('reads the artifact store listing with a limit that is not in force', () => {

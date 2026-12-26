@@ -400,6 +400,9 @@ pub struct CatalogPricing {
     /// Entries whose prices, or some of them, are not in the units above.
     #[serde(default)]
     pub exceptions: Vec<PriceException>,
+    /// Which entries are charged for work no request asks for.
+    #[serde(default)]
+    pub unasked: Vec<UnaskedCharge>,
     /// Prices that replace the base ones under a condition.
     #[serde(default)]
     pub overrides: Option<PriceOverrides>,
@@ -419,6 +422,22 @@ pub struct PriceException {
     /// The price fields it covers. Empty: the entry has no readable price.
     #[serde(default)]
     pub fields: Vec<String>,
+    pub reason: String,
+}
+
+/// Entries that do paid work by themselves, such as a web search before every
+/// answer: those that have the price `field` and whose `list` holds `value`.
+/// No request bounds how much of it they do.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct UnaskedCharge {
+    /// One of the price fields that `units` names. An entry without it, or
+    /// with a price of zero, is not meant.
+    pub field: String,
+    /// JSON pointer to a list in the entry.
+    pub list: String,
+    pub value: String,
     pub reason: String,
 }
 
@@ -575,9 +594,24 @@ pub struct PriceTable {
     /// unread.
     #[serde(default)]
     pub ignore_columns: Vec<String>,
+    /// Which rows are models that are charged for work no request asks for.
+    #[serde(default)]
+    pub unasked: Vec<UnaskedRow>,
     /// What every price of the table depends on (a batch tier).
     #[serde(default)]
     pub condition: Option<ConditionRule>,
+}
+
+/// Rows of models that do paid work by themselves, as [`UnaskedCharge`]: those
+/// whose cell in `column` has the word `value`, in any case.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct UnaskedRow {
+    /// One of the table's `ignoreColumns`.
+    pub column: String,
+    pub value: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -736,7 +770,9 @@ pub struct RequestIdField {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RequestRules {
-    /// Fields sent when the caller gives none.
+    /// Fields sent when the caller gives none, such as one that turns off what
+    /// the owner's account adds to each request and is charged for. They must
+    /// cost nothing by themselves.
     #[serde(default)]
     pub defaults: BTreeMap<String, serde_json::Value>,
     /// Fields this provider takes under another name.
@@ -747,11 +783,6 @@ pub struct RequestRules {
     /// request can cost unknown.
     #[serde(default)]
     pub fields: BTreeSet<String>,
-    /// Fields sent for every caller but the owner, whatever that caller gives:
-    /// what turns off something the owner's account adds to each request and
-    /// is charged for.
-    #[serde(default)]
-    pub for_others: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -940,7 +971,6 @@ impl RemoteProviderManifest {
         for (endpoint, rules) in &pipeline.request {
             let named = |name: &String| {
                 rules.defaults.contains_key(name)
-                    || rules.for_others.contains_key(name)
                     || rules.rename.contains_key(name)
                     || rules.rename.values().any(|to| to == name)
                     || rules.fields.contains(name)
@@ -1235,6 +1265,19 @@ impl RemoteProviderManifest {
                         ));
                     }
                 }
+                for charge in &prices.unasked {
+                    if !is_pointer(&charge.list)
+                        || charge.value.is_empty()
+                        || !is_one_line_text(&charge.reason)
+                        || !prices.units.iter().any(|unit| unit.field == charge.field)
+                    {
+                        fail(format!(
+                            "remote.pricing.unasked for {:?} needs a field that units names, a \
+                             list pointer, a value and a one-line reason",
+                            charge.value
+                        ));
+                    }
+                }
             }
             PricingSource::PriceList(list) => {
                 if !is_https_url(&list.url) || list.url.contains(['#', '@']) {
@@ -1314,6 +1357,19 @@ fn row_violations(rows: &PriceRows, fail: &mut impl FnMut(String)) {
         }
         if table.columns.is_empty() {
             fail("each remote.pricing.rows table needs at least one price column".to_string());
+        }
+        for charge in &table.unasked {
+            if !table.ignore_columns.contains(&charge.column)
+                || charge.value.is_empty()
+                || !charge.value.chars().all(char::is_alphanumeric)
+                || !is_one_line_text(&charge.reason)
+            {
+                fail(format!(
+                    "remote.pricing.rows unasked for {:?} needs a column of ignoreColumns, one \
+                     word as its value and a one-line reason",
+                    charge.value
+                ));
+            }
         }
         condition_violations(table.condition.as_ref(), &rows.thresholds, fail);
         for column in &table.columns {

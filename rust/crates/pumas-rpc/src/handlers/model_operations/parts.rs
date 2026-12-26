@@ -491,8 +491,8 @@ pub(super) fn checked_edit(
              where the picture should change",
         ));
     }
-    let columns = kept_pixels(size.0, size.1, width, height);
-    let rows = kept_pixels(size.1, size.0, height, width);
+    let columns = Window::new(size.0, size.1, width, height).pixels();
+    let rows = Window::new(size.1, size.0, height, width).pixels();
     if !rows.iter().any(|&y| {
         columns
             .iter()
@@ -526,31 +526,55 @@ fn unreadable(what: &str, encoding: ImageEncoding, refusal: Rejection) -> Reject
 /// Whether a mask pixel means "change": at least half brightness, measured as
 /// `sd-server`'s decoder and the Torch sidecar's `fit_mask` do (Rec. 601
 /// weights on the 8-bit channels).
-fn marks_change(pixel: &image::Rgba<u16>) -> bool {
+pub(super) fn marks_change(pixel: &image::Rgba<u16>) -> bool {
     let [red, green, blue, _] = pixel.0.map(|channel| u32::from(channel >> 8));
     (red * 77 + green * 150 + blue * 29) >> 8 >= 128
 }
 
-/// The pixels along one side of a mask that a runtime reads for an output: it
-/// crops the centre to the output's shape, then takes the nearest pixel to
-/// each output pixel's middle (`fit_canvas`, `nearest_exact` in `sd-server`;
-/// `fit_mask` in `torch-server/image_input.py`). A pixel read more than once,
-/// when the output is larger, is listed once.
-fn kept_pixels(side: u32, other: u32, output: u32, output_other: u32) -> Vec<u32> {
-    let [side, other, output, output_other] = [side, other, output, output_other].map(u64::from);
-    let kept = side.min(other * output / output_other.max(1));
-    if kept == 0 {
-        return Vec::new();
+/// The part of one side of an image that an output shows, and the pixel each
+/// output pixel reads: every runtime crops the centre to the output's shape,
+/// then takes the mask pixel nearest to each output pixel's middle
+/// (`fit_canvas`, `nearest_exact` in `sd-server`; `fit_mask` in
+/// `torch-server/image_input.py`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Window {
+    pub start: u32,
+    pub kept: u32,
+    output: u32,
+}
+
+impl Window {
+    /// The window on `side`, whose image is `other` pixels the other way, in
+    /// an output of `output` by `output_other`.
+    pub fn new(side: u32, other: u32, output: u32, output_other: u32) -> Self {
+        let shown = u64::from(other) * u64::from(output) / u64::from(output_other.max(1));
+        let kept = u32::try_from(shown).map_or(side, |shown| shown.min(side));
+        Self {
+            start: (side - kept) / 2,
+            kept,
+            output,
+        }
     }
-    let start = (side - kept) / 2;
-    let kept_pixel = |pixel: u64| u32::try_from(start + pixel).ok();
-    if output >= kept {
-        // Scaled up, every kept pixel is read, however large the output is.
-        return (0..kept).filter_map(kept_pixel).collect();
+
+    /// Whether the output shows the kept pixels one to one.
+    pub fn unscaled(self) -> bool {
+        self.kept == self.output
     }
-    (0..output)
-        .filter_map(|at| kept_pixel((2 * at + 1) * kept / (2 * output)))
-        .collect()
+
+    /// The pixel that output pixel `at` reads.
+    pub fn pixel(self, at: u32) -> u32 {
+        let middle = (2 * u64::from(at) + 1) * u64::from(self.kept);
+        self.start + (middle / (2 * u64::from(self.output))) as u32
+    }
+
+    /// Every pixel the output reads, each at least once.
+    fn pixels(self) -> Vec<u32> {
+        if self.output >= self.kept {
+            // Scaled up, every kept pixel is read, however large the output is.
+            return (self.start..self.start + self.kept).collect();
+        }
+        (0..self.output).map(|at| self.pixel(at)).collect()
+    }
 }
 
 /// Data URLs for decision-model images, after the same bounded validation.
@@ -724,6 +748,11 @@ fn image_part(
     Ok(json!({"type":"image_url", "image_url":{"url":format!("data:{mime};base64,{encoded}")}}))
 }
 
+/// Decode one image of a request within the bounds.
+pub(super) fn decoded((encoding, data): &EncodedImage) -> Result<DynamicImage, Rejection> {
+    decoded_image(*encoding, data, &mut Budget::default()).map(|(image, _)| image)
+}
+
 /// Decode one image within the bounds, with its media type.
 fn decoded_image(
     encoding: ImageEncoding,
@@ -743,22 +772,29 @@ fn decoded_image(
     if STANDARD.encode(&bytes) != encoded {
         return Err(ErrorCode::InvalidRequest.into());
     }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(MAX_ALLOC);
     Ok(match encoding {
         ImageEncoding::Png => {
             png_container(&bytes)?;
-            let decoder =
-                PngDecoder::with_limits(Cursor::new(&bytes), limits).map_err(codec_error)?;
-            (decode(decoder)?, "image/png")
+            (decode(png_decoder(&bytes)?)?, "image/png")
         }
         ImageEncoding::Jpeg => {
             jpeg_container(&bytes)?;
             (strict_jpeg(&bytes)?.into(), "image/jpeg")
         }
     })
+}
+
+fn png_decoder(bytes: &[u8]) -> Result<PngDecoder<Cursor<&[u8]>>, Rejection> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DIMENSION);
+    limits.max_image_height = Some(MAX_DIMENSION);
+    limits.max_alloc = Some(MAX_ALLOC);
+    PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(codec_error)
+}
+
+/// The colour profile of a PNG, read within the same bounds as its pixels.
+pub(super) fn png_profile(bytes: &[u8]) -> Option<Vec<u8>> {
+    png_decoder(bytes).ok()?.icc_profile().ok()?
 }
 
 fn allocation_limit() -> Rejection {
@@ -774,7 +810,7 @@ fn codec_error(error: image::ImageError) -> Rejection {
         ErrorCode::InvalidRequest.into()
     }
 }
-fn dimensions(width: u32, height: u32) -> Result<(), Rejection> {
+pub(super) fn dimensions(width: u32, height: u32) -> Result<(), Rejection> {
     if width == 0 || height == 0 {
         return Err(ErrorCode::InvalidRequest.into());
     }
@@ -1116,12 +1152,15 @@ mod tests {
     #[test]
     fn a_mask_must_mark_something_the_output_keeps() {
         // The runtime crops the centre 4x4 of an 8x4 image for a square.
-        assert_eq!(kept_pixels(8, 4, 4, 4), [2, 3, 4, 5]);
-        assert_eq!(kept_pixels(4, 8, 4, 4), [0, 1, 2, 3]);
-        assert_eq!(kept_pixels(4, 2, 8, 4), [0, 1, 2, 3]);
-        assert_eq!(kept_pixels(8, 8, 4, 4), [1, 3, 5, 7]);
+        let read = |side, other, output, output_other| {
+            Window::new(side, other, output, output_other).pixels()
+        };
+        assert_eq!(read(8, 4, 4, 4), [2, 3, 4, 5]);
+        assert_eq!(read(4, 8, 4, 4), [0, 1, 2, 3]);
+        assert_eq!(read(4, 2, 8, 4), [0, 1, 2, 3]);
+        assert_eq!(read(8, 8, 4, 4), [1, 3, 5, 7]);
         // The largest size a request can state costs no more than the mask.
-        assert_eq!(kept_pixels(4, 4, u32::MAX, u32::MAX), [0, 1, 2, 3]);
+        assert_eq!(read(4, 4, u32::MAX, u32::MAX), [0, 1, 2, 3]);
         let source = painted(8, 4, |_, _| true);
         let edge = painted(8, 4, |x, _| x < 2);
         edit(&source, &edge, (128, 64)).unwrap();

@@ -408,3 +408,42 @@ async fn a_refusal_the_sidecar_finds_keeps_its_reason_and_not_its_text() {
     );
     assert!(!body.to_string().contains("/srv/x"));
 }
+
+/// The sidecar answers with a picture that is grey all over. What the mask
+/// keeps comes back as the source's own pixels.
+#[tokio::test]
+async fn an_edit_keeps_the_sources_pixels_outside_its_mask() {
+    let (_root, state, _) = served(Some(every_kind()), None).await;
+    let source = png(16, 16, [200, 30, 40]);
+    let mut half = image::GrayImage::new(16, 16);
+    half.enumerate_pixels_mut()
+        .filter(|(x, _, _)| *x >= 8)
+        .for_each(|(_, _, pixel)| pixel.0 = [255]);
+    let mut mask = Cursor::new(Vec::new());
+    half.write_to(&mut mask, image::ImageFormat::Png).unwrap();
+    let mask = STANDARD.encode(mask.into_inner());
+
+    let edit = request(vec![image_part(&source), mask_part(&mask)], json!({}));
+    let body = json_body(operation(state.clone(), edit).await).await;
+    let result = &body["result"];
+    assert_eq!(result["kept_area"], json!({"state": "exact"}), "{body}");
+    let answer = STANDARD
+        .decode(result["png_base64"].as_str().unwrap())
+        .unwrap();
+    let answer = image::load_from_memory(&answer).unwrap().into_rgb8();
+    for (x, _, pixel) in answer.enumerate_pixels() {
+        match x {
+            0..8 => assert_eq!(pixel.0, [200, 30, 40]),
+            11.. => assert_eq!(pixel.0, [9, 9, 9]),
+            _ => {}
+        }
+    }
+
+    // Without a mask nothing is kept, and the answer is what it was.
+    let edit = request(vec![image_part(&source)], json!({}));
+    let body = json_body(operation(state, edit).await).await;
+    assert_eq!(
+        body["result"],
+        json!({"kind": "image", "png_base64": png(16, 16, [9, 9, 9]), "seed": 7})
+    );
+}

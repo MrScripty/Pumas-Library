@@ -12,7 +12,7 @@ use super::settings::requested_host;
 use crate::access::{refusal, Caller};
 use crate::contract::model_operations::ErrorCode;
 use crate::gateway_admission::{held_until_delivered, GATEWAY_RETRY_AFTER_SECONDS};
-use crate::handlers::{self, FilesFor};
+use crate::handlers::{self, FilesFor, Readers};
 use crate::http_rejection::{method_not_allowed, route_not_found, HttpRejection};
 use crate::http_transport::RequestDisconnect;
 use crate::request_record::{record_request, RequestRecord};
@@ -362,6 +362,19 @@ async fn check_body(
             ))
         }
     };
+    let quitting = shared.state.shutdown_request.clone();
+    let mut stop = std::pin::pin!(async move {
+        tokio::select! {
+            () = gone => HttpRejection::HandlerLost,
+            () = quitting.requested() => HttpRejection::ShuttingDown,
+        }
+    });
+    let stopped = |why: HttpRejection| {
+        if matches!(why, HttpRejection::HandlerLost) {
+            caller.record(RequestRecord::stopped);
+        }
+        why.into_response()
+    };
     let mut parsing = if bytes.len() > PARSED_TOGETHER {
         Some(shared.admission.parsing.lock().await)
     } else {
@@ -390,7 +403,12 @@ async fn check_body(
                         FilesFor::Runtime => {
                             let object = body.as_object_mut().expect("it holds files");
                             let files = request_rules::files(rules, object);
-                            match handlers::rewrite_files(files, arrived).await {
+                            let read = tokio::select! {
+                                biased;
+                                why = stop.as_mut() => return stopped(why),
+                                read = handlers::rewrite_files(files, arrived, &READERS) => read,
+                            };
+                            match read {
                                 Ok(larger) if memory.grow(larger) => {}
                                 Ok(_) => {
                                     return at_capacity(
@@ -433,19 +451,6 @@ async fn check_body(
         },
     };
     drop(parsing);
-    let quitting = shared.state.shutdown_request.clone();
-    let mut stop = std::pin::pin!(async move {
-        tokio::select! {
-            () = gone => HttpRejection::HandlerLost,
-            () = quitting.requested() => HttpRejection::ShuttingDown,
-        }
-    });
-    let stopped = |why: HttpRejection| {
-        if matches!(why, HttpRejection::HandlerLost) {
-            caller.record(RequestRecord::stopped);
-        }
-        why.into_response()
-    };
     let waiting = async {
         match turns_of(&shared, &caller, wanted).await {
             Some(turns) => Some((turns.take().await, turns)),
@@ -511,6 +516,8 @@ fn too_large(path: &str) -> Response {
         &format!("the request body exceeds {MAX_REQUEST_BODY_BYTES} bytes"),
     )
 }
+
+pub(super) static READERS: Readers = Readers::new();
 
 /// Larger bodies are parsed one at a time: that takes many times their size.
 const PARSED_TOGETHER: usize = 1024 * 1024;

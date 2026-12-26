@@ -168,11 +168,15 @@ be inside the request. A part that names a URL or a file is refused. A runtime
 never gets such media as it was sent: Pumas decodes each picture and recording
 and passes on a PNG or a WAV that it wrote. It does so only once the key may use
 the model. Large pictures are scaled down, and what reading them takes in memory
-is counted beforehand. Video is refused, because Pumas cannot decode it. Files
+is counted beforehand. A picture's colour profile is not passed on. Reading ends
+when the caller leaves or Pumas quits, and these requests do not wait for the
+files of a connector's callers. Video is refused, because Pumas cannot decode it. Files
 for a cloud model go to the provider by the rules of its plugin.
 The same rules hold for calls to local models that a connector brings. Their
-clients add fields of their own, so there a field Pumas does not know passes
-when it holds no text, and is left out inside a message or another known object.
+clients add fields of their own, so there a field Pumas does not know is left out
+rather than refused, at the top level as inside a message, and never reaches the
+runtime. Refused is what would change the request if it were left out: media in a
+field where the route takes none, and `n` above 1.
 
 **Records.** Requests are in the usage ledger under the key that made them, and
 count against its budgets. Logs hold no keys, prompts, answers or bodies.

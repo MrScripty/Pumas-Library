@@ -227,7 +227,9 @@ The owner can open these routes to containers and other computers
   path.
 - Pumas decodes each picture and recording itself and gives the runtime a PNG or
   a WAV that it wrote. A picture of more than 4096 pixels a side or 4,194,304 in
-  all is scaled down. A file it cannot read is refused with the reason (400), and
+  all is scaled down, and its mask alike. It loses its colour profile, so one in a
+  wide colour space, as some phones take, looks slightly paler to the model. A file
+  it cannot read, or not within 60 seconds, is refused with the reason (400), and
   so is video. Requests for a cloud model follow the provider's rules instead.
 - The number of requests at once is lower, in total and for each key: 503 with
   `Retry-After`.
@@ -554,8 +556,8 @@ are accepted in user messages only.
 Any audio input, part or clip may instead be an audio file:
 `{"kind":"audio","encoding":"file","data_base64":"..."}` with no
 `sample_rate_hz`, `channels` or `sample_count`. The file is a WAV,
-MP3, AAC, FLAC, Ogg, M4A or MP4, WebM or Matroska, AIFF, CAF, AMR or WMA file,
-known by its first bytes. Playlists, manifests and anything else are refused:
+MP3, AAC, AC-3, FLAC, WavPack, Ogg, M4A or MP4, WebM or Matroska, AIFF, AU, CAF,
+W64, AMR or WMA file, known by its first bytes. A conversion may take 60 seconds. Playlists, manifests and anything else are refused:
 they can name other files and addresses. Once the model is found to take the
 request and the caller may use it, Pumas decodes the file to `pcm_s16le` at its
 own sample rate, so every runtime receives PCM; more than two channels are

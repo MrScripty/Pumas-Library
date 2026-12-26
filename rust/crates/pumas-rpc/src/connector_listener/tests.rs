@@ -1,6 +1,7 @@
 //! Each rule of ADR 0017 section 4, against a stub serving path.
 
 use super::cloud::fake::{FakeCloud, MOST_OUTPUT};
+use super::routes::READERS;
 use super::*;
 use crate::contract::CloudSharingCode;
 use crate::handlers::samples;
@@ -92,7 +93,7 @@ impl ConnectorServingPath for StubPath {
             let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             // llama.cpp names the model by its library path.
             let path_model = "/library/llm/secret-model/model-q4.gguf";
-            if request["fail"] == json!(true) {
+            if request["user"] == json!("fail") {
                 return (
                     StatusCode::NOT_FOUND,
                     axum::Json(
@@ -125,6 +126,16 @@ impl ConnectorServingPath for StubPath {
                      error: {\"message\":\"/library/llm/a.gguf\"}\n\n\
                      data: {\"object\":\"error\",\"message\":\"/library/llm\"}\n\n\
                      data: failed at /library/llm\n\ndata: [DONE]\n\ndata: {\"error\":\"/library",
+                )
+                    .into_response();
+            }
+            if let Some(said) = request["stream"]
+                .as_str()
+                .and_then(|stream| stream.strip_prefix("says "))
+            {
+                return (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    format!("data: {said}\n\ndata: [DONE]\n\n"),
                 )
                     .into_response();
             }
@@ -782,15 +793,7 @@ async fn what_makes_a_runtime_open_a_file_or_an_address_is_refused_on_every_shar
             ),
             (
                 "/v1/chat/completions",
-                json!({"messages": [], "lora_path": address}),
-            ),
-            (
-                "/v1/chat/completions",
-                json!({"messages": [], "some": {"thing": address}}),
-            ),
-            (
-                "/v1/chat/completions",
-                json!({"messages": [], "some": [[address]]}),
+                json!({"messages": [], "images": [[address]]}),
             ),
             (
                 "/v1/chat/completions",
@@ -850,7 +853,7 @@ async fn what_community_tokens_callers_send_is_passed_on() {
             "/v1/chat/completions",
             // What ct-agent caps and sets, and its page sends.
             json!({"messages": [{"role": "user", "content": "hi"}],
-                "max_tokens": 5, "max_completion_tokens": 5, "num_predict": 5,
+                "max_tokens": 5, "max_completion_tokens": 5,
                 "options": {"num_predict": 5}, "n": 1, "stream": false,
                 "think": false, "reasoning_effort": "none",
                 "chat_template_kwargs": {"enable_thinking": false},
@@ -873,10 +876,10 @@ async fn what_community_tokens_callers_send_is_passed_on() {
             json!({"messages": [{"role": "assistant", "content": null,
                     "function_call": {"name": "f", "arguments": "{}"}}],
                 "functions": [function], "function_call": {"name": "f"},
-                "metadata": {"a": "b"}, "service_tier": "auto", "store": false,
+                "metadata": {"a": "b"}, "service_tier": "auto", "mirostat": 2, "typical_p": 0.9,
                 "thinking": {"type": "disabled"}, "options": {"stop": ["a"], "seed": 1},
                 "response_format": {"type": "json_object", "schema": {"type": "object"}},
-                "logit_bias": [[5, -1]], "a_new_number": 1, "a_new_list": [1, [2]], "a_new_switch": true}),
+                "logit_bias": [[5, -1]]}),
         ),
         (
             "/v1/images/generations",
@@ -918,6 +921,32 @@ async fn what_community_tokens_callers_send_is_passed_on() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_field_that_is_not_listed_never_reaches_the_engine() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let listed = json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 5});
+    let mut body = listed.clone();
+    for (name, value) in [
+        ("session_id", json!("a")),
+        ("lora_path", json!("/etc/hostname")),
+        ("some", json!({"thing": "http://127.0.0.1:9/a"})),
+        ("num_predict", json!(5)),
+        ("n_cmpl", json!(4)),
+        ("best_of", json!(4)),
+        ("store", json!(false)),
+        ("a_new_list", json!([1, [2]])),
+    ] {
+        body[name] = value;
+    }
+    let (status, answer) = fixture.chat(body).await;
+    assert_eq!(status, 200, "{answer}");
+    let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+    let mut sent: Value = serde_json::from_slice(&sent.body).unwrap();
+    sent["model"] = json!("llama");
+    assert_eq!(sent, listed);
 }
 
 #[tokio::test]
@@ -966,7 +995,9 @@ async fn the_engine_gets_the_files_that_pumas_wrote() {
         let mut own = body;
         let object = own.as_object_mut().unwrap();
         let files = crate::request_rules::files(BodyRules::Chat, object);
-        crate::handlers::rewrite_files(files, 0).await.unwrap();
+        crate::handlers::rewrite_files(files, 0, &READERS)
+            .await
+            .unwrap();
         assert_eq!(sent["messages"], own["messages"]);
         sent["messages"][0]["content"][0].clone()
     };
@@ -1061,6 +1092,70 @@ async fn photos_arrive_smaller_and_upright_and_a_chat_may_hold_many_pictures() {
     }
     let read = pictures_of(vec![data_url(ImageFormat::Png); 6]).await;
     assert_eq!(read, vec![samples::picture(); 6]);
+}
+
+/// While a call waits for its picture to be read, nothing else would end it.
+#[tokio::test]
+async fn a_call_whose_files_are_being_read_ends_with_its_caller_and_its_connector() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let url = data_url(ImageFormat::Png);
+    let part = json!({"type": "image_url", "image_url": {"url": url}});
+    let body = json!({"model": "llama", "messages": [{"role": "user", "content": [part]}]});
+    let _all = READERS.all().await;
+    let call = || {
+        let request = fixture.request(reqwest::Method::POST, "/v1/chat/completions");
+        tokio::spawn(request.json(&body).send())
+    };
+    let calls_run = |calls| {
+        let mut in_flight = fixture.handle.watch_in_flight();
+        async move {
+            in_flight
+                .wait_for(|count| *count == calls)
+                .await
+                .map(|_| ())
+        }
+    };
+    let within = std::time::Duration::from_secs(30);
+
+    let left = call();
+    calls_run(1).await.unwrap();
+    left.abort();
+    let ended = tokio::time::timeout(within, calls_run(0)).await;
+    ended.expect("the caller has left").unwrap();
+
+    let stopped = call();
+    calls_run(1).await.unwrap();
+    fixture.handle.close_admission();
+    let answer = tokio::time::timeout(within, stopped).await;
+    let answer = answer.expect("the connector has stopped").unwrap().unwrap();
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let cancelled = fixture.count(ConnectorEndpoint::Chat, Outcome::Cancelled);
+    assert_eq!(cancelled.await, 2);
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn whatever_is_replaced_in_a_stream_counts_as_a_failed_call() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let mut calls = 0;
+    for said in [
+        "failed at /library/llm",
+        r#"{"object":"error","message":"/library/llm"}"#,
+        r#"{"type":"error","message":"/library/llm"}"#,
+        r#"{"error":{"message":"/library/llm"}}"#,
+        r#"["/library/llm"]"#,
+    ] {
+        let call = json!({"model": "llama", "messages": [], "stream": format!("says {said}")});
+        let request = fixture.request(reqwest::Method::POST, "/v1/chat/completions");
+        let answer = request.json(&call).send().await.unwrap();
+        let told = answer.text().await.unwrap();
+        assert!(told.contains("call_failed"), "{said}: {told}");
+        assert!(!told.contains("library"), "{said}: {told}");
+        calls += 1;
+        let failed = fixture.count(ConnectorEndpoint::Chat, Outcome::Failed);
+        assert_eq!(failed.await, calls, "{said}");
+    }
+    assert_eq!(fixture.total_calls().await, calls);
 }
 
 #[tokio::test]
@@ -1324,7 +1419,7 @@ async fn the_production_path_serves_the_gateway_handlers_on_the_servers_state() 
 async fn a_pipeline_error_reaches_the_caller_only_as_a_neutral_code() {
     let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
     let (status, body) = fixture
-        .chat(json!({"model": "llama", "messages": [], "fail": true}))
+        .chat(json!({"model": "llama", "messages": [], "user": "fail"}))
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["error"]["code"], "call_failed");

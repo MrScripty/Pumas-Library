@@ -567,7 +567,9 @@ async fn a_runtime_gets_files_that_pumas_wrote() {
         crate::request_rules::BodyRules::Chat,
         sent.as_object_mut().unwrap(),
     );
-    crate::handlers::rewrite_files(own, 0).await.unwrap();
+    crate::handlers::rewrite_files(own, 0, &super::routes::READERS)
+        .await
+        .unwrap();
     let got = network.pumas.sent_to_runtime();
     assert!(
         got[0].to_string().contains(&sent["messages"].to_string()),
@@ -601,6 +603,34 @@ async fn a_runtime_gets_files_that_pumas_wrote() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert!(reason(&refused).contains("mp4"), "{refused}");
     assert!(network.pumas.sent_to_runtime().is_empty());
+}
+
+/// While a request waits for its picture to be read, nothing else would end it.
+#[tokio::test]
+async fn a_request_whose_files_are_being_read_ends_when_pumas_quits() {
+    use crate::handlers::samples;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let network = Network::plain().await;
+    let png = samples::encoded(&samples::picture(), image::ImageFormat::Png);
+    let url = format!("data:image/png;base64,{}", STANDARD.encode(png));
+    let mut body = chat("writer");
+    body["messages"][0]["content"] = json!([{"type": "image_url", "image_url": {"url": url}}]);
+    let _all = super::routes::READERS.all().await;
+    let request = network
+        .request(Method::POST, "/v1/chat/completions")
+        .bearer_auth(&network.key)
+        .json(&body);
+    let waiting = tokio::spawn(request.send());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    // One that does not end by itself is left to run for five seconds.
+    let began = std::time::Instant::now();
+    network.pumas.shut_down().await;
+    let took = began.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    if let Ok(answer) = soon(waiting).await.unwrap() {
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 }
 
 #[tokio::test]

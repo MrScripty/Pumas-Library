@@ -4,6 +4,7 @@ use super::cloud::{self, CloudOffer, Retold, Unfit};
 use super::usage::{shared_answer, CallRecord, CallUsage, InFlight, BUSY_CODE, LISTENER_REFUSALS};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared, SharedModel};
 use crate::access::Caller;
+use crate::handlers::Readers;
 use crate::http_transport::RequestDisconnect;
 use crate::request_record::Ending;
 use crate::request_rules::{self, BodyRules, Sender};
@@ -23,6 +24,8 @@ use tokio::sync::watch;
 const MAX_BODY_BYTES: usize = crate::server::MAX_REQUEST_BODY_BYTES;
 /// More than any error of the pipeline.
 const MAX_ERROR_BYTES: usize = 64 * 1024;
+
+pub(super) static READERS: Readers = Readers::new();
 
 /// Tool-calling fields, refused unless the owner allows tools.
 const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
@@ -658,7 +661,7 @@ async fn shared_call(
     // Admission: lower priority than the owner. Nothing is admitted after
     // admission closed, nor on this machine's own engines while an owner
     // generation is in flight. A cloud model takes nothing from that one.
-    if !shared.admission_open.load(Ordering::SeqCst)
+    if !*shared.admission_open.borrow()
         || (!model.is_cloud && shared.deps.owner_activity.is_active())
     {
         usage.finish(Outcome::Refused, Some(BUSY_CODE));
@@ -691,16 +694,6 @@ async fn shared_call(
         drop(in_flight);
         return busy();
     }
-    // The engine gets files that Pumas wrote. A cloud model gets text only.
-    if let Decoded::Json(object) = &mut decoded {
-        let files = request_rules::files(body_rules(endpoint), object);
-        if let Err(reason) = crate::handlers::rewrite_files(files, arrived).await {
-            let refused = refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
-            drop(in_flight);
-            return refused;
-        }
-    }
-
     // The generation lifetime's disconnect path: the caller leaving, or the
     // owner: a generation that cannot run beside this one or, for a cloud
     // model, a setting that no longer allows it.
@@ -734,6 +727,33 @@ async fn shared_call(
             std::future::pending::<()>().await;
         }
     });
+    // The engine gets files that Pumas wrote. A cloud model gets text only.
+    if let Decoded::Json(object) = &mut decoded {
+        let files = request_rules::files(body_rules(endpoint), object);
+        let read = tokio::select! {
+            biased;
+            () = RequestDisconnect::from_signal(disconnect.clone()).disconnected() => None,
+            () = shared.admission_closed() => None,
+            read = crate::handlers::rewrite_files(files, arrived, &READERS) => Some(read),
+        };
+        let refused = match read {
+            Some(Ok(_)) => None,
+            Some(Err(reason)) => Some(refuse(
+                StatusCode::BAD_REQUEST,
+                "field_not_allowed",
+                &reason,
+            )),
+            None => {
+                usage.finish(Outcome::Cancelled, None);
+                Some(busy())
+            }
+        };
+        if let Some(refused) = refused {
+            watcher.abort();
+            drop(in_flight);
+            return refused;
+        }
+    }
     let record = CallRecord {
         usage: usage.clone(),
         alias: model.alias.clone(),

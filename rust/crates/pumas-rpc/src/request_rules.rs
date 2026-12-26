@@ -50,9 +50,9 @@ pub(crate) enum Sender {
     /// An app of the owner's on the network. It learns the name of each field
     /// that is not accepted.
     Network,
-    /// A stranger, through a connector that has always sent bodies on as they
-    /// are. Their clients add fields of their own, so what cannot name a file
-    /// or an address passes, and what is unknown inside a message is left out.
+    /// A stranger, through a connector. Their clients add fields of their own,
+    /// so one that is not listed is left out, unless it holds media: the answer
+    /// would be about something else.
     Connector,
 }
 
@@ -110,7 +110,62 @@ const CONNECTOR_CHAT: Fields = &[
     ("reasoning_format", Shape::Plain),
     ("grammar", Shape::Plain),
     ("samplers", Shape::Texts),
+    ("typical_p", Shape::Plain),
+    ("min_keep", Shape::Plain),
+    ("repeat_last_n", Shape::Plain),
+    ("dynatemp_range", Shape::Plain),
+    ("dynatemp_exponent", Shape::Plain),
+    ("xtc_probability", Shape::Plain),
+    ("xtc_threshold", Shape::Plain),
+    ("mirostat", Shape::Plain),
+    ("mirostat_tau", Shape::Plain),
+    ("mirostat_eta", Shape::Plain),
+    ("dry_multiplier", Shape::Plain),
+    ("dry_base", Shape::Plain),
+    ("dry_allowed_length", Shape::Plain),
+    ("dry_penalty_last_n", Shape::Plain),
     ("dry_sequence_breakers", Shape::Texts),
+];
+
+/// What clients and engines call media outside a message.
+const MEDIA: &[&str] = &[
+    "attachments",
+    "audio",
+    "audio_file",
+    "audio_url",
+    "control_image",
+    "file",
+    "file_id",
+    "file_url",
+    "files",
+    "image",
+    "image_data",
+    "image_embeds",
+    "image_url",
+    "image_urls",
+    "images",
+    "init_image",
+    "init_images",
+    "input_audio",
+    "input_file",
+    "input_image",
+    "input_reference",
+    "input_video",
+    "mask",
+    "mask_image",
+    "mask_url",
+    "media",
+    "multi_modal_data",
+    "multimodal_data",
+    "ref_audio",
+    "ref_image",
+    "ref_images",
+    "reference_audio",
+    "reference_image",
+    "reference_images",
+    "video",
+    "video_url",
+    "videos",
 ];
 
 const COMPLETION: Fields = &[
@@ -209,18 +264,26 @@ pub(crate) fn check_fields(
     };
     drop_empty(body);
     body.retain(|_, value| value.as_object().is_none_or(|object| !object.is_empty()));
+    let shape_of = |name: &str| {
+        let mut fields = lists.iter().copied().flatten();
+        fields
+            .find(|(field, _)| *field == name)
+            .map(|(_, shape)| *shape)
+    };
     for (name, value) in body.iter_mut() {
-        let listed = lists
-            .iter()
-            .flat_map(|fields| fields.iter())
-            .find(|(field, _)| field == name);
-        match listed {
-            Some((_, shape)) => check_shape(*shape, from, &shown(name), value)?,
-            None if from == Sender::Connector && names_nothing(value) => {}
+        match shape_of(name) {
+            Some(shape) => check_shape(shape, from, &shown(name), value)?,
+            None if from == Sender::Connector && !is_media(name, value) => {}
             None => return Err(not_accepted(name)),
         }
     }
+    body.retain(|name, _| shape_of(name).is_some());
     Ok(())
+}
+
+/// Whether a field that is not listed holds a file, or says where one is.
+fn is_media(name: &str, value: &Value) -> bool {
+    MEDIA.contains(&name) && has_text(value)
 }
 
 /// Clients send answers back with fields that hold nothing. Those say
@@ -246,15 +309,14 @@ fn shown(name: &str) -> String {
 }
 
 fn not_accepted(name: &str) -> Refusal {
-    format!("the field {} is not accepted from the network", shown(name))
+    format!("the field {} is not accepted", shown(name))
 }
 
-/// Whether a value has no text, and so cannot name anything.
-fn names_nothing(value: &Value) -> bool {
+fn has_text(value: &Value) -> bool {
     match value {
-        Value::Array(items) => items.iter().all(names_nothing),
-        Value::String(_) | Value::Object(_) => false,
-        _ => true,
+        Value::Array(items) => items.iter().any(has_text),
+        Value::Object(object) => object.values().any(has_text),
+        _ => value.is_string(),
     }
 }
 
@@ -603,16 +665,18 @@ fn content(content: &mut Value, from: Sender) -> Result<(), Refusal> {
                     .ok_or("an audio part must have an \"input_audio\"")?;
                 let audio = only(audio, from, "an audio part", &["data", "format"])?;
                 plain_except(audio, "an audio part", "")?;
-                if !audio.get("data").and_then(Value::as_str).is_some_and(is_base64) {
-                    return Err("audio must be inside the request, as base64 \"data\"; audio at an address or in a file is not accepted from the network".into());
+                if !audio
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_base64)
+                {
+                    return Err("audio must be inside the request, as base64 \"data\"; audio at an address or in a file is not accepted".into());
                 }
             }
-            _ => {
-                return Err(format!(
-                    "a message part of type {} is not accepted from the network; send text, image_url or input_audio",
-                    shown(&kind)
-                ))
-            }
+            _ => return Err(format!(
+                "a message part of type {} is not accepted; send text, image_url or input_audio",
+                shown(&kind)
+            )),
         }
     }
     Ok(())
@@ -643,7 +707,7 @@ fn image_part(part: &mut Value, from: Sender, fields: &[&str]) -> Result<(), Ref
     if url.as_str().is_some_and(is_inline_image) {
         Ok(())
     } else {
-        Err("an image must be inside the request, as data:image/png;base64,… (or jpeg, webp, gif or bmp); one at an address or in a file is not accepted from the network".into())
+        Err("an image must be inside the request, as data:image/png;base64,… (or jpeg, webp, gif or bmp); one at an address or in a file is not accepted".into())
     }
 }
 
@@ -740,7 +804,7 @@ fn typed_media(input: &Value) -> Result<(), Refusal> {
             match object.get("encoding").and_then(Value::as_str) {
                 None | Some("png" | "jpeg" | "pcm_s16le" | "pcm_f32le" | "file") => Ok(()),
                 Some(other) => Err(format!(
-                    "media with the encoding {} is not accepted from the network; send images or audio",
+                    "media with the encoding {} is not accepted; send images or audio",
                     shown(other)
                 )),
             }
@@ -915,6 +979,64 @@ mod tests {
             for from in [Sender::Network, Sender::Connector] {
                 let mut body = chat(change.clone());
                 assert!(check(BodyRules::Chat, from, &mut body).is_err(), "{change}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_connectors_callers_have_fields_that_are_not_listed_left_out() {
+        for (rules, body) in [
+            (BodyRules::Chat, chat(json!({}))),
+            (BodyRules::Completion, json!({"model": "m", "prompt": "a"})),
+            (BodyRules::Embedding, json!({"model": "m", "input": "a"})),
+            (BodyRules::Rerank, json!({"query": "a", "documents": ["b"]})),
+            (BodyRules::Image, json!({"model": "m", "prompt": "a"})),
+            (BodyRules::Speech, json!({"model": "m", "input": "a"})),
+        ] {
+            let mut more = body.clone();
+            for (name, value) in [
+                ("session_id", json!("a")),
+                ("lora_path", json!("/a")),
+                ("some", json!({"thing": ["http://127.0.0.1"]})),
+                // Other names of a limit that is listed.
+                ("n_cmpl", json!(4)),
+                ("num_return_sequences", json!(4)),
+                ("n_predict", json!(-1)),
+                ("max_new_tokens", json!(9)),
+                ("Model", json!("a")),
+                ("n ", json!(4)),
+                // A name of media, but none is there.
+                ("image", json!([1, 2])),
+                ("audio", json!(false)),
+            ] {
+                more[name] = value;
+            }
+            check(rules, Sender::Connector, &mut more).unwrap();
+            assert_eq!(more, body);
+        }
+        let mut best = chat(json!({"best_of": 4}));
+        check(BodyRules::Chat, Sender::Connector, &mut best).unwrap();
+        assert_eq!(best, chat(json!({})));
+    }
+
+    #[test]
+    fn a_connectors_callers_are_told_when_media_would_be_left_out() {
+        for (name, value) in [
+            ("image", json!("http://127.0.0.1/a.png")),
+            ("images", json!(["AAAA"])),
+            ("input_image", json!({"url": "file:///a"})),
+            ("ref_audio", json!("a.wav")),
+            ("multi_modal_data", json!({"image": ["/a"]})),
+        ] {
+            for body in [json!({"input": "a"}), chat(json!({}))] {
+                let mut body = body;
+                body[name] = value.clone();
+                let rules = match body.get("input") {
+                    Some(_) => BodyRules::Speech,
+                    None => BodyRules::Chat,
+                };
+                let reason = check(rules, Sender::Connector, &mut body).unwrap_err();
+                assert_eq!(reason, format!("the field \"{name}\" is not accepted"));
             }
         }
     }

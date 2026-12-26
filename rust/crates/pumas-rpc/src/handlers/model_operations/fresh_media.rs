@@ -11,14 +11,32 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-/// Requests whose files are read at once. Requests of the owner's own apps do
-/// not wait for these.
-static READERS: Semaphore = Semaphore::const_new(2);
-
 const MIB: u64 = 1024 * 1024;
 
-/// What the pictures that they read take in memory, in MiB.
-static MEMORY: Semaphore = Semaphore::const_new((fresh_picture::MEMORY / MIB) as usize);
+/// How many requests of one kind of caller have their files read at once, and
+/// what their pictures take in memory, in MiB. Each kind waits only for its
+/// own, and requests of the owner's own apps for none.
+pub(crate) struct Readers {
+    places: Semaphore,
+    memory: Semaphore,
+}
+
+impl Readers {
+    pub(crate) const fn new() -> Self {
+        Self {
+            places: Semaphore::const_new(PLACES as usize),
+            memory: Semaphore::const_new((fresh_picture::MEMORY / MIB) as usize),
+        }
+    }
+
+    /// Every place, so that a test has its requests wait.
+    #[cfg(test)]
+    pub(crate) async fn all(&self) -> SemaphorePermit<'_> {
+        self.places.acquire_many(PLACES).await.unwrap()
+    }
+}
+
+const PLACES: u32 = 2;
 
 /// What Pumas may add to a request before a runtime gets it.
 const SPARE: usize = 64 * 1024;
@@ -27,24 +45,38 @@ type Turn = Arc<SemaphorePermit<'static>>;
 
 /// Put a file that Pumas wrote in the place of each of `files`, the files of a
 /// body that arrived as `arrived` bytes. Says how much larger they are, or why
-/// the request is refused.
-pub(crate) async fn rewrite_files(files: Vec<File<'_>>, arrived: usize) -> Result<usize, String> {
+/// the request is refused. Dropping it ends it, apart from the picture that is
+/// just being read.
+pub(crate) async fn rewrite_files(
+    files: Vec<File<'_>>,
+    arrived: usize,
+    readers: &'static Readers,
+) -> Result<usize, String> {
     if files.is_empty() {
         return Ok(0);
     }
-    let turn = Arc::new(READERS.acquire().await.expect("it is never closed"));
-    tokio::time::timeout(ffmpeg::TIME_LIMIT, rewrite(files, arrived, turn))
+    let rewritten = async {
+        let turn = readers.places.acquire().await.expect("it is never closed");
+        let turn = Arc::new(turn);
+        rewrite(files, arrived, &readers.memory, turn).await
+    };
+    tokio::time::timeout(ffmpeg::TIME_LIMIT, rewritten)
         .await
         .unwrap_or_else(|_| {
             Err(format!(
-                "the files in this request took more than {} seconds to read; send fewer or \
-                 smaller files",
+                "the files in this request were not read within {} seconds; try again later, or \
+                 send fewer or smaller files",
                 ffmpeg::TIME_LIMIT.as_secs()
             ))
         })
 }
 
-async fn rewrite(files: Vec<File<'_>>, arrived: usize, turn: Turn) -> Result<usize, String> {
+async fn rewrite(
+    files: Vec<File<'_>>,
+    arrived: usize,
+    memory: &'static Semaphore,
+    turn: Turn,
+) -> Result<usize, String> {
     let sent: usize = files.iter().map(|file| encoded(file).len()).sum();
     let rest = arrived.saturating_sub(sent) + SPARE;
     let mut room = Room {
@@ -54,6 +86,7 @@ async fn rewrite(files: Vec<File<'_>>, arrived: usize, turn: Turn) -> Result<usi
     let mut places = Vec::new();
     let mut pictures = Vec::new();
     let mut largest = usize::MAX;
+    let mut masked = false;
     for file in files {
         match file {
             File::Picture(url) => {
@@ -65,6 +98,7 @@ async fn rewrite(files: Vec<File<'_>>, arrived: usize, turn: Turn) -> Result<usi
                 // The contract of the typed operations has limits of its own.
                 largest = parts::MAX_IMAGE_BYTES;
                 room.left = room.left.min(parts::MAX_TOTAL_IMAGE_BYTES / 3 * 4);
+                masked |= image.get("role").is_some_and(|role| role == "mask");
                 pictures.push(take(image, "data_base64"));
                 places.push(File::Typed(image));
             }
@@ -77,38 +111,83 @@ async fn rewrite(files: Vec<File<'_>>, arrived: usize, turn: Turn) -> Result<usi
     }
     // Every size is known before the first picture is read, so one that is too
     // large costs nothing, and each gets its part of the room.
-    let plans = reading(turn.clone(), move || {
-        let plan = |data: String| Ok((Plan::of(&decoded(&data)?)?, data));
+    let pictures = reading(turn.clone(), move || {
+        let plan = |data: String| {
+            let plan = Plan::of(&decoded(&data)?)?;
+            Ok(Arc::new(Picture { plan, data }))
+        };
         pictures
             .into_iter()
             .map(plan)
             .collect::<Result<Vec<_>, String>>()
     })
     .await?;
-    let mut pixels: u64 = plans.iter().map(|(plan, _)| plan.pixels()).sum();
-    for (place, (plan, data)) in places.into_iter().zip(plans) {
-        let share = room.left as u64 * plan.pixels() / pixels;
-        pixels -= plan.pixels();
-        let share = (share as usize / 4 * 3).min(largest);
-        let memory = MEMORY
-            .acquire_many(plan.memory.div_ceil(MIB) as u32)
-            .await
-            .expect("it is never closed");
-        let png = reading((turn.clone(), memory), move || {
-            plan.png(&decoded(&data)?, share)
-        })
-        .await?;
-        let png = room.take(&png)?;
-        match place {
-            File::Picture(url) => *url = json!(format!("data:image/png;base64,{png}")),
-            File::Typed(image) => {
-                image.insert("encoding".into(), json!("png"));
-                image.insert("data_base64".into(), json!(png));
+    let mut pixels: u64 = pictures.iter().map(|picture| picture.plan.pixels()).sum();
+    let mut places = places.into_iter();
+    // A mask has the size of its picture, so the two are scaled alike.
+    let alike = if masked { pictures.len() } else { 1 };
+    for pictures in pictures.chunks(alike.max(1)) {
+        let share = |picture: &Arc<Picture>| {
+            let share = room.left as u64 * picture.plan.pixels() / pixels;
+            (share as usize / 4 * 3).min(largest)
+        };
+        let rooms: Vec<usize> = pictures.iter().map(share).collect();
+        pixels -= pictures
+            .iter()
+            .map(|picture| picture.plan.pixels())
+            .sum::<u64>();
+        for png in scaled_alike(pictures, &rooms, memory, &turn).await? {
+            let png = room.take(&png)?;
+            match places.next() {
+                Some(File::Picture(url)) => *url = json!(format!("data:image/png;base64,{png}")),
+                Some(File::Typed(image)) => {
+                    image.insert("encoding".into(), json!("png"));
+                    image.insert("data_base64".into(), json!(png));
+                }
+                Some(File::Recording(_)) | None => unreachable!("only pictures have a place"),
             }
-            File::Recording(_) => unreachable!("they are done"),
         }
     }
     Ok(room.written.saturating_sub(sent))
+}
+
+/// A picture still to be read, its file as base64.
+struct Picture {
+    plan: Plan,
+    data: String,
+}
+
+/// The PNGs of `pictures`, all scaled down by the same ratio, so that each
+/// fits into its part of `rooms`.
+async fn scaled_alike(
+    pictures: &[Arc<Picture>],
+    rooms: &[usize],
+    memory: &'static Semaphore,
+    turn: &Turn,
+) -> Result<Vec<Vec<u8>>, String> {
+    let ratios = pictures.iter().map(|picture| picture.plan.ratio);
+    let mut ratio = ratios.fold(1.0, f64::min);
+    let mut written = Vec::new();
+    while let Some(picture) = pictures.get(written.len()).cloned() {
+        let room = rooms[written.len()];
+        let memory = memory
+            .acquire_many(picture.plan.memory.div_ceil(MIB) as u32)
+            .await
+            .expect("it is never closed");
+        let (png, reached) = reading((turn.clone(), memory), move || {
+            let file = decoded(&picture.data)?;
+            picture.plan.png(&file, room, ratio)
+        })
+        .await?;
+        // One that had to get smaller takes those before it along.
+        if reached < ratio && !written.is_empty() {
+            written.clear();
+        } else {
+            written.push(png);
+        }
+        ratio = reached;
+    }
+    Ok(written)
 }
 
 /// What the files that Pumas writes may take in the request, as base64.
@@ -210,6 +289,10 @@ pub(crate) mod samples {
     use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
     use std::io::Cursor;
 
+    /// The EXIF block of a picture that has to be turned clockwise.
+    pub(crate) const TURNED: &[u8] =
+        b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+
     /// 24 by 16 pixels, its left half red and its right half blue.
     pub(crate) fn picture() -> RgbImage {
         halves(24, 16)
@@ -225,9 +308,8 @@ pub(crate) mod samples {
     /// be turned clockwise, which brings the red to the top.
     pub(crate) fn photo(width: u32, height: u32) -> Vec<u8> {
         let jpeg = encoded(&halves(width, height), ImageFormat::Jpeg);
-        let exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
-        let length = u16::try_from(exif.len() + 2).unwrap().to_be_bytes();
-        [&jpeg[..2], b"\xff\xe1", &length, exif, &jpeg[2..]].concat()
+        let length = u16::try_from(TURNED.len() + 2).unwrap().to_be_bytes();
+        [&jpeg[..2], b"\xff\xe1", &length, TURNED, &jpeg[2..]].concat()
     }
 
     /// Whether a photo, written anew, is upright.
@@ -273,9 +355,12 @@ mod tests {
     use crate::request_rules::{files, BodyRules};
     use image::{ImageFormat, Rgb, RgbImage};
 
+    static READERS: Readers = Readers::new();
+
     async fn rewritten(rules: BodyRules, mut body: Value) -> Result<Value, String> {
         let arrived = body.to_string().len();
-        rewrite_files(files(rules, body.as_object_mut().unwrap()), arrived).await?;
+        let found = files(rules, body.as_object_mut().unwrap());
+        rewrite_files(found, arrived, &READERS).await?;
         Ok(body)
     }
 
@@ -295,6 +380,16 @@ mod tests {
         image::load_from_memory_with_format(&file, ImageFormat::Png)
             .unwrap()
             .into_rgb8()
+    }
+
+    /// A picture that no format makes smaller.
+    fn noise(width: u32, height: u32) -> RgbImage {
+        let mut state = 1_u32;
+        RgbImage::from_fn(width, height, |_, _| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let [red, green, blue, _] = state.to_be_bytes();
+            Rgb([red, green, blue])
+        })
     }
 
     /// The file says that it holds a picture of another size.
@@ -344,6 +439,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_picture_and_its_mask_keep_the_same_size() {
+        // The picture is too large as a PNG and the mask is not, either way
+        // round.
+        let source = samples::encoded(&noise(1900, 1900), ImageFormat::Jpeg);
+        let mask = samples::encoded(
+            &RgbImage::from_pixel(1900, 1900, Rgb([255; 3])),
+            ImageFormat::Png,
+        );
+        let part = |file: &[u8], encoding: &str| json!({"kind": "image", "encoding": encoding, "data_base64": STANDARD.encode(file)});
+        let source = part(&source, "jpeg");
+        let mut mask = part(&mask, "png");
+        mask["role"] = json!("mask");
+        for parts in [[source.clone(), mask.clone()], [mask, source]] {
+            let body = json!({"input": {"kind": "prompt", "parts": parts}});
+            let body = rewritten(BodyRules::Typed, body).await.unwrap();
+            let size = |part: usize| {
+                let data = body["input"]["parts"][part]["data_base64"]
+                    .as_str()
+                    .unwrap();
+                let file = STANDARD.decode(data).unwrap();
+                assert!(file.len() <= parts::MAX_IMAGE_BYTES);
+                image::load_from_memory(&file)
+                    .unwrap()
+                    .into_rgb8()
+                    .dimensions()
+            };
+            assert_eq!(size(0), size(1));
+            assert!((1000..1900).contains(&size(0).0), "{:?}", size(0));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_a_place_has_a_limit_and_each_kind_of_caller_has_its_own() {
+        static BUSY: Readers = Readers::new();
+        let png = samples::encoded(&samples::picture(), ImageFormat::Png);
+        let mut body = chat(&[image_part(&png)]);
+        let _all = BUSY.all().await;
+        let found = files(BodyRules::Chat, body.as_object_mut().unwrap());
+        let refused = rewrite_files(found, 0, &BUSY).await.unwrap_err();
+        assert!(refused.contains("within 60 seconds"), "{refused}");
+        rewritten(BodyRules::Chat, chat(&[image_part(&png)]))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn what_is_not_a_whole_file_is_refused_with_the_reason() {
         let png = samples::encoded(&samples::picture(), ImageFormat::Png);
         let sound = |data: &[u8]| {
@@ -362,13 +503,7 @@ mod tests {
 
     #[tokio::test]
     async fn pictures_that_grow_are_made_to_fit_in_the_request() {
-        let mut state = 1_u32;
-        let noise = RgbImage::from_fn(300, 300, |_, _| {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let [red, green, blue, _] = state.to_be_bytes();
-            Rgb([red, green, blue])
-        });
-        let jpeg = samples::encoded(&noise, ImageFormat::Jpeg);
+        let jpeg = samples::encoded(&noise(300, 300), ImageFormat::Jpeg);
         let sent = 2 * STANDARD.encode(&jpeg).len();
         let parts = [image_part(&jpeg), image_part(&jpeg)];
         // Two PNGs take 720,000 bytes. There is room for `room`.
@@ -376,7 +511,7 @@ mod tests {
             let mut body = chat(&parts);
             let found = files(BodyRules::Chat, body.as_object_mut().unwrap());
             let arrived = MAX_REQUEST_BODY_BYTES - SPARE - room + sent;
-            rewrite_files(found, arrived)
+            rewrite_files(found, arrived, &READERS)
                 .await
                 .map(|larger| (larger, body))
         };

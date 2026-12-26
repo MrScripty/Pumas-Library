@@ -169,6 +169,12 @@ fn is_error(answer: &Value) -> bool {
         || answer["type"] == "error"
 }
 
+/// Whether an event of a local engine is part of an answer. The caller does
+/// not get one that is not.
+fn is_answer(data: &[u8]) -> bool {
+    data == b"[DONE]" || serde_json::from_slice(data).is_ok_and(|event| !is_error(&event))
+}
+
 /// The complete `lines` of a local engine's event stream, without what the
 /// engine says about itself: its errors and comments.
 fn local_events(lines: &[u8]) -> Vec<u8> {
@@ -176,10 +182,7 @@ fn local_events(lines: &[u8]) -> Vec<u8> {
     for line in lines.split_inclusive(|byte| *byte == b'\n') {
         let content = line.trim_ascii();
         if let Some(data) = content.strip_prefix(b"data:") {
-            let data = data.trim_ascii();
-            let is_answer = data == b"[DONE]"
-                || serde_json::from_slice(data).is_ok_and(|event| !is_error(&event));
-            if is_answer {
+            if is_answer(data.trim_ascii()) {
                 out.extend_from_slice(line);
             } else {
                 out.extend_from_slice(format!("data: {}\n", failed()).as_bytes());
@@ -244,7 +247,14 @@ impl Recorder {
             match self.record.usage.record.event(line) {
                 Some(AnswerEnd::Completed) => self.finish(Outcome::Completed),
                 Some(AnswerEnd::Failed(error)) => self.fail(Some(&error)),
-                None => {}
+                None => {
+                    let event = line.trim_ascii().strip_prefix(b"data:");
+                    if self.record.retold.is_none()
+                        && event.is_some_and(|data| !is_answer(data.trim_ascii()))
+                    {
+                        self.fail(None);
+                    }
+                }
             }
         }
     }

@@ -398,12 +398,13 @@ impl RuntimeProfileProcessOwner {
         }
     }
 
-    /// The profile's current launch on `endpoint`, as a request sees it that
-    /// is about to begin; `None` when Pumas runs no process there.
+    /// The profile's current launch, as a request sees it that is about to
+    /// begin; `None` when Pumas runs no process there. A served model without
+    /// an `endpoint` of its own is served by its profile's process.
     pub(crate) fn current_launch(
         &self,
         id: &RuntimeProfileId,
-        endpoint: &RuntimeEndpointUrl,
+        endpoint: Option<&RuntimeEndpointUrl>,
     ) -> Result<Option<OwnedRuntimeLaunch>> {
         let session = self
             .registry
@@ -411,8 +412,22 @@ impl RuntimeProfileProcessOwner {
             .map_err(|_| failure("Runtime process registry poisoned"))?
             .sessions
             .get(id)
-            .filter(|session| &session.spec.endpoint_url == endpoint)
+            .filter(|session| endpoint.is_none_or(|url| url == &session.spec.endpoint_url))
             .cloned();
+        // Once a launch has ended, its profile may stand for another server,
+        // even on the same address.
+        let session = match session {
+            Some(session) => {
+                let state = session
+                    .state
+                    .lock()
+                    .map_err(|_| failure("Runtime process session poisoned"))?;
+                let ended = session.exit.get().is_some() || state.terminal.is_some();
+                drop(state);
+                (!ended).then_some(session)
+            }
+            None => None,
+        };
         Ok(session.map(|session| OwnedRuntimeLaunch {
             profile_id: id.clone(),
             generation: session.generation,
@@ -1159,6 +1174,10 @@ async fn drain_session(session: &Session) -> Result<bool> {
                 // PID file names can still run.
                 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                 if matches!(state.terminal, Some(Err(_)))
+                    // Another drain may have joined the worker just now, with
+                    // its process still in custody.
+                    && state.residual_child.is_none()
+                    && !session.child_custody.is_active()
                     && stale_pid_record(&session.spec.pid_file).is_ok()
                 {
                     state.terminal = Some(Ok(matches!(state.launch, Some(Ok(_)))));
@@ -2157,7 +2176,7 @@ mod tests {
         let fixture = Fixture::new();
         let id = RuntimeProfileId::parse("controlled-fixture").unwrap();
         let endpoint = RuntimeEndpointUrl::parse("http://127.0.0.1:39123").unwrap();
-        let current = || fixture.owner.current_launch(&id, &endpoint).unwrap();
+        let current = || fixture.owner.current_launch(&id, Some(&endpoint)).unwrap();
         assert!(current().is_none());
         fixture.owner.settle_ended(&id).await.unwrap();
         let (config, spec, guard) = fixture.launch(
@@ -2192,9 +2211,8 @@ mod tests {
             output_length: 0,
             ..crashed.clone()
         }));
-        // The profile may come to stand for another server.
-        let other = RuntimeEndpointUrl::parse("http://127.0.0.1:39124").unwrap();
-        assert!(fixture.owner.current_launch(&id, &other).unwrap().is_none());
+        // The profile may come to stand for another server on this address.
+        assert!(current().is_none());
         assert!(exit.status.contains("SIGUSR1"), "{}", exit.status);
 
         fixture.owner.settle_ended(&id).await.unwrap();
@@ -2211,6 +2229,10 @@ mod tests {
         );
         // The next launch has a fate of its own.
         let next = current().unwrap();
+        let other = RuntimeEndpointUrl::parse("http://127.0.0.1:39124").unwrap();
+        let at = |endpoint| fixture.owner.current_launch(&id, endpoint).unwrap();
+        assert!(at(Some(&other)).is_none());
+        assert!(at(None).is_some());
         assert_eq!(fixture.owner.fate(&next).unwrap(), OwnedRuntimeFate::Ending);
         assert_eq!(fate(), OwnedRuntimeFate::Exited(exit.clone()));
         assert!(fixture.owner.stop(&id).await.unwrap());

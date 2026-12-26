@@ -307,7 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   profile.
 - Closing Pumas after an engine crashed or could not start works again. It ended
   with "instance shutdown incomplete" and left an instance entry that blocked
-  the next start.
+  the next start. While an older engine process may still run, its profile
+  cannot be edited or deleted; the refusal says why.
 
 ### Documentation
 

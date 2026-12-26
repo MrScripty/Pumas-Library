@@ -118,12 +118,13 @@ impl PumasApi {
             .snapshot(profile_id)
     }
 
-    /// The process that Pumas runs for a profile on `endpoint`, noted by a
-    /// request before it begins; `None` when the endpoint is not Pumas' own.
+    /// The process that Pumas runs for a profile, noted by a request before it
+    /// begins; `None` when there is none. `endpoint` is where the model is
+    /// served, when it says so.
     pub fn owned_runtime_profile_launch(
         &self,
         profile_id: &RuntimeProfileId,
-        endpoint: &crate::models::RuntimeEndpointUrl,
+        endpoint: Option<&crate::models::RuntimeEndpointUrl>,
     ) -> Result<Option<crate::runtime_profiles::OwnedRuntimeLaunch>> {
         self.try_primary()?
             .runtime_profile_service

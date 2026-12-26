@@ -41,14 +41,13 @@ impl EngineWatch {
             .map(|behavior| behavior.display_name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "The engine".into());
-        let launch = served.endpoint_url.as_ref().and_then(|endpoint| {
-            let api = &state.api;
-            api.owned_runtime_profile_launch(&served.profile_id, endpoint)
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "The engine of a request is unknown");
-                    None
-                })
-        });
+        let launch = state
+            .api
+            .owned_runtime_profile_launch(&served.profile_id, served.endpoint_url.as_ref())
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "The engine of a request is unknown");
+                None
+            });
         Self {
             api: state.api.clone(),
             shutdown: state.shutdown_request.clone(),

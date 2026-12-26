@@ -216,7 +216,8 @@ How a process ended and whether it is gone are separate facts. Once its process
 tree is proven gone, a crashed session counts as stopped: its profile can be
 launched again and closing Pumas releases the instance entry. The entry stays
 only when something may still run, such as a process that did not end or one that
-an existing PID file names.
+an existing PID file names. Until that is settled, the profile cannot be edited or
+deleted, because the change could lose sight of the process.
 
 The frontend may display a decoded startup snapshot while the backend loads,
 but freshness, provenance, and degraded refresh outcomes must be explicit.

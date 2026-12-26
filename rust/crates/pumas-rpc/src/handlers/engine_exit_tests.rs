@@ -284,6 +284,10 @@ async fn a_request_learns_that_its_engine_ran_out_of_gpu_memory_and_a_new_load_w
     for _ in 0..2 {
         // A slow caller asks only after the model was loaded again.
         let slow = EngineWatch::new(&engine.state, &engine.served);
+        // An ONNX model is recorded without an endpoint.
+        let mut served = engine.served.clone();
+        served.endpoint_url = None;
+        let no_endpoint = EngineWatch::new(&engine.state, &served);
         let response = engine.chat("huge", false).await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         let body = json_body(response).await;
@@ -297,6 +301,7 @@ async fn a_request_learns_that_its_engine_ran_out_of_gpu_memory_and_a_new_load_w
         );
         engine.load().await;
         assert_out_of_gpu_memory(&slow.exit_reason().await.unwrap());
+        assert_out_of_gpu_memory(&no_endpoint.exit_reason().await.unwrap());
     }
     // What the engine survived earlier is not why it ends now.
     let endpoint = engine.served.endpoint_url.clone().unwrap();

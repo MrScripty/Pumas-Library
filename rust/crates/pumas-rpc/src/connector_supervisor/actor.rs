@@ -6,14 +6,15 @@ use super::host::{ConnectorHost, ServedModelFact};
 use super::policy::{self, Effective, Pick, StopDelivery};
 use super::{Command, Request};
 use crate::connector_listener::{
-    ConnectorEndpoint, ConnectorListener, ConnectorListenerConfig, ConnectorListenerHandle,
-    ListenerState, ListenerUsage, PauseReason, BUSY_CODE, LISTENER_REFUSALS,
+    CloudOffer, ConnectorEndpoint, ConnectorListener, ConnectorListenerConfig,
+    ConnectorListenerHandle, ListenerState, ListenerUsage, PauseReason, SharedModel, BUSY_CODE,
+    LISTENER_REFUSALS,
 };
 use crate::contract::{
-    ConnectorBlocker, ConnectorBlockerCode, ConnectorCommandOutcome, ConnectorEngine,
-    ConnectorEnrolment, ConnectorInstall, ConnectorPauseReason, ConnectorPolicyParts,
-    ConnectorState, ConnectorStatus, ConnectorStatusParts, ConnectorTokenPlace,
-    ConnectorUsageParts, SetConnectorPolicyParams,
+    CloudSharingRefusal, ConnectorBlocker, ConnectorBlockerCode, ConnectorCommandOutcome,
+    ConnectorEngine, ConnectorEnrolment, ConnectorInstall, ConnectorPauseReason,
+    ConnectorPickedCloudModel, ConnectorPolicyParts, ConnectorState, ConnectorStatus,
+    ConnectorStatusParts, ConnectorTokenPlace, ConnectorUsageParts, SetConnectorPolicyParams,
 };
 use pumas_app_manager::release_binary::{self, ReleaseBinarySpec};
 use pumas_app_manager::source_build::{
@@ -60,6 +61,9 @@ pub(super) enum Message {
 const STOP_GRACE: Duration = Duration::from_secs(10);
 /// How long the stale-instance scan waits for a leftover process.
 const STALE_GRACE: Duration = Duration::from_secs(5);
+/// How often the shared cloud models are looked at again while nothing says
+/// that they changed: a budget resets by the clock, which can also be set.
+const CLOUD_CHECK: Duration = Duration::from_secs(30);
 /// What a refused box token needs: the owner's action, in Pumas's terms
 /// (the connector's own wording names its own commands).
 const TOKEN_REFUSED: &str = "the network no longer accepts this box's token; remove the enrolment and enrol again with a new enrolment code";
@@ -132,6 +136,7 @@ enum Event {
     Served,
     Library,
     Access,
+    Cloud,
     Owner,
     Run(Option<ChildMessage>),
     Enrol(Option<ChildMessage>),
@@ -192,6 +197,10 @@ pub(super) struct Actor {
     run: Option<Run>,
     state: ConnectorState,
     served: Vec<ServedModelFact>,
+    /// The picked cloud models, each with whether it can be offered now.
+    cloud: BTreeMap<String, Result<CloudOffer, CloudSharingRefusal>>,
+    /// When they are looked at again.
+    cloud_check: Option<Instant>,
     held: Option<String>,
     failures: u32,
     restart_at: Option<Instant>,
@@ -276,6 +285,8 @@ pub(super) fn spawn(
             missing: Vec::new(),
         },
         served: Vec::new(),
+        cloud: BTreeMap::new(),
+        cloud_check: None,
         held: settings_error.clone(),
         failures: 0,
         restart_at: None,
@@ -373,6 +384,7 @@ fn placeholder_status() -> ConnectorStatus {
             notice_accepted: None,
             sharing: false,
             picked_models: Vec::new(),
+            picked_cloud_models: Vec::new(),
             allowed_endpoints: Vec::new(),
             endpoints: Vec::new(),
             served_models: Vec::new(),
@@ -513,12 +525,14 @@ impl Actor {
         let mut owner = self.host.owner_activity().subscribe();
         let mut access = self.access.subscribe();
         let mut deleted = self.ledger.subscribe_deleted();
+        let mut cloud_changes = self.host.cloud().changes();
         // Whatever changed between the start and this subscription.
         self.retry_import();
         self.read_picks();
         self.carry_over_usage().await;
         self.refresh_served().await;
         self.refresh_library().await;
+        self.refresh_cloud().await;
         self.reconcile().await;
         self.refresh_usage().await;
         self.publish();
@@ -529,6 +543,7 @@ impl Actor {
                     Some(StopMode::Drain { signalled: false })
                 );
                 let kill_at = self.run.as_ref().and_then(|run| run.kill_at);
+                let cloud_check = self.cloud_check;
                 let (run_messages, listener, in_flight, usage) = match self.run.as_mut() {
                     Some(Run {
                         messages,
@@ -564,6 +579,8 @@ impl Actor {
                     Ok(()) = owner.changed() => Event::Owner,
                     Ok(()) = access.changed() => Event::Access,
                     Ok(()) = deleted.changed() => Event::UsageDeleted,
+                    () = cloud_changes.next(), if cloud_check.is_some() => Event::Cloud,
+                    () = at(cloud_check) => Event::Cloud,
                     message = next(run_messages) => Event::Run(message),
                     message = next(enrol_messages) => Event::Enrol(message),
                     message = next(install_messages) => Event::Install(message),
@@ -610,6 +627,7 @@ impl Actor {
                 }
                 Event::Message(Some(Message::Request(request))) => {
                     let outcome = self.command(request.command).await;
+                    self.refresh_cloud().await;
                     self.reconcile().await;
                     self.refresh_usage().await;
                     let status = self.publish();
@@ -624,6 +642,7 @@ impl Actor {
                 Event::Library => self.refresh_library().await,
                 // The grants are read again below.
                 Event::Access => access_changed = true,
+                Event::Cloud => self.refresh_cloud().await,
                 Event::Owner => {}
                 Event::Run(message) => self.on_run_message(message).await,
                 Event::Enrol(message) => self.on_enrol_message(message).await,
@@ -651,6 +670,7 @@ impl Actor {
             self.retry_import();
             if access_changed {
                 self.read_picks();
+                self.refresh_cloud().await;
             }
             self.reconcile().await;
             self.refresh_usage().await;
@@ -795,14 +815,8 @@ impl Actor {
         if !self.imported || self.access.snapshot().unavailable.is_some() {
             return false;
         }
-        let copy: Vec<PickedModel> = self
-            .picks
-            .iter()
-            .map(|pick| PickedModel {
-                model_id: pick.model_id.clone(),
-                alias: pick.alias.clone(),
-            })
-            .collect();
+        // It would take a cloud model for one of the library.
+        let copy = policy::copies(&self.picks, false);
         let changed = copy != self.settings.picked_models;
         self.settings.picked_models = copy;
         changed
@@ -810,6 +824,10 @@ impl Actor {
 
     fn publish(&mut self) -> ConnectorStatus {
         let effective = self.effective();
+        let is_offered =
+            |model: &SharedModel| matches!(self.cloud.get(&model.model_id), Some(Ok(_)));
+        let offers_local = effective.shared.iter().any(|model| !model.is_cloud);
+        let offers_cloud = effective.shared.iter().any(is_offered);
         let mut state = self.state.clone();
         let mut listener = None;
         let mut in_flight = 0;
@@ -818,7 +836,8 @@ impl Actor {
             listener = Some(run.listener.url());
             // As when usage was read: a call that left since is not in it yet.
             in_flight = self.usage.in_flight as u64;
-            if matches!(state, ConnectorState::Online) {
+            // Cloud models go on: they take nothing from the owner's work here.
+            if matches!(state, ConnectorState::Online) && (offers_local || !offers_cloud) {
                 if let ListenerState::Paused {
                     reason: PauseReason::OwnerActive,
                 } = status.state
@@ -885,6 +904,7 @@ impl Actor {
                 picked_models: self
                     .picks
                     .iter()
+                    .filter(|pick| !pick.is_cloud)
                     .map(|pick| {
                         (
                             pick.model_id.clone(),
@@ -893,11 +913,27 @@ impl Actor {
                         )
                     })
                     .collect(),
+                picked_cloud_models: self
+                    .picks
+                    .iter()
+                    .filter(|pick| pick.is_cloud)
+                    .map(|pick| {
+                        let offer = self.cloud.get(&pick.model_id);
+                        ConnectorPickedCloudModel {
+                            model_id: pick.model_id.clone(),
+                            alias: pick.alias.clone(),
+                            offered: matches!(offer, Some(Ok(_))),
+                            refusal: offer.and_then(|offer| offer.as_ref().err().cloned()),
+                            most_per_request: offer
+                                .and_then(|offer| offer.as_ref().ok()?.most_cost.clone()),
+                        }
+                    })
+                    .collect(),
                 allowed_endpoints: self.settings.allowed_endpoints.clone(),
                 endpoints: policy::endpoint_eligibility(&self.manifest),
                 models: policy::model_eligibility(
                     &self.manifest,
-                    &self.settings.allowed_endpoints,
+                    &self.settings,
                     &self.library,
                     &self.served,
                 ),
@@ -910,7 +946,9 @@ impl Actor {
                             effective
                                 .shared
                                 .iter()
-                                .find(|shared| shared.served_id == fact.served_id)
+                                .find(|shared| {
+                                    !shared.is_cloud && shared.served_id == fact.served_id
+                                })
                                 .map(|shared| shared.alias.clone()),
                             fact.endpoints.iter().map(|endpoint| endpoint.name().to_owned()).collect(),
                             fact.slots,
@@ -937,9 +975,12 @@ impl Actor {
             malformed_lines: self.malformed,
             unknown_events: self.unknown_events,
             reconciled: self.reconciled.clone(),
-            models_note: (self.run.is_some() && effective.shared.is_empty()).then(|| {
+            models_note: (self.run.is_some() && !offers_local && !offers_cloud).then(|| {
                 if self.picks.is_empty() {
                     "sharing runs with no models: no model is picked".to_string()
+                } else if self.picks.iter().all(|pick| pick.is_cloud) {
+                    "sharing runs with no models: no picked cloud model can be offered now"
+                        .to_string()
                 } else {
                     "sharing runs with no models served yet: no picked model is being served by a profile now".to_string()
                 }
@@ -1061,6 +1102,58 @@ impl Actor {
         }
     }
 
+    /// Ask again whether each picked cloud model can be offered.
+    async fn refresh_cloud(&mut self) {
+        let host = self.host.cloud();
+        let ids: Vec<String> = (self.picks.iter())
+            .filter(|pick| pick.is_cloud)
+            .map(|pick| pick.model_id.clone())
+            .collect();
+        self.cloud_check = (!ids.is_empty()).then(|| Instant::now() + CLOUD_CHECK);
+        self.cloud.retain(|id, _| ids.contains(id));
+        for id in ids {
+            let offer = host.offer(&self.id, &id);
+            let Some(offer) = unless_stopping(&mut self.stop, offer).await else {
+                return;
+            };
+            self.cloud.insert(id, offer);
+        }
+    }
+
+    /// Why the owner cannot start to share one of `models`, if so. One that
+    /// is shared already stays, whatever it lacks: it is only not offered.
+    async fn cloud_refusal(
+        &mut self,
+        models: &[PickedModel],
+        endpoints: Option<&[String]>,
+    ) -> Option<String> {
+        let endpoints = endpoints.unwrap_or(&self.settings.allowed_endpoints);
+        let chats = (endpoints.iter()).any(|name| name == ConnectorEndpoint::Chat.name());
+        for model in models {
+            let is_shared = |pick: &Pick| pick.is_cloud && pick.model_id == model.model_id;
+            if self.picks.iter().any(is_shared) {
+                continue;
+            }
+            if !chats {
+                return Some(
+                    "cloud models are shared for chat only, so allow chat requests first".into(),
+                );
+            }
+            let refusal = self.host.cloud().cannot_start(&self.id, &model.model_id);
+            match unless_stopping(&mut self.stop, refusal).await {
+                None => return Some("Pumas is shutting down".into()),
+                Some(Some(refusal)) => {
+                    return Some(format!(
+                        "{} cannot be shared: {}",
+                        model.model_id, refusal.reason
+                    ))
+                }
+                Some(None) => {}
+            }
+        }
+        None
+    }
+
     /// Re-read the library's models (start and library changes only).
     async fn refresh_library(&mut self) {
         let read = self.host.library_models();
@@ -1140,16 +1233,27 @@ impl Actor {
                 }
                 Ok(())
             }
-            Command::SetPolicy(params) => self.set_policy(*params),
+            Command::SetPolicy(params) => self.set_policy(*params).await,
             Command::RemoveEnrollment => self.remove_enrolment().await,
         }
     }
 
-    fn set_policy(&mut self, params: SetConnectorPolicyParams) -> Result<(), String> {
+    async fn set_policy(&mut self, params: SetConnectorPolicyParams) -> Result<(), String> {
         let picks = params
             .picked_models
             .as_deref()
-            .map(policy::validate_picks)
+            .map(|picks| policy::validate_picks(picks, false, &[]))
+            .transpose()?;
+        let cloud = params
+            .picked_cloud_models
+            .as_deref()
+            .map(|named| {
+                let beside = match &picks {
+                    Some(library) => library.clone(),
+                    None => policy::copies(&self.picks, false),
+                };
+                policy::validate_picks(named, true, &beside)
+            })
             .transpose()?;
         let endpoints = params
             .allowed_endpoints
@@ -1169,7 +1273,12 @@ impl Actor {
                 self.manifest.display_name
             ));
         }
-        if picks.is_some() || endpoints.is_some() {
+        if let Some(models) = &cloud {
+            if let Some(reason) = self.cloud_refusal(models, endpoints.as_deref()).await {
+                return Err(reason);
+            }
+        }
+        if picks.is_some() || cloud.is_some() || endpoints.is_some() {
             if !self.imported {
                 let shown = self.picks.clone();
                 self.import_picks()?;
@@ -1187,7 +1296,10 @@ impl Actor {
                     policy::grants(
                         &self.principal,
                         &policy::picks(now, &routable),
-                        picks,
+                        policy::Picked {
+                            library: picks,
+                            cloud,
+                        },
                         endpoints.as_deref(),
                         &self.settings.allowed_endpoints,
                     )
@@ -1982,6 +2094,11 @@ impl Actor {
             return;
         }
         run.listener.close_admission();
+        // A new launch only changes the connector's arguments. Any other stop
+        // is the end of sharing, also for the calls that cost money.
+        if !run.relaunch || !self.settings.sharing {
+            run.listener.end_cloud_calls();
+        }
         match mode {
             StopMode::Drain { .. } => {
                 if run.stopping.is_none() {
@@ -2375,6 +2492,7 @@ fn listener_config(id: &str, effective: &Effective, key: Secret) -> ConnectorLis
         unserved_aliases: effective.unserved.clone(),
         endpoints: effective.endpoints.clone(),
         allow_tools: effective.allow_tools,
+        cloud_calls: effective.cloud_calls,
     }
 }
 

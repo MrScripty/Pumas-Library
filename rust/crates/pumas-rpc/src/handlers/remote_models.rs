@@ -52,23 +52,23 @@ pub(super) fn denied(
     caller
         .decide_model(policy, &model_ref(model), true, operation)
         .denied()
-        .or_else(|| cannot_pay(state, caller, &model.provider_id))
+        .or_else(|| cannot_pay(state, caller, model))
 }
 
-/// Why `caller` may use no model of the provider, whatever it was granted:
-/// only the owner spends without a budget.
-fn cannot_pay(state: &AppState, caller: &Caller, provider: &str) -> Option<Denial> {
+/// Why `caller` may not use the model, whatever it was granted:
+/// only the owner spends without a budget, and a connector's callers need
+/// more than one.
+fn cannot_pay(state: &AppState, caller: &Caller, model: &DiscoveredRemoteModel) -> Option<Denial> {
     let principal = caller.principal();
     let reason = match principal {
         Principal::Owner => return None,
-        Principal::Plugin(_) => Some(
-            "this version of Pumas does not let a connector use the models of cloud providers"
-                .to_owned(),
-        ),
+        Principal::Plugin(id) => super::cloud_sharing::standing(state, id, model)
+            .err()
+            .map(|refusal| refusal.reason),
         _ => match state.api.usage_ledger() {
             Ok(ledger) => {
                 let user = crate::request_record::user_of(state, caller);
-                ledger.budget_missing(principal, user.as_deref(), provider)
+                ledger.budget_missing(principal, user.as_deref(), &model.provider_id)
             }
             Err(_) => Some("cloud requests cannot be recorded now, so none is sent".to_owned()),
         },
@@ -120,7 +120,7 @@ pub(super) fn find(
     Some(match (found, decision.denied()) {
         (None, _) if access.caller.is_owner() => OpenAiServedModelLookup::NotFound,
         (_, Some(denial)) => OpenAiServedModelLookup::Denied(access.caller.told(denial)),
-        (Some(model), None) => match cannot_pay(state, access.caller, &provider.id) {
+        (Some(model), None) => match cannot_pay(state, access.caller, &model) {
             // It was granted, so it may know what else it needs.
             Some(denial) => OpenAiServedModelLookup::Denied(denial),
             None => {

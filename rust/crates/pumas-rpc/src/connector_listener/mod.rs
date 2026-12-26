@@ -22,6 +22,7 @@
 // lands, only the tests do.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub(crate) mod cloud;
 mod owner_activity;
 mod routes;
 mod serving_path;
@@ -30,6 +31,7 @@ mod usage;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use cloud::{CloudOffer, CloudSharing};
 pub(crate) use owner_activity::{track_owner_generation, OwnerActivity};
 pub(crate) use serving_path::{ConnectorServingPath, GatewayServingPath};
 pub(crate) use usage::{ListenerUsage, BUSY_CODE, LISTENER_REFUSALS};
@@ -128,6 +130,9 @@ pub(crate) struct SharedModel {
     pub(crate) model_id: String,
     /// The endpoints it is shared for.
     pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
+    /// A cloud provider runs it. Then `served_id` and `model_id` are both its
+    /// cloud model id, and whether it is offered is asked with each use.
+    pub(crate) is_cloud: bool,
 }
 
 /// What one listener serves. The key is generated per launch
@@ -150,6 +155,8 @@ pub(crate) struct ConnectorListenerConfig {
     pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
     /// Whether requests may carry tool-calling fields.
     pub(crate) allow_tools: bool,
+    /// Calls to cloud models that run at once, whichever models they are.
+    pub(crate) cloud_calls: usize,
 }
 
 impl ConnectorListenerConfig {
@@ -233,6 +240,7 @@ impl std::error::Error for ConnectorListenerError {}
 pub(crate) struct ConnectorListenerDeps {
     pub(crate) serving: Arc<dyn ConnectorServingPath>,
     pub(crate) owner_activity: OwnerActivity,
+    pub(crate) cloud: Arc<dyn CloudSharing>,
 }
 
 impl ConnectorListenerDeps {
@@ -241,6 +249,7 @@ impl ConnectorListenerDeps {
         Self {
             serving: Arc::new(GatewayServingPath::new(state.clone())),
             owner_activity: state.owner_activity.clone(),
+            cloud: Arc::new(crate::handlers::cloud_sharing::AppCloudSharing::new(state)),
         }
     }
 }
@@ -279,6 +288,8 @@ pub(crate) struct ConnectorListenerStatus {
 pub(super) struct Shared {
     pub(super) config: RwLock<Arc<ConnectorListenerConfig>>,
     pub(super) admission_open: AtomicBool,
+    /// The owner turned sharing off: calls to cloud models end now.
+    pub(super) cloud_ended: watch::Sender<bool>,
     pub(super) deps: ConnectorListenerDeps,
     pub(super) in_flight: watch::Sender<usize>,
     /// Shared calls in flight per served model.
@@ -344,6 +355,7 @@ impl ConnectorListener {
         let shared = Arc::new(Shared {
             config: RwLock::new(Arc::new(config)),
             admission_open: AtomicBool::new(true),
+            cloud_ended: watch::Sender::new(false),
             deps,
             in_flight: watch::Sender::new(0),
             per_model: Default::default(),
@@ -397,6 +409,12 @@ impl ConnectorListenerHandle {
     /// Refuse new shared calls from now on; calls in flight continue.
     pub(crate) fn close_admission(&self) {
         self.shared.admission_open.store(false, Ordering::SeqCst);
+    }
+
+    /// End the calls to cloud models that run, each of which costs the owner
+    /// more the longer it goes on.
+    pub(crate) fn end_cloud_calls(&self) {
+        self.shared.cloud_ended.send_replace(true);
     }
 
     /// Shared calls admitted and not yet finished.

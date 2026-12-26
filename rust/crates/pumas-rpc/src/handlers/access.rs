@@ -88,7 +88,10 @@ fn is_connector(state: &AppState, principal: &Principal) -> bool {
 }
 
 /// The grant to set, or why it is refused.
-fn grant_request(state: &AppState, params: SetAccessGrantParams) -> Result<GrantRequest, String> {
+async fn grant_request(
+    state: &AppState,
+    params: SetAccessGrantParams,
+) -> Result<GrantRequest, String> {
     if let Some(unknown) = params.operations.as_ref().and_then(|named| {
         let known = crate::access::operation_names();
         named.iter().find(|name| !known.contains(name)).cloned()
@@ -106,11 +109,20 @@ fn grant_request(state: &AppState, params: SetAccessGrantParams) -> Result<Grant
         // Strangers call through a connector, so each model is chosen and
         // named by the owner.
         match &params.selector {
-            ModelSelector::Model {
-                model: ModelRef::Local(id),
-            } => Some(crate::connector_supervisor::shared_name(id, params.alias)?),
-            ModelSelector::Model { .. } => {
-                return Err("a connector cannot share a remote provider's models yet".into())
+            ModelSelector::Model { model } => {
+                if let (ModelRef::Remote { .. }, Principal::Plugin(connector)) =
+                    (model, &params.principal)
+                {
+                    let id = model.to_string();
+                    let refusal = super::cloud_sharing::cannot_start(state, connector, &id);
+                    if let Some(refusal) = refusal.await {
+                        return Err(format!("{id} cannot be shared: {}", refusal.reason));
+                    }
+                }
+                Some(crate::connector_supervisor::shared_name(
+                    model,
+                    params.alias,
+                )?)
             }
             _ => {
                 return Err("a connector shares models one by one, each under its own name".into())
@@ -134,7 +146,7 @@ pub(crate) async fn set_access_grant(
     params: &Value,
 ) -> pumas_library::Result<Value> {
     let params: SetAccessGrantParams = parse_params("set_access_grant", params)?;
-    let request = match grant_request(state, params) {
+    let request = match grant_request(state, params).await {
         Ok(request) => request,
         Err(reason) => return answer(grant_refused(reason)),
     };

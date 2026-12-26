@@ -5,7 +5,7 @@ import type { AccessPolicyResponse } from '../types/api-access';
 export interface Callers {
   /** By principal, revoked keys included. One that is not here shows by its id. */
   names: ReadonlyMap<string, string>;
-  /** Those that may use cloud models: not revoked, and no connector. */
+  /** Those that may use cloud models: not revoked. */
   budgeted: readonly { principal: string; name: string }[];
   /** The user labels of the endpoint keys. */
   users: readonly string[];
@@ -21,7 +21,7 @@ export function callersOf(policy: AccessPolicyResponse | null): Callers {
       ...keys.map((key) => [`endpoint_key:${key.id}`, key.label] as const),
       ...principals.map(({ principal, name }) => [principal, name] as const),
     ]),
-    budgeted: principals.filter((principal) => !principal.shares_by_name),
+    budgeted: principals,
     users: [...new Set(keys.flatMap((key) => (key.user && !key.revoked_at ? [key.user] : [])))],
     userOf: new Map(keys.flatMap((key) => (key.user ? [[`endpoint_key:${key.id}`, key.user] as const] : []))),
   };

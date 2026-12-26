@@ -56,6 +56,7 @@ const BRIDGE_CALLS = {
   get_connector_status: (api) => api.get_connector_status('community-tokens'),
   install_connector: (api) => api.install_connector('community-tokens'),
   list_connector_versions: (api) => api.list_connector_versions('community-tokens', true),
+  list_connector_cloud_models: (api) => api.list_connector_cloud_models('community-tokens'),
   start_connector_enrollment: (api) => api.start_connector_enrollment('community-tokens', 'INVITE'),
   cancel_connector_enrollment: (api) => api.cancel_connector_enrollment('community-tokens'),
   accept_connector_notice: (api) => api.accept_connector_notice('community-tokens', '1-abc'),

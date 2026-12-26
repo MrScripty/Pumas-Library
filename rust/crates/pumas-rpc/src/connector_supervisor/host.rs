@@ -1,9 +1,13 @@
 //! What the supervisor reads from the server: the listener's dependencies,
 //! the models profiles serve now, and when that set changes.
 
-use crate::connector_listener::{ConnectorEndpoint, ConnectorListenerDeps, OwnerActivity};
+use crate::connector_listener::{
+    CloudSharing, ConnectorEndpoint, ConnectorListenerDeps, OwnerActivity,
+};
+use crate::handlers::cloud_sharing::AppCloudSharing;
 use crate::server::AppState;
 use futures::future::BoxFuture;
+use pumas_library::models::RuntimeEndpointUrl;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 use tokio::sync::broadcast;
@@ -19,6 +23,10 @@ pub(crate) struct ServedModelFact {
     pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
     /// Requests it serves at once, when known.
     pub(crate) slots: Option<u32>,
+    /// Where its runtime answers.
+    pub(crate) endpoint: Option<String>,
+    /// That address is this Pumas's own API.
+    pub(crate) is_this_pumas: bool,
 }
 
 /// A model in the library and the shareable endpoints its own declarations
@@ -79,6 +87,8 @@ pub(crate) trait ConnectorHost: Send + Sync + 'static {
     fn library_models(&self) -> BoxFuture<'static, Result<Vec<LibraryModelFact>, String>>;
     fn listener_deps(&self) -> Result<ConnectorListenerDeps, String>;
     fn owner_activity(&self) -> OwnerActivity;
+    /// Whether the cloud models an owner shares can be offered.
+    fn cloud(&self) -> Arc<dyn CloudSharing>;
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<ServedModelFact>, String>>;
     /// Fires whenever what profiles serve may have changed.
     fn served_changes(&self) -> broadcast::Receiver<()>;
@@ -193,6 +203,20 @@ pub(crate) fn endpoint_for_capability(capability: &str) -> Option<ConnectorEndpo
     }
 }
 
+/// Whether `endpoint` is this Pumas's own API. Its port tells: no other
+/// program of this machine has that one.
+fn is_this_pumas(state: &AppState, endpoint: &RuntimeEndpointUrl) -> bool {
+    let port = |url: &RuntimeEndpointUrl| {
+        let url = url::Url::parse(url.as_str()).ok()?;
+        url.port_or_known_default()
+    };
+    let is_any = matches!(
+        url::Url::parse(endpoint.as_str()).ok().and_then(|url| url.host().map(|host| host.to_owned())),
+        Some(url::Host::Ipv4(address)) if address.is_unspecified()
+    );
+    (endpoint.is_loopback() || is_any) && port(endpoint) == port(&state.gateway_base_url)
+}
+
 impl ConnectorHost for AppConnectorHost {
     fn library_models(&self) -> BoxFuture<'static, Result<Vec<LibraryModelFact>, String>> {
         let state = self.state.upgrade();
@@ -225,6 +249,10 @@ impl ConnectorHost for AppConnectorHost {
 
     fn owner_activity(&self) -> OwnerActivity {
         self.owner_activity.clone()
+    }
+
+    fn cloud(&self) -> Arc<dyn CloudSharing> {
+        Arc::new(AppCloudSharing::of(self.state.clone()))
     }
 
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<ServedModelFact>, String>> {
@@ -273,11 +301,16 @@ impl ConnectorHost for AppConnectorHost {
                                 && capacity.profile_id == model.profile_id
                         })
                         .find_map(|capacity| capacity.slots);
+                    let endpoint = model.endpoint_url;
                     ServedModelFact {
                         model_id: model.model_id,
                         served_id,
                         endpoints,
                         slots,
+                        is_this_pumas: endpoint
+                            .as_ref()
+                            .is_some_and(|endpoint| is_this_pumas(&state, endpoint)),
+                        endpoint: endpoint.map(|endpoint| endpoint.as_str().to_owned()),
                     }
                 })
                 .collect())

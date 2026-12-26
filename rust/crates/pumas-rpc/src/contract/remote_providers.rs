@@ -157,6 +157,23 @@ pub(crate) struct SetRemoteProviderParams {
     /// The owner's own prices, by the provider's model id; `null` removes one.
     #[serde(default)]
     owner_prices: BTreeMap<String, Option<OwnerPriceInput>>,
+    /// The owner accepts what sharing the provider's models through a
+    /// connector means.
+    #[serde(default, deserialize_with = "not_null")]
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "AcceptSharingNoticeParam")
+    )]
+    pub(crate) accept_sharing_notice: Option<AcceptSharingNoticeParam>,
+}
+
+/// The connector, and the version of the notice shown to the owner.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AcceptSharingNoticeParam {
+    pub(crate) connector_id: String,
+    pub(crate) version: String,
 }
 
 impl SetRemoteProviderParams {
@@ -177,6 +194,7 @@ impl SetRemoteProviderParams {
             refresh_interval_seconds: self.refresh_interval_seconds,
             data_controls: self.data_controls,
             owner_prices: self.owner_prices,
+            accept_sharing_notice: None,
         })
     }
 }

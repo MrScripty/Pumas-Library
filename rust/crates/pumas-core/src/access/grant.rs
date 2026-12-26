@@ -116,6 +116,8 @@ impl Grant {
     /// Whether the grant covers `model`, whatever the operation.
     pub fn covers_model(&self, model: &ModelRef) -> bool {
         self.selector.covers(model)
+            && !(shares_cloud_models_unnamed(&self.principal, &self.selector)
+                && model.location() == ExecutionLocation::Remote)
     }
 
     /// Whether the grant covers an operation that goes by any of `names`.
@@ -127,6 +129,17 @@ impl Grant {
             Some(granted) => names.iter().any(|name| granted.contains(name)),
         }
     }
+}
+
+/// Whether the grant would give a plugin's callers cloud models that the owner
+/// did not name. They are strangers who spend the owner's money, so each model
+/// is the owner's choice, also one the provider adds later.
+fn shares_cloud_models_unnamed(principal: &Principal, selector: &ModelSelector) -> bool {
+    matches!(principal, Principal::Plugin(_))
+        && matches!(
+            selector,
+            ModelSelector::Provider { .. } | ModelSelector::AllRemote {}
+        )
 }
 
 /// A grant to set: the grant of the same principal and selector is replaced.
@@ -172,6 +185,11 @@ impl GrantRequest {
         {
             return Err(AccessError::invalid(
                 "the owner may already use every local model; this cannot be narrowed",
+            ));
+        }
+        if shares_cloud_models_unnamed(&self.principal, &self.selector) {
+            return Err(AccessError::invalid(
+                "cloud models are shared one by one: name the model to share",
             ));
         }
         if let Some(alias) = &self.alias {

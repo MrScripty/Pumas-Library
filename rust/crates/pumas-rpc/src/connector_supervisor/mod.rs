@@ -37,7 +37,7 @@ mod host;
 mod policy;
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(all(test, unix))]
 pub(crate) use host::ServedModelFact;

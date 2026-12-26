@@ -184,6 +184,10 @@ pub(crate) struct ConnectorPolicy {
     notice_current: bool,
     sharing: bool,
     picked_models: Vec<ConnectorPickedModel>,
+    /// The cloud models the owner shares, with whether each is offered now.
+    /// Absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    picked_cloud_models: Vec<ConnectorPickedCloudModel>,
     allowed_endpoints: Vec<String>,
     /// Every endpoint with whether the owner can allow it, and why not.
     endpoints: Vec<ConnectorEndpointEligibility>,
@@ -216,6 +220,55 @@ pub(crate) struct ConnectorPickedModel {
     alias: String,
     /// Whether a profile serves it now.
     served: bool,
+}
+
+/// Why a cloud model is not offered to a connector's network, for the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CloudSharingRefusal {
+    pub(crate) code: CloudSharingCode,
+    pub(crate) reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CloudSharingCode {
+    /// No provider that is on lists it, or it is not shared for chat.
+    UnknownModel,
+    /// A request could come back to this machine or its own network.
+    LeadsBack,
+    NotTextChat,
+    /// The price is not known, or a request has no largest size.
+    CostUnknown,
+    /// The owner has not accepted the provider's notice for this connector.
+    NoticeNotAccepted,
+    /// No budget in US dollars is for the connector itself.
+    NoBudget,
+    /// One request can cost more than a whole budget.
+    BudgetTooSmall,
+    /// It is offered again when the budget resets.
+    BudgetSpent,
+    /// The provider or the model cannot be used for now.
+    Unavailable,
+}
+
+/// A cloud model the owner shares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorPickedCloudModel {
+    /// `<provider id>:<the provider's model id>`.
+    pub(crate) model_id: String,
+    /// The name the network sees.
+    pub(crate) alias: String,
+    /// Whether the network can use it now, while the connector runs.
+    pub(crate) offered: bool,
+    /// Why it is not offered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) refusal: Option<CloudSharingRefusal>,
+    /// The most that one request can cost, in US dollars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) most_per_request: Option<String>,
 }
 
 /// Whether the owner can pick a library model, and why not.
@@ -357,6 +410,7 @@ pub(crate) struct ConnectorPolicyParts {
     pub(crate) sharing: bool,
     /// `(model_id, alias, served)`.
     pub(crate) picked_models: Vec<(String, String, bool)>,
+    pub(crate) picked_cloud_models: Vec<ConnectorPickedCloudModel>,
     pub(crate) allowed_endpoints: Vec<String>,
     /// `(endpoint, why not)`.
     pub(crate) endpoints: Vec<(String, Option<String>)>,
@@ -437,6 +491,7 @@ impl ConnectorStatus {
                         served,
                     })
                     .collect(),
+                picked_cloud_models: policy.picked_cloud_models,
                 allowed_endpoints: policy.allowed_endpoints,
                 models: policy
                     .models
@@ -648,6 +703,52 @@ pub(crate) struct ConnectorModelPick {
     pub(crate) alias: Option<String>,
 }
 
+/// `list_connector_cloud_models`: the cloud models the owner can share
+/// through a connector, and what each provider needs first.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorCloudModelsOutcome {
+    pub(crate) success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+    /// Every provider that is on.
+    pub(crate) providers: Vec<ConnectorCloudProvider>,
+    /// The models of the providers that are not refused.
+    pub(crate) models: Vec<ConnectorCloudModel>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorCloudProvider {
+    pub(crate) provider_id: String,
+    pub(crate) name: String,
+    /// What the owner accepts before a model of the provider is shared
+    /// (`accept_sharing_notice` of `set_remote_provider`).
+    pub(crate) notice: pumas_library::remote_providers::NoticeView,
+    /// Why no model of the provider can be shared, whatever the owner sets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) refused: Option<String>,
+    /// Which budget the owner still has to set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) budget_missing: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorCloudModel {
+    pub(crate) model_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    pub(crate) provider_id: String,
+    /// Whether it can be shared once its provider has all it needs.
+    pub(crate) eligible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) refusal: Option<CloudSharingRefusal>,
+    /// The most that one request can cost, in US dollars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) most_per_request: Option<String>,
+}
+
 /// `set_connector_policy`: each field present replaces that part.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -656,6 +757,9 @@ pub(crate) struct SetConnectorPolicyParams {
     pub(crate) connector_id: String,
     #[serde(default)]
     pub(crate) picked_models: Option<Vec<ConnectorModelPick>>,
+    /// The cloud models, by their ids; `picked_models` holds library models.
+    #[serde(default)]
+    pub(crate) picked_cloud_models: Option<Vec<ConnectorModelPick>>,
     #[serde(default)]
     pub(crate) allowed_endpoints: Option<Vec<String>>,
     #[serde(default)]

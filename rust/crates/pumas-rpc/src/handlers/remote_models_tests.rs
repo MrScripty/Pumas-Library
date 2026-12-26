@@ -341,6 +341,24 @@ impl Pumas {
         }
     }
 
+    /// The provider's model list is `list` from now on.
+    #[cfg(unix)] // As the tests of connectors, which use it.
+    pub(crate) async fn lists(&self, path: &'static str, list: Value) {
+        self.api.on(path, list);
+        self.lists_again().await;
+    }
+
+    /// Read the provider's list anew.
+    #[cfg(unix)] // As the tests of connectors, which use it.
+    pub(crate) async fn lists_again(&self) {
+        let providers = &self.state.remote_providers;
+        providers.refresh(self.provider()).await.unwrap();
+        let mut changes = providers.subscribe();
+        while providers.list().await[0].refreshing {
+            changes.changed().await.unwrap();
+        }
+    }
+
     fn provider(&self) -> &str {
         self.id.split(':').next().unwrap()
     }
@@ -821,7 +839,8 @@ async fn the_community_tokens_connector_cannot_share_a_model_of_its_own_gateway(
     .await
     .unwrap();
     assert_eq!(refused["success"], false, "{refused}");
-    assert!(refused["reason"].as_str().unwrap().contains("remote"));
+    let reason = refused["reason"].as_str().unwrap();
+    assert!(reason.contains("round in a loop"), "{reason}");
     // Nor does its listener's caller see the owner's.
     let policy = pumas.state.api.access_policy().unwrap();
     let connector = Caller::connector("community-tokens");

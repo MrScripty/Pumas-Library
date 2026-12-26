@@ -11,7 +11,8 @@ use axum::extract::State;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
-use pumas_library::remote_providers::RemoteProviders;
+
+use pumas_library::remote_providers::{RemoteProviderChange, RemoteProviders};
 use serde_json::Value;
 use std::convert::Infallible;
 use std::future::Future;
@@ -45,9 +46,26 @@ pub(crate) async fn set_remote_provider(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let params: SetRemoteProviderParams = parse_params("set_remote_provider", params)?;
+    let mut params: SetRemoteProviderParams = parse_params("set_remote_provider", params)?;
     let id = params.provider_id.clone();
-    let result = match params.into_change() {
+    let accepted = params.accept_sharing_notice.take();
+    let accepted = accepted
+        .map(|notice| {
+            super::cloud_sharing::connector(state, &notice.connector_id)
+                .map(|connector| {
+                    let with = super::cloud_sharing::shared_with(connector);
+                    (with, notice.version)
+                })
+                .map_err(|refusal| refusal.reason)
+        })
+        .transpose();
+    let change = accepted.and_then(|accepted| {
+        Ok(RemoteProviderChange {
+            accept_sharing_notice: accepted,
+            ..params.into_change()?
+        })
+    });
+    let result = match change {
         Ok(change) => until_shutdown(state, state.remote_providers.set(&id, change)).await,
         Err(reason) => Err(reason),
     };

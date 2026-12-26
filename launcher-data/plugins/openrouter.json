@@ -305,6 +305,14 @@
     },
     "request": {
       "chat": {
+        "forOthers": {
+          "plugins": [
+            {
+              "id": "web",
+              "enabled": false
+            }
+          ]
+        },
         "fields": [
           "provider",
           "reasoning",
@@ -320,6 +328,14 @@
         ]
       },
       "completion": {
+        "forOthers": {
+          "plugins": [
+            {
+              "id": "web",
+              "enabled": false
+            }
+          ]
+        },
         "fields": [
           "provider",
           "reasoning",

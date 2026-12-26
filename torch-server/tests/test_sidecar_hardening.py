@@ -270,9 +270,7 @@ class TokenAuthTests(unittest.IsolatedAsyncioTestCase):
         middleware = self.middleware()
         call_next = Mock()
         for headers in ({}, {"x-pumas-torch-token": "wrong"}):
-            request = types.SimpleNamespace(
-                url=types.SimpleNamespace(path="/api/slots"), headers=headers
-            )
+            request = types.SimpleNamespace(scope={"path": "/api/slots"}, headers=headers)
             response = await middleware(request, call_next)
             self.assertEqual(response.status_code, 401)
         call_next.assert_not_called()
@@ -288,8 +286,17 @@ class TokenAuthTests(unittest.IsolatedAsyncioTestCase):
             ("/v1/completions", {"authorization": "Bearer launch-token"}),
             ("/health", {}),
         ):
-            request = types.SimpleNamespace(url=types.SimpleNamespace(path=path), headers=headers)
+            request = types.SimpleNamespace(scope={"path": path}, headers=headers)
             self.assertEqual(await middleware(request, call_next), "passed")
+
+    async def test_only_the_routed_path_counts(self):
+        request = types.SimpleNamespace(
+            scope={"path": "/api/slots"},
+            url=types.SimpleNamespace(path="/health"),
+            headers={},
+        )
+        response = await self.middleware()(request, Mock())
+        self.assertEqual(response.status_code, 401)
 
 
 class ControlBoundaryTests(unittest.TestCase):

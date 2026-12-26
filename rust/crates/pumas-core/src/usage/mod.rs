@@ -9,6 +9,7 @@
 //! its own, so recording never waits for the disk. What is recorded before a
 //! [`UsageLedger::report`] is asked for is in it.
 
+mod allowance;
 mod budget;
 mod charge;
 mod fold;
@@ -18,12 +19,15 @@ mod record;
 mod report;
 
 #[cfg(test)]
+mod allowance_tests;
+#[cfg(test)]
 mod budget_tests;
 #[cfg(test)]
 mod fold_tests;
 #[cfg(test)]
 mod tests;
 
+pub use allowance::{Allowance, Shortfall};
 pub use budget::{
     Budget, BudgetInput, BudgetLimit, BudgetPeriod, BudgetStatus, SpendCaps, SpendRefusal,
     SpendRefusalKind, UpperBound, APP_MAX_COST_HEADER, GROUP_MAX_COST_HEADER, MAX_COST_HEADER,

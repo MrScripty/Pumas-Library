@@ -4,9 +4,10 @@
 use super::shared::parse_params;
 use crate::connector_supervisor::{Command, ConnectorSupervisor};
 use crate::contract::{
-    AcceptConnectorNoticeParams, ConnectorCommandOutcome, ConnectorIdParams,
-    ConnectorStatusOutcome, ConnectorStatusParams, ConnectorVersionsParams, InstallConnectorParams,
-    SetConnectorPolicyParams, SetConnectorSharingParams, StartConnectorEnrollmentParams,
+    AcceptConnectorNoticeParams, ConnectorCloudModelsOutcome, ConnectorCommandOutcome,
+    ConnectorIdParams, ConnectorStatusOutcome, ConnectorStatusParams, ConnectorVersionsParams,
+    InstallConnectorParams, SetConnectorPolicyParams, SetConnectorSharingParams,
+    StartConnectorEnrollmentParams,
 };
 use crate::server::AppState;
 use axum::extract::State;
@@ -98,6 +99,26 @@ pub(crate) async fn list_connector_versions(
         )?),
         Err(refusal) => answer(*refusal),
     }
+}
+
+/// The cloud models the owner can share through a connector, each with why
+/// not, and what their providers need first.
+pub(crate) async fn list_connector_cloud_models(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: ConnectorIdParams = parse_params("list_connector_cloud_models", params)?;
+    let (reason, (providers, models)) =
+        match super::cloud_sharing::overview(state, &params.connector_id).await {
+            Ok(overview) => (None, overview),
+            Err(reason) => (Some(reason), Default::default()),
+        };
+    Ok(serde_json::to_value(ConnectorCloudModelsOutcome {
+        success: reason.is_none(),
+        reason,
+        providers,
+        models,
+    })?)
 }
 
 pub(crate) async fn start_connector_enrollment(

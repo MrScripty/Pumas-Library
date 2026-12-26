@@ -307,6 +307,20 @@ impl Budget {
         format!("{limit} {} for {what}{who}", self.period.words())
     }
 
+    /// The most `bound` can use and this budget in words, when the first alone
+    /// is more than the whole budget.
+    pub(super) fn is_over(&self, bound: &UpperBound) -> Option<(String, String)> {
+        let (measure, limit) = self.limit.measure().ok()?;
+        let need = bound.of(measure).ok()?;
+        (need > limit).then(|| (measure.words(need), self.name()))
+    }
+
+    pub(super) fn is_overdrawn(&self, totals: &Totals) -> bool {
+        self.limit.measure().map_or(true, |(measure, limit)| {
+            totals.settled.of(measure) + totals.held.of(measure) > limit
+        })
+    }
+
     pub(super) fn status(&self, totals: &Totals, now: DateTime<Local>) -> BudgetStatus {
         let (start, next) = self.period_at(now);
         let (measure, limit) = self.limit.measure().unwrap_or((Measure::Usd, 0));

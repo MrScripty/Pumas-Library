@@ -13,6 +13,7 @@
   "remote": {
     "baseUrl": "https://gateway.communitytokens.org",
     "baseUrlOverride": true,
+    "sharedNetwork": "community-tokens",
     "keysUrl": "https://communitytokens.org/#get-an-api-key",
     "terms": "https://communitytokens.org",
     "privacyPolicy": "https://github.com/economyofwisdom/communitytokens.org/blob/main/docs/architecture/6-security-privacy-and-limits.md",

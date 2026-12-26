@@ -440,7 +440,10 @@ impl ModelLibrary {
     /// One pass of [`Self::keep_volumes`]. `true` when something must wait
     /// and is worth another try later, `None` when a download or an import
     /// uses the library.
-    fn look_after_volumes_unless_busy(&self, control: &CopyControl) -> Result<Option<bool>> {
+    pub(super) fn look_after_volumes_unless_busy(
+        &self,
+        control: &CopyControl,
+    ) -> Result<Option<bool>> {
         if !self.recover_volume_moves_sync(false)? {
             return Ok(None);
         }
@@ -1451,6 +1454,15 @@ impl ModelLibrary {
                 ),
             ));
         }
+        for (file, reason) in &settling.blocked {
+            issues.push(self.model_issue(
+                LibraryVolumeIssueCode::NotOnVolume,
+                volume_id,
+                model_id,
+                Some(&main.join(file)),
+                format!("{model_id} takes its space twice, also in the library: {reason}"),
+            ));
+        }
         let aside = homes::replaced_dir(&self.library_root, model_id);
         let kept = WalkDir::new(&aside)
             .into_iter()
@@ -1612,7 +1624,15 @@ impl ModelLibrary {
                 for count in 2_u64.. {
                     let kept = state.join(&name);
                     if std::fs::symlink_metadata(&kept).is_err() {
-                        return homes::rename_folder(&temporary, &kept);
+                        homes::rename_folder(&temporary, &kept)?;
+                        // A rename that worked does not prove that it is
+                        // still there (Windows).
+                        return kept.is_file().then_some(()).ok_or_else(|| {
+                            PumasError::Other(format!(
+                                "the copy of the library's database is not at {}",
+                                kept.display()
+                            ))
+                        });
                     }
                     if homes::same_content(&temporary, &kept, &CopyControl::default())? {
                         return remove_file_if_present(&temporary);

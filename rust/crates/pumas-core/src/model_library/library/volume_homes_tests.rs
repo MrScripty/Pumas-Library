@@ -1154,6 +1154,60 @@ async fn an_added_weight_that_was_not_linked_is_finished_later() {
     }
 }
 
+/// Take `path` away when the work comes to `step`, as a virus scanner does.
+fn take_away_at(library: &ModelLibrary, step: &'static str, path: PathBuf) {
+    *lock(&library.volumes.at_step) = Some(Arc::new(move |now: &str| {
+        if now == step && path.exists() {
+            std::fs::remove_file(&path).unwrap();
+        }
+    }));
+}
+
+#[tokio::test]
+async fn an_original_stays_when_its_copy_was_taken_away() {
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &FILES).await;
+    let home = home_dir(&fixture.drive.canonicalize().unwrap(), MODEL);
+    take_away_at(
+        &fixture.library,
+        "move out: home entered",
+        home.join(FILES[0]),
+    );
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_ne!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    reads_whole(&dir, "after the move");
+
+    let homed = Homed::new().await;
+    let added = homed.dir.join("extra.gguf");
+    put_weight(&added, b"all of it");
+    take_away_at(
+        homed.library(),
+        "add: weight recorded",
+        homed.home().join("extra.gguf"),
+    );
+    look_after(&homed);
+    *lock(&homed.library().volumes.at_step) = None;
+    assert!(is_regular(&added));
+    assert_eq!(std::fs::read(&added).unwrap(), b"all of it");
+    look_after(&homed);
+    assert!(is_link(&added), "copied again");
+    assert_eq!(std::fs::read(&added).unwrap(), b"all of it");
+}
+
+#[tokio::test]
+async fn looking_after_volumes_does_not_hold_the_library_for_nothing() {
+    let homed = Homed::new().await;
+    let authority = homed.library().mutation_authority.get().unwrap();
+    let _busy = authority.root().try_acquire_execution_grant().unwrap();
+    // With nothing to recover, the pass does not even ask for the library.
+    let passed = homed
+        .library()
+        .look_after_volumes_unless_busy(&CopyControl::default())
+        .unwrap();
+    assert!(passed.is_some());
+}
+
 /// Write `content` in place of `name` when the work comes to `step`.
 fn change_at(library: &ModelLibrary, step: &'static str, path: PathBuf, content: &'static [u8]) {
     let once = AtomicBool::new(false);

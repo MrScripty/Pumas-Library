@@ -31,6 +31,7 @@ use super::settings::{
     effective_pricing, load, notice_lines, notice_version, save, OwnerPrice, OwnerPriceMode,
     ProviderSettings,
 };
+use super::sharing::SharedWith;
 use super::transport::{is_here, Reply, Transport, MAX_BODY};
 use crate::connectors::settings::NoticeAcceptance;
 use crate::metadata::{atomic_read_json, atomic_write_json};
@@ -381,6 +382,9 @@ pub struct RemoteProviderChange {
     pub data_controls: BTreeMap<String, Option<String>>,
     /// By the provider's model id; `None` removes the owner's price.
     pub owner_prices: BTreeMap<String, Option<OwnerPriceInput>>,
+    /// The notice version the owner accepts about sharing this provider's
+    /// models through a connector.
+    pub accept_sharing_notice: Option<(SharedWith, String)>,
 }
 
 #[derive(Debug)]
@@ -503,7 +507,7 @@ pub(super) fn time_text(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-fn now_text() -> String {
+pub(super) fn now_text() -> String {
     time_text(Utc::now())
 }
 
@@ -583,6 +587,10 @@ impl RemoteProviders {
         self.provider(provider)
             .ok()
             .map(|provider| (provider.manifest.as_ref(), model))
+    }
+
+    pub(super) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.inner.providers.iter().map(|it| &*it.manifest.id)
     }
 
     pub async fn list(&self) -> Vec<RemoteProviderView> {
@@ -1501,7 +1509,7 @@ impl Provider {
 
 /// Turned on, with the notice as it is now accepted. A notice that changed
 /// turns the provider off until the owner accepts it again.
-fn is_on(manifest: &RemoteProviderManifest, settings: &ProviderSettings) -> bool {
+pub(super) fn is_on(manifest: &RemoteProviderManifest, settings: &ProviderSettings) -> bool {
     settings.enabled
         && settings
             .notice
@@ -1509,7 +1517,10 @@ fn is_on(manifest: &RemoteProviderManifest, settings: &ProviderSettings) -> bool
             .is_some_and(|notice| notice.version == notice_version(manifest))
 }
 
-fn base_url<'a>(manifest: &'a RemoteProviderManifest, settings: &'a ProviderSettings) -> &'a str {
+pub(super) fn base_url<'a>(
+    manifest: &'a RemoteProviderManifest,
+    settings: &'a ProviderSettings,
+) -> &'a str {
     settings
         .base_url
         .as_deref()
@@ -1534,6 +1545,9 @@ fn apply(
             version: version.clone(),
             accepted_at: now_text(),
         });
+    }
+    if let Some((with, version)) = &change.accept_sharing_notice {
+        super::sharing::accept(manifest, settings, with, version)?;
     }
     if let Some(enabled) = change.enabled {
         settings.enabled = enabled;

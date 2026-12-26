@@ -1,4 +1,5 @@
 import type {
+  ConnectorCloudModelsOutcome,
   ConnectorCommandOutcome,
   ConnectorsOutcome,
   ConnectorStatus,
@@ -31,6 +32,7 @@ export type GetConnectorsResponse = ConnectorsOutcome;
 export type GetConnectorStatusResponse = ConnectorStatusOutcome;
 export type ConnectorCommandResponse = ConnectorCommandOutcome;
 export type ConnectorVersionsResponse = ConnectorVersionsOutcome;
+export type ConnectorCloudModelsResponse = ConnectorCloudModelsOutcome;
 /** One `/events/connector-updates` event's data. */
 export type ConnectorUpdateEvent = ConnectorStatus;
 

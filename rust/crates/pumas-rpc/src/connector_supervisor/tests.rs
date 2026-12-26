@@ -6,7 +6,8 @@
 
 use super::*;
 use crate::connector_listener::{
-    ConnectorEndpoint, ConnectorListenerDeps, ConnectorServingPath, OwnerActivity,
+    cloud::fake::FakeCloud, CloudSharing, ConnectorEndpoint, ConnectorListenerDeps,
+    ConnectorServingPath, OwnerActivity,
 };
 use crate::contract::{ConnectorModelPick, ConnectorStatus};
 use axum::body::Body;
@@ -60,6 +61,7 @@ struct FakeHost {
     served: Arc<Mutex<Vec<ServedModelFact>>>,
     changes: broadcast::Sender<()>,
     owner: OwnerActivity,
+    cloud: FakeCloud,
     /// `(model_id, record metadata)`.
     library: Mutex<Vec<(String, serde_json::Value)>>,
     library_changes: broadcast::Sender<()>,
@@ -72,6 +74,7 @@ impl FakeHost {
         Arc::new(Self {
             served: Arc::new(Mutex::new(vec![served("llm/qwen/qwen3-8b")])),
             changes: broadcast::channel(8).0,
+            cloud: FakeCloud::default(),
             library: Mutex::new(vec![
                 (
                     "llm/qwen/qwen3-8b".into(),
@@ -120,6 +123,8 @@ fn served(model_id: &str) -> ServedModelFact {
         served_id: model_id.into(),
         endpoints: [ConnectorEndpoint::Chat].into(),
         slots: Some(4),
+        endpoint: None,
+        is_this_pumas: false,
     }
 }
 
@@ -145,7 +150,11 @@ impl ConnectorHost for FakeHost {
                 served: self.served.clone(),
             }),
             owner_activity: self.owner.clone(),
+            cloud: Arc::new(self.cloud.clone()),
         })
+    }
+    fn cloud(&self) -> Arc<dyn CloudSharing> {
+        Arc::new(self.cloud.clone())
     }
     fn owner_activity(&self) -> OwnerActivity {
         self.owner.clone()
@@ -174,7 +183,7 @@ struct Harness {
 }
 
 /// Install the fake as if `source_build` had built it.
-fn install_fake(connector_dir: &Path) {
+pub(crate) fn install_fake(connector_dir: &Path) {
     let dir = connector_dir.join("installs").join(COMMIT);
     std::fs::create_dir_all(&dir).unwrap();
     let executable = dir.join("ct-agent");
@@ -346,6 +355,7 @@ impl Harness {
                         })
                         .collect(),
                 ),
+                picked_cloud_models: None,
                 allowed_endpoints: Some(vec!["chat".into()]),
                 allow_tools: None,
                 vouched_only: None,
@@ -1130,6 +1140,7 @@ async fn videos_and_unknown_endpoints_and_duplicate_aliases_are_refused() {
             .command(Command::SetPolicy(Box::new(SetConnectorPolicyParams {
                 connector_id: CONNECTOR.into(),
                 picked_models: None,
+                picked_cloud_models: None,
                 allowed_endpoints: Some(endpoints),
                 allow_tools: None,
                 vouched_only: None,
@@ -1151,6 +1162,7 @@ async fn videos_and_unknown_endpoints_and_duplicate_aliases_are_refused() {
                     alias: None,
                 },
             ]),
+            picked_cloud_models: None,
             allowed_endpoints: None,
             allow_tools: None,
             vouched_only: None,
@@ -1506,6 +1518,9 @@ impl ConnectorHost for StalledHost {
     fn owner_activity(&self) -> OwnerActivity {
         self.0.owner_activity()
     }
+    fn cloud(&self) -> Arc<dyn CloudSharing> {
+        self.0.cloud()
+    }
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<ServedModelFact>, String>> {
         Box::pin(std::future::pending())
     }
@@ -1712,6 +1727,7 @@ async fn settings_that_could_not_be_saved_are_saved_on_the_next_event() {
         .command(Command::SetPolicy(Box::new(SetConnectorPolicyParams {
             connector_id: CONNECTOR.into(),
             picked_models: None,
+            picked_cloud_models: None,
             allowed_endpoints: None,
             allow_tools: Some(true),
             vouched_only: None,
@@ -1930,6 +1946,7 @@ async fn a_takeover_that_cannot_be_saved_is_tried_again_and_loses_nothing() {
                     alias: None,
                 }]
             }),
+            picked_cloud_models: None,
             allowed_endpoints: Some(vec!["chat".into()]),
             allow_tools: None,
             vouched_only: None,
@@ -2099,4 +2116,122 @@ async fn a_changed_grant_reaches_the_running_connector() {
     }
     let (status, body) = harness.shared_chat("llama").await;
     assert_ne!(status, 403, "{body}");
+}
+
+const CLOUD_MODEL: &str = "openrouter:example/one:free";
+
+fn cloud_pick(alias: Option<&str>) -> Command {
+    let params = json!({"connector_id": CONNECTOR,
+        "picked_cloud_models": [{"model_id": CLOUD_MODEL, "alias": alias}]});
+    Command::SetPolicy(Box::new(serde_json::from_value(params).unwrap()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_models_are_picked_beside_the_library_models() {
+    let harness = start(true);
+    let refused = async |command: Command, part: &str| {
+        let outcome = harness.command(command).await;
+        assert_eq!(outcome["success"], false, "{part}: {outcome}");
+        let reason = outcome["reason"].as_str().unwrap();
+        assert!(reason.contains(part), "{reason}");
+    };
+    // Every reason it cannot be offered stands in the way of a new one.
+    refused(cloud_pick(None), "allow chat requests first").await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    refused(cloud_pick(None), "UnknownModel").await;
+    harness.host.cloud.offer_now(CLOUD_MODEL);
+    refused(cloud_pick(Some("qwen3-8b")), "names more than one model").await;
+    let outcome = harness.command(cloud_pick(None)).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    // The name says neither who runs it nor where.
+    let picked = outcome["status"]["policy"]["picked_cloud_models"].clone();
+    assert_eq!(
+        picked,
+        json!([{"model_id": CLOUD_MODEL, "alias": "one:free", "offered": true,
+            "most_per_request": "0.012"}])
+    );
+    let settings = harness.settings();
+    assert_eq!(settings["picked_models"].as_array().unwrap().len(), 1);
+    assert!(!settings.to_string().contains("openrouter"), "{settings}");
+
+    // Each list replaces its own kind only.
+    harness.pick(&[]).await;
+    assert_eq!(harness.status()["policy"]["picked_models"], json!([]));
+    assert_eq!(
+        harness.status()["policy"]["picked_cloud_models"],
+        picked,
+        "the cloud model stays"
+    );
+    // A cloud model has no place among the library's, nor the reverse.
+    for (field, id) in [
+        ("picked_models", CLOUD_MODEL),
+        ("picked_cloud_models", "llm/qwen/qwen3-8b"),
+    ] {
+        let params = json!({"connector_id": CONNECTOR, field: [{"model_id": id}]});
+        let params = serde_json::from_value(params).unwrap();
+        refused(Command::SetPolicy(Box::new(params)), "is not").await;
+    }
+
+    // One that is shared stays so while it is not offered, and says why.
+    use crate::contract::CloudSharingCode;
+    let withhold = |code| harness.host.cloud.withhold(CLOUD_MODEL, code);
+    withhold(CloudSharingCode::NoBudget);
+    harness
+        .wait("the reason", |status| {
+            let model = &status["policy"]["picked_cloud_models"][0];
+            model["offered"] == false && model["refusal"]["code"] == "no_budget"
+        })
+        .await;
+    let again = harness.command(cloud_pick(Some("renamed"))).await;
+    assert_eq!(again["success"], true, "{again}");
+}
+
+#[test]
+fn a_library_model_behind_an_address_that_leads_back_is_not_shared() {
+    let registry = crate::plugins::registry();
+    let manifest = registry.connector(CONNECTOR).unwrap();
+    let settings = pumas_library::connectors::settings::ConnectorSettings {
+        enrolment: Some(
+            serde_json::from_value(
+                json!({"server": "http://127.0.0.1:9", "box_name": "testbox",
+            "enrolled_at": "2026-12-17T00:00:00Z", "account": "a"}),
+            )
+            .unwrap(),
+        ),
+        ..Default::default()
+    };
+    let policy = AccessPolicy::open(
+        tempfile::tempdir().unwrap().path(),
+        pumas_library::secret_store::SecretStore::in_memory().0,
+    );
+    let principal = Principal::plugin(CONNECTOR).unwrap();
+    policy.set_plugin(CONNECTOR, None).unwrap();
+    let model = ModelRef::local("llm/a/b").unwrap();
+    let grant = GrantRequest::new(principal.clone(), ModelSelector::Model { model });
+    policy.set_grant(grant).unwrap();
+    let picks = policy::picks(
+        &policy.grants_of(&principal),
+        &policy::routable_endpoints(manifest),
+    );
+    for (endpoint, is_this_pumas, loops) in [
+        (None, false, false),
+        (Some("http://127.0.0.1:8080/v1"), false, false),
+        (Some("http://192.168.1.5:8000/v1"), false, false),
+        (Some("https://notcommunitytokens.org/v1"), false, false),
+        (Some("http://127.0.0.1:3456/v1"), true, true),
+        (Some("http://127.0.0.1:9/v1"), false, true),
+        (Some("https://communitytokens.org/v1"), false, true),
+        (Some("https://api.communitytokens.org:8443/v1"), false, true),
+    ] {
+        let fact = ServedModelFact {
+            endpoint: endpoint.map(str::to_owned),
+            is_this_pumas,
+            ..served("llm/a/b")
+        };
+        let effective = policy::effective(manifest, &settings, &picks, std::slice::from_ref(&fact));
+        assert_eq!(effective.shared.is_empty(), loops, "{endpoint:?}");
+        let shown = policy::model_eligibility(manifest, &settings, &[], &[fact]);
+        let reason = shown[0].1.clone().unwrap_or_default();
+        assert_eq!(reason.contains("round in a loop"), loops, "{endpoint:?}");
+    }
 }

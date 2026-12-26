@@ -30,6 +30,7 @@ import type {
 } from './api-usage';
 import type {
   ConnectorCommandResponse,
+  ConnectorCloudModelsResponse,
   ConnectorVersionsResponse,
   GetConnectorStatusResponse,
   GetConnectorsResponse,
@@ -102,6 +103,8 @@ export interface DesktopBridgeUtilityAPI {
   install_connector(connectorId: string, version?: string): Promise<ConnectorCommandResponse>;
   /** Every published release of the connector, with why one cannot install here */
   list_connector_versions(connectorId: string, forceRefresh?: boolean): Promise<ConnectorVersionsResponse>;
+  /** The cloud models that can be shared through the connector, and what each provider needs first (ADR 0018) */
+  list_connector_cloud_models(connectorId: string): Promise<ConnectorCloudModelsResponse>;
   /** Enrol this box with the one-time code its network issues (and a server where allowed) */
   start_connector_enrollment(
     connectorId: string,
@@ -119,6 +122,7 @@ export interface DesktopBridgeUtilityAPI {
   set_connector_policy(policy: {
     connector_id: string;
     picked_models?: { model_id: string; alias?: string }[];
+    picked_cloud_models?: { model_id: string; alias?: string }[];
     allowed_endpoints?: string[];
     allow_tools?: boolean;
     vouched_only?: boolean;

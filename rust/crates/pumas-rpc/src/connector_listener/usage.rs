@@ -26,13 +26,14 @@ pub(crate) struct ListenerUsage {
 pub(crate) const BUSY_CODE: &str = "busy";
 
 /// The codes the listener itself refuses a call with, before the pipeline.
-pub(crate) const LISTENER_REFUSALS: [&str; 7] = [
+pub(crate) const LISTENER_REFUSALS: [&str; 8] = [
     "integrations_not_allowed",
     "tools_not_allowed",
     "model_required",
     "model_unavailable",
     "model_not_shared",
     "access_denied",
+    "field_not_allowed",
     BUSY_CODE,
 ];
 
@@ -93,12 +94,14 @@ enum Shape {
 pub(crate) struct CallRecord {
     pub(crate) usage: CallUsage,
     pub(crate) alias: String,
+    /// Writes a cloud model's answer anew.
+    pub(crate) retold: Option<super::cloud::Retold>,
     pub(crate) preempted: Arc<AtomicBool>,
-    /// The caller leaving, or the owner's generation.
+    /// The caller leaving, or the owner.
     pub(crate) ending: Ending,
     /// Stops the preemption watcher when the body ends or is dropped.
     pub(crate) watcher: tokio::task::AbortHandle,
-    /// Told when the owner's generation cannot run beside this call.
+    /// Told when the call has to give way to the owner.
     pub(crate) preempt: watch::Receiver<bool>,
 }
 
@@ -165,6 +168,14 @@ impl Recorder {
         }
     }
 
+    /// Event lines as the caller gets them.
+    fn told(&self, lines: Vec<u8>) -> Vec<u8> {
+        match &self.record.retold {
+            Some(retold) => retold.events(&lines),
+            None => lines,
+        }
+    }
+
     fn scan_events(&mut self, lines: &[u8]) {
         for line in lines.split(|byte| *byte == b'\n') {
             if self.finished {
@@ -209,7 +220,7 @@ pub(crate) fn shared_answer(
         .to_ascii_lowercase();
     let shape = if content_type.starts_with("text/event-stream") {
         Shape::Events(crate::handlers::SseModelEcho::new(record.alias.clone()))
-    } else if content_type.starts_with("application/json") {
+    } else if content_type.starts_with("application/json") || record.retold.is_some() {
         Shape::Json(Vec::new())
     } else {
         Shape::Opaque
@@ -231,7 +242,7 @@ pub(crate) fn shared_answer(
                     biased;
                     _ = preempt.wait_for(|preempted| *preempted) => {
                         recorder.finish(Outcome::Cancelled);
-                        return Err(std::io::Error::other("the shared call was cancelled for the owner's work"));
+                        return Err(std::io::Error::other("the shared call was cancelled by its owner"));
                     }
                     chunk = stream.next() => chunk,
                 };
@@ -242,6 +253,7 @@ pub(crate) fn shared_answer(
                         Shape::Events(echo) => {
                             let out = echo.push(&chunk);
                             recorder.scan_events(&out);
+                            let out = recorder.told(out);
                             if !out.is_empty() {
                                 return Ok(Some((
                                     Bytes::from(out),
@@ -263,13 +275,19 @@ pub(crate) fn shared_answer(
                                 if let Ok(answer) = serde_json::from_slice::<Value>(&buffer) {
                                     recorder.record.usage.record.report_answer(&answer);
                                 }
-                                crate::handlers::echo_in_json(&buffer, &recorder.record.alias)
-                                    .unwrap_or(buffer)
+                                match &recorder.record.retold {
+                                    Some(retold) => retold.whole(&buffer),
+                                    None => crate::handlers::echo_in_json(
+                                        &buffer,
+                                        &recorder.record.alias,
+                                    )
+                                    .unwrap_or(buffer),
+                                }
                             }
                             Shape::Events(echo) => {
                                 let rest = echo.finish();
                                 recorder.scan_events(&rest);
-                                rest
+                                recorder.told(rest)
                             }
                         };
                         recorder.finish(Outcome::Completed);

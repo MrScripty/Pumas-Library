@@ -1,6 +1,8 @@
 //! Each rule of ADR 0017 section 4, against a stub serving path.
 
+use super::cloud::fake::{FakeCloud, MOST_OUTPUT};
 use super::*;
+use crate::contract::CloudSharingCode;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -11,6 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
+const CLOUD_MODEL: &str = "openrouter:example/one";
 
 /// What the stub saw of one forwarded request.
 #[derive(Clone, Debug)]
@@ -160,17 +164,27 @@ fn config(endpoints: &[ConnectorEndpoint]) -> ConnectorListenerConfig {
                 served_id: "llm/secret-model".into(),
                 model_id: "llm/acme/secret-model".into(),
                 endpoints: ConnectorEndpoint::ALL.into(),
+                is_cloud: false,
             },
             SharedModel {
                 alias: "idle".into(),
                 served_id: "llm/not-served".into(),
                 model_id: "llm/acme/not-served".into(),
                 endpoints: ConnectorEndpoint::ALL.into(),
+                is_cloud: false,
+            },
+            SharedModel {
+                alias: "cloudy".into(),
+                served_id: CLOUD_MODEL.into(),
+                model_id: CLOUD_MODEL.into(),
+                endpoints: ConnectorEndpoint::ALL.into(),
+                is_cloud: true,
             },
         ],
         unserved_aliases: [("dropped".to_owned(), "llm/acme/dropped".to_owned())].into(),
         endpoints: endpoints.iter().copied().collect(),
         allow_tools: false,
+        cloud_calls: 2,
     }
 }
 
@@ -192,6 +206,7 @@ struct Fixture {
     ledger: UsageLedger,
     stub: Arc<Stub>,
     owner: OwnerActivity,
+    cloud: FakeCloud,
     handle: ConnectorListenerHandle,
     client: reqwest::Client,
 }
@@ -204,6 +219,7 @@ impl Fixture {
             served_entry("llm/unshared"),
         ]);
         let owner = OwnerActivity::default();
+        let cloud = FakeCloud::default();
         let (directory, usage) = usage();
         let ledger = usage.ledger.clone();
         let handle = ConnectorListener::open(
@@ -211,6 +227,7 @@ impl Fixture {
             ConnectorListenerDeps {
                 serving: Arc::new(StubPath(stub.clone())),
                 owner_activity: owner.clone(),
+                cloud: Arc::new(cloud.clone()),
             },
             usage,
         )
@@ -221,6 +238,7 @@ impl Fixture {
             ledger,
             stub,
             owner,
+            cloud,
             handle,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
         }
@@ -1037,4 +1055,301 @@ async fn shared_calls_arriving_together_take_one_slot_when_capacity_is_unknown()
     statuses.sort();
     assert_eq!(statuses, [200, 503]);
     assert_eq!(fixture.stub.seen.lock().unwrap().len(), 1);
+}
+
+fn cloudy(more: Value) -> Value {
+    let mut body = json!({"model": "cloudy", "messages": [{"role": "user", "content": "hi"}]});
+    let fields = body.as_object_mut().unwrap();
+    fields.extend(more.as_object().unwrap().clone());
+    body
+}
+
+async fn listed(fixture: &Fixture) -> Vec<String> {
+    let request = fixture.request(reqwest::Method::GET, "/v1/models");
+    let list: Value = request.send().await.unwrap().json().await.unwrap();
+    let entries = list["data"].as_array().unwrap();
+    entries
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_cloud_model_is_listed_and_answered_only_while_it_is_offered() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    let is_listed = async || listed(&fixture).await.contains(&"cloudy".to_owned());
+    assert!(!is_listed().await);
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    assert!(is_listed().await);
+    let request = fixture.request(reqwest::Method::GET, "/v1/models");
+    let list = request.send().await.unwrap().text().await.unwrap();
+    // Neither the provider, nor the model's own id, nor its price.
+    for hidden in ["openrouter", "example/one", "0.012"] {
+        assert!(!list.contains(hidden), "{list}");
+    }
+    assert!(list.contains(r#""execution_location":"remote""#), "{list}");
+    assert_eq!(fixture.chat(cloudy(json!({}))).await.0, StatusCode::OK);
+    for code in [
+        CloudSharingCode::BudgetSpent,
+        CloudSharingCode::CostUnknown,
+        CloudSharingCode::Unavailable,
+    ] {
+        fixture.cloud.withhold(CLOUD_MODEL, code);
+        assert!(!is_listed().await, "{code:?}");
+        fixture.stub.seen.lock().unwrap().clear();
+        let (status, body) = fixture.chat(cloudy(json!({}))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"]["code"], "model_unavailable");
+        assert!(!body.to_string().contains("fixture says"), "{body}");
+        assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    let part = |part: Value| json!([{"role": "user", "content": [part]}]);
+    for (field, value) in [
+        ("models", json!(["example/dear"])),
+        ("route", json!("fallback")),
+        ("preset", json!("dear")),
+        (
+            "provider",
+            json!({"order": ["dear"], "max_price": {"prompt": 900}}),
+        ),
+        ("plugins", json!([{"id": "web"}])),
+        ("web_search_options", json!({})),
+        ("service_tier", json!("priority")),
+        ("n", json!(2)),
+        ("best_of", json!(4)),
+        ("store", json!(true)),
+        ("metadata", json!({"a": "b"})),
+        ("user", json!("somebody")),
+        ("modalities", json!(["text", "audio"])),
+        ("audio", json!({"voice": "a"})),
+        ("prediction", json!({"type": "content", "content": "x"})),
+        ("prompt_cache_retention", json!("24h")),
+        ("cache_control", json!({"type": "ephemeral"})),
+        ("reasoning", json!({"effort": "high"})),
+        ("reasoning_effort", json!("high")),
+        ("think", json!(true)),
+        ("max_cost", json!("900")),
+        ("max_tokens", json!(0)),
+        ("max_tokens", json!("many")),
+        ("max_tokens", json!(-1)),
+        ("stream", json!("yes")),
+        ("made_up", json!(1)),
+        ("response_format", json!({"type": "grammar"})),
+        ("messages", json!("hi")),
+        ("messages", json!([{"role": "owner", "content": "hi"}])),
+        (
+            "messages",
+            json!([{"role": "user", "content": "hi", "cache_control": {}}]),
+        ),
+        (
+            "messages",
+            part(json!({"type": "text", "text": "hi", "cache_control": {}})),
+        ),
+        (
+            "messages",
+            part(json!({"type": "image_url", "image_url": {"url": "http://a"}})),
+        ),
+        (
+            "messages",
+            part(json!({"type": "file", "file": {"file_id": "a"}})),
+        ),
+        (
+            "messages",
+            part(json!({"type": "input_audio", "input_audio": {}})),
+        ),
+    ] {
+        let (status, body) = fixture.chat(cloudy(json!({field: value}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {body}");
+        assert_eq!(body["error"]["code"], "field_not_allowed", "{field}");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("messages"));
+        assert!(!body.to_string().contains("made_up"));
+    }
+    for tools in [
+        json!({"tools": [{"type": "function", "function": {"name": "a"}}]}),
+        json!({"messages": [{"role": "assistant", "tool_calls": []}]}),
+    ] {
+        let (status, body) = fixture.chat(cloudy(tools)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "tools_not_allowed");
+    }
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+
+    // What the connector's gateway sends is taken, and an answer is never
+    // longer than the one whose cost was counted.
+    let (status, body) = fixture
+        .chat(cloudy(
+            json!({"max_tokens": 4096, "n": 1, "think": false, "seed": null,
+            "reasoning_effort": "none", "temperature": 0.5, "stop": ["x"]}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seen = fixture.stub.seen.lock().unwrap()[0].clone();
+    let sent: Value = serde_json::from_slice(&seen.body).unwrap();
+    assert_eq!(
+        sent,
+        json!({"model": CLOUD_MODEL, "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": MOST_OUTPUT, "temperature": 0.5, "stop": ["x"]})
+    );
+    assert_eq!(seen.origin.as_deref(), Some("plugin:community-tokens:box"));
+}
+
+#[tokio::test]
+async fn a_cloud_model_is_for_chat_only() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    for path in ["/v1/images/generations", "/v1/audio/speech"] {
+        let request = fixture.request(reqwest::Method::POST, path);
+        let answer = request.json(&cloudy(json!({"prompt": "a"}))).send();
+        let answer = answer.await.unwrap();
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_functions_are_tools_of_a_cloud_model() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    fixture
+        .handle
+        .update(ConnectorListenerConfig {
+            allow_tools: true,
+            ..config(&ConnectorEndpoint::ALL)
+        })
+        .unwrap();
+    let function = json!({"type": "function", "function": {"name": "a", "parameters": {}}});
+    let call = json!({"id": "1", "type": "function", "index": 0,
+        "function": {"name": "a", "arguments": "{}"}});
+    let (status, body) = fixture
+        .chat(cloudy(
+            json!({"tools": [function], "tool_choice": "auto", "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": null, "tool_calls": [call], "reasoning": "x"},
+                {"role": "tool", "tool_call_id": "1", "content": "ok"},
+            ]}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for tool in [
+        json!({"type": "openrouter:web_search"}),
+        json!({"type": "web_search_20250305", "name": "web_search"}),
+        json!({"type": "code_interpreter", "container": {"type": "auto"}}),
+        json!({"type": "function", "function": {"name": "a"}, "cache_control": {}}),
+    ] {
+        let (status, body) = fixture.chat(cloudy(json!({"tools": [tool]}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{tool}");
+        assert_eq!(body["error"]["code"], "field_not_allowed", "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn calls_to_cloud_models_go_beside_the_owners_work_up_to_the_connectors_maximum() {
+    let fixture = Arc::new(Fixture::open(&ConnectorEndpoint::ALL).await);
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    let _owner = fixture.owner.enter();
+    // A model of this machine gives way, as before.
+    let local = json!({"model": "llama", "messages": []});
+    assert_eq!(fixture.chat(local).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    fixture.stub.hold.store(true, Ordering::SeqCst);
+    let ask = || {
+        let fixture = fixture.clone();
+        tokio::spawn(async move { fixture.chat(cloudy(json!({}))).await })
+    };
+    let running = [ask(), ask()];
+    let mut in_flight = fixture.handle.watch_in_flight();
+    in_flight.wait_for(|count| *count == 2).await.unwrap();
+    let (status, body) = fixture.chat(cloudy(json!({}))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], "box_busy");
+    // A budget that ran out lets them end; what they cost is reserved.
+    fixture
+        .cloud
+        .withhold(CLOUD_MODEL, CloudSharingCode::BudgetSpent);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(fixture.handle.in_flight(), 2);
+    fixture.stub.hold.store(false, Ordering::SeqCst);
+    for call in running {
+        assert_eq!(call.await.unwrap().0, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn a_running_call_to_a_cloud_model_ends_when_the_owner_takes_it_back() {
+    for turned_off in [false, true] {
+        let fixture = Arc::new(Fixture::open(&ConnectorEndpoint::ALL).await);
+        fixture.cloud.offer_now(CLOUD_MODEL);
+        fixture.stub.hold.store(true, Ordering::SeqCst);
+        let call = tokio::spawn({
+            let fixture = fixture.clone();
+            async move { fixture.chat(cloudy(json!({}))).await }
+        });
+        let mut in_flight = fixture.handle.watch_in_flight();
+        in_flight.wait_for(|count| *count == 1).await.unwrap();
+        while fixture.stub.seen.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        match turned_off {
+            true => fixture.handle.end_cloud_calls(),
+            false => fixture
+                .cloud
+                .withhold(CLOUD_MODEL, CloudSharingCode::NoBudget),
+        }
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), call);
+        let (status, _) = ended.await.expect("the call ends at once").unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(fixture.stub.cancelled.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[test]
+fn a_cloud_answer_holds_nothing_but_the_answer() {
+    let retold = super::cloud::Retold::new("cloudy".into());
+    let answer = json!({
+        "id": "gen-1", "provider": "Example Host", "model": "example/one-20261201",
+        "object": "chat.completion", "created": 5, "system_fingerprint": "fp",
+        "service_tier": "default", "openrouter_metadata": {"a": 1},
+        "choices": [{"index": 0, "finish_reason": "stop", "native_finish_reason": "end_turn",
+            "logprobs": null, "message": {"role": "assistant", "content": "hi", "refusal": null,
+            "reasoning_details": [{"data": "x"}], "annotations": [{"url": "http://a"}]}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3, "cost": 0.5,
+            "is_byok": true, "cost_details": {"upstream_inference_cost": 0.5}},
+    });
+    let told: Value = serde_json::from_slice(&retold.whole(answer.to_string().as_bytes())).unwrap();
+    assert!(told["id"].as_str().unwrap().starts_with("chatcmpl-"));
+    assert_eq!(told["model"], "cloudy");
+    assert_eq!(
+        told["choices"],
+        json!([{"index": 0, "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "hi"}}])
+    );
+    assert_eq!(
+        told["usage"],
+        json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3})
+    );
+    let names: Vec<_> = told.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(names.len(), 6, "{names:?}");
+
+    let events = format!(
+        ": EXAMPLE PROCESSING\n\nevent: x\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"id": "gen-1", "provider": "Example Host", "choices": [{"index": 0,
+            "delta": {"role": "assistant", "content": "hi", "reasoning_details": []}}]}),
+        json!({"error": {"message": "your balance is $3", "code": 402}, "choices": []}),
+    );
+    let told = String::from_utf8(retold.events(events.as_bytes())).unwrap();
+    for hidden in [
+        "EXAMPLE", "Example", "gen-1", "balance", "402", "event:", "details",
+    ] {
+        assert!(!told.contains(hidden), "{told}");
+    }
+    assert!(told.contains(r#""content":"hi""#) && told.ends_with("data: [DONE]\n\n"));
+    assert!(told.contains(r#""code":"call_failed""#));
 }

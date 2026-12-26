@@ -1197,6 +1197,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         ConnectorStatusOutcome,
         ConnectorIdParams,
         InstallConnectorParams,
+        ConnectorCloudModelsOutcome,
         ConnectorVersionsParams,
         ConnectorVersionsOutcome,
         ConnectorCommandOutcome,

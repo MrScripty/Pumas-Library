@@ -194,6 +194,10 @@ them. It never holds a model name, a fact about a model or a price.
   goes. `baseUrlOverride` lets the owner name another origin of the same
   service. `terms`, `privacyPolicy`, `keysUrl` and the `notice` lines are
   shown before the provider is turned on.
+- `remote.sharedNetwork` is for a provider whose models run on the computers
+  of a network's members: the `network.id` of the connector that shares models
+  with that network. A model of such a provider is never offered to a
+  connector, so a request cannot go round in a loop.
 - `remote.credential` names the `header` that carries the key, the `scheme`
   before it, and an `env` variable that is read when no key is saved.
   The variable may not be one that holds another secret or another

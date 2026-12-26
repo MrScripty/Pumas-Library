@@ -147,6 +147,17 @@ impl Most {
     }
 }
 
+/// The most a text chat can use whose one answer may be as long as the model
+/// allows.
+pub(crate) fn longest_chat() -> Most {
+    Most {
+        answers: 1,
+        // Some providers keep a prompt by themselves and charge for it.
+        cache_writes: CacheWrites::Short,
+        ..Most::default()
+    }
+}
+
 /// What an answer says was used.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Usage {

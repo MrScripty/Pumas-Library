@@ -581,7 +581,7 @@ async fn the_desktop_manages_grants_and_keys_and_a_key_is_in_one_answer_only() {
             "set_access_grant",
             json!({"principal": connector,
                 "selector": {"kind": "model", "model": "openrouter:a/b"}}),
-            "remote",
+            "cannot be shared: OpenRouter is turned off",
         ),
         (
             "set_access_grant",

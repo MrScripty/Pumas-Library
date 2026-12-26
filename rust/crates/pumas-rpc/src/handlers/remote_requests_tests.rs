@@ -870,10 +870,11 @@ async fn a_key_spends_only_its_own_budget_and_a_connector_nothing() {
         (&cap["prompt"], &cap["completion"])
     );
 
-    // A connector is refused whatever it was granted.
+    // A connector needs more than a grant and a budget.
     let connector = Principal::Plugin("community-tokens".into());
     policy.set_plugin("community-tokens", None).unwrap();
-    pumas.grant(connector.clone(), ModelSelector::AllRemote {});
+    let one = pumas.id.parse().unwrap();
+    pumas.grant(connector.clone(), ModelSelector::Model { model: one });
     let limit = json!({"unit": "usd", "amount": "5"});
     pumas
         .set_budget(json!({"principal": connector.to_string(), "limit": limit}))
@@ -881,7 +882,7 @@ async fn a_key_spends_only_its_own_budget_and_a_connector_nothing() {
     let caller = Caller::from(connector);
     let model = pumas.state.remote_providers.model(&pumas.id).unwrap();
     let denial = remote_models::denied(&pumas.state, &model, &policy, &caller, &[]).unwrap();
-    assert!(denial.reason.contains("connector"), "{}", denial.reason);
+    assert!(denial.reason.contains("not accepted"), "{}", denial.reason);
     assert!(remote_models::granted(&pumas.state, &policy, &caller).is_empty());
 }
 

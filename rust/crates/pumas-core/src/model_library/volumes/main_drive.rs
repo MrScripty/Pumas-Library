@@ -167,7 +167,18 @@ fn put(
         Err(error) => return Err(error),
     }
     let put_back = |aside: tempfile::TempDir| {
-        let back = std::fs::read(&old).and_then(|taken| place(state, path, &taken));
+        let taken = match std::fs::read(&old) {
+            Ok(taken) => taken,
+            // Windows moves the file that was at `path` when the move began,
+            // so another program doing the same can take it from here. It
+            // then decides what becomes of it.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => {
+                let _ = aside.keep();
+                return Err(error);
+            }
+        };
+        let back = place(state, path, &taken);
         if back.is_err() {
             // Never lose it: the folder it was moved to stays.
             let _ = aside.keep();
@@ -547,22 +558,30 @@ mod tests {
                         let (barrier, mounts) = (&barrier, &mounts);
                         scope.spawn(move || {
                             barrier.wait();
-                            mark_main_drive(mounts, root).state
+                            mark_main_drive(mounts, root)
                         })
                     });
                     marking.map(|thread| thread.join().unwrap())
                 });
                 let winner = states
                     .iter()
-                    .position(|state| *state == MainDriveMarkerState::Marked)
-                    .unwrap();
-                assert_eq!(states[1 - winner], MainDriveMarkerState::OtherLibrary);
+                    .position(|marker| marker.state == MainDriveMarkerState::Marked)
+                    .unwrap_or_else(|| panic!("stale: {stale}, {states:?}"));
+                let told = &states[1 - winner];
+                assert_eq!(
+                    told.state,
+                    MainDriveMarkerState::OtherLibrary,
+                    "stale: {stale}, {told:?}"
+                );
                 assert_eq!(
                     read(&top).library_path.as_deref(),
                     Some(["a/models", "b/models"][winner])
                 );
-                let left = std::fs::read_dir(top.join(VOLUME_STATE_DIR)).unwrap();
-                assert_eq!(left.count(), 1);
+                let left: Vec<_> = std::fs::read_dir(top.join(VOLUME_STATE_DIR))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name())
+                    .collect();
+                assert_eq!(left, ["volume.json"], "stale: {stale}");
             }
         }
     }

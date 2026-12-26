@@ -1991,11 +1991,16 @@ impl ModelLibrary {
                 self.keep_newer_file(&journal, &file.relative);
                 continue;
             }
-            if let Err(error) = replace_with_symlink(
-                &plan.model_dir().join(&file.relative),
-                &payload.join(&file.relative),
-                &journal.move_id,
-            ) {
+            let copy = payload.join(&file.relative);
+            let replaced = crate::model_library::volumes::homes::require_copy(&copy, file.size)
+                .and_then(|()| {
+                    replace_with_symlink(
+                        &plan.model_dir().join(&file.relative),
+                        &copy,
+                        &journal.move_id,
+                    )
+                });
+            if let Err(error) = replaced {
                 let source = match &error {
                     PumasError::Io {
                         source: Some(source),
@@ -2552,6 +2557,10 @@ impl ModelLibrary {
                 "A placed copy is kept because another model links to it"
             );
         } else if let PlacedCopy::Payload(_) = journal.copy() {
+            // Of a model that was deleted since, nothing is left to keep.
+            if self.index.get(&journal.model_id)?.is_some() {
+                self.require_files_on_main(journal)?;
+            }
             remove_dir_if_present(&journal.copy().dir(&root))?;
             sync_dir(&payloads_root(&root))?;
             self.forget_payload(&journal.payload_id)?;
@@ -2570,6 +2579,10 @@ impl ModelLibrary {
         let Some(authority) = self.mutation_authority.get() else {
             return Ok(true);
         };
+        // Do not hold the library, which refuses other work, for nothing.
+        if self.volumes.journals.list()?.is_empty() && !self.a_volume_has_moved()? {
+            return Ok(true);
+        }
         let _grant = loop {
             match authority.root().try_acquire_execution_grant() {
                 Ok(grant) => break grant,
@@ -2828,6 +2841,16 @@ impl ModelLibrary {
             }
         }
         Ok(())
+    }
+
+    fn a_volume_has_moved(&self) -> Result<bool> {
+        let registry = self.volumes.registry();
+        Ok(registry.load()?.iter().any(|volume| {
+            registry
+                .resolve(volume)
+                .online_root()
+                .is_some_and(|root| root != volume.root)
+        }))
     }
 
     /// A volume found at a new mount point: record the new root and

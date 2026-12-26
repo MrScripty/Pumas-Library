@@ -439,6 +439,8 @@ pub(crate) struct Settling {
     /// The main drive has a weight that the home has too. Whether they are the
     /// same was not looked at.
     pub to_compare: bool,
+    /// Why a weight that the home has too cannot become a link now.
+    pub blocked: Vec<(PathBuf, String)>,
     /// Weights that both sides have with the same content. The one in the main
     /// drive's folder can become a link.
     pub equal: Vec<EqualWeight>,
@@ -456,6 +458,19 @@ pub(crate) struct EqualWeight {
     pub before: Option<Seen>,
 }
 
+/// Fail unless `copy` is a file of `size` bytes: the last look before the
+/// original is replaced by a link to it. Another program may have taken it
+/// away since it was made.
+pub(crate) fn require_copy(copy: &Path, size: u64) -> Result<()> {
+    if std::fs::symlink_metadata(copy).is_ok_and(|now| now.is_file() && now.len() == size) {
+        return Ok(());
+    }
+    Err(PumasError::Other(format!(
+        "the copy {} is missing or incomplete, so the original was kept",
+        copy.display()
+    )))
+}
+
 /// Put a link to `target` in the place of the weight `source`, unless that is
 /// no longer the file that was `before` its content was read. `false` when it
 /// was left there.
@@ -463,6 +478,9 @@ pub(crate) fn link_unchanged(source: &Path, target: &Path, before: Option<&Seen>
     if before.is_none() || seen(source).as_ref() != before {
         return Ok(false);
     }
+    let size =
+        std::fs::metadata(source).map_err(|error| PumasError::io_with_path(error, source))?;
+    require_copy(target, size.len())?;
     replace_with_symlink(source, target, "home")?;
     Ok(true)
 }
@@ -545,11 +563,13 @@ pub(crate) fn settle(
                 };
                 if settled.different.get(relative) == Some(&now) {
                     result.conflicting.push(relative.clone());
-                } else if !compare_weights
-                    // On Windows a program has it open: it cannot become a
+                } else if !compare_weights {
+                    result.to_compare = true;
+                } else if let Err(error) = super::filesystem::replaceable(&in_main) {
+                    // On Windows a program has it open. It cannot become a
                     // link now, so reading it is of no use yet.
-                    || super::filesystem::replaceable(&in_main).is_err()
-                {
+                    let refusal = super::filesystem::replace_blocked(relative, &error);
+                    result.blocked.push((relative.clone(), refusal.reason));
                     result.to_compare = true;
                 } else {
                     let before = seen(&in_main);

@@ -918,6 +918,14 @@ impl ModelLibrary {
             let links = placed_links(&model_dir);
             if links.is_empty() {
                 local_models += 1;
+                placements.extend(self.placement_without_links(
+                    record.id,
+                    &registered,
+                    &resolutions,
+                    &journals,
+                    &moves,
+                    &refusals,
+                )?);
                 continue;
             }
             referenced.extend(
@@ -1098,6 +1106,53 @@ impl ModelLibrary {
             found_search,
             main_drive_marker,
         })
+    }
+
+    /// What to say of a model whose files are all on the main drive, when a
+    /// move of it is not over.
+    fn placement_without_links(
+        &self,
+        model_id: String,
+        registered: &[RegisteredVolume],
+        resolutions: &[VolumeResolution],
+        journals: &[MoveJournal],
+        moves: &HashMap<String, MoveEntry>,
+        refusals: &HashMap<String, VolumeRefusal>,
+    ) -> Result<Option<ModelPlacement>> {
+        if moves.get(&model_id).is_some_and(MoveEntry::running) {
+            // The move says so itself.
+            return Ok(None);
+        }
+        let Some(refusal) = self.volumes.unfinished_move_in(&model_id, journals) else {
+            return Ok(None);
+        };
+        // Stopped before the first link was made.
+        let switching = journals
+            .iter()
+            .find(|journal| journal.model_id == model_id && blocks_model(journal));
+        let deletion_refused = match switching {
+            Some(_) => Some(refusal.clone()),
+            // Its former copy is removed with it.
+            None => self
+                .index
+                .home_of(&model_id)?
+                .and_then(|home| refusals.get(&home.volume_id).cloned()),
+        };
+        Ok(Some(ModelPlacement {
+            model_id,
+            volume_id: PRIMARY_VOLUME_ID.to_string(),
+            state: if switching.is_some() {
+                ModelPlacementState::Interrupted
+            } else {
+                ModelPlacementState::Online
+            },
+            reason: switching
+                .map(|journal| self.interruption_reason(journal, registered, resolutions)),
+            placed_files: 0,
+            payload_bytes: 0,
+            changes_refused: Some(refusal),
+            deletion_refused,
+        }))
     }
 
     /// Payloads and staging directories on online volumes (and primary
@@ -1417,13 +1472,13 @@ impl ModelLibrary {
             }
         }
         let resolution = registry.resolve(&volume);
-        users.extend(
-            self.index
-                .homes()?
-                .into_iter()
-                .filter(|home| home.volume_id == volume_id)
-                .map(|home| home.model_id),
-        );
+        let mut homed: BTreeSet<String> = self
+            .index
+            .homes()?
+            .into_iter()
+            .filter(|home| home.volume_id == volume_id)
+            .map(|home| home.model_id)
+            .collect();
         let online = resolution.online_root().is_some();
         let mut forgotten = Vec::new();
         let mut left_there = BTreeSet::new();
@@ -1431,14 +1486,22 @@ impl ModelLibrary {
             if journal.volume_id != volume_id {
                 continue;
             }
-            if blocks_model(&journal) {
-                users.insert(journal.model_id);
-            } else if online {
+            // The model itself is on the main drive again, or deleted, or on
+            // its way: there is nothing a person could move or delete now.
+            let stopped = blocks_model(&journal);
+            let was_home =
+                (stopped || leftover(&journal) || journal.kind == JournalKind::DeletePayload)
+                    && homed.remove(&journal.model_id);
+            if stopped {
+                users.remove(&journal.model_id);
+            }
+            if stopped || online || was_home {
                 left_there.insert(journal.model_id);
             } else {
                 forgotten.push(journal);
             }
         }
+        users.append(&mut homed);
         if !users.is_empty() {
             let shown: Vec<_> = users.iter().take(5).cloned().collect();
             return Ok(VolumeRefusal::new(

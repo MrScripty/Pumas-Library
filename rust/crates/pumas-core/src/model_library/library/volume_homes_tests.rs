@@ -392,6 +392,122 @@ async fn a_home_that_waits_for_removal_is_read_again_first() {
     );
 }
 
+/// A move back that stopped while switching leaves the records to its end.
+/// Until then no write, not even one of background work that asks nobody
+/// first, may replace what another computer changed on the drive meanwhile.
+#[tokio::test]
+async fn nothing_is_written_while_a_move_back_waits_in_the_middle_of_its_switch() {
+    let mut homed = Homed::new().await;
+    homed
+        .library()
+        .set_volume_crash_point(Some((JournalPhase::Switching, 1)));
+    let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+    edit_elsewhere(&homed.root(), MODEL, "edited elsewhere");
+    homed.library().read_volumes(true).unwrap();
+    let mut record = homed.library().index().get(MODEL).unwrap().unwrap();
+    record.metadata["notes"] = "by background work".into();
+    let refused = homed.library().index().upsert(&record).unwrap_err();
+    assert!(refused.to_string().contains("being switched"), "{refused}");
+    homed.note("by a person").await.unwrap_err();
+    assert!(kept_there(&homed).contains("edited elsewhere"));
+
+    let report = homed.report().await;
+    let placement = &report.placements[0];
+    assert!(placement.changes_refused.is_some(), "{placement:?}");
+    restart(&mut homed.fixture).await;
+    // The move back is over, and the volume keeps the edit until a person
+    // looked at it.
+    assert!(kept_there(&homed).contains("edited elsewhere"));
+    let report = homed.report().await;
+    assert_eq!(report.placements[0].volume_id, PRIMARY_VOLUME_ID);
+    assert!(report.placements[0].changes_refused.is_some());
+}
+
+fn kept_there(homed: &Homed) -> String {
+    let there = VolumeIndex::open_to_read(&volume_library(&homed.root())).unwrap();
+    format!("{:?}", there.records(MODEL).unwrap())
+}
+
+/// A model that is on the main drive again, with its former copy waiting for
+/// removal, says that it takes no edits before one is tried, and nobody is
+/// told to move it to where it is.
+#[tokio::test]
+async fn a_model_moved_back_whose_former_copy_is_kept_says_what_is_refused() {
+    let mut homed = Homed::new().await;
+    homed
+        .library()
+        .set_volume_crash_point(Some((JournalPhase::Cleaning, 0)));
+    move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    edit_elsewhere(&homed.root(), MODEL, "edited elsewhere");
+    restart(&mut homed.fixture).await;
+
+    let report = homed.report().await;
+    let [placement] = report.placements.as_slice() else {
+        panic!("{:?}", report.placements);
+    };
+    assert_eq!(placement.volume_id, PRIMARY_VOLUME_ID);
+    assert_eq!(placement.state, ModelPlacementState::Online);
+    assert!(placement.deletion_refused.is_none());
+    let said = &placement.changes_refused.as_ref().unwrap().reason;
+    let refused = homed.note("edited here").await.unwrap_err().to_string();
+    assert!(refused.contains(said.as_str()), "{refused} / {said}");
+
+    for away in [false, true] {
+        if away {
+            homed.unplug();
+            let report = homed.report().await;
+            let refused = report.placements[0].deletion_refused.as_ref().unwrap();
+            assert_eq!(refused.code, VolumeRefusalCode::VolumeOffline);
+            let tried = homed.library().delete_model(MODEL, false).await;
+            assert!(tried.is_err(), "{tried:?}");
+        }
+        let removed = homed
+            .library()
+            .unregister_library_volume(&homed.volume)
+            .await
+            .unwrap();
+        let UnregisterVolumeOutcome::Refused { code, reason, .. } = removed else {
+            panic!("{removed:?}");
+        };
+        assert_eq!(code, VolumeRefusalCode::VolumeInUse);
+        assert!(reason.contains(MODEL), "{reason}");
+        assert!(!reason.contains("move them to"), "{reason}");
+    }
+    homed.plug_in();
+}
+
+/// A move that stopped before the first file of the model became a link is
+/// shown as stopped, not as a model on the main drive.
+#[tokio::test]
+async fn a_move_that_stopped_before_its_first_link_is_shown_as_stopped() {
+    let homed = Homed::new().await;
+    let other = "llm/acme/other";
+    add_model(homed.library(), other, &["other.gguf"]).await;
+    *lock(&homed.library().volumes.stop_at) = Some("move out: switch recorded".into());
+    let status = move_and_wait(homed.library(), other, &homed.volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+    homed.unplug();
+
+    let report = homed.report().await;
+    let placement = report
+        .placements
+        .iter()
+        .find(|placement| placement.model_id == other)
+        .unwrap();
+    assert_eq!(placement.volume_id, PRIMARY_VOLUME_ID);
+    assert_eq!(placement.state, ModelPlacementState::Interrupted);
+    assert!(placement.reason.is_some());
+    assert!(placement.changes_refused.is_some());
+    assert!(placement.deletion_refused.is_some());
+    homed
+        .library()
+        .delete_model(other, false)
+        .await
+        .unwrap_err();
+    homed.plug_in();
+}
+
 #[tokio::test]
 async fn a_returning_volume_replaces_adds_and_reports() {
     let homed = Homed::new().await;

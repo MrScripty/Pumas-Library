@@ -250,8 +250,8 @@ fn picture(bits: &mut Bits<'_>, mut size: Size, most: u64) -> Option<u64> {
                 // Few colours: several pixels are written as one.
                 let together = match colors {
                     ..=2 => 3,
-                    ..=4 => 2,
-                    ..=16 => 1,
+                    3..=4 => 2,
+                    5..=16 => 1,
                     _ => 0,
                 };
                 size.0 = size.0.div_ceil(1 << together);
@@ -299,7 +299,7 @@ fn small_picture(bits: &mut Bits<'_>, (width, height): Size) -> Option<u32> {
                 }
             }
             // Earlier pixels once more: how many, and from where.
-            length @ ..280 => {
+            length @ 256..280 => {
                 left = left.checked_sub(u64::from(number(bits, length - 256)?))?;
                 let from = distance.next(bits)?;
                 number(bits, from)?;

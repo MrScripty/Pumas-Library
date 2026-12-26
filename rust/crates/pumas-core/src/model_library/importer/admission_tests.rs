@@ -1,5 +1,6 @@
 //! An unavailable copied publication is a pre-admission refusal. Once guarded
-//! importer effects start, failures remain owned and visible to shutdown.
+//! importer effects may have changed something, failures remain owned and
+//! visible to shutdown.
 
 use super::tests::{custody_fixture, orphan_spec};
 use super::*;

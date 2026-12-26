@@ -23,8 +23,10 @@ type Picture = ImageBuffer<Rgba<u16>, Vec<u16>>;
 /// the ones before it are mixed with the source. Image models work on cells of
 /// 8 pixels, so the smallest mark they can see keeps an unmixed middle.
 const FADE: u8 = 4;
-/// What a PNG says its numbers mean.
-const COLOUR_CHUNKS: [&[u8]; 5] = [b"cICP", b"iCCP", b"sRGB", b"gAMA", b"cHRM"];
+/// What a PNG says its numbers mean, besides a profile, and how long each is.
+/// Readers may refuse a file with one of another length, or two of a kind.
+const COLOUR_CHUNKS: [(&[u8; 4], usize); 4] =
+    [(b"cICP", 4), (b"sRGB", 1), (b"gAMA", 4), (b"cHRM", 32)];
 /// What `sd-server` writes about a generation (its prompt and settings).
 const TEXT_CHUNKS: [&[u8]; 3] = [b"tEXt", b"zTXt", b"iTXt"];
 /// The signature and `IHDR`, which come first in every PNG.
@@ -120,7 +122,6 @@ fn composed(
     let edited = DynamicImage::from_decoder(decoder).map_err(unreadable)?;
     let original = parts::decoded(source)?;
     let layout = Layout {
-        colour: original.color().has_color(),
         alpha: original.color().has_alpha() || edited.color().has_alpha(),
         sixteen: [original.color(), edited.color()]
             .iter()
@@ -256,7 +257,6 @@ fn weigh(image: &mut Picture, weight: impl Fn(u64, u64) -> u64) {
 /// How the answer stores its pixels: as the source or the engine does,
 /// whichever holds more, so neither loses anything.
 struct Layout {
-    colour: bool,
     alpha: bool,
     sixteen: bool,
 }
@@ -282,20 +282,22 @@ fn encoded(
     let mut encoder =
         PngEncoder::new_with_quality(&mut bytes, CompressionType::Default, FilterType::Adaptive);
     let mut carried = Vec::new();
-    match encoding {
-        ImageEncoding::Jpeg => {
-            if let Some(profile) = jpeg_profile(&source) {
-                encoder
-                    .set_icc_profile(profile)
-                    .map_err(ImageError::Unsupported)?;
-            }
+    let profile = match encoding {
+        ImageEncoding::Jpeg => jpeg_profile(&source),
+        ImageEncoding::Png => {
+            carried.extend(COLOUR_CHUNKS.iter().flat_map(|(kind, length)| {
+                chunks(&source, &[*kind])
+                    .next()
+                    .filter(|chunk| chunk.len() == length + 12)
+                    .unwrap_or_default()
+            }));
+            parts::png_profile(&source)
         }
-        // A grey profile cannot describe a picture that now has colour.
-        ImageEncoding::Png => carried.extend(
-            chunks(&source, &COLOUR_CHUNKS)
-                .filter(|chunk| layout.colour || &chunk[4..8] != b"iCCP")
-                .flatten(),
-        ),
+    };
+    if let Some(profile) = profile.and_then(rgb_profile) {
+        encoder
+            .set_icc_profile(profile)
+            .map_err(ImageError::Unsupported)?;
     }
     carried.extend(chunks(edited, &TEXT_CHUNKS).flatten());
     encoder.write_image(
@@ -309,7 +311,10 @@ fn encoded(
 }
 
 /// The chunks of a PNG of the given `kinds`, whole.
-fn chunks<'a>(png: &'a [u8], kinds: &'a [&[u8]]) -> impl Iterator<Item = &'a [u8]> {
+fn chunks<'a, 'k>(
+    png: &'a [u8],
+    kinds: &'k [&'k [u8]],
+) -> impl Iterator<Item = &'a [u8]> + use<'a, 'k> {
     let mut rest = png.get(8..).unwrap_or_default();
     std::iter::from_fn(move || {
         let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?);
@@ -321,8 +326,19 @@ fn chunks<'a>(png: &'a [u8], kinds: &'a [&[u8]]) -> impl Iterator<Item = &'a [u8
     .filter(|chunk| kinds.contains(&&chunk[4..8]))
 }
 
+/// A profile as long as its header says, if it is for RGB. One for grey cannot
+/// describe a picture that now has colour.
+fn rgb_profile(mut profile: Vec<u8>) -> Option<Vec<u8>> {
+    const HEADER: usize = 128;
+    let length = u32::from_be_bytes(profile.get(..4)?.try_into().ok()?);
+    let length = usize::try_from(length).ok()?;
+    let whole = (HEADER..=profile.len()).contains(&length);
+    profile.truncate(length);
+    (whole && &profile[16..20] == b"RGB ").then_some(profile)
+}
+
 /// The colour profile of a JPEG, which it may hold in several numbered
-/// segments; `None` without a whole one for RGB.
+/// segments; `None` without a whole one.
 fn jpeg_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
     const APP2: u8 = 0xe2;
     const SCAN: u8 = 0xda;
@@ -351,9 +367,7 @@ fn jpeg_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
     }
     let whole = expected > 0 && segments.keys().copied().eq(1..=segments.len() as u8);
     let profile = segments.into_values().collect::<Vec<_>>();
-    (whole && profile.len() == expected)
-        .then(|| profile.concat())
-        .filter(|profile| profile.get(16..20) == Some(b"RGB "))
+    (whole && profile.len() == expected).then(|| profile.concat())
 }
 
 #[cfg(test)]

@@ -772,22 +772,29 @@ fn decoded_image(
     if STANDARD.encode(&bytes) != encoded {
         return Err(ErrorCode::InvalidRequest.into());
     }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_DIMENSION);
-    limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(MAX_ALLOC);
     Ok(match encoding {
         ImageEncoding::Png => {
             png_container(&bytes)?;
-            let decoder =
-                PngDecoder::with_limits(Cursor::new(&bytes), limits).map_err(codec_error)?;
-            (decode(decoder)?, "image/png")
+            (decode(png_decoder(&bytes)?)?, "image/png")
         }
         ImageEncoding::Jpeg => {
             jpeg_container(&bytes)?;
             (strict_jpeg(&bytes)?.into(), "image/jpeg")
         }
     })
+}
+
+fn png_decoder(bytes: &[u8]) -> Result<PngDecoder<Cursor<&[u8]>>, Rejection> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DIMENSION);
+    limits.max_image_height = Some(MAX_DIMENSION);
+    limits.max_alloc = Some(MAX_ALLOC);
+    PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(codec_error)
+}
+
+/// The colour profile of a PNG, read within the same bounds as its pixels.
+pub(super) fn png_profile(bytes: &[u8]) -> Option<Vec<u8>> {
+    png_decoder(bytes).ok()?.icc_profile().ok()?
 }
 
 fn allocation_limit() -> Rejection {

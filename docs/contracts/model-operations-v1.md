@@ -1025,8 +1025,10 @@ whose request had no mask, and from versions before 0.10.0.
 - **16-bit** sources give a 16-bit PNG. **Grey** sources give a colour PNG with
   the same greys.
 - **Colour profile.** The PNG carries the source's profile (or gamma and the
-  like), because its numbers mean what they did there. A profile for grey is
-  left out, as it cannot describe a colour picture.
+  like). Runtimes read and return the stored numbers without applying a
+  profile, so the marked area is in the source's colours too. A profile for
+  grey is left out, as it cannot describe a colour picture, and so is a broken
+  one.
 - **JPEG** pixels are those the file decodes to. **WebP** is not an accepted
   encoding, so convert it first.
 - One request gives one image, so there is no batch to consider.

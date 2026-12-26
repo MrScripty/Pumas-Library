@@ -152,6 +152,12 @@ what should change, or load a mask file of the same size. Through the API, add
 a second image part with `"role": "mask"`; the rules are in the
 [contract](../contracts/model-operations-v1.md#masks).
 
+What the mask keeps stays exactly as it was, pixel for pixel, when the output
+has the source's own size or only crops it. The new picture starts inside the
+marked area, over three pixels, so mark a little more than you want changed. An
+output of another size holds a scaled copy of the source there, and the answer
+says so.
+
 - Reference-image models (FLUX.2, FLUX.3, Qwen-Image-Edit) see the whole
   picture as a reference while they redraw the masked part.
 - Inpainting recipes (`flux1-fill`, `sdxl-inpainting`, `sd1-inpainting`) and
@@ -168,22 +174,22 @@ Measured with FLUX.3 Image Klein Q8_0 on build `master-1257-9496c7b+cuda`: a
 1024x1024 photo of a cottage, the prompt "Change the front door to a bright red
 door", 16 steps, cfg 1 and the same seed. The mask covers the door, about 5% of
 the picture. The numbers are the mean difference from the source per channel,
-out of 255:
+out of 255. "From the runtime" is the picture before Pumas puts the source back:
 
-| Edit | In the mask | Outside it | Outside, PSNR |
+| Edit | In the mask | Outside, from the runtime | Outside, in the answer |
 | --- | --- | --- | --- |
-| No mask | 63.8 | 11.7 | 24.2 dB |
-| Mask, strength left out | 44.0 | 4.1 | 32.5 dB |
-| Mask, `strength` 1 | 61.7 | 4.4 | 32.1 dB |
-| Mask, `strength` 0.3 | 8.5 | 4.0 | 32.7 dB |
-| Mask, `strength` left out, 1024x640 output | 62.8 | 4.7 | 32.1 dB |
+| No mask | 63.8 | 11.7 | 11.7 |
+| Mask, strength left out | 43.8 | 4.2 | 0 |
+| Mask, `strength` 1 | 61.5 | 4.4 | 0 |
+| Mask, `strength` left out, 1024x640 output | 62.5 | 4.7 | 0 |
 
 With the strength left out the door turned a muted red and its frame stayed
-blue; at 1 both were bright red; at 0.3 the door stayed blue. The drift outside the mask
-is even across the picture and shows no seam. The 1024x640 output cropped the
-top and bottom of the source and of the mask alike, so the mask still sat on the
-door. No inpainting recipe has been run live: what Pumas sends for them is
-tested against the runtime's own recipe declarations only.
+blue; at 1 both were bright red; at 0.3 the door stayed blue. The mask's edge
+shows no line, neither here nor around a mask in the flat grey sky. The
+1024x640 output cropped the top and bottom of the source and of the mask alike,
+so the mask still sat on the door. No inpainting recipe has been run live: what
+Pumas sends for them is tested against the runtime's own recipe declarations
+only.
 
 ## Placement options
 

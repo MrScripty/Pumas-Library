@@ -10,10 +10,11 @@ use super::super::generated_artifacts::{
 use super::super::model_operations::{
     ArtifactRef, Availability, AvailabilityReason, CapabilitiesResponse, Capability,
     CapabilityDescriptor, ChoiceOptionName, DecisionAnswer, ErrorCode, ErrorResponse, FinishReason,
-    ImageRole, InputFormat, Modality, ModalitySet, ModelCapabilitiesReply, ModelLicense,
-    ModelOperationReply, OperationError, OperationResponse, OperationResult, OptionBound,
-    OptionChoices, OptionName, OutputFormat, Rejection, RelevanceScore, RemoteModelStatus,
-    SemanticTask, UnavailableModality, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
+    ImageRole, InputFormat, KeptArea, KeptAreaState, Modality, ModalitySet, ModelCapabilitiesReply,
+    ModelLicense, ModelOperationReply, OperationError, OperationResponse, OperationResult,
+    OptionBound, OptionChoices, OptionName, OutputFormat, Rejection, RelevanceScore,
+    RemoteModelStatus, SemanticTask, UnavailableModality, CONTRACT_VERSION, MAX_BYTES,
+    MAX_EVENT_BYTES,
 };
 use super::super::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
@@ -606,7 +607,14 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         "model_operation_replies": [
             completed(OperationResult::Text { text: "hello".into(), finish_reason: FinishReason::Stop })?,
             completed(OperationResult::Embeddings { vectors: vec![vec![0.25, -1.5]] })?,
-            completed(OperationResult::Image { png_base64: "AA==".into(), seed: Some(7) })?,
+            completed(OperationResult::Image {
+                png_base64: "AA==".into(),
+                seed: Some(7),
+                kept_area: Some(KeptArea {
+                    state: KeptAreaState::Scaled,
+                    reason: Some("fixture".into()),
+                }),
+            })?,
             completed(OperationResult::Decisions {
                 answers: [
                     ("choice".to_string(), DecisionAnswer::Choice {

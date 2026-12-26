@@ -48,27 +48,36 @@ come from the model's [inference settings](inference-settings.md).
 
 ## What stays the same
 
-Outside the mask the picture keeps its content, not its exact pixels: the
-pipeline decodes the whole image again. Pumas does not paste the original back.
+What the mask keeps stays exactly as it was, pixel for pixel, when the output
+has the source's own size or only crops it. The pipeline decodes the whole
+image again, so Pumas puts the source's pixels back after it. The new picture
+starts inside the marked area, over three pixels, so mark a little more than
+you want changed. An output of another size holds a scaled copy of the source
+there, and the answer says so
+([contract](../contracts/model-operations-v1.md#masks)). Some Diffusers
+pipelines can paste the source back themselves, but only when asked to crop
+around the mask, which Pumas does not do.
 
-Measured with `cc-nms/tiny-sd-turbo`, a very small Stable Diffusion model, on
-Torch 2.15.0 with Diffusers 0.43.0: a photo of a cottage at 512x512, the prompt
-"a stone cottage with a bright red front door", 8 steps, guidance 1 and the
-same seed. The mask covers the door, about 5% of the picture. The numbers are
-the mean difference from the source per channel, out of 255; the colour shift
-is the signed mean over red, green and blue.
+Measured on Torch 2.15.0 with Diffusers 0.43.0: a photo of a cottage, the prompt
+"a stone cottage with a bright red front door" and the same seed. The mask
+covers the door, about 5% of the picture. The numbers are the mean difference
+from the source per channel, out of 255. "From the pipeline" is the picture
+before Pumas puts the source back:
 
-| Edit | In the mask | Outside it | Outside, PSNR | Outside, colour shift |
-| --- | --- | --- | --- | --- |
-| No mask | 51.4 | 47.0 | 12.1 dB | -2.9, +11.1, +9.4 |
-| Mask, `strength` left out (1.0) | 55.5 | 19.5 | 19.3 dB | +1.4, +1.1, +1.2 |
-| Mask, `strength` 0.9 | 41.9 | 19.5 | 19.3 dB | +1.3, +1.2, +1.2 |
-| Mask, `strength` 0.6 | 14.7 | 19.5 | 19.3 dB | +1.5, +1.2, +0.9 |
-| Mask, `strength` 0.3 | 12.5 | 19.5 | 19.3 dB | +1.5, +1.2, +1.0 |
+| Model and output | In the mask | Outside, from the pipeline | Outside, in the answer |
+| --- | --- | --- | --- |
+| `Tongyi-MAI/Z-Image-Turbo`, 1024x1024, 9 steps | 76.6 | 9.1 | 0 |
+| `cc-nms/tiny-sd-turbo`, 512x512, 8 steps | 53.7 | 19.5 | 0 |
 
-The door turned red only with the strength left out; at 0.9 it was grey, and at
-0.6 and below it stayed blue. Outside the mask the difference is the same at
-every strength, so it comes from decoding, and the colour does not drift as the
-strength rises. It is large here because this package has a miniature decoder,
-which redraws fine texture such as stones and grass. A text request gave the
-same bytes before and after the edits.
+The difference before is large for `tiny-sd-turbo` because this package has a
+miniature decoder, which redraws fine texture such as stones and grass.
+
+Around the door no line shows at the mask's edge. That depends on what the model
+paints: asked for a cloud in the plain grey sky, Z-Image-Turbo painted the
+marked area bluer than the sky around it, and the shape of the mask shows. A
+mask that ends at an edge in the picture, or a lower `strength`, avoids that.
+
+`strength` decides whether the edit shows at all. With `tiny-sd-turbo` the door
+turned red only with the strength left out (1.0); at 0.9 it was grey, and at 0.6
+and below it stayed blue. A text request gave the same bytes before and after
+the edits.

@@ -142,13 +142,6 @@ function releaseFixture(t) {
   const write = (name, bytes) => fs.writeFileSync(path.join(directory, name), bytes);
   for (const artifact of artifacts) {
     write(artifact, `${artifact} bytes`);
-    write(`${artifact}.spdx.json`, JSON.stringify({
-      spdxVersion: 'SPDX-2.3',
-      SPDXID: 'SPDXRef-DOCUMENT',
-      name: artifact,
-      packages: [{ SPDXID: 'SPDXRef-Pumas', checksums: [{ algorithm: 'SHA256', checksumValue: sha(`${artifact} bytes`) }] }],
-      relationships: [{ spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DESCRIBES', relatedSpdxElement: 'SPDXRef-Pumas' }],
-    }));
   }
   const [checksums, notices, license] = metadata;
   write(notices, 'notices');
@@ -156,13 +149,12 @@ function releaseFixture(t) {
   const sums = () => fs.readdirSync(directory).filter(name => name !== checksums).sort()
     .map(name => `${sha(fs.readFileSync(path.join(directory, name)))}  ${name}\n`).join('');
   write(checksums, sums());
-  return { directory, artifacts, checksums, notices, write, resum: () => write(checksums, sums()) };
+  return { directory, artifacts, checksums, notices, write };
 }
 
-test('release assets: the plan lists an SBOM per artifact, notices, license and checksums, and no provenance', () => {
-  const { artifacts, perArtifact, metadata } = releaseAssetNames();
+test('release assets: the plan lists notices, license and checksums, and no SBOM or provenance', () => {
+  const { artifacts, metadata } = releaseAssetNames();
   assert.equal(artifacts.length, 16);
-  assert.deepEqual(perArtifact, artifacts.map(name => `${name}.spdx.json`));
   assert.deepEqual(metadata, [
     `PumasLibrary_${version}_Checksums_SHA256.txt`,
     `PumasLibrary_${version}_ThirdPartyNotices.txt`,
@@ -172,21 +164,21 @@ test('release assets: the plan lists an SBOM per artifact, notices, license and 
 
 test('release assets: a complete candidate passes', async t => {
   const { directory } = releaseFixture(t);
-  assert.deepEqual(await checkReleaseAssets(directory), { assets: 35, artifacts: 16 });
+  assert.deepEqual(await checkReleaseAssets(directory), { assets: 19, artifacts: 16 });
 });
 
-test('release assets: a missing SBOM or notices, a stale extra asset, or a leftover provenance file is refused', async t => {
+test('release assets: missing notices, a stale extra asset, or a leftover SBOM or provenance file is refused', async t => {
   const fixture = releaseFixture(t);
-  fs.renameSync(path.join(fixture.directory, `${fixture.artifacts[0]}.spdx.json`), path.join(os.tmpdir(), `pumas-moved-${process.pid}.spdx.json`));
-  await assert.rejects(checkReleaseAssets(fixture.directory), /Invalid release asset set\. Missing \[".*\.spdx\.json"\]/);
-  fs.renameSync(path.join(os.tmpdir(), `pumas-moved-${process.pid}.spdx.json`), path.join(fixture.directory, `${fixture.artifacts[0]}.spdx.json`));
   fs.rmSync(path.join(fixture.directory, fixture.notices));
   await assert.rejects(checkReleaseAssets(fixture.directory), /Missing \[".*_ThirdPartyNotices\.txt"\]/);
   fixture.write(fixture.notices, 'notices');
   fixture.write('PumasLibrary_0.0.1_Setup_Linux_x86_64.deb', 'stale');
   await assert.rejects(checkReleaseAssets(fixture.directory), /unexpected \["PumasLibrary_0\.0\.1_Setup_Linux_x86_64\.deb"\]/);
   fs.rmSync(path.join(fixture.directory, 'PumasLibrary_0.0.1_Setup_Linux_x86_64.deb'));
-  // The release no longer carries provenance; a leftover statement is a stale asset.
+  // The release no longer carries SBOMs or provenance; a leftover one is a stale asset.
+  fixture.write(`${fixture.artifacts[0]}.spdx.json`, '{}\n');
+  await assert.rejects(checkReleaseAssets(fixture.directory), /unexpected \[".*\.spdx\.json"\]/);
+  fs.rmSync(path.join(fixture.directory, `${fixture.artifacts[0]}.spdx.json`));
   fixture.write(`PumasLibrary_${version}_Provenance.jsonl`, '{}\n');
   await assert.rejects(checkReleaseAssets(fixture.directory), /unexpected \[".*_Provenance\.jsonl"\]/);
 });
@@ -196,7 +188,7 @@ test('release assets: the command refuses a source commit it can no longer check
   const script = fileURLToPath(new URL('./check-artifacts.mjs', import.meta.url));
   const passed = spawnSync(process.execPath, [script, directory, 'release-assets'], { encoding: 'utf8' });
   assert.equal(passed.status, 0, passed.stderr);
-  assert.match(passed.stdout, /Verified 35 release assets/);
+  assert.match(passed.stdout, /Verified 19 release assets/);
   const refused = spawnSync(process.execPath, [script, directory, 'release-assets', 'a'.repeat(40)], { encoding: 'utf8' });
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /release-assets takes no source commit .*no provenance statement/);
@@ -209,13 +201,6 @@ test('release assets: checksums cover every other asset with its current digest'
   const lines = fs.readFileSync(path.join(fixture.directory, fixture.checksums), 'utf8').split('\n').filter(Boolean);
   fixture.write(fixture.checksums, `${lines.slice(1).join('\n')}\n`);
   await assert.rejects(checkReleaseAssets(fixture.directory), /Checksums must cover every other asset/);
-});
-
-test('release assets: an SBOM that does not describe the artifact bytes is refused', async t => {
-  const fixture = releaseFixture(t);
-  fixture.write(fixture.artifacts[1], 'rebuilt bytes');
-  fixture.resum();
-  await assert.rejects(checkReleaseAssets(fixture.directory), /does not describe the bytes of/);
 });
 
 /** A fake `gh` serving `directory` as one GitHub release's assets. */
@@ -248,8 +233,8 @@ test('release assets: a GitHub draft is checked by its stored digests without do
   };
   const options = gh => ({ repository: 'owner/repo', gh });
   const github = fakeGitHub(fixture.directory, 'v9.9.9');
-  assert.deepEqual(await checkGitHubRelease('v9.9.9', work(), options(github.gh)), { assets: 35, artifacts: 16 });
-  assert.equal(github.downloaded.length, 19);
+  assert.deepEqual(await checkGitHubRelease('v9.9.9', work(), options(github.gh)), { assets: 19, artifacts: 16 });
+  assert.equal(github.downloaded.length, 3);
   assert.ok(github.downloaded.every(name => !fixture.artifacts.includes(name)));
 
   const tampered = fakeGitHub(fixture.directory, 'v9.9.9', { tamper: fixture.notices });

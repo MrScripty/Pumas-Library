@@ -263,7 +263,7 @@ intended to decide a property.
 
 `release-candidate` runs only after every candidate-run QA job succeeds. It
 checks that the downloaded set is exactly the sixteen files in
-`scripts/release/artifact-plan.json`, then writes SPDX inventories, notices
+`scripts/release/artifact-plan.json`, then writes the license, notices
 and SHA-256 checksums over the final files. The Build
 workflow stays read-only. After a successful version-tag build, the separate
 `draft-release.yml` workflow checks those checksums and that the tag still
@@ -368,7 +368,6 @@ at the commit in question.
 | Claim gap | Implementation owner |
 | --- | --- |
 | Closed request/response contracts for every RPC method, desktop stream ownership, download teardown and crash recovery | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-01, SF-02, SF-11 |
-| Release SBOM assets | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-05 |
 | Target runtime support for Torch | [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) |
 
 These gaps remain pending until their owners record the required

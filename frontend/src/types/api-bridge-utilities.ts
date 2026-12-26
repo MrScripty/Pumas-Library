@@ -16,8 +16,11 @@ import type {
   CheckAccessRequest,
   CheckAccessResponse,
   EndpointKeyResponse,
+  NetworkEndpointResponse,
   SetAccessGrantRequest,
   SetAccessSettingsRequest,
+  SetNetworkEndpointRequest,
+  UseNetworkCertificateRequest,
 } from './api-access';
 import type {
   ClearUsageResponse,
@@ -149,6 +152,13 @@ export interface DesktopBridgeUtilityAPI {
   /** Give a key a new value, only in this answer. The old one stops working. */
   rotate_endpoint_key(keyId: string): Promise<EndpointKeyResponse>;
   revoke_endpoint_key(keyId: string): Promise<EndpointKeyResponse>;
+  /** Network access to the model endpoint (ADR 0020). */
+  get_network_endpoint(): Promise<NetworkEndpointResponse>;
+  /** Without `settings`, the saved ones are used. */
+  set_network_endpoint(change: SetNetworkEndpointRequest): Promise<NetworkEndpointResponse>;
+  /** Replaces the certificate: clients must trust the new one. */
+  create_network_certificate(): Promise<NetworkEndpointResponse>;
+  use_network_certificate(certificate: UseNetworkCertificateRequest): Promise<NetworkEndpointResponse>;
 
   // ========================================
   // Usage ledger (ADR 0018 section 7)

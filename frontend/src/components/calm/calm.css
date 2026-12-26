@@ -583,6 +583,7 @@
 .calm .access-form .filters { flex: 1 0 100%; margin: 4px 0; }
 .calm .access-form > .warn-text { flex: 1 0 100%; margin: 0; }
 .calm .copyline.access-value { width: 100%; height: auto; min-height: 36px; margin-top: 4px; }
+.calm .copyline.access-value .mono.access-command { white-space: pre-wrap; padding: 8px 0; }
 .calm .copyline.access-value .mono { white-space: normal; overflow-wrap: anywhere; user-select: all; }
 
 /* Budgets: what is left of each, in the pages that spend. */

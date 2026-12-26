@@ -17,9 +17,11 @@ use super::super::model_operations::{
 };
 use super::super::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
-    BudgetsOutcome, CheckAccessOutcome, ClearUsageOutcome, EndpointKeyOutcome,
-    LauncherVersionOutcome, LocalOllamaRemovalOutcome, LocalOllamaVersionsRemovedOutcome,
-    OperationStatusOutcome, PluginsOutcome, RemoteCatalogOutcome, RemoteProviderOutcome,
+    BudgetsOutcome, CertificateSource, CheckAccessOutcome, ClearUsageOutcome, Encryption,
+    EndpointKeyOutcome, LauncherVersionOutcome, LocalOllamaRemovalOutcome,
+    LocalOllamaVersionsRemovedOutcome, NetworkAddress, NetworkCertificate, NetworkEndpointOutcome,
+    NetworkEndpointSettings, NetworkEndpointStatus, NetworkExample, NetworkFirewallAdvice,
+    OperationStatusOutcome, PluginsOutcome, Reach, RemoteCatalogOutcome, RemoteProviderOutcome,
     RemoteProvidersOutcome, RuntimeProfileStopOutcome, UsageReportOutcome, UsageSettingsOutcome,
 };
 use pumas_library::access::{
@@ -713,7 +715,79 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
     fixtures["remote"] = remote_provider_fixtures()?;
     fixtures["access"] = access_fixtures()?;
     fixtures["usage"] = usage_fixtures();
+    fixtures["network_endpoint"] = network_endpoint_fixtures();
     Ok(fixtures)
+}
+
+/// The reply of the network access methods, on with everything and refused
+/// with nothing chosen.
+fn network_endpoint_fixtures() -> Value {
+    let status = NetworkEndpointStatus {
+        enabled: true,
+        listening: true,
+        problem: Some("fixture".into()),
+        set_by_flags: false,
+        settings: Some(NetworkEndpointSettings {
+            interface: "eth0".into(),
+            address: "192.168.1.2".into(),
+            port: 9400,
+            encryption: Encryption::Tls,
+            host_names: vec!["desk.local".into()],
+        }),
+        base_url: Some("https://192.168.1.2:9400/v1".into()),
+        addresses: [
+            Reach::ThisComputer,
+            Reach::Containers,
+            Reach::LocalNetwork,
+            Reach::Vpn,
+            Reach::Internet,
+        ]
+        .map(|reach| NetworkAddress {
+            interface: "eth0".into(),
+            address: "192.168.1.2".into(),
+            reach,
+            who_can_connect: "fixture".into(),
+            plain_http_refusal: Some("fixture".into()),
+        })
+        .into(),
+        certificate: Some(NetworkCertificate {
+            source: CertificateSource::Pumas,
+            fingerprint_sha256: "AB:CD".into(),
+            pem: "fixture".into(),
+            expires_at: "2028-12-24T00:00:00+00:00".into(),
+            hosts: vec!["192.168.1.2".into()],
+            problem: Some("fixture".into()),
+        }),
+        encryption_unavailable: Some("fixture".into()),
+        firewall: Some(NetworkFirewallAdvice {
+            note: "fixture".into(),
+            check: "fixture".into(),
+        }),
+        examples: vec![NetworkExample {
+            title: "fixture".into(),
+            command: "fixture".into(),
+        }],
+    };
+    serde_json::json!({
+        "on": NetworkEndpointOutcome { success: true, reason: None, status },
+        "refused": NetworkEndpointOutcome {
+            success: false,
+            reason: Some("fixture".into()),
+            status: NetworkEndpointStatus {
+                enabled: false,
+                listening: false,
+                problem: None,
+                set_by_flags: false,
+                settings: None,
+                base_url: None,
+                addresses: Vec::new(),
+                certificate: None,
+                encryption_unavailable: None,
+                firewall: None,
+                examples: Vec::new(),
+            },
+        },
+    })
 }
 
 /// One reply of each usage ledger method.

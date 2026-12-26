@@ -213,6 +213,20 @@ caller sends its key as `Authorization: Bearer <key>` on any `/v1` route.
   error shape: `{"error": {"message", "type": "pumas_error", "code"}}`.
 - An endpoint key is refused with 403 on `/rpc` and `/events/*`.
 
+### Over the network
+
+The owner can open these routes to containers and other computers
+([ADR 0020](../adr/0020-network-model-endpoint.md)). There:
+
+- Every request needs an endpoint key, also to read an artifact by its id.
+- `Host` must be the listener's address or one of its names, and a request with
+  an `Origin` header is refused (403).
+- A body may hold only the fields Pumas lists for the route; another one is
+  refused with its name (400). Media must be in the request, never a URL or a
+  path.
+- The number of requests at once is lower, in total and for each key: 503 with
+  `Retry-After`.
+
 ## Usage records
 
 Pumas records each request that runs a model, on every `/v1` route and over

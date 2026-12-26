@@ -31,6 +31,7 @@ pub use github::{
     GitHubAsset, GitHubClient, GitHubRelease, ReleaseListing, ReleaseRefreshFailure, ReleasesCache,
 };
 pub use manager::{ConnectivityConfig, ConnectivityState, NetworkManager, NetworkStatus};
+pub use public_fetch::is_public;
 pub(crate) use public_fetch::{FetchRefusal, HubAccess, PublicFetcher};
 pub use retry::{retry_async, RetryConfig, RetryStats};
 pub use web_source::{CacheStrategy, DynWebSource, WebSource, WebSourceId};

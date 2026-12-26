@@ -151,9 +151,17 @@ one-way offline upgrade in [Opening an older library](library-upgrade.md);
 ordinary startup never converts them.
 
 Secrets are not library state: the Hugging Face token, a saved GitHub API
-token, S3 source credentials, connector tokens and endpoint keys live only in
-the OS keychain, through the one store in `pumas-core` (`secret_store`).
+token, S3 source credentials, connector tokens, endpoint keys and the private key
+of the network certificate live only in the OS keychain, through the one store in `pumas-core` (`secret_store`).
 Nothing falls back to a plain-text file. See [ADR 0016](adr/0016-one-secret-store.md).
+
+## Network Access
+
+`pumas-rpc` listens on loopback only. The owner can also open the model endpoint
+to containers and other computers, with endpoint keys, through a second listener
+with its own router: `rust/crates/pumas-rpc/src/network_listener/`. It is a
+projection of the same handlers, limited to an allow list of routes and request
+fields. See [ADR 0020](adr/0020-network-model-endpoint.md).
 
 ## Desktop Boundary
 

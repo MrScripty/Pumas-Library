@@ -153,6 +153,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Access** page: shows who may use the models Pumas serves, and lets you make,
   replace and revoke endpoint keys, choose what each key may use, and refuse
   apps that send no key.
+- **Network access** to the models, off by default: on the **Access** page, or
+  with `pumas-rpc --network-address`, choose one address and a port where
+  containers and other computers can use the models. Every app needs an endpoint
+  key and gets only what that key is granted; nothing else of Pumas can be
+  reached there. Traffic is encrypted with a certificate Pumas makes, whose
+  fingerprint is shown, or with your own; plain HTTP is only for a virtual
+  network on the same computer, such as Docker's. Pumas shows the base URL,
+  examples and who can connect, and never changes your firewall. JSON-RPC:
+  `get_network_endpoint`, `set_network_endpoint`, `create_network_certificate`
+  and `use_network_certificate`.
 - **Usage** page: requests, tokens, images and audio by model, caller, user,
   app, group, use, engine or day. It also sets how long records are kept and
   clears them.

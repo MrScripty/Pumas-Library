@@ -26,6 +26,7 @@ mod video_tests;
 pub(super) mod vision;
 #[cfg(test)]
 mod vision_tests;
+mod webp_codes;
 
 pub(super) use self::stream::Decoder as SseDecoder;
 use self::types::*;

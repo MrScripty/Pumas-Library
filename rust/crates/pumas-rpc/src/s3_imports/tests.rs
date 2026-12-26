@@ -1295,6 +1295,10 @@ async fn source_bundle_rpc_https_complete_pins_totals_cancellation_and_redaction
 }
 
 #[cfg(all(target_os = "linux", not(feature = "inference-plugins")))]
+#[path = "../../../pumas-core/tests/integration/support/reopen.rs"]
+mod reopen;
+
+#[cfg(all(target_os = "linux", not(feature = "inference-plugins")))]
 #[tokio::test]
 async fn persisted_s3_inspection_cold_read_only_and_live_coexistence() {
     const MARKER: &str = "PUMAS_S3_PERSISTED_INSPECTION_CHILD";
@@ -1342,13 +1346,17 @@ async fn persisted_s3_inspection_cold_read_only_and_live_coexistence() {
             .collect()
     }
     async fn reopen(root: &Path) -> pumas_library::PumasApi {
-        pumas_library::PumasApi::builder(root)
-            .auto_create_dirs(true)
-            .with_hf_client(false)
-            .with_process_manager(false)
-            .build()
-            .await
-            .unwrap()
+        reopen::after_fork_release(|| {
+            pumas_library::PumasApi::builder(root)
+                .auto_create_dirs(true)
+                .with_hf_client(false)
+                .with_process_manager(false)
+                // Its passes write the index between two snapshots.
+                .with_model_library_watcher(false)
+                .build()
+        })
+        .await
+        .unwrap()
     }
     let root = tempfile::tempdir().unwrap();
     let api = reopen(root.path()).await;

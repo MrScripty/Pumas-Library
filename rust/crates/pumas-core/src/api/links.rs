@@ -2,7 +2,7 @@
 
 use crate::error::Result;
 use crate::models;
-use crate::PumasApi;
+use crate::{api::PrimaryState, PumasApi};
 use std::io::ErrorKind;
 use std::path::Path;
 use tokio::fs;
@@ -18,6 +18,56 @@ async fn path_is_symlink(path: &Path) -> Result<bool> {
         Ok(metadata) => Ok(metadata.file_type().is_symlink()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
         Err(err) => Err(crate::error::PumasError::io_with_path(err, path)),
+    }
+}
+
+impl PrimaryState {
+    /// The one cleanup behind the direct API and the IPC dispatch.
+    pub(crate) async fn clean_broken_links(&self) -> Result<models::CleanBrokenLinksResponse> {
+        let library = self.model_library.clone();
+        // Links leave the registry before their files do, and nothing finds a
+        // file whose entry is gone: a caller that leaves must not split them.
+        self.runtime_tasks
+            .run_owned("clean broken links", move |_| async move {
+                let registry = library.link_registry().write().await;
+                // A failed cleanup is the caller's answer, not a failure of the
+                // owner, which would fail the next shutdown.
+                let broken = match registry.cleanup_broken().await {
+                    Ok(broken) => broken,
+                    Err(error) => return Ok(Err(error)),
+                };
+                let mut cleaned = 0;
+                let mut left = Vec::new();
+                let mut saved = Ok(());
+                for entry in broken {
+                    let present = match path_exists(&entry.target).await {
+                        Ok(false) => path_is_symlink(&entry.target).await,
+                        seen => seen,
+                    };
+                    let removed = match present {
+                        Ok(true) => library.remove_link_file(&entry.target).await.map(|_| ()),
+                        Ok(false) => Ok(()),
+                        Err(error) => Err(error),
+                    };
+                    let Err(error) = removed else {
+                        cleaned += 1;
+                        continue;
+                    };
+                    tracing::warn!(%error, "A broken link's file was left in place");
+                    left.push(models::LinkLeftInPlace {
+                        path: entry.target.display().to_string(),
+                        reason: error.to_string(),
+                    });
+                    // It stays listed as broken, and a later cleanup tries again.
+                    saved = saved.and(registry.register(entry).await);
+                }
+                Ok(saved.map(|()| models::CleanBrokenLinksResponse {
+                    success: true,
+                    cleaned,
+                    left,
+                }))
+            })
+            .await?
     }
 }
 
@@ -40,23 +90,7 @@ impl PumasApi {
     /// Returns the number of broken links that were removed.
     pub async fn clean_broken_links(&self) -> Result<models::CleanBrokenLinksResponse> {
         self.try_primary()?;
-        let registry = self.primary().model_library.link_registry().write().await;
-        let broken = registry.cleanup_broken().await?;
-
-        for entry in &broken {
-            if path_exists(&entry.target).await? || path_is_symlink(&entry.target).await? {
-                let _ = self
-                    .primary()
-                    .model_library
-                    .remove_link_file(&entry.target)
-                    .await;
-            }
-        }
-
-        Ok(models::CleanBrokenLinksResponse {
-            success: true,
-            cleaned: broken.len(),
-        })
+        self.primary().clean_broken_links().await
     }
 
     /// Get all links for a specific model.
@@ -160,8 +194,87 @@ mod tests {
         RevisionStrength, WorkspaceIdentity,
     };
     use crate::ipc::server::IpcDispatch;
+    #[cfg(unix)]
+    use crate::model_library::{LinkEntry, LinkType};
+    #[cfg(unix)]
+    use std::path::Path;
     use std::time::Duration;
     use tokio::sync::oneshot;
+
+    /// Link `target` to a file that is gone, and register the link.
+    #[cfg(unix)]
+    async fn register_dangling(library: &crate::model_library::ModelLibrary, target: &Path) {
+        let source = library.library_root().join("gone.gguf");
+        std::os::unix::fs::symlink(&source, target).unwrap();
+        let entry = LinkEntry {
+            model_id: "llm/acme/gone".into(),
+            source,
+            target: target.to_path_buf(),
+            link_type: LinkType::Symlink,
+            created_at: "2026-12-25T00:00:00Z".into(),
+            app_id: "fixture".into(),
+            app_version: None,
+        };
+        let registry = library.link_registry().write().await;
+        registry.register(entry).await.unwrap();
+    }
+
+    /// One link that cannot be read stops neither the others nor the shutdown.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_link_fails_neither_the_cleanup_nor_the_shutdown() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::TempDir::new().unwrap();
+        let api = crate::api::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let library = api.primary().model_library.clone();
+        let closed = temp.path().join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        // One on each side in name order, whichever the cleanup sees first.
+        let readable = [temp.path().join("a.gguf"), temp.path().join("z.gguf")];
+        for target in readable.iter().chain([&closed.join("m.gguf")]) {
+            register_dangling(&library, target).await;
+        }
+        let allow = |mode| {
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        allow(0o000);
+        let cleaned = api.clean_broken_links().await;
+        allow(0o755);
+        let cleaned = cleaned.unwrap();
+        assert_eq!(cleaned.cleaned, 2);
+        assert_eq!(cleaned.left.len(), 1);
+        assert_eq!(
+            cleaned.left[0].path,
+            closed.join("m.gguf").display().to_string()
+        );
+        assert!(cleaned.left[0].reason.contains("denied"), "{cleaned:?}");
+        for target in &readable {
+            assert!(std::fs::symlink_metadata(target).is_err());
+        }
+        let again = api.clean_broken_links().await.unwrap();
+        assert_eq!((again.cleaned, again.left.len()), (1, 0));
+        assert!(std::fs::symlink_metadata(closed.join("m.gguf")).is_err());
+        api.shutdown_instance().await.unwrap();
+    }
+
+    /// Quitting drops the caller; the entries and their files still go together.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn link_cleanup_finishes_without_its_caller() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let api = crate::api::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let target = temp.path().join("dangling.gguf");
+        let library = api.primary().model_library.clone();
+        register_dangling(&library, &target).await;
+        let held = library.link_registry().write().await;
+        {
+            let mut cleanup = std::pin::pin!(api.clean_broken_links());
+            assert!(futures::poll!(cleanup.as_mut()).is_pending());
+        }
+        drop(held);
+        api.shutdown_instance().await.unwrap();
+        assert!(std::fs::symlink_metadata(&target).is_err());
+    }
 
     #[tokio::test]
     async fn deletion_of_other_weight_during_owned_download_root_grant() {

@@ -134,9 +134,11 @@ impl PumasApi {
         self.primary()
             .runtime_tasks
             .run_owned(operation, move |context| async move {
-                context.run_blocking(operation, work).await?
+                // A refusal is the caller's answer, not a failure of the owner,
+                // which would fail the next shutdown.
+                context.run_blocking(operation, work).await
             })
-            .await
+            .await?
     }
 
     async fn ollama_proposal(

@@ -163,7 +163,7 @@ fn torch_directory_identity(path: &Path) -> std::io::Result<TorchDirectoryIdenti
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(std::io::Error::other(
-            "Torch publication directory identity unavailable",
+            "Runtime publication directory identity unavailable",
         ));
     }
     #[cfg(unix)]
@@ -235,7 +235,7 @@ pub(super) fn write_pending_publish_marker(path: &Path, runtime: &Path) -> std::
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             .filter(|name| name.starts_with(".torch-install-"))
-            .ok_or_else(|| std::io::Error::other("Torch publication source stage absent"))?
+            .ok_or_else(|| std::io::Error::other("Runtime publication source stage absent"))?
             .to_owned(),
     })
     .map_err(std::io::Error::other)?;
@@ -297,12 +297,10 @@ impl TorchPendingStage {
         let stage_root = std::fs::canonicalize(self.path()).map_err(PumasError::from)?;
         let scratch = std::fs::canonicalize(&scratch).map_err(PumasError::from)?;
         if !scratch.starts_with(&stage_root) || scratch == stage_root {
-            return Err(failed(
-                "Torch installer scratch directory escaped its stage",
-            ));
+            return Err(failed("Installer scratch directory escaped its stage"));
         }
         if !scratch.is_dir() {
-            return Err(failed("Torch installer scratch path is not a directory"));
+            return Err(failed("Installer scratch path is not a directory"));
         }
         Ok(scratch)
     }
@@ -318,7 +316,7 @@ impl Drop for TorchPendingStage {
                 let _ = std::fs::remove_file(&self.marker);
             }
             Err(error) => {
-                warn!(%error, path = %self.path().display(), "Torch stage retained for pending cleanup")
+                warn!(%error, path = %self.path().display(), "Runtime stage retained for pending cleanup")
             }
         }
     }
@@ -428,7 +426,7 @@ fn retry_pending_runtime_cleanup_locked(
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    warn!(%error, path = %inner.display(), "Registered Torch marker cleanup remains pending");
+                    warn!(%error, path = %inner.display(), "Registered runtime marker cleanup remains pending");
                     continue;
                 }
             }
@@ -448,7 +446,7 @@ fn retry_pending_runtime_cleanup_locked(
         if destination.exists() {
             if let Some((expected, _)) = &durable_owner {
                 if torch_directory_identity(&destination).ok() != Some(*expected) {
-                    warn!(path = %destination.display(), "Torch pending publication does not own destination identity");
+                    warn!(path = %destination.display(), "Pending runtime publication does not own destination identity");
                     continue;
                 }
             }
@@ -456,7 +454,7 @@ fn retry_pending_runtime_cleanup_locked(
                 Ok(contents) if contents == TORCH_PUBLISHING_MARKER => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     if durable_owner.is_none() {
-                        warn!(path = %destination.display(), "Torch publication ownership marker absent; pending cleanup retained");
+                        warn!(path = %destination.display(), "Runtime publication ownership marker absent; pending cleanup retained");
                         continue;
                     }
                 }
@@ -464,7 +462,7 @@ fn retry_pending_runtime_cleanup_locked(
                 Err(error) => return Err(error),
             }
             if let Err(error) = std::fs::remove_dir_all(&destination) {
-                warn!(%error, path = %destination.display(), "Unregistered Torch publication remains pending cleanup");
+                warn!(%error, path = %destination.display(), "Unregistered runtime publication remains pending cleanup");
                 continue;
             }
         }
@@ -504,13 +502,13 @@ fn retry_pending_runtime_cleanup_locked(
             if let Err(error) =
                 pumas_library::platform::filesystem::rename_directory_noreplace(&stage, &quarantine)
             {
-                warn!(%error, path = %stage.display(), "Locked Torch stage remains pending cleanup");
+                warn!(%error, path = %stage.display(), "Locked runtime stage remains pending cleanup");
                 continue;
             }
         }
         if quarantine.exists() {
             if let Err(error) = std::fs::remove_dir_all(&quarantine) {
-                warn!(%error, path = %quarantine.display(), "Torch quarantine remains pending cleanup");
+                warn!(%error, path = %quarantine.display(), "Runtime quarantine remains pending cleanup");
                 continue;
             }
         }
@@ -1138,7 +1136,7 @@ pub(super) fn schedule_torch_orphan_prune(
         if let Err(error) =
             prune_torch_orphan_quarantines(&versions_dir, max_keep, only_tag.as_deref())
         {
-            warn!(%error, phase, "Torch orphan cleanup failed");
+            warn!(%error, phase, "Runtime orphan cleanup failed");
         }
     });
 }
@@ -1806,7 +1804,7 @@ pub(crate) struct StagedFile {
 
 pub(crate) fn validate_staged_files(target: &Path, manifest: &StagedFilesManifest) -> Result<()> {
     if manifest.files.is_empty() || manifest.files.len() > 200_000 {
-        return Err(failed("Torch staged file manifest is empty or oversized"));
+        return Err(failed("Staged file manifest is empty or oversized"));
     }
     let mut expected = std::collections::HashMap::new();
     for item in &manifest.files {
@@ -1820,46 +1818,46 @@ pub(crate) fn validate_staged_files(target: &Path, manifest: &StagedFilesManifes
             || !item.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
             || expected.insert(item.path.as_str(), item).is_some()
         {
-            return Err(failed("Torch staged file manifest has an invalid entry"));
+            return Err(failed("Staged file manifest has an invalid entry"));
         }
     }
     let mut seen = 0;
     for entry in walkdir::WalkDir::new(target).follow_links(false) {
-        let entry = entry.map_err(|_| failed("Cannot inspect Torch staged packages"))?;
+        let entry = entry.map_err(|_| failed("Cannot inspect staged packages"))?;
         if entry.file_type().is_symlink() {
-            return Err(failed("Torch staged packages contain a symlink"));
+            return Err(failed("Staged packages contain a symlink"));
         }
         if entry.file_type().is_dir() {
             continue;
         }
         if !entry.file_type().is_file() {
-            return Err(failed("Torch staged packages contain a special file"));
+            return Err(failed("Staged packages contain a special file"));
         }
         let relative = entry
             .path()
             .strip_prefix(target)
-            .map_err(|_| failed("Torch staged file escaped its target"))?;
+            .map_err(|_| failed("Staged file escaped its target"))?;
         let name = relative
             .to_str()
-            .ok_or_else(|| failed("Torch staged file name is invalid"))?
+            .ok_or_else(|| failed("Staged file name is invalid"))?
             .replace(std::path::MAIN_SEPARATOR, "/");
         let item = expected
             .get(name.as_str())
-            .ok_or_else(|| failed("Torch staged packages contain an unreported file"))?;
+            .ok_or_else(|| failed("Staged packages contain an unreported file"))?;
         // Content, not size: a same-size substitution must be refused too.
         let mut file = std::fs::File::open(entry.path())
-            .map_err(|_| failed("Cannot read Torch staged package file"))?;
+            .map_err(|_| failed("Cannot read staged package file"))?;
         let (size, digest) = sha256::digest_reader(&mut file)
-            .map_err(|_| failed("Cannot read Torch staged package file"))?;
+            .map_err(|_| failed("Cannot read staged package file"))?;
         if size != item.size || item.sha256.parse::<Sha256Digest>() != Ok(digest) {
             return Err(failed(format!(
-                "Torch staged file differs from its manifest: {name}"
+                "Staged file differs from its manifest: {name}"
             )));
         }
         seen += 1;
     }
     if seen != expected.len() {
-        return Err(failed("Torch staged wheel manifest names missing files"));
+        return Err(failed("Staged wheel manifest names missing files"));
     }
     Ok(())
 }
@@ -2019,15 +2017,13 @@ pub(crate) fn move_verified_packages(
         .collect::<std::io::Result<Vec<_>>>()
         .map_err(PumasError::from)?;
     if entries.is_empty() {
-        return Err(failed("Torch installer staged no packages"));
+        return Err(failed("The installer staged no packages"));
     }
     for entry in &entries {
         let file_type = entry.file_type().map_err(PumasError::from)?;
         let destination = packages.join(entry.file_name());
         if file_type.is_symlink() || destination.exists() {
-            return Err(failed(
-                "Torch package staging contains a link or venv collision",
-            ));
+            return Err(failed("Package staging contains a link or venv collision"));
         }
     }
     for entry in entries {

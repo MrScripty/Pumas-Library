@@ -1352,7 +1352,7 @@ fn start_child_drain(
                 if remaining.is_zero() && slot.is_active() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
-                        "Torch child cleanup deadline elapsed",
+                        "Installer child cleanup deadline elapsed",
                     ));
                 }
                 match slot.drain(remaining) {
@@ -1380,10 +1380,10 @@ impl TorchCleanupTasks {
     pub(crate) fn new_child_slot(
         &self,
     ) -> Result<Arc<pumas_library::platform::managed_child::ManagedChildCustodySlot>> {
-        let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+        let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
         if state.closed {
             return Err(PumasError::InstallationFailed {
-                message: "Torch cleanup is closed".into(),
+                message: "Installer cleanup is closed".into(),
             });
         }
         state.harvest_finished_tasks();
@@ -1410,7 +1410,7 @@ impl TorchCleanupTasks {
                         if remaining.is_zero() {
                             return Err(std::io::Error::new(
                                 std::io::ErrorKind::TimedOut,
-                                "Torch child cleanup deadline elapsed",
+                                "Installer child cleanup deadline elapsed",
                             ));
                         }
                         match draining.drain(remaining) {
@@ -1432,7 +1432,7 @@ impl TorchCleanupTasks {
                 Ok(())
             };
             if let Err(error) = &result {
-                warn!(%error, "Torch child cleanup remains pending");
+                warn!(%error, "Installer child cleanup remains pending");
             }
             let _ = completion_tx.send(Some(result));
         }));
@@ -1450,31 +1450,31 @@ impl TorchCleanupTasks {
         let mut receipt = self
             .state
             .lock()
-            .expect("Torch cleanup lock poisoned")
+            .expect("Installer cleanup lock poisoned")
             .child_receipts
             .get(&(Arc::as_ptr(slot) as usize))
             .cloned()
             .ok_or_else(|| PumasError::InstallationFailed {
-                message: "Torch child custody receipt absent".into(),
+                message: "Installer child custody receipt absent".into(),
             })?;
         loop {
             if let Some(result) = receipt.borrow().clone() {
                 return result.map_err(|_| PumasError::InstallationFailed {
-                    message: "Torch process cleanup incomplete; retry is required".into(),
+                    message: "Installer process cleanup incomplete; retry is required".into(),
                 });
             }
             receipt
                 .changed()
                 .await
                 .map_err(|_| PumasError::InstallationFailed {
-                    message: "Torch child cleanup supervisor stopped before receipt".into(),
+                    message: "Installer child cleanup supervisor stopped before receipt".into(),
                 })?;
         }
     }
 
     pub(crate) async fn drain_child_slots(&self) -> Result<()> {
         let completion = {
-            let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+            let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
             if let Some(completion) = &state.child_drain_completion {
                 completion.clone()
             } else {
@@ -1486,16 +1486,16 @@ impl TorchCleanupTasks {
         let result = completion.await;
         self.state
             .lock()
-            .expect("Torch cleanup lock poisoned")
+            .expect("Installer cleanup lock poisoned")
             .child_drain_completion = None;
         result.map_err(|_| PumasError::InstallationFailed {
-            message: "Torch process cleanup incomplete; retry is required".into(),
+            message: "Installer process cleanup incomplete; retry is required".into(),
         })
     }
 
     pub(crate) async fn drain_residual_child_slots(&self) -> Result<()> {
         let completion = {
-            let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+            let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
             if let Some(completion) = &state.residual_drain_completion {
                 completion.clone()
             } else {
@@ -1513,16 +1513,16 @@ impl TorchCleanupTasks {
         let result = completion.await;
         self.state
             .lock()
-            .expect("Torch cleanup lock poisoned")
+            .expect("Installer cleanup lock poisoned")
             .residual_drain_completion = None;
         result.map_err(|_| PumasError::InstallationFailed {
-            message: "Torch process cleanup incomplete; retry is required".into(),
+            message: "Installer process cleanup incomplete; retry is required".into(),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn schedule(&self, work: impl FnOnce() + Send + 'static) {
-        let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+        let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
         if !state.closed {
             state.harvest_finished_tasks();
             state.tasks.push(tokio::task::spawn_blocking(work));
@@ -1532,13 +1532,13 @@ impl TorchCleanupTasks {
     pub(crate) fn close(&self) {
         self.state
             .lock()
-            .expect("Torch cleanup lock poisoned")
+            .expect("Installer cleanup lock poisoned")
             .closed = true;
     }
 
     pub(crate) async fn drain(&self) -> Result<()> {
         let completion = {
-            let mut state = self.state.lock().expect("Torch cleanup lock poisoned");
+            let mut state = self.state.lock().expect("Installer cleanup lock poisoned");
             state.closed = true;
             if let Some(completion) = &state.completion {
                 completion.clone()
@@ -1576,7 +1576,7 @@ impl TorchCleanupTasks {
         };
         completion
             .await
-            .map_err(|error| PumasError::Other(format!("Torch cleanup tasks failed: {error}")))
+            .map_err(|error| PumasError::Other(format!("Installer cleanup tasks failed: {error}")))
     }
 }
 
@@ -2880,7 +2880,7 @@ impl VersionInstaller {
                 cause: Some(error.to_string()),
             })?;
         let acquisition = torch_wheels::TorchWheelAcquisition {
-            label: Arc::from("Torch"),
+            label: self.display_name.clone(),
             consumer,
             root: wheel_root,
             // The version manager's install lock, held for the whole repair,

@@ -11,6 +11,7 @@ use pumas_app_manager::torch_client::{
     TORCH_SPEECH_GENERATION_CAPABILITY, TORCH_SPEECH_SYNTHESIS_MODEL_TYPE,
     TORCH_VIDEO_GENERATION_CAPABILITY,
 };
+use pumas_app_manager::TorchIdentityFailure;
 use pumas_library::models::{
     AssetValidationState, ModelServeErrorCode, RuntimeDeviceMode, RuntimeProfileId,
     RuntimeProviderId, ServeModelRequest, ServeModelResponse, ServedModelLoadState,
@@ -873,16 +874,16 @@ async fn start_torch_runtime(
                 }
             };
             if let Err(error) = manager.verify_torch_identity(&tag).await {
-                tracing::warn!(%error, %tag, "Selected Torch runtime identity check failed");
-                return non_critical_failure_response(
-                    state,
-                    fail(
-                        ModelServeErrorCode::MissingRuntime,
-                        super::versions::TORCH_IDENTITY_REPAIR,
-                    ),
-                )
-                .await
-                .map(Err);
+                tracing::warn!(?error, %tag, "Selected Torch runtime identity check failed");
+                let code = match &error {
+                    TorchIdentityFailure::Damaged { .. } => ModelServeErrorCode::MissingRuntime,
+                    TorchIdentityFailure::TookTooLong { .. } => {
+                        ModelServeErrorCode::ProviderLoadFailed
+                    }
+                };
+                return non_critical_failure_response(state, fail(code, &error.to_string()))
+                    .await
+                    .map(Err);
             }
             let receipt = state
                 .api

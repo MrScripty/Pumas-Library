@@ -541,7 +541,9 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "sampling_method"?,"scheduler"?}`, `image_generation` options are
 `{"kind":"image_generation","width","height","seed"?,"steps"?,"guidance"?,
 "sampling_method"?,"scheduler"?,"strength"?}` (the fields after `seed` are additive and
-refused, with the reason, by runtimes that do not offer them), and `mesh_generation` options are
+refused, with the reason, by runtimes that do not offer them; Torch takes
+`steps` and `guidance`, over the model's saved ones, and refuses `guidance` for a
+pipeline that has none), and `mesh_generation` options are
 `{"kind":"mesh_generation","seed"?,"resolution"?,"background_removal"?,
 "uv_unwrap"?,"texture_format"?}`. An option bound may carry
 `multiple_of` when the adapter accepts only multiples of a step, and

@@ -199,6 +199,16 @@
                     "option": "seed"
                   },
                   {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "steps"
+                  },
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 0.0,
+                    "option": "guidance"
+                  },
+                  {
                     "maximum": 4000.0,
                     "minimum": 1.0,
                     "option": "input_characters"
@@ -707,6 +717,16 @@
                     "maximum": 4294967295.0,
                     "minimum": 0.0,
                     "option": "seed"
+                  },
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "steps"
+                  },
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 0.0,
+                    "option": "guidance"
                   },
                   {
                     "maximum": 4000.0,
@@ -1249,6 +1269,16 @@
                 "maximum": 4294967295.0,
                 "minimum": 0.0,
                 "option": "seed"
+              },
+              {
+                "maximum": 4294967295.0,
+                "minimum": 1.0,
+                "option": "steps"
+              },
+              {
+                "maximum": 4294967295.0,
+                "minimum": 0.0,
+                "option": "guidance"
               },
               {
                 "maximum": 4000.0,

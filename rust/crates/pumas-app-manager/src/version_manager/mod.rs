@@ -95,8 +95,9 @@ pub use torch_inspection::{
     TorchRuntimeOptions,
 };
 pub use torch_preview::{
-    TorchArtifact, TorchAutomaticBuilds, TorchHostDriverIssue, TorchHostDriverState, TorchPreview,
-    TorchPreviewOutcome, TorchPreviewRejectionReason, TORCH_MACOS_CUDA_REFUSAL,
+    TorchArtifact, TorchAutomaticBuilds, TorchHostDriverIssue, TorchHostDriverState,
+    TorchIdentityFailure, TorchPreview, TorchPreviewOutcome, TorchPreviewRejectionReason,
+    TORCH_MACOS_CUDA_REFUSAL,
 };
 pub use torch_verified::{TorchVerifiedPackage, TorchVerifiedRuntime};
 
@@ -2082,9 +2083,18 @@ impl VersionManager {
         // user's default is selected if it is installed, as at startup when
         // the selected version is invalid; otherwise none is.
         let removing_active = self.state.read().await.get_active_version().as_deref() == Some(tag);
-        if removing_active
-            && !(self.app_id == AppId::Torch && self.verify_torch_identity(tag).await.is_err())
-        {
+        let mut damaged_torch = false;
+        if removing_active && self.app_id == AppId::Torch {
+            match self.verify_torch_identity(tag).await {
+                Err(TorchIdentityFailure::Damaged { .. }) => damaged_torch = true,
+                // Being slow is no reason to remove the selected runtime.
+                Err(failure @ TorchIdentityFailure::TookTooLong { .. }) => {
+                    return Err(failure.into())
+                }
+                Ok(()) => {}
+            }
+        }
+        if removing_active && !damaged_torch {
             return Err(PumasError::Other(
                 "Cannot remove the currently active version; select another version first"
                     .to_string(),
@@ -6944,6 +6954,52 @@ mod tests {
                 .as_deref(),
             Some("keep")
         );
+    }
+
+    /// Slow is not broken: the check follows the import while modules load,
+    /// and one that stops loading them is reported without suggesting a
+    /// reinstall, for a runtime that would import fine.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_slow_torch_import_is_waited_for_and_a_stalled_one_is_not_called_damaged() {
+        use std::os::unix::fs::PermissionsExt;
+        const STALL: Duration = Duration::from_secs(2);
+        let (manager, _root) = create_torch_test_manager().await;
+        register_test_version(&manager, "busy").await;
+        let python =
+            pumas_library::platform::paths::venv_python(&manager.version_path("busy").unwrap());
+        let import = |script: &str| {
+            std::fs::write(&python, format!("#!/bin/sh\n{script}\necho test-fixture\n")).unwrap();
+            std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+
+        // Twice as long as the stall limit in total, but always loading.
+        import("for i in 1 2 3 4 5 6 7 8; do sleep 0.5; echo module >&2; done");
+        manager.check_torch_identity("busy", STALL).await.unwrap();
+
+        import("exec sleep 60");
+        let failure = manager
+            .check_torch_identity("busy", STALL)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(failure, TorchIdentityFailure::TookTooLong { .. }),
+            "{failure:?}"
+        );
+        let message = failure.to_string();
+        assert!(message.contains("too long") && message.contains("try again"));
+        assert!(!message.contains("install it again"), "{message}");
+
+        import("exit 1");
+        let failure = manager
+            .check_torch_identity("busy", STALL)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(failure, TorchIdentityFailure::Damaged { .. }),
+            "{failure:?}"
+        );
+        assert!(failure.to_string().contains("install it again"));
     }
 
     #[cfg(unix)]

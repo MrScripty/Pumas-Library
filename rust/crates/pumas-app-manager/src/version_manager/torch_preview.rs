@@ -8,7 +8,9 @@ use super::*;
 use rand::{rngs::SysRng, TryRng};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::process::Stdio;
 use std::time::Instant;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 pub(super) const BUILDS: &[&str] = &[
@@ -1142,12 +1144,52 @@ pub(super) async fn run_preview_resolver(
         .ok_or_else(|| failed("Torch preview resolver exited without status"))
 }
 
+/// How long an import of Torch may go without loading another module before the
+/// check gives up. The import as a whole has no limit: a busy computer or a
+/// slow drive makes it long, and it goes on for as long as modules load.
+const TORCH_IMPORT_STALL: Duration = Duration::from_secs(45);
+
+/// Why an installed Torch runtime did not pass its identity check. Only
+/// [`Self::Damaged`] says anything about the installed files.
+#[derive(Debug, thiserror::Error)]
+pub enum TorchIdentityFailure {
+    #[error("Torch took too long to start, so Pumas could not check it: its import made no progress for {} seconds. The computer or its drive is probably busy. The installed runtime was not changed; try again", .stalled.as_secs())]
+    TookTooLong { stalled: Duration },
+    #[error("Torch runtime identity check failed: its Torch no longer imports as the version that was installed. Remove this version and install it again to repair it")]
+    Damaged {
+        #[source]
+        cause: Box<PumasError>,
+    },
+}
+
+impl TorchIdentityFailure {
+    fn damaged(cause: PumasError) -> Self {
+        Self::Damaged {
+            cause: Box::new(cause),
+        }
+    }
+}
+
+impl From<TorchIdentityFailure> for PumasError {
+    fn from(failure: TorchIdentityFailure) -> Self {
+        match failure {
+            TorchIdentityFailure::TookTooLong { .. } => PumasError::Other(failure.to_string()),
+            TorchIdentityFailure::Damaged { cause } => *cause,
+        }
+    }
+}
+
 impl VersionManager {
     /// Check that an installed Torch tag is safe to address and its interpreter
     /// still matches the recorded wheel identity before selection or launch.
-    pub async fn verify_torch_identity(&self, tag: &str) -> Result<()> {
-        self.verify_torch_manifest(tag).await?;
-        self.check_torch_identity(tag).await
+    pub async fn verify_torch_identity(
+        &self,
+        tag: &str,
+    ) -> std::result::Result<(), TorchIdentityFailure> {
+        self.verify_torch_manifest(tag)
+            .await
+            .map_err(TorchIdentityFailure::damaged)?;
+        self.check_torch_identity(tag, TORCH_IMPORT_STALL).await
     }
 
     pub(crate) async fn verify_torch_manifest(&self, tag: &str) -> Result<()> {
@@ -1228,28 +1270,51 @@ impl VersionManager {
         }
     }
 
-    pub(crate) async fn check_torch_identity(&self, tag: &str) -> Result<()> {
+    pub(crate) async fn check_torch_identity(
+        &self,
+        tag: &str,
+        stall: Duration,
+    ) -> std::result::Result<(), TorchIdentityFailure> {
+        let damaged = TorchIdentityFailure::damaged;
         let runtime = self.versions_dir().join(tag);
-        let expected = self.expected_torch_version(tag).await?;
+        let expected = self.expected_torch_version(tag).await.map_err(damaged)?;
         let mut command = Command::new(pumas_library::platform::paths::venv_python(&runtime));
-        command.kill_on_drop(true).args([
-            "-I",
-            "-B",
-            "-c",
-            "import torch; print(torch.__version__)",
-        ]);
-        let output = tokio::time::timeout(Duration::from_secs(20), command.output())
+        // `importtime` reports each module on stderr as it finishes loading.
+        command
+            .kill_on_drop(true)
+            .args([
+                "-I",
+                "-B",
+                "-X",
+                "importtime",
+                "-c",
+                "import torch; print(torch.__version__)",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let cannot_start =
+            |e: std::io::Error| damaged(failed(format!("Installed Torch cannot start: {e}")));
+        let mut child = command.spawn().map_err(cannot_start)?;
+        let mut loaded = BufReader::new(child.stderr.take().expect("stderr is piped")).split(b'\n');
+        let stalled = |_| TorchIdentityFailure::TookTooLong { stalled: stall };
+        while tokio::time::timeout(stall, loaded.next_segment())
             .await
-            .map_err(|_| failed("Installed Torch identity check timed out"))?
-            .map_err(|e| failed(format!("Installed Torch cannot start: {e}")))?;
+            .map_err(stalled)?
+            .map_err(cannot_start)?
+            .is_some()
+        {}
+        let output = tokio::time::timeout(stall, child.wait_with_output())
+            .await
+            .map_err(stalled)?
+            .map_err(cannot_start)?;
         let observed = String::from_utf8_lossy(&output.stdout);
         if !output.status.success()
             || (expected == "legacy" && observed.trim().is_empty())
             || (expected != "legacy" && observed.trim() != expected)
         {
-            return Err(failed(
+            return Err(damaged(failed(
                 "Installed Torch identity does not match its resolved wheel",
-            ));
+            )));
         }
         Ok(())
     }

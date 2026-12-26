@@ -1191,7 +1191,7 @@ pub struct OptionBound {
     pub default: Option<f64>,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "export-contract", schemars(rename = "OperationOptionName"))]
 pub enum OptionName {

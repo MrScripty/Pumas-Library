@@ -173,6 +173,22 @@ again under their old IDs, because their files are on the volume.
 A volume that could not be read, for a reason that may pass, is read again every
 ten minutes and when a person looks for drives.
 
+A drive may return at another drive letter or mount point. Pumas knows it by a
+name that it keeps: the filesystem UUID on Linux, the volume UUID on macOS, and
+on Windows the volume GUID, which Windows assigns. It then looks for the folder
+on that drive, checks the marker, points the links of the models on that volume
+to the new place and records it. A volume registered by its path alone gets the
+name the next time it is online there, or when a person adds its folder again
+at another place. The marker always decides: a drive with the right name and the
+wrong marker is not the volume. Windows gives a drive another GUID on another
+computer and after it was installed again. When no connected drive has the
+recorded GUID, the folder at the recorded path is therefore taken by its marker.
+
+The main library may also be at another place. A copy of its drive has the same
+identity, so a library on such a copy does not use the volumes while the original
+is connected at its place. While the original is away, the two cannot be told
+apart.
+
 ### 5. The same model on two volumes
 
 A model is the same when its ID and the hashes of its weight files match.

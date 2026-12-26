@@ -74,6 +74,13 @@ impl MountList {
             .unwrap_or_else(|| path.to_path_buf())
     }
 
+    /// Every filesystem on a disk of this computer, wherever it is mounted.
+    /// The system lists one only while it is mounted, so asking what it is
+    /// waits for no server and starts no automount.
+    pub(crate) fn disks(&self) -> impl Iterator<Item = &Mount> {
+        self.0.iter().filter(|mount| mount.kind == MountKind::Drive)
+    }
+
     fn reachable(&self, path: &Path) -> bool {
         !self
             .0

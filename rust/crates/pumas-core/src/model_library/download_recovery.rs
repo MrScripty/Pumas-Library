@@ -8,9 +8,11 @@ pub(crate) use import_custody::{
     IMPORT_DOCUMENT_MAX_BYTES, IMPORT_METADATA_BACKUP, IMPORT_MUTABLE_DOCUMENTS, IMPORT_RECEIPT,
 };
 pub(crate) use import_permissions::ImportDirectoryPermissions;
-#[cfg(unix)]
-pub(crate) use volume_identity::stable_volume;
+#[cfg(windows)]
+pub(crate) use volume_identity::volume_from_uuid;
 pub(crate) use volume_identity::STABLE_VOLUME;
+#[cfg(unix)]
+pub(crate) use volume_identity::{current_stable_volume, recorded_volume, stable_volume};
 
 use super::artifact_identity::DownloadRevision;
 use crate::platform::capability_fs::{open_directory, sync_directory};
@@ -122,7 +124,7 @@ impl<'de> Deserialize<'de> for FilesystemIdentity {
         // A record written before stable volumes holds a raw device number;
         // translate it the way a fresh observation of that device would be.
         #[cfg(unix)]
-        let volume = volume_identity::stable_volume(recorded.volume);
+        let volume = volume_identity::recorded_volume(recorded.volume);
         #[cfg(not(unix))]
         let volume = recorded.volume;
         Ok(Self {

@@ -21,6 +21,12 @@ moment can lose a folder. Those models work as before, but their details cannot
 be changed while the drive is away. Moving one to the main volume and back
 completes it.
 
+On Windows and macOS, 0.9.0 knew an additional drive only by its drive letter
+or mount point. Newer versions know the drive itself, so it may come back at
+another one. They learn that the first time they see the drive at its old
+place. A drive that is already somewhere else then has to be registered once
+more, or connected at its old place once.
+
 ## The download database
 
 If the desktop app shows **Library upgrade required**, the selected library's

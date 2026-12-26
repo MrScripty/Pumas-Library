@@ -67,6 +67,8 @@ pub(crate) struct VolumeService {
     /// How volume checks read filesystem facts and make links; tests stand
     /// in other filesystems.
     probe: StdMutex<FilesystemProbe>,
+    /// Where volumes that were mounted somewhere else are looked for.
+    mounts: StdMutex<MountSource>,
     /// The search for library drives this library does not use.
     finder: Arc<VolumeFinder>,
     /// Held while files or folders of homes on volumes are changed.
@@ -144,6 +146,7 @@ impl VolumeService {
             recovery_failures: StdMutex::new(HashMap::new()),
             library_identity: StdMutex::new(None),
             probe: StdMutex::new(FilesystemProbe::SYSTEM),
+            mounts: StdMutex::new(MountSource::System),
             finder: Arc::new(VolumeFinder::new(
                 library_root,
                 VolumeRegistry::new(library_root, false).state_dir(),
@@ -181,6 +184,7 @@ impl VolumeService {
             identity,
         )
         .with_probe(self.probe())
+        .with_mounts(lock(&self.mounts).clone())
     }
 
     fn probe(&self) -> FilesystemProbe {
@@ -468,6 +472,12 @@ impl ModelLibrary {
     #[cfg(test)]
     pub(crate) fn set_filesystem_probe(&self, probe: FilesystemProbe) {
         *lock(&self.volumes.probe) = probe;
+    }
+
+    /// Stand in the mounted drives a volume is found on.
+    #[cfg(test)]
+    pub(crate) fn set_mounted_drives(&self, mounts: MountSource) {
+        *lock(&self.volumes.mounts) = mounts;
     }
 
     #[cfg(all(test, unix))]
@@ -3116,12 +3126,13 @@ impl ModelLibrary {
             registry
                 .resolve(volume)
                 .online_root()
-                .is_some_and(|root| root != volume.root)
+                .is_some_and(|root| registry.place_is_outdated(volume, root))
         }))
     }
 
-    /// A volume found at a new mount point: record the new root and
-    /// re-point the links into it, one atomic replacement each. A link that
+    /// A volume found at a new mount point, or whose filesystem got a name it
+    /// can be found by: record that, and re-point the links into a new root,
+    /// one atomic replacement each. A link that
     /// cannot be re-pointed is logged; the root is recorded only once every
     /// link follows it, so the next pass retries the rest.
     fn follow_moved_volumes(&self) {
@@ -3141,26 +3152,28 @@ impl ModelLibrary {
             else {
                 continue;
             };
-            if root == volume.root {
+            if !registry.place_is_outdated(&volume, &root) {
                 continue;
             }
-            tracing::info!(
-                volume_id = volume.volume_id,
-                from = %volume.root.display(),
-                to = %root.display(),
-                "Library volume found at a new mount point"
-            );
-            let failed = self.repoint_volume_links(&volume.root, &root);
-            if failed > 0 {
-                tracing::warn!(
+            if root != volume.root {
+                tracing::info!(
                     volume_id = volume.volume_id,
-                    failed,
-                    "Some links could not follow the volume; the next pass retries"
+                    from = %volume.root.display(),
+                    to = %root.display(),
+                    "Library volume found at a new mount point"
                 );
-                continue;
+                let failed = self.repoint_volume_links(&volume.root, &root);
+                if failed > 0 {
+                    tracing::warn!(
+                        volume_id = volume.volume_id,
+                        failed,
+                        "Some links could not follow the volume; the next pass retries"
+                    );
+                    continue;
+                }
             }
-            if let Err(error) = registry.update_root(&volume.volume_id, &root) {
-                tracing::warn!(volume_id = volume.volume_id, %error, "Could not record a volume's new root");
+            if let Err(error) = registry.record_place(&volume.volume_id, &root) {
+                tracing::warn!(volume_id = volume.volume_id, %error, "Could not record where a volume is");
             }
         }
     }
@@ -3548,3 +3561,7 @@ mod volume_moves_tests;
 #[cfg(test)]
 #[path = "volume_platform_tests.rs"]
 mod volume_platform_tests;
+
+#[cfg(test)]
+#[path = "volume_places_tests.rs"]
+mod volume_places_tests;

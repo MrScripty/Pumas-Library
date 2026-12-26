@@ -1,0 +1,363 @@
+//! A volume at a new drive letter or mount point (ADR 0019, question 11):
+//! with drives stood in on every platform, and in CI with real ones on macOS
+//! and Windows.
+
+use super::volume_test_fixture::*;
+use super::*;
+use crate::model_library::volumes::mounts::{Mount, MountKind, MountSource};
+
+const FILES: [&str; 2] = ["model.gguf", "sub/mmproj-model.gguf"];
+/// The name of a drive's filesystem, at the top of a drive stood in.
+const NAME: &str = "filesystem-name";
+
+/// The filesystem holding `path`, by the file naming it.
+fn named(path: &Path) -> Option<u64> {
+    path.ancestors()
+        .find_map(|folder| std::fs::read_to_string(folder.join(NAME)).ok())
+        .map(|name| name.parse().unwrap())
+}
+
+/// Drives `places` are mounted now.
+fn mount(fixture: &Fixture, places: &[&Path]) {
+    let mounts = places
+        .iter()
+        .map(|place| Mount {
+            point: place.to_path_buf(),
+            kind: MountKind::Drive,
+            token: place.display().to_string(),
+        })
+        .collect();
+    fixture
+        .library
+        .set_mounted_drives(MountSource::Listed(Arc::new(StdMutex::new(mounts))));
+}
+
+/// A drive called 7 with a volume in its folder `pumas`. `None` where this
+/// host makes no links, so nothing can be placed.
+async fn on_a_drive() -> Option<(Fixture, PathBuf)> {
+    let mut fixture = fixture().await;
+    let link = fixture.library_root.join("probe");
+    let links = crate::model_library::volumes::filesystem::create_file_symlink(
+        &fixture.library_root.join("models.db"),
+        &link,
+    );
+    let _ = std::fs::remove_file(link);
+    if links.is_err() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI hosts must allow links"
+        );
+        return None;
+    }
+    fixture.library.set_filesystem_probe(FilesystemProbe {
+        identity: named,
+        ..FilesystemProbe::SYSTEM
+    });
+    let place = fixture.drive.canonicalize().unwrap();
+    std::fs::write(place.join(NAME), "7").unwrap();
+    fixture.drive = place.join("pumas");
+    std::fs::create_dir(&fixture.drive).unwrap();
+    mount(&fixture, &[&place]);
+    Some((fixture, place))
+}
+
+/// The one additional volume, as the app shows it after Pumas looked at the
+/// drives, as it does when one comes or goes.
+async fn volume(library: &ModelLibrary) -> crate::model_library::LibraryVolume {
+    library
+        .look_after_volumes_now(&Arc::default())
+        .await
+        .unwrap();
+    let report = library.list_library_volumes().await.unwrap();
+    assert!(report.issues.is_empty(), "{:?}", report.issues);
+    report
+        .volumes
+        .into_iter()
+        .find(|volume| volume.volume_id != PRIMARY_VOLUME_ID)
+        .unwrap()
+}
+
+fn assert_works(library: &ModelLibrary, root: &Path) {
+    let dir = library.library_root().join(MODEL);
+    for name in FILES {
+        assert!(is_link(&dir.join(name)), "{name}");
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), weights(name));
+        let target = std::fs::read_link(dir.join(name)).unwrap();
+        assert!(target.starts_with(root), "{} -> {root:?}", target.display());
+    }
+}
+
+#[tokio::test]
+async fn a_volume_at_a_new_place_is_online_without_being_registered_again() {
+    let Some((fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    let id = register(&fixture).await;
+    add_model(&fixture.library, MODEL, &FILES).await;
+    let status = move_and_wait(&fixture.library, MODEL, &id).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+
+    let elsewhere = place.with_file_name("elsewhere");
+    std::fs::rename(&place, &elsewhere).unwrap();
+    // A clone of the drive that never had the volume is asked first.
+    let clone = place.with_file_name("clone");
+    std::fs::create_dir(&clone).unwrap();
+    std::fs::write(clone.join(NAME), "7").unwrap();
+    mount(&fixture, &[&clone, &elsewhere]);
+
+    let now = volume(&fixture.library).await;
+    assert_eq!(now.volume_id, id);
+    assert_eq!(now.state, LibraryVolumeState::Online, "{now:?}");
+    assert_eq!(now.model_count, 1);
+    assert_works(&fixture.library, &elsewhere.join("pumas"));
+    let recorded = &fixture.library.volumes.registry().load().unwrap()[0];
+    assert_eq!(recorded.root, elsewhere.join("pumas"));
+}
+
+/// v0.9.0 registered volumes on Windows and macOS by their path alone.
+#[tokio::test]
+async fn a_volume_registered_by_its_path_is_found_again_after_it_was_seen_once() {
+    let Some((fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    register(&fixture).await;
+    let registry = fixture
+        .library_root
+        .join(crate::model_library::volumes::LIBRARY_STATE_DIR)
+        .join("volumes.json");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+    let entry = old["volumes"][0].as_object_mut().unwrap();
+    assert!(entry.remove("volume_identity").is_some());
+    assert!(entry.remove("mount_relative").is_some());
+    std::fs::write(&registry, serde_json::to_vec(&old).unwrap()).unwrap();
+
+    assert_eq!(
+        volume(&fixture.library).await.state,
+        LibraryVolumeState::Online
+    );
+    let elsewhere = place.with_file_name("elsewhere");
+    std::fs::rename(&place, &elsewhere).unwrap();
+    mount(&fixture, &[&elsewhere]);
+    let now = volume(&fixture.library).await;
+    assert_eq!(now.state, LibraryVolumeState::Online, "{now:?}");
+}
+
+/// Another drive that got the letter, or the place, of the volume's drive is
+/// not taken for it, and the volume's own drive is found where it is now.
+#[tokio::test]
+async fn another_drive_at_the_old_place_is_not_the_volume() {
+    let Some((fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    register(&fixture).await;
+    let elsewhere = place.with_file_name("elsewhere");
+    std::fs::rename(&place, &elsewhere).unwrap();
+    std::fs::create_dir_all(place.join("pumas").join(VOLUME_STATE_DIR)).unwrap();
+    std::fs::write(place.join(NAME), "8").unwrap();
+    std::fs::copy(
+        elsewhere
+            .join("pumas")
+            .join(VOLUME_STATE_DIR)
+            .join("volume.json"),
+        place
+            .join("pumas")
+            .join(VOLUME_STATE_DIR)
+            .join("volume.json"),
+    )
+    .unwrap();
+    mount(&fixture, &[&place, &elsewhere]);
+    let now = volume(&fixture.library).await;
+    assert_eq!(now.state, LibraryVolumeState::Online, "{now:?}");
+    assert_eq!(
+        fixture.library.volumes.registry().load().unwrap()[0].root,
+        elsewhere.join("pumas")
+    );
+}
+
+/// A drive made for the test, which can be given another place.
+#[cfg(any(target_os = "macos", windows))]
+mod real {
+    use super::*;
+    use std::process::Command;
+
+    fn run(command: &mut Command) -> String {
+        let output = command.output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(
+            output.status.success(),
+            "{command:?}: {text}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        text
+    }
+
+    struct Drive {
+        image: PathBuf,
+        at: PathBuf,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drive {
+        fn new(top: &Path) -> Self {
+            let image = top.join("drive.dmg");
+            run(Command::new("hdiutil")
+                .args(["create", "-size", "128m", "-fs", "APFS"])
+                .args(["-volname", "PumasTest"])
+                .arg(&image));
+            let mut drive = Self {
+                image,
+                at: top.join("first"),
+            };
+            drive.attach();
+            drive
+        }
+
+        fn attach(&mut self) {
+            std::fs::create_dir_all(&self.at).unwrap();
+            run(Command::new("hdiutil")
+                .args(["attach", "-nobrowse", "-mountpoint"])
+                .arg(&self.at)
+                .arg(&self.image));
+            self.at = self.at.canonicalize().unwrap();
+        }
+
+        fn detach(&self) {
+            run(Command::new("hdiutil")
+                .args(["detach", "-force"])
+                .arg(&self.at));
+        }
+
+        fn change_place(&mut self) {
+            self.detach();
+            self.at = self.at.with_file_name("second");
+            self.attach();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Drive {
+        fn drop(&mut self) {
+            let _ = Command::new("hdiutil")
+                .args(["detach", "-force"])
+                .arg(&self.at)
+                .output();
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drive {
+        fn new(top: &Path) -> Self {
+            let image = crate::platform::child_process_path(&top.join("drive.vhdx"));
+            let at = free_letter(None);
+            let drive = Self { image, at };
+            drive.diskpart(&format!(
+                "create vdisk file=\"{image}\" maximum=128 type=expandable\n\
+                 select vdisk file=\"{image}\"\n\
+                 attach vdisk\n\
+                 create partition primary\n\
+                 format fs=ntfs label=PumasTest quick\n\
+                 assign letter={letter}\n",
+                image = drive.image.display(),
+                letter = drive.letter(),
+            ));
+            drive
+        }
+
+        fn letter(&self) -> String {
+            self.at.display().to_string()[..1].to_string()
+        }
+
+        fn diskpart(&self, script: &str) {
+            let file = self.image.with_extension("txt");
+            std::fs::write(&file, script).unwrap();
+            run(Command::new("diskpart").arg("/s").arg(&file));
+        }
+
+        fn change_place(&mut self) {
+            let select = format!("select vdisk file=\"{}\"\n", self.image.display());
+            self.diskpart(&format!("{select}detach vdisk\n"));
+            assert!(!self.at.exists(), "the drive is gone");
+            self.at = free_letter(Some(&self.at));
+            self.diskpart(&format!(
+                "{select}attach vdisk\nselect partition 1\nassign letter={}\n",
+                self.letter()
+            ));
+            assert!(self.at.exists(), "the drive is at {}", self.at.display());
+        }
+    }
+
+    #[cfg(windows)]
+    fn free_letter(but: Option<&Path>) -> PathBuf {
+        ('P'..='Y')
+            .map(|letter| PathBuf::from(format!("{letter}:\\")))
+            .find(|root| !root.exists() && but != Some(root.as_path()))
+            .unwrap()
+    }
+
+    #[cfg(windows)]
+    impl Drop for Drive {
+        fn drop(&mut self) {
+            let file = self.image.with_extension("txt");
+            let _ = std::fs::write(
+                &file,
+                format!(
+                    "select vdisk file=\"{}\"\ndetach vdisk\n",
+                    self.image.display()
+                ),
+            );
+            let _ = Command::new("diskpart").arg("/s").arg(&file).output();
+        }
+    }
+
+    /// The done-when of ADR 0019's stable identity, on this platform: with a
+    /// volume on the drive that gets a new place, and with a library on it.
+    #[tokio::test]
+    async fn a_real_drive_at_a_new_place_is_online_without_being_registered_again() {
+        if std::env::var_os("CI").is_none() {
+            eprintln!("skipped: attaches a drive, so it runs in CI only");
+            return;
+        }
+        let top = tempfile::tempdir().unwrap();
+        let top = top.path().canonicalize().unwrap();
+        let mut drive = Drive::new(&top);
+        let folder = drive.at.join("pumas");
+        std::fs::create_dir(&folder).unwrap();
+        let fixture = fixture_in(Some(&folder)).await;
+        let id = register(&fixture).await;
+        add_model(&fixture.library, MODEL, &FILES).await;
+        let status = move_and_wait(&fixture.library, MODEL, &id).await;
+        assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+        let recorded = fixture.library.volumes.registry().load().unwrap().remove(0);
+        assert!(recorded.volume_identity.is_some(), "{recorded:?}");
+        assert_eq!(recorded.mount_relative, Some(PathBuf::from("pumas")));
+
+        // A library on the drive, with a volume on this computer's disk.
+        let other = top.join("other");
+        std::fs::create_dir_all(other.join("downloads")).unwrap();
+        std::fs::create_dir_all(other.join("volume")).unwrap();
+        let library = open_library(&drive.at.join("library"), &other.join("downloads")).await;
+        match library
+            .register_library_volume(&other.join("volume"), None, false)
+            .await
+            .unwrap()
+        {
+            RegisterVolumeOutcome::Registered { .. } => {}
+            RegisterVolumeOutcome::Refused { code, reason } => panic!("{code:?}: {reason}"),
+        }
+        drop(library);
+
+        let before = drive.at.clone();
+        drive.change_place();
+        assert_ne!(drive.at, before);
+
+        let now = volume(&fixture.library).await;
+        assert_eq!(now.volume_id, id);
+        assert_eq!(now.state, LibraryVolumeState::Online, "{now:?}");
+        let root = drive.at.join("pumas").canonicalize().unwrap();
+        assert_works(&fixture.library, &root);
+
+        let library = open_library(&drive.at.join("library"), &other.join("downloads")).await;
+        let its = volume(&library).await;
+        assert_eq!(its.state, LibraryVolumeState::Online, "{its:?}");
+    }
+}

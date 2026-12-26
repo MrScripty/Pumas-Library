@@ -242,6 +242,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- An additional library drive on Windows or macOS that comes back at another
+  drive letter or mount point is online without registering it again, and the
+  links to its models follow it. Before, only Linux knew a drive by itself. A
+  drive that 0.9.0 registered is known the first time Pumas sees it at its old
+  place. Downloads on macOS also resume after their drive was mounted again.
 - A llama.cpp router you run yourself, used as an external preset, no longer
   needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one

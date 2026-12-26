@@ -3,7 +3,7 @@
 //! No engine reads a file as such a caller sent it. Pumas reads each picture
 //! and recording itself, and the engine gets a PNG or a WAV that Pumas wrote.
 
-use super::{audio, ffmpeg, parts, types::ErrorCode};
+use super::{audio, ffmpeg, fresh_picture, fresh_picture::Plan, parts};
 use crate::request_rules::File;
 use crate::server::MAX_REQUEST_BODY_BYTES;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
@@ -11,12 +11,19 @@ use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
-/// Requests whose files are read at once: a small file can hold a large
-/// picture. Requests of the owner's own apps do not wait for these.
+/// Requests whose files are read at once. Requests of the owner's own apps do
+/// not wait for these.
 static READERS: Semaphore = Semaphore::const_new(2);
 
-const UNREADABLE_IMAGE: &str =
-    "an image could not be read; send a complete PNG, JPEG, WebP, GIF or BMP file";
+const MIB: u64 = 1024 * 1024;
+
+/// What the pictures that they read take in memory, in MiB.
+static MEMORY: Semaphore = Semaphore::const_new((fresh_picture::MEMORY / MIB) as usize);
+
+/// What Pumas may add to a request before a runtime gets it.
+const SPARE: usize = 64 * 1024;
+
+type Turn = Arc<SemaphorePermit<'static>>;
 
 /// Put a file that Pumas wrote in the place of each of `files`, the files of a
 /// body that arrived as `arrived` bytes. Says how much larger they are, or why
@@ -25,49 +32,92 @@ pub(crate) async fn rewrite_files(files: Vec<File<'_>>, arrived: usize) -> Resul
     if files.is_empty() {
         return Ok(0);
     }
+    let turn = Arc::new(READERS.acquire().await.expect("it is never closed"));
+    tokio::time::timeout(ffmpeg::TIME_LIMIT, rewrite(files, arrived, turn))
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "the files in this request took more than {} seconds to read; send fewer or \
+                 smaller files",
+                ffmpeg::TIME_LIMIT.as_secs()
+            ))
+        })
+}
+
+async fn rewrite(files: Vec<File<'_>>, arrived: usize, turn: Turn) -> Result<usize, String> {
     let sent: usize = files.iter().map(|file| encoded(file).len()).sum();
-    let mut room = MAX_REQUEST_BODY_BYTES.saturating_sub(arrived.saturating_sub(sent));
-    let mut written = 0;
-    let mut fits = |file: &[u8]| {
+    let rest = arrived.saturating_sub(sent) + SPARE;
+    let mut room = Room {
+        left: MAX_REQUEST_BODY_BYTES.saturating_sub(rest),
+        written: 0,
+    };
+    let mut places = Vec::new();
+    let mut pictures = Vec::new();
+    for file in files {
+        match file {
+            File::Picture(url) => {
+                pictures.push(data_of(url.as_str().unwrap_or_default()).to_owned());
+                *url = Value::Null;
+                places.push(File::Picture(url));
+            }
+            File::Recording(part) => {
+                let wav = recording(take(part, "data")).await?;
+                part.insert("data".into(), json!(room.take(&wav)?));
+                part.insert("format".into(), json!("wav"));
+            }
+        }
+    }
+    // Every size is known before the first picture is read, so one that is too
+    // large costs nothing, and each gets its part of the room.
+    let plans = reading(turn.clone(), move || {
+        let plan = |data: String| Ok((Plan::of(&decoded(&data)?)?, data));
+        pictures
+            .into_iter()
+            .map(plan)
+            .collect::<Result<Vec<_>, String>>()
+    })
+    .await?;
+    let mut pixels: u64 = plans.iter().map(|(plan, _)| plan.pixels()).sum();
+    for (place, (plan, data)) in places.into_iter().zip(plans) {
+        let share = room.left as u64 * plan.pixels() / pixels;
+        pixels -= plan.pixels();
+        let share = share as usize / 4 * 3;
+        let memory = MEMORY
+            .acquire_many(plan.memory.div_ceil(MIB) as u32)
+            .await
+            .expect("it is never closed");
+        let png = reading((turn.clone(), memory), move || {
+            plan.png(&decoded(&data)?, share)
+        })
+        .await?;
+        let png = room.take(&png)?;
+        match place {
+            File::Picture(url) => *url = json!(format!("data:image/png;base64,{png}")),
+            File::Recording(_) => unreachable!("they are done"),
+        }
+    }
+    Ok(room.written.saturating_sub(sent))
+}
+
+/// What the files that Pumas writes may take in the request, as base64.
+struct Room {
+    left: usize,
+    written: usize,
+}
+
+impl Room {
+    fn take(&mut self, file: &[u8]) -> Result<String, String> {
         let size = file.len().div_ceil(3) * 4;
-        written += size;
-        room = room.checked_sub(size).ok_or_else(|| {
+        self.written += size;
+        self.left = self.left.checked_sub(size).ok_or_else(|| {
             format!(
                 "the files in this request are too large once unpacked: Pumas gives the model PNG \
                  images and WAV audio, and a request may hold {MAX_REQUEST_BODY_BYTES} bytes; send \
                  fewer or smaller files"
             )
         })?;
-        Ok::<_, String>(STANDARD.encode(file))
-    };
-    let turn = READERS.acquire().await.expect("it is never closed");
-    let turn = Arc::new(turn);
-    let mut budget = parts::Budget::default();
-    let mut recordings = 0;
-    for file in files {
-        match file {
-            File::Picture(url) => {
-                let data = data_of(url.as_str().unwrap_or_default()).to_owned();
-                *url = Value::Null;
-                let png;
-                (png, budget) = picture(data, budget, &turn).await?;
-                *url = json!(format!("data:image/png;base64,{}", fits(&png)?));
-            }
-            File::Recording(part) => {
-                recordings += 1;
-                if recordings > parts::MAX_AUDIO_CLIPS {
-                    return Err(format!(
-                        "the request has more than {} audio files; the limit is {0}",
-                        parts::MAX_AUDIO_CLIPS
-                    ));
-                }
-                let wav = recording(take(part, "data")).await?;
-                part.insert("data".into(), json!(fits(&wav)?));
-                part.insert("format".into(), json!("wav"));
-            }
-        }
+        Ok(STANDARD.encode(file))
     }
-    Ok(written.saturating_sub(sent))
 }
 
 /// The base64 in a data URL.
@@ -91,25 +141,24 @@ fn take(object: &mut Map<String, Value>, name: &str) -> String {
     }
 }
 
-/// The picture as a PNG, read off the async runtime.
-async fn picture(
-    data: String,
-    mut budget: parts::Budget,
-    turn: &Arc<SemaphorePermit<'static>>,
-) -> Result<(Vec<u8>, parts::Budget), String> {
-    // A codec cannot be interrupted: it keeps the turn until it is done.
-    let turn = turn.clone();
+fn decoded(data: &str) -> Result<Vec<u8>, String> {
+    STANDARD
+        .decode(data)
+        .map_err(|_| "an image is not standard padded base64".to_owned())
+}
+
+/// Read pictures off the async runtime. A codec cannot be interrupted, so what
+/// it was `given` to use is kept until it is done.
+async fn reading<T: Send + 'static>(
+    given: impl Send + 'static,
+    read: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
     tokio::task::spawn_blocking(move || {
-        let _turn = turn;
-        parts::fresh_png(&data, &mut budget).map(|png| (png, budget))
+        let _given = given;
+        read()
     })
     .await
-    .map_err(|_| UNREADABLE_IMAGE.to_owned())?
-    .map_err(|refusal| match refusal.code {
-        // A limit names itself.
-        ErrorCode::RequestLimit => refusal.message,
-        _ => UNREADABLE_IMAGE.to_owned(),
-    })
+    .unwrap_or_else(|_| Err("an image could not be read".to_owned()))
 }
 
 /// The recording as a WAV.
@@ -150,10 +199,30 @@ pub(crate) mod samples {
 
     /// 24 by 16 pixels, its left half red and its right half blue.
     pub(crate) fn picture() -> RgbImage {
-        RgbImage::from_fn(24, 16, |x, _| match x {
-            0..12 => Rgb([255, 0, 0]),
-            _ => Rgb([0, 0, 255]),
-        })
+        halves(24, 16)
+    }
+
+    fn halves(width: u32, height: u32) -> RgbImage {
+        let half = width as usize / 2;
+        let row = [[255, 0, 0].repeat(half), [0, 0, 255].repeat(half)].concat();
+        RgbImage::from_raw(width, height, row.repeat(height as usize)).unwrap()
+    }
+
+    /// The same as a JPEG of a camera held on its side: it says that it has to
+    /// be turned clockwise, which brings the red to the top.
+    pub(crate) fn photo(width: u32, height: u32) -> Vec<u8> {
+        let jpeg = encoded(&halves(width, height), ImageFormat::Jpeg);
+        let exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let length = u16::try_from(exif.len() + 2).unwrap().to_be_bytes();
+        [&jpeg[..2], b"\xff\xe1", &length, exif, &jpeg[2..]].concat()
+    }
+
+    /// Whether a photo, written anew, is upright.
+    pub(crate) fn is_upright(photo: &RgbImage) -> bool {
+        let (width, height) = photo.dimensions();
+        let Rgb([top, ..]) = photo.get_pixel(width / 2, height / 8);
+        let Rgb([.., bottom]) = photo.get_pixel(width / 2, height - height / 8);
+        *top > 200 && *bottom > 200
     }
 
     pub(crate) fn encoded(picture: &RgbImage, format: ImageFormat) -> Vec<u8> {
@@ -206,52 +275,64 @@ mod tests {
             "image_url": {"url": format!("data:image/png;base64,{}", STANDARD.encode(file))}})
     }
 
-    fn pixels(url: &Value) -> RgbImage {
-        let data = url.as_str().unwrap().strip_prefix("data:image/png;base64,");
+    fn picture_in(body: &Value) -> RgbImage {
+        let url = body["messages"][0]["content"][0]["image_url"]["url"].as_str();
+        let data = url.unwrap().strip_prefix("data:image/png;base64,");
         let file = STANDARD.decode(data.unwrap()).unwrap();
         image::load_from_memory_with_format(&file, ImageFormat::Png)
             .unwrap()
             .into_rgb8()
     }
 
-    #[tokio::test]
-    async fn a_photo_is_turned_the_way_its_file_says() {
-        let jpeg = samples::encoded(&samples::picture(), ImageFormat::Jpeg);
-        // What a camera held on its side writes: to be turned clockwise.
-        let exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
-        let length = u16::try_from(exif.len() + 2).unwrap().to_be_bytes();
-        let photo = [&jpeg[..2], b"\xff\xe1", &length, exif, &jpeg[2..]].concat();
-        let body = rewritten(chat(&[image_part(&photo)])).await.unwrap();
-        let turned = pixels(&body["messages"][0]["content"][0]["image_url"]["url"]);
-        assert_eq!(turned.dimensions(), (16, 24));
-        let Rgb([top, ..]) = turned.get_pixel(8, 2);
-        let Rgb([.., bottom]) = turned.get_pixel(8, 21);
-        assert!(*top > 200 && *bottom > 200, "red comes to the top");
+    /// The file says that it holds a picture of another size.
+    fn claiming(mut png: Vec<u8>, side: u32) -> Vec<u8> {
+        png[16..20].copy_from_slice(&side.to_be_bytes());
+        png[20..24].copy_from_slice(&side.to_be_bytes());
+        let sum = crc32fast::hash(&png[12..29]);
+        png[29..33].copy_from_slice(&sum.to_be_bytes());
+        png
     }
 
     #[tokio::test]
-    async fn what_is_not_a_whole_file_or_too_large_is_refused_with_the_reason() {
+    async fn a_large_picture_of_any_format_is_scaled_down() {
+        // Of these, only the JPEG can be read at a smaller size.
+        for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::Bmp] {
+            let wide = samples::encoded(&RgbImage::new(5000, 100), format);
+            let body = rewritten(chat(&[image_part(&wide)])).await.unwrap();
+            assert_eq!(picture_in(&body).dimensions(), (4096, 81), "{format:?}");
+        }
+    }
+
+    #[test]
+    fn a_picture_that_is_too_large_to_read_is_refused_by_what_its_file_says() {
         let png = samples::encoded(&samples::picture(), ImageFormat::Png);
-        let wide = samples::encoded(&RgbImage::new(5000, 1), ImageFormat::Png);
-        let many = vec![image_part(&png); 5];
+        let refused = Plan::of(&claiming(png, 60_000)).err().unwrap();
+        assert!(refused.contains("60000x60000 pixels"), "{refused}");
+        // What reading a photo takes is within the bound, and counted.
+        let photo = Plan::of(&samples::photo(8000, 6000)).unwrap();
+        assert!(photo.pixels() <= parts::MAX_PIXELS);
+        assert!((200 * MIB..fresh_picture::MEMORY).contains(&photo.memory));
+    }
+
+    #[tokio::test]
+    async fn what_is_not_a_whole_file_is_refused_with_the_reason() {
+        let png = samples::encoded(&samples::picture(), ImageFormat::Png);
         let sound = |data: &[u8]| {
             json!({"type": "input_audio",
                 "input_audio": {"data": STANDARD.encode(data), "format": "wav"}})
         };
-        for (parts, reason) in [
-            (vec![image_part(&png[..60])], "could not be read"),
-            (
-                vec![image_part(b"some words")],
-                "PNG, JPEG, WebP, GIF or BMP",
-            ),
-            (vec![image_part(&wide)], "5000x1 pixels"),
-            (many, "more than 4 images"),
-            (vec![sound(b"some words")], "a WAV, MP3, AAC"),
+        for (part, reason) in [
+            (image_part(&png[..60]), "could not be read"),
+            (image_part(b"some words"), "PNG, JPEG, WebP, GIF or BMP"),
+            (sound(b"some words"), "a WAV, MP3, AAC"),
         ] {
-            let refused = rewritten(chat(&parts)).await.unwrap_err();
+            let refused = rewritten(chat(&[part])).await.unwrap_err();
             assert!(refused.contains(reason), "{refused}");
         }
-        // A small file of a large picture: what it takes unpacked is counted.
+    }
+
+    #[tokio::test]
+    async fn pictures_that_grow_are_made_to_fit_in_the_request() {
         let mut state = 1_u32;
         let noise = RgbImage::from_fn(300, 300, |_, _| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -259,13 +340,25 @@ mod tests {
             Rgb([red, green, blue])
         });
         let jpeg = samples::encoded(&noise, ImageFormat::Jpeg);
-        let mut body = chat(&[image_part(&jpeg)]);
-        let sent = STANDARD.encode(&jpeg).len();
-        let found = files(body.as_object_mut().unwrap());
-        let refused = rewrite_files(found, MAX_REQUEST_BODY_BYTES + sent - 100_000).await;
-        assert!(refused.unwrap_err().contains("too large once unpacked"));
-        let mut body = chat(&[image_part(&jpeg)]);
-        let found = files(body.as_object_mut().unwrap());
-        assert!(rewrite_files(found, sent).await.unwrap() > 0);
+        let sent = 2 * STANDARD.encode(&jpeg).len();
+        let parts = [image_part(&jpeg), image_part(&jpeg)];
+        // Two PNGs take 720,000 bytes. There is room for `room`.
+        let within = async |room: usize| {
+            let mut body = chat(&parts);
+            let found = files(body.as_object_mut().unwrap());
+            let arrived = MAX_REQUEST_BODY_BYTES - SPARE - room + sent;
+            rewrite_files(found, arrived)
+                .await
+                .map(|larger| (larger, body))
+        };
+        let (larger, body) = within(1_000_000).await.unwrap();
+        assert!(larger > 0);
+        assert_eq!(picture_in(&body).dimensions(), (300, 300));
+        let (_, body) = within(200_000).await.unwrap();
+        let (width, height) = picture_in(&body).dimensions();
+        assert!(width == height && (100..300).contains(&width), "{width}");
+        assert!(body.to_string().len() < 201_000);
+        let refused = within(1_000).await.unwrap_err();
+        assert!(refused.contains("too large once unpacked"), "{refused}");
     }
 }

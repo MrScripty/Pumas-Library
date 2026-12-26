@@ -903,6 +903,45 @@ async fn the_engine_gets_the_files_that_pumas_wrote() {
 }
 
 #[tokio::test]
+async fn photos_arrive_smaller_and_upright_and_a_chat_may_hold_many_pictures() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let pictures_of = async |urls: Vec<String>| -> Vec<image::RgbImage> {
+        let message = |url| {
+            json!({"role": "user",
+                "content": [{"type": "image_url", "image_url": {"url": url}}]})
+        };
+        let messages: Vec<Value> = urls.into_iter().map(message).collect();
+        let body = json!({"model": "llama", "messages": messages});
+        let (status, answer) = fixture.chat(body).await;
+        assert_eq!(status, 200, "{answer}");
+        let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+        let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+        let read = |message: &Value| {
+            let url = message["content"][0]["image_url"]["url"].as_str().unwrap();
+            let data = url.strip_prefix("data:image/png;base64,").unwrap();
+            let file = STANDARD.decode(data).unwrap();
+            let read = image::load_from_memory_with_format(&file, ImageFormat::Png);
+            read.unwrap().into_rgb8()
+        };
+        sent["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(read)
+            .collect()
+    };
+    // Of 12 and 48 megapixels.
+    for (width, height) in [(4000, 3000), (8000, 6000)] {
+        let photo = STANDARD.encode(samples::photo(width, height));
+        let read = pictures_of(vec![format!("data:image/jpeg;base64,{photo}")]).await;
+        assert_eq!(read[0].dimensions(), (1773, 2364));
+        assert!(samples::is_upright(&read[0]));
+    }
+    let read = pictures_of(vec![data_url(ImageFormat::Png); 6]).await;
+    assert_eq!(read, vec![samples::picture(); 6]);
+}
+
+#[tokio::test]
 async fn an_error_that_is_the_whole_answer_is_replaced_and_counted_as_failed() {
     let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
     let call = json!({"model": "llama", "messages": [], "user": "whole error"});

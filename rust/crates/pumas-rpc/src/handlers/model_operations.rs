@@ -3,6 +3,7 @@ pub(super) mod audio;
 mod decision;
 pub(super) mod ffmpeg;
 mod fresh_media;
+mod fresh_picture;
 mod generation;
 mod mesh;
 mod modality;

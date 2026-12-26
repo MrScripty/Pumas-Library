@@ -25,9 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   runtime open a file or an address. Media must be inside the request, as strict
   base64, and the runtime never gets it as it was sent: Pumas reads each PNG,
   JPEG, WebP, GIF or BMP picture and each recording, and passes on a PNG or a WAV
-  of its own. A request may hold 4 pictures and 4 recordings; a picture may have
-  4096 pixels on a side and 4,194,304 in all. Video and files that cannot be read
-  are refused with the reason. Your own apps can still send addresses.
+  of its own. It scales a picture down to 4096 pixels on a side and 4,194,304 in
+  all, and further when the request would get too large. Video and files that
+  cannot be read are refused with the reason. Your own apps can still send
+  addresses.
 - A connector's callers can send only the fields Pumas knows for a route, and `n`
   above 1 is refused. A field it does not know is refused when it holds text.
   When an answer is an error or breaks off, such a caller no longer gets the

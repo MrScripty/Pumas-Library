@@ -354,6 +354,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   with "instance shutdown incomplete" and left an instance entry that blocked
   the next start. While an older engine process may still run, its profile
   cannot be edited or deleted; the refusal says why.
+- The same happened when Pumas was closed while a library scan ran, or after one
+  had failed. Closing works in both cases now.
 
 ### Documentation
 

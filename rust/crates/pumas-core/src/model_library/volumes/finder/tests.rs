@@ -371,7 +371,18 @@ async fn the_main_drive_is_marked_once_at_a_time_and_again_on_request() {
     assert!(!home.top.join(VOLUME_STATE_DIR).exists());
     assert_eq!(lock(&finder.state).main_drive_marker, None);
 
+    // A shutdown waits for the marker, and not for a drive that hangs.
+    let soon = Duration::from_millis(100);
+    assert!(tokio::time::timeout(soon, finder.finish_marking())
+        .await
+        .is_err());
+    tokio::time::timeout(MARK_GRACE * 2, finder.finish_marking())
+        .await
+        .expect("a hanging drive is given up on");
     drop(marking);
+    tokio::time::timeout(soon, finder.finish_marking())
+        .await
+        .unwrap();
     let state = || async {
         let state = lock(&finder.state);
         let marker = state.main_drive_marker.as_ref();

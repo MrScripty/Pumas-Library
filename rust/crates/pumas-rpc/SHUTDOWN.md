@@ -6,7 +6,7 @@ and does not return unobserved managed-process counts. The requesting HTTP
 handler must not await the supervisor receipt, which includes its own response.
 
 The server keeps accepted HTTP responses alive through graceful completion and
-ends all five SSE feeds when shutdown is requested. Domain owners drain
+ends all SSE feeds when shutdown is requested. Domain owners drain
 concurrently with HTTP, preserving independent failure observations. An OS
 signal and an RPC request converge on the same shared, repeatedly observable
 receipt; cancelling one waiter does not cancel the supervisor. `main` observes
@@ -43,9 +43,13 @@ be left half done run in owned tasks, and `PumasApi::shutdown_instance` still
 drains those before the receipt; a stuck one can still delay exit. A handler
 that changes files in several steps must put them in such a task
 (`RuntimeTasks::run_owned`). After the receipt, exit waits five seconds at most
-for blocking work nobody waits for, such as hashing a large file. The external process owner
-may escalate under its separate policy, but must report forced or unconfirmed
-cleanup.
+for blocking work nobody waits for, such as hashing a large file. Two writes can
+wait on something outside Pumas, so shutdown waits five seconds at most for each:
+a change to a cloud provider's settings, which can stand at a keychain prompt,
+and the marker of the library's own drive. The records of the last requests are
+written before the receipt. Threads that look for library drives only read, and
+nothing waits for them. The external process owner may escalate under its
+separate policy, but must report forced or unconfirmed cleanup.
 
 ## Availability and failure receipts
 

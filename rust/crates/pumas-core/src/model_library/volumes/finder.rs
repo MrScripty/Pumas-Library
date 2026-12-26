@@ -5,7 +5,8 @@
 //! limit, goes on with the others, and starts no second look at it while the
 //! first one hangs. The threads belong to no runtime, so neither startup nor
 //! shutdown waits for a drive. They change nothing on the drives, except
-//! that one writes the marker of the library's own drive.
+//! that one writes the marker of the library's own drive; shutdown gives that
+//! one a few seconds, so the marker is not left half written.
 //!
 //! The search runs at startup, on request, and for each drive that appears
 //! in the mount list, which is read again every few seconds. Reading it asks
@@ -34,6 +35,8 @@ const DRIVE_LIMIT: Duration = Duration::from_secs(30);
 const OPEN_LIMIT: Duration = Duration::from_secs(5 * 60);
 /// How often the mount list is read again.
 const MOUNT_LIST_PERIOD: Duration = Duration::from_secs(5);
+/// How long a shutdown waits for the marker of the library's own drive.
+const MARK_GRACE: Duration = Duration::from_secs(5);
 
 pub(crate) struct VolumeFinder {
     library_root: PathBuf,
@@ -293,6 +296,19 @@ impl VolumeFinder {
             });
         if let Err(error) = spawned {
             tracing::warn!(%error, "The library's own drive could not be marked");
+        }
+    }
+
+    /// Wait until no marker is being written. A drive that hangs is waited
+    /// for no longer than [`MARK_GRACE`].
+    pub(crate) async fn finish_marking(&self) {
+        let until = Instant::now() + MARK_GRACE;
+        while lock(&self.state).marking {
+            if Instant::now() >= until {
+                tracing::warn!("The marker of the library's own drive was not finished in time");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 

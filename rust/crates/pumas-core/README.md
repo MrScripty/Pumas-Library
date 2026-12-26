@@ -526,7 +526,8 @@ under the library lock, then remove the old copy. The model is at home on the
 volume when its folder is `<volume>/.pumas-volume/library/<model id>/`. The
 primary volume keeps copies of the small files, and a symbolic link for each
 weight file. Links into `payloads/<payload id>/` are those of v0.9.0, which
-kept only the weights there. Payload walkers count such a *placed payload* as present even while its volume
+kept only the weights there; `keep_volumes` completes such models by itself.
+Payload walkers count such a *placed payload* as present even while its volume
 is offline, and reconciliation, duplicate cleanup and broken-link cleanup never
 remove it. `list_library_volumes` reports volumes, placements, moves and
 `issues` (cleanup waiting for a volume, unreadable journals, placed bytes

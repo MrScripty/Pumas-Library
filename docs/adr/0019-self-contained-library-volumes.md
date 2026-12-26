@@ -1,8 +1,7 @@
 # ADR 0019: Self-contained library volumes
 
 Status: Accepted for v0.10.0 (2026-12-25, [owner decisions](#owner-decisions)).
-Being implemented in [phases](#phases); phases 1 and 2, and the
-layout and its writer of phase 3, are in the code.
+Being implemented in [phases](#phases); phases 1 to 3 are in the code.
 Issue: [#374](https://github.com/MrScripty/Pumas-Library/issues/374).
 
 This replaces [ADR 0013](0013-library-volumes.md) §1 (only weight files move)

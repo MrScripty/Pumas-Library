@@ -73,6 +73,12 @@ pub(crate) struct VolumeService {
     /// Told when the volumes need another look: a drive came or left, or a
     /// volume was registered.
     changed: Arc<tokio::sync::Notify>,
+    /// Written to while the links of a model change to its renamed folder.
+    loads: std::sync::RwLock<()>,
+    /// How far the models of v0.9.0 on each volume are completed.
+    completing: StdMutex<HashMap<String, crate::model_library::volumes::VolumeCompletion>>,
+    /// Told when files wait to be hashed.
+    unhashed: tokio::sync::Notify,
     /// What reading each connected volume found (ADR 0019 §4).
     readings: StdMutex<HashMap<String, volume_homes::VolumeReading>>,
     #[cfg(test)]
@@ -142,6 +148,9 @@ impl VolumeService {
             )),
             changed,
             homes_lock: StdMutex::new(()),
+            loads: std::sync::RwLock::new(()),
+            completing: StdMutex::new(HashMap::new()),
+            unhashed: tokio::sync::Notify::new(),
             readings: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             crash_point: StdMutex::new(None),
@@ -866,6 +875,7 @@ impl ModelLibrary {
             if resolution.online_root().is_some() {
                 described.changes_refused = self.volumes.changeable_root(&volume.volume_id).err();
             }
+            described.completing = self.completion(&volume.volume_id);
             volumes.push(described);
         }
 
@@ -896,6 +906,10 @@ impl ModelLibrary {
         let mut statuses: Vec<ModelMoveStatus> = moves.values().map(MoveEntry::snapshot).collect();
         for journal in &journals {
             if moves.get(&journal.model_id).is_some_and(MoveEntry::running) {
+                continue;
+            }
+            if journal.kind == JournalKind::Complete {
+                // The report says how far its volume is.
                 continue;
             }
             if !blocks_model(journal) {
@@ -1812,7 +1826,7 @@ impl ModelLibrary {
         match plan.journal.kind {
             JournalKind::ToVolume => self.execute_move_out(plan, entry),
             JournalKind::ToPrimary => self.execute_move_back(plan, entry),
-            JournalKind::DeletePayload => {
+            JournalKind::DeletePayload | JournalKind::Complete => {
                 MoveEnd::Failed(VolumeRefusalCode::NotMovable, "not a move".to_string())
             }
         }
@@ -2357,7 +2371,7 @@ impl ModelLibrary {
         let target = match journal.kind {
             _ if on_primary => PRIMARY_VOLUME_LABEL.to_string(),
             JournalKind::ToPrimary => PRIMARY_VOLUME_LABEL.to_string(),
-            JournalKind::ToVolume | JournalKind::DeletePayload => self
+            JournalKind::ToVolume | JournalKind::DeletePayload | JournalKind::Complete => self
                 .volumes
                 .registry()
                 .find(&journal.volume_id)
@@ -2446,7 +2460,7 @@ impl ModelLibrary {
             JournalKind::ToPrimary => {
                 remove_dir_if_present(&self.volumes.journals.primary_staging(&journal.move_id))
             }
-            JournalKind::DeletePayload => Ok(()),
+            JournalKind::DeletePayload | JournalKind::Complete => Ok(()),
         }?;
         self.volumes.journals.remove(&journal.move_id)
     }
@@ -2557,6 +2571,12 @@ impl ModelLibrary {
             journal.volume_root = root.clone();
         }
         match (journal.kind, journal.phase) {
+            (JournalKind::Complete, _) => {
+                if root.is_none() {
+                    return Ok(false);
+                }
+                self.recover_completing(&journal).map(|()| true)
+            }
             (JournalKind::ToPrimary, JournalPhase::Copying | JournalPhase::Verified) => {
                 self.try_discard_unswitched(&journal)?;
                 Ok(true)
@@ -3132,6 +3152,9 @@ pub(crate) use volume_homes::is_volume_refusal;
 #[path = "volume_home_moves.rs"]
 mod volume_home_moves;
 
+#[path = "volume_migration.rs"]
+mod volume_migration;
+
 #[cfg(test)]
 #[path = "volume_test_fixture.rs"]
 mod volume_test_fixture;
@@ -3139,6 +3162,10 @@ mod volume_test_fixture;
 #[cfg(test)]
 #[path = "volume_homes_tests.rs"]
 mod volume_homes_tests;
+
+#[cfg(test)]
+#[path = "volume_migration_tests.rs"]
+mod volume_migration_tests;
 
 #[cfg(test)]
 #[path = "volume_interruption_tests.rs"]

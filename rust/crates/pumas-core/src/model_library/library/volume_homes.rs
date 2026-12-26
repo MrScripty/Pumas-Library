@@ -56,7 +56,7 @@ fn database_stamp(library: &Path) -> Option<DatabaseStamp> {
 
 /// Whether `journal` is about a model that gets or leaves its home.
 pub(super) fn on_its_way(journal: &MoveJournal) -> bool {
-    journal.home
+    journal.home || journal.kind == JournalKind::Complete
 }
 
 type Checked<T> = std::result::Result<T, VolumeRefusal>;
@@ -164,6 +164,18 @@ impl VolumeService {
         #[cfg(not(test))]
         let _ = step;
         false
+    }
+
+    /// Hold new loads of models back until this is dropped.
+    pub(super) fn hold_loads(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
+        self.loads
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Wait while the links of a model change to its renamed folder.
+    pub(super) fn wait_for_links(&self) {
+        drop(self.loads.read());
     }
 
     pub(super) fn stop(&self, step: &str) -> Result<()> {
@@ -294,6 +306,7 @@ impl ModelLibrary {
     /// Why the files of `model_id` must not be used: one on its volume has
     /// another size than recorded.
     pub(crate) fn placed_files_problem(&self, model_id: &str) -> Option<String> {
+        self.volumes.wait_for_links();
         let home = self.index.home_of(model_id).ok().flatten()?;
         let main = self.library_root.join(model_id);
         self.different_size(&main, home.payload_id.as_deref()?)
@@ -354,20 +367,43 @@ impl ModelLibrary {
             ..CopyControl::default()
         });
         let _cancel = CancelOnDrop(Arc::clone(&control));
-        loop {
-            let looked = self.look_after_volumes_now(&control).await;
-            let waiting = looked.unwrap_or_else(|error| {
-                // It is in the report, and tried again.
-                tracing::warn!(%error, "The library volumes could not be looked after");
-                true
-            });
-            let changed = self.volumes.changed.notified();
-            if waiting {
-                let _ = tokio::time::timeout(TRY_AGAIN, changed).await;
-            } else {
-                changed.await;
+        let look_after = async {
+            loop {
+                let looked = self.look_after_volumes_now(&control).await;
+                let waiting = looked.unwrap_or_else(|error| {
+                    // It is in the report, and tried again.
+                    tracing::warn!(%error, "The library volumes could not be looked after");
+                    true
+                });
+                let changed = self.volumes.changed.notified();
+                if waiting {
+                    let _ = tokio::time::timeout(TRY_AGAIN, changed).await;
+                } else {
+                    changed.await;
+                }
             }
-        }
+        };
+        let hash = async {
+            loop {
+                let library = self.clone();
+                let cancel = Arc::clone(&control);
+                let hashed = self
+                    .store_lifetime
+                    .spawn_blocking(move || library.hash_next_file(&cancel))
+                    .await
+                    .map_err(join_error("hash the files on a library volume"))
+                    .and_then(|hashed| hashed);
+                match hashed {
+                    Ok(true) => {}
+                    Ok(false) => self.volumes.unhashed.notified().await,
+                    Err(error) => {
+                        tracing::warn!(%error, "A model file on a library volume could not be read");
+                        self.volumes.unhashed.notified().await;
+                    }
+                }
+            }
+        };
+        tokio::join!(look_after, hash);
     }
 
     /// [`Self::look_after_volumes_unless_busy`], after waiting for the library.
@@ -384,7 +420,7 @@ impl ModelLibrary {
     /// One pass of [`Self::keep_volumes`]. `true` when something must wait
     /// and is worth another try later, `None` when a download or an import
     /// uses the library.
-    fn look_after_volumes_unless_busy(&self, _control: &CopyControl) -> Result<Option<bool>> {
+    fn look_after_volumes_unless_busy(&self, control: &CopyControl) -> Result<Option<bool>> {
         if !self.recover_volume_moves_sync(false)? {
             return Ok(None);
         }
@@ -399,7 +435,9 @@ impl ModelLibrary {
         let read_again = lock(&self.volumes.readings)
             .values()
             .any(|reading| reading.again_at.is_some());
-        Ok(Some(unfinished || read_again))
+        Ok(Some(
+            self.complete_volumes(control)? || unfinished || read_again,
+        ))
     }
 
     /// Read every connected volume whose records were not read since it was

@@ -65,6 +65,9 @@ impl Stamp {
 pub(crate) struct Settled {
     #[serde(default)]
     files: BTreeMap<PathBuf, SettledFile>,
+    /// Weights that were renamed with their folder and not read since.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    to_hash: BTreeSet<PathBuf>,
     /// Weights whose content is not the one recorded for them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub other_content: BTreeSet<PathBuf>,
@@ -98,6 +101,28 @@ impl Settled {
 
     pub(crate) fn remove(library_root: &Path, payload_id: &str) -> Result<()> {
         remove_file_if_present(&Self::path(library_root, payload_id))
+    }
+
+    /// Whether `relative` in the folder `home` is as Pumas left it there.
+    pub(crate) fn left_at_home(&self, relative: &Path, home: &Path) -> bool {
+        self.files
+            .get(relative)
+            .is_some_and(|known| stamp(&home.join(relative)).is_ok_and(|now| now == known.home))
+    }
+
+    pub(crate) fn hash_later(&mut self, files: impl IntoIterator<Item = PathBuf>) {
+        self.to_hash.extend(files);
+    }
+
+    pub(crate) fn next_to_hash(&self) -> Option<PathBuf> {
+        self.to_hash.first().cloned()
+    }
+
+    pub(crate) fn hashed(&mut self, relative: &Path, other_content: bool) {
+        self.to_hash.remove(relative);
+        if other_content {
+            self.other_content.insert(relative.to_path_buf());
+        }
     }
 }
 

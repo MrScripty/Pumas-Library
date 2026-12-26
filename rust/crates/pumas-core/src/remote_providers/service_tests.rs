@@ -884,7 +884,7 @@ async fn a_rate_limit_gives_its_retry_time_and_a_network_failure_its_reason() {
         assert!(!provider.observe(generation, status.clone()));
         let mut read = provider.lock().catalog.clone();
         read.status = Some(status);
-        assert!(bench.service.keep(&provider, read, generation).await);
+        assert!(bench.service.keep(provider, read, generation).await);
         assert_eq!(provider.lock().catalog.waits_until(), Some(retry));
     }
     // Until then neither a refresh nor turning it off and on contacts it.

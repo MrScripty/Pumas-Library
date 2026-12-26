@@ -121,8 +121,8 @@ impl RuntimeProfileService {
     /// Moves one model from its Ollama route to the proposed llama.cpp
     /// preset, in one write: the preset is added when it is new, the model's
     /// llama.cpp route is set with `model_alias`, and the Ollama route goes.
-    /// A llama.cpp route the model already has keeps its preset, and its name
-    /// when it has one.
+    /// A llama.cpp route the model already has keeps its preset and the name
+    /// its clients use.
     pub(crate) async fn accept_ollama_proposal(
         &self,
         model_id: String,
@@ -163,7 +163,6 @@ impl RuntimeProfileService {
             }) {
                 Some(route) => {
                     route.profile_id.get_or_insert(profile_id.clone());
-                    route.model_alias.get_or_insert(model_alias);
                 }
                 None => config.routes.push(ModelRuntimeRoute {
                     provider: RuntimeProviderId::LlamaCpp,

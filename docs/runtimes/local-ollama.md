@@ -6,7 +6,7 @@ Pumas v0.10.0 no longer installs, starts, stops or serves through an Ollama on t
 
 The app says this once. **Library maintenance** then shows what the install still has, under **Local Ollama**:
 
-- **Models that ran on Ollama.** Each model with a saved Ollama route gets a llama.cpp proposal with its settings and the name clients call it by, or the reason llama.cpp cannot run it and the engines that can. Nothing moves until you choose **Use llama.cpp**. The proposal can use a llama.cpp preset you have or create one. If llama.cpp is not installed, the panel offers to install it.
+- **Models that ran on Ollama.** Each model with a saved Ollama route gets a llama.cpp proposal with its settings and the name clients call it by, or the reason llama.cpp cannot run it and the engines that can. Nothing moves until you choose **Use llama.cpp**. A model that already had a llama.cpp route keeps the name it has there. The proposal can use a llama.cpp preset you have or create one. If llama.cpp is not installed, the panel offers to install it. v0.9.0 saved no route for a model you only started from the Run panel; run such a model from the library.
 - **Old Ollama presets.** They stay listed there and cannot start. Delete them when you no longer need them; the proposals of their models go too.
 - **Ollama versions Pumas installed**, in the `ollama-versions` folder beside `launcher-data`. Pumas shows the size and removes them only when you ask.
 - **Ollama's own models**, in `~/.ollama/models` or `OLLAMA_MODELS`. Pumas shows the path and size, and never changes them.

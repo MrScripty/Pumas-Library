@@ -104,9 +104,10 @@ impl PumasApi {
     pub async fn acknowledge_local_ollama_removal(&self) -> Result<()> {
         self.try_primary()?;
         let launcher_root = self.launcher_root().to_path_buf();
-        tokio::task::spawn_blocking(move || local_ollama::acknowledge(&launcher_root))
-            .await
-            .map_err(|error| PumasError::Other(format!("Saving the notice stopped: {error}")))?
+        self.change_ollama_files("save the local Ollama notice", move || {
+            local_ollama::acknowledge(&launcher_root)
+        })
+        .await
     }
 
     /// Removes the Ollama versions Pumas installed, because the person asked,
@@ -114,14 +115,28 @@ impl PumasApi {
     pub async fn remove_local_ollama_versions(&self) -> Result<u64> {
         self.try_primary()?;
         let launcher_root = self.launcher_root().to_path_buf();
-        tokio::task::spawn_blocking(move || {
+        self.change_ollama_files("remove the installed Ollama versions", move || {
             local_ollama::remove_installed_versions(
                 &launcher_root,
                 local_ollama::this_model_store_path().as_deref(),
             )
         })
         .await
-        .map_err(|error| PumasError::Other(format!("Removing Ollama's files stopped: {error}")))?
+    }
+
+    /// Runs `work` as an operation this library owns: when the caller goes
+    /// away, shutdown still waits for it before the library is released.
+    async fn change_ollama_files<T: Send + 'static>(
+        &self,
+        operation: &'static str,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.primary()
+            .runtime_tasks
+            .run_owned(operation, move |context| async move {
+                context.run_blocking(operation, work).await?
+            })
+            .await
     }
 
     async fn ollama_proposal(
@@ -219,9 +234,10 @@ impl PumasApi {
     }
 }
 
-/// The name clients will use for the model on llama.cpp: the one its
-/// llama.cpp route has, else the one Ollama used, else its library id when
-/// another model's llama.cpp route already has that name.
+/// The name clients will use for the model on llama.cpp. A model that already
+/// has a llama.cpp route keeps the name it has there, which is its library id
+/// when the route names none. Any other model keeps the name Ollama used, or
+/// gets its library id when another model's llama.cpp route has that name.
 fn proposed_alias(routes: &[ModelRuntimeRoute], model_id: &str, old_alias: String) -> String {
     let mut llama_cpp = routes
         .iter()
@@ -229,12 +245,12 @@ fn proposed_alias(routes: &[ModelRuntimeRoute], model_id: &str, old_alias: Strin
     let own = llama_cpp
         .clone()
         .find(|route| route.model_id == model_id)
-        .and_then(|route| route.model_alias.clone());
+        .map(|route| route.model_alias.clone());
     let taken = llama_cpp.any(|route| {
         route.model_id != model_id && route.model_alias.as_deref() == Some(old_alias.as_str())
     });
     match own {
-        Some(alias) => alias,
+        Some(alias) => alias.unwrap_or_else(|| model_id.to_string()),
         None if taken || old_alias.is_empty() => model_id.to_string(),
         None => old_alias,
     }

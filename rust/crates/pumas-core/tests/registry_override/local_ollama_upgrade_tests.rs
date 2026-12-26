@@ -305,6 +305,8 @@ async fn a_proposal_never_takes_another_models_name() {
     for (routed, alias, expected) in [
         ("llm/other/model", "qwen-3-q4_k_m", QWEN),
         (QWEN, "my-qwen", "my-qwen"),
+        // A route without a name, as v0.9.0 saved it; the empty one clears it.
+        (QWEN, "", QWEN),
     ] {
         api.set_model_runtime_route(route(routed, alias))
             .await
@@ -317,4 +319,14 @@ async fn a_proposal_never_takes_another_models_name() {
             .unwrap();
         assert_eq!(qwen.model_alias, expected);
     }
+
+    api.accept_local_ollama_proposal(QWEN).await.unwrap();
+    let snapshot = api.get_runtime_profiles_snapshot().await.unwrap().snapshot;
+    let kept = snapshot
+        .routes
+        .iter()
+        .find(|route| route.model_id == QWEN)
+        .unwrap();
+    assert_eq!(kept.provider, RuntimeProviderId::LlamaCpp);
+    assert_eq!(kept.model_alias, None);
 }

@@ -17,7 +17,7 @@ available through Git history rather than in the working tree.
 | [Native bindings](native-bindings.md) | Binding status, generation, and packaging |
 | [Opening an older library](library-upgrade.md) | The one-time library metadata upgrade |
 | [Package-facts fingerprint](package-facts-fingerprint-canonicalization.md) | Canonical package-facts fingerprint |
-| [Changelog](../CHANGELOG.md) and [0.8.0 release notes](release-notes-0.8.0.md) | What changed, per release |
+| [Changelog](../CHANGELOG.md) and [0.9.1 release notes](release-notes-0.9.1.md) | What changed, per release |
 
 ## Contracts
 

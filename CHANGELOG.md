@@ -7,20 +7,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-26
+
 ### Removed
 
 - The two verified combinations of Torch 2.9.1 in the install dialog. Their
   recorded packages are outdated. Torch 2.9.1 is still offered, also with
   Nunchaku, and installs current packages. Nunchaku has not been tried with
   those.
+- SPDX SBOM files (`*.spdx.json`) from the release downloads.
 
 ### Fixed
 
+- Rescanning or rebuilding the library no longer loses your review edits, their
+  history, dependency choices or link exclusions. Before, a deep scan removed
+  them for every model, and a normal start or rescan removed them for any model
+  whose folder was away for a moment, for example with its drive unplugged.
+- A model whose files are missing stays in the list, marked **Files missing**
+  with the reason, and returns to normal when its files do. It can be deleted,
+  and a new download or import may take its place. Before, it disappeared with
+  everything you had recorded about it.
+- A model folder you move by hand keeps its review edits, dependency choices and
+  link exclusions at the new place. A folder renamed onto a missing model is not
+  joined with it when you have recorded something about both; the log says how to
+  settle it.
+- Downloading or importing a missing model again keeps your review edits and
+  their history. The list shows the details of the new files until you review
+  the model again.
+- An interrupted download no longer leaves its temporary details behind as the
+  model's original ones.
+- The library consistency report no longer lists a model that is marked as
+  missing under `stale_index_rows`.
+- Automatic duplicate cleanup leaves a copy in place, and reports it, when you
+  have recorded something about that copy.
+- The library database (`models.db`) no longer grows while nothing changes.
+  Starting, scanning and rebuilding an unchanged library add no rows. Older
+  versions could add one row per scan for some models; one library reached
+  3.35 GB with 14 MB of contents.
+- A library database that is much larger than its contents shrinks by itself
+  right after the first start of this version. The start does not wait for it.
+  The library may answer late for about a second, longer on a slow disk. The
+  log names the table that grew. If there is not enough room for it, the
+  database stays as it is, the log says why, and Pumas tries again at the next
+  start or full reconciliation.
+- The library update feed keeps only the latest event of each kind for each
+  model. Programs that follow it still receive every change they have not seen,
+  and are still told to read the library again when their cursor cannot be
+  answered.
+- Closing Pumas while a library scan runs, or after one has failed, works. It
+  could end with "instance shutdown incomplete" and leave an instance entry that
+  blocked the next start.
+- Speech recognition on Torch works with models that take a recording inside a
+  prompt, such as Qwen3-ASR. Pumas now reads from the model's own processor how
+  it takes a recording. Every transcription with these models used to fail with
+  a 502 that gave no reason. English-only Whisper models work too; they refused
+  every recording because Pumas named a language, and now refuse only languages
+  other than English. A model that needs something Pumas does not have is refused
+  when it loads, and a recording a model cannot process is answered with the
+  reason.
+- Downloading a quant such as `Q6_K` no longer also fetches a longer-named one
+  (`Q6_K_L`) from the same repository, and its size counts only its own files.
+- An S3 import whose main GGUF file is empty or shorter than a GGUF header is
+  refused with that reason. It used to be added to the library.
+- Package facts list a package's named chat templates. They looked in
+  `chat_templates/`, but Transformers keeps them in
+  `additional_chat_templates/`. Downloads of one quant or of chosen files now
+  bring that folder too.
+- Served models tagged with tasks such as `visual-question-answering`,
+  `summarization` or `image-to-image` now offer the operations their engine
+  runs. Serving accepted them, but typed operations refused them.
 - A shared answer that is or holds an error is counted as failed, not as
   completed, also when the runtime sent it with a status of success.
 
 ### Security
 
+- The Torch server checks its access token on every route except `/health`, also
+  with the older packages of a Torch runtime installed earlier. No reinstall is
+  needed.
 - Calls that a connector such as Community Tokens brings can no longer make a
   runtime open a file or an address. Media must be inside the request, as strict
   base64, and the runtime never gets it as it was sent: Pumas reads each PNG,

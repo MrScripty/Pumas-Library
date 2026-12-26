@@ -111,8 +111,9 @@ for, at the prices in `pricing`. When that does not fit a budget that covers
 the request, it is refused with 402 `budget_exceeded`. The message says which
 budget, what is left and when it resets; a caller other than the owner is not
 told what others spent. A request whose cost has no bound, because a price or a
-limit is not stated, does not fit a budget in dollars. Setting `max_tokens`
-lowers what a request needs.
+limit is not stated, does not fit a budget in dollars. One for which the
+provider can search the web or use other tools of its own fits no budget in
+dollars or tokens. Setting `max_tokens` lowers what a request needs.
 
 A caller can also cap its own spending. A cap only tightens: it admits nothing
 that a budget refuses. An invalid cap refuses the request (`invalid_request`).

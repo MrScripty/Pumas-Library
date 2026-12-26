@@ -282,3 +282,15 @@ fn many_anchors_beside_many_tables_are_read_quickly() {
     let page = format!("{anchors}{}", table.repeat(many));
     assert!(read(&openai(), &page).rows.is_empty());
 }
+
+#[test]
+fn a_row_says_which_model_does_paid_work_by_itself() {
+    let unasked = |page: &str, name: &str| read(&openai(), page).rows[name].unasked.is_some();
+    assert!(unasked(OPENAI_PAGE, "example-search"));
+    // "Research" holds the letters and not the word.
+    assert!(!unasked(OPENAI_PAGE, "example-research"));
+    assert!(!unasked(OPENAI_PAGE, "example-mini"));
+    let renamed = OPENAI_PAGE.replace("| Search |", "| <a id=\"s\"></a>Web search models |");
+    assert_ne!(renamed, OPENAI_PAGE);
+    assert!(unasked(&renamed, "example-search"));
+}

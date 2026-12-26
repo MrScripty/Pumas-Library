@@ -24,6 +24,8 @@ use crate::plugins::remote_provider::{
 pub(super) struct PricedRow {
     pub prices: Vec<Price>,
     pub unread: Unread,
+    /// Why the model is charged for work no request asks for, if it is.
+    pub unasked: Option<String>,
 }
 
 /// What a page gave.
@@ -370,6 +372,16 @@ impl Reader<'_> {
                 continue;
             }
             let row = reading.rows.entry(name).or_default();
+            for charge in &map.unasked {
+                let cell = at(&charge.column).map(|at| plain(&cells[at]));
+                let has_word = cell.is_some_and(|cell| {
+                    cell.split(|ch: char| !ch.is_alphanumeric())
+                        .any(|word| word.eq_ignore_ascii_case(&charge.value))
+                });
+                if has_word {
+                    row.unasked.get_or_insert_with(|| charge.reason.clone());
+                }
+            }
             let modality = match &map.modality_column {
                 None => Ok(None),
                 Some(column) => {
@@ -600,6 +612,21 @@ pub(super) fn join<'a>(
             Ok(&reading.rows[name])
         })
         .collect()
+}
+
+/// Whether `id` names a version of the model `name`, such as
+/// `name-2026-01-31`.
+pub(super) fn is_version(id: &str, name: &str) -> bool {
+    id.strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// Why a model without a row is charged for work no request asks for, if it
+/// is: it is a version of one that has a row.
+pub(super) fn unasked_by_version(reading: &PriceListReading, id: &str) -> Option<String> {
+    (reading.rows.iter())
+        .find(|(name, row)| row.unasked.is_some() && is_version(id, name))
+        .and_then(|(_, row)| row.unasked.clone())
 }
 
 #[cfg(test)]

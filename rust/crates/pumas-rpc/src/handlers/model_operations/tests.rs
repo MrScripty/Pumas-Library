@@ -2072,10 +2072,16 @@ async fn modality_facade_and_legacy_reject_raw_duplicate_fields_before_provider_
                 duplicated, raw,
                 "test must introduce {contract} duplicate {field}"
             );
-            let response = tokio::select! {
-                response = handle_model_operations(State(state.clone()), crate::access::Caller::owner(), None, Ok(Bytes::from(duplicated))) => response,
-                connection = pumas_library::test_http::accept(&listener) => panic!("{contract} duplicate {field} reached provider: {connection:?}"),
-            };
+            let response = pumas_library::test_http::without_connecting(
+                &listener,
+                handle_model_operations(
+                    State(state.clone()),
+                    crate::access::Caller::owner(),
+                    None,
+                    Ok(Bytes::from(duplicated)),
+                ),
+            )
+            .await;
             assert_eq!(
                 response.status(),
                 StatusCode::BAD_REQUEST,
@@ -2090,10 +2096,16 @@ async fn modality_facade_and_legacy_reject_raw_duplicate_fields_before_provider_
         "\"capability\":\"chat_generation\"",
         "\"capability\":\"chat_generation\",\"capability\":\"chat_generation\"",
     );
-    let response = tokio::select! {
-        response = handle_model_operations(State(state), crate::access::Caller::owner(), None, Ok(Bytes::from(raw))) => response,
-        connection = pumas_library::test_http::accept(&listener) => panic!("duplicate capability reached provider: {connection:?}"),
-    };
+    let response = pumas_library::test_http::without_connecting(
+        &listener,
+        handle_model_operations(
+            State(state),
+            crate::access::Caller::owner(),
+            None,
+            Ok(Bytes::from(raw)),
+        ),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(response).await["error"]["outcome"],

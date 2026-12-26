@@ -1,7 +1,7 @@
 //! What the small web servers of tests share. Compiled for tests only.
 
 use crate::discovery::HTTP_DISCOVERY_PATH;
-use std::future::poll_fn;
+use std::future::{poll_fn, Future};
 use std::io::Result;
 use std::net::SocketAddr;
 use std::task::Poll;
@@ -44,6 +44,14 @@ pub async fn nobody_connected(listener: &TcpListener) -> bool {
             }
         }
     }
+}
+
+/// Run `work`, which must end without connecting to `listener`.
+pub async fn without_connecting<T>(listener: &TcpListener, work: impl Future<Output = T>) -> T {
+    // Work that waits for an answer to its request never ends by itself.
+    let done = tokio::time::timeout(Duration::from_secs(10), work).await;
+    assert!(nobody_connected(listener).await, "a request was sent");
+    done.expect("the work ends in time")
 }
 
 /// Answer the request with a 404 if its sender looks for Pumas.
@@ -144,6 +152,14 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(nobody_connected(&listener).await, nobody, "{parts:?}");
         }
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "a request was sent")]
+    async fn a_connection_is_noticed_also_when_the_work_ends_well() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        without_connecting(&listener, async { drop(send(address, &[]).await) }).await;
     }
 
     #[tokio::test]

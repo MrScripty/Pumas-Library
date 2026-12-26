@@ -2,7 +2,7 @@
 use super::tests::{backend_request, fixture, json_body, operation, public_server, record};
 use super::*;
 use axum::{
-    http::Uri,
+    http::{Method, Uri},
     routing::{get, post},
     Router,
 };
@@ -97,17 +97,15 @@ async fn backend(value: Value) -> (String, Calls, tokio::task::JoinHandle<()>) {
                 }
             }),
         )
-        // Not a request of Pumas, but of a program that looks for it.
-        .route(
-            pumas_library::discovery::HTTP_DISCOVERY_PATH,
-            get(|| async { StatusCode::NOT_FOUND }),
-        )
-        .fallback(move |uri: Uri| {
+        .fallback(move |method: Method, uri: Uri| {
             let calls = fallback_calls.clone();
             async move {
                 // A malformed appended endpoint must not hide traffic behind
                 // a route miss when a test asserts zero backend requests.
-                calls.lock().unwrap().push((uri.to_string(), Value::Null));
+                // Another program that looks for Pumas is not such traffic.
+                if method != Method::GET || uri != pumas_library::discovery::HTTP_DISCOVERY_PATH {
+                    calls.lock().unwrap().push((uri.to_string(), Value::Null));
+                }
                 StatusCode::NOT_FOUND
             }
         });
@@ -429,7 +427,11 @@ async fn codec_format_count_and_option_errors_precede_every_backend_probe() {
         unknown["input"]["url"] = json!("http://forbidden.invalid/image.png");
         cases.push(unknown);
         for value in cases {
-            let response = tokio::select! { response = operation(state.clone(),value) => response, request=pumas_library::test_http::accept(&listener)=>panic!("invalid image reached provider: {request:?}") };
+            let response = pumas_library::test_http::without_connecting(
+                &listener,
+                operation(state.clone(), value),
+            )
+            .await;
             assert!(matches!(
                 response.status(),
                 StatusCode::BAD_REQUEST

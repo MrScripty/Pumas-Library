@@ -468,6 +468,11 @@ impl ModelLibrary {
         Arc::clone(&self.volumes.finder).run(source)
     }
 
+    /// Let the marker of the library's own drive be finished, for a shutdown.
+    pub(crate) async fn finish_drive_marker(&self) {
+        self.volumes.finder.finish_marking().await;
+    }
+
     /// Look at every connected drive again. The search runs in the
     /// background; follow it with [`Self::list_library_volumes`].
     pub async fn find_library_volumes(&self) -> Result<LibraryVolumesReport> {

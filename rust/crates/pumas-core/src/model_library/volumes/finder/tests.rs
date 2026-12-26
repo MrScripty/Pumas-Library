@@ -198,7 +198,11 @@ async fn a_library_made_on_a_drive_later_is_found_on_request() {
 
     placed_volume(&drive.top, VOLUME, "llm/acme/tiny");
     let report = library.find_library_volumes().await.unwrap();
-    assert_eq!(report.found_search.state, FoundVolumeSearchState::Searching);
+    // The look may already have ended, but then its find is in the answer.
+    assert!(
+        report.found_search.state == FoundVolumeSearchState::Searching || report.found.len() == 1,
+        "{report:?}"
+    );
     assert_eq!(finished(&library).await.found.len(), 1);
 }
 
@@ -371,7 +375,18 @@ async fn the_main_drive_is_marked_once_at_a_time_and_again_on_request() {
     assert!(!home.top.join(VOLUME_STATE_DIR).exists());
     assert_eq!(lock(&finder.state).main_drive_marker, None);
 
+    // A shutdown waits for the marker, and not for a drive that hangs.
+    let soon = Duration::from_millis(100);
+    assert!(tokio::time::timeout(soon, finder.finish_marking())
+        .await
+        .is_err());
+    tokio::time::timeout(MARK_GRACE * 2, finder.finish_marking())
+        .await
+        .expect("a hanging drive is given up on");
     drop(marking);
+    tokio::time::timeout(soon, finder.finish_marking())
+        .await
+        .unwrap();
     let state = || async {
         let state = lock(&finder.state);
         let marker = state.main_drive_marker.as_ref();

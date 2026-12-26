@@ -6,7 +6,7 @@ and does not return unobserved managed-process counts. The requesting HTTP
 handler must not await the supervisor receipt, which includes its own response.
 
 The server keeps accepted HTTP responses alive through graceful completion and
-ends all five SSE feeds when shutdown is requested. Domain owners drain
+ends all SSE feeds when shutdown is requested. Domain owners drain
 concurrently with HTTP, preserving independent failure observations. An OS
 signal and an RPC request converge on the same shared, repeatedly observable
 receipt; cancelling one waiter does not cancel the supervisor. `main` observes
@@ -24,17 +24,32 @@ The listener stops accepting connections. Health, SSE and gateway routes refuse
 new work at headers; RPC also checks after body decoding and only allows the
 idempotent shutdown acknowledgement. Existing SSE bodies end normally. Accepted
 connections get graceful completion until the shared deadline, after which only
-their exact transport future/socket is closed. A timed-out or failed response
-transport is reported as incomplete; it cannot produce a successful receipt.
+their exact transport future/socket is closed. Whether a caller got its response
+says nothing about the work behind it, so an undelivered response is logged and
+does not fail the receipt.
 
 Admitted handler futures live in a separately retained request task set, so
 closing their socket never drops an unfinished core operation. Request admission
 uses a bounded channel. The supervisor joins both request and connection task
-sets and all existing domain owners, aggregating failures. A stuck domain handler
-can still delay process exit beyond HTTP grace: there is deliberately no claim
-that transport closure proves all effects have ceased. The external process
-owner may escalate under its separate policy, but must report forced or
-unconfirmed cleanup.
+sets and all existing domain owners, aggregating failures.
+
+A handler that loses its caller is told so (`RequestDisconnect`) and keeps
+running. Once shutdown is requested too, it has five more seconds
+(`HANDLER_STOP_GRACE`) and is then dropped, so a request that waits for a slow
+network or a generation cannot keep Pumas from quitting. Stopping it that way is
+a normal shutdown: the process exits successfully and releases its instance row.
+It drops the handler's wait, not work the core owns: library changes that would
+be left half done run in owned tasks, and `PumasApi::shutdown_instance` still
+drains those before the receipt; a stuck one can still delay exit. A handler
+that changes files in several steps must put them in such a task
+(`RuntimeTasks::run_owned`). After the receipt, exit waits five seconds at most
+for blocking work nobody waits for, such as hashing a large file. Two writes can
+wait on something outside Pumas, so shutdown waits five seconds at most for each:
+a change to a cloud provider's settings, which can stand at a keychain prompt,
+and the marker of the library's own drive. The records of the last requests are
+written before the receipt. Threads that look for library drives change nothing on
+them, and nothing waits for them. The external process owner may escalate under its
+separate policy, but must report forced or unconfirmed cleanup.
 
 ## Availability and failure receipts
 

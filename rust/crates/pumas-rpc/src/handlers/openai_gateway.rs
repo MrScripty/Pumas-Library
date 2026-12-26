@@ -955,6 +955,8 @@ pub(super) struct OperationAdmission<'a> {
     pub operation: &'a [OperationName],
     /// The picture a Torch image request edits; `None` makes one from text.
     pub image_edit: Option<pumas_app_manager::torch_client::TorchImageEdit>,
+    /// The steps and guidance a Torch image request states.
+    pub image_sampling: pumas_app_manager::TorchImageSampling,
 }
 
 /// OpenAI-compatible proxy for served models.
@@ -1494,7 +1496,8 @@ async fn handle_image_generation(
             Vec::new()
         }
     };
-    let (seed, sampling) = super::openai_gateway_images::saved_sampling(request.seed, &saved);
+    let stated = admission.map_or_else(Default::default, |context| context.image_sampling);
+    let (seed, sampling) = super::openai_gateway_images::sampling(request.seed, stated, &saved);
 
     // Recheck process identity, protocol/capability and the ready image slot
     // immediately before admission. Endpoint equality alone is insufficient:
@@ -1555,7 +1558,7 @@ async fn handle_image_generation(
             reason,
         );
     }
-    // A sidecar from before saved sampling refuses the fields: say so,
+    // A sidecar from before image sampling refuses the fields: say so,
     // rather than let it fail the request without a reason.
     if !sampling.is_empty() {
         match torch_client.handshake().await {

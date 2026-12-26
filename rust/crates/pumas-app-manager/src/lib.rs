@@ -24,7 +24,8 @@ pub use torch_client::{
     SUPPORTED_TORCH_PROTOCOL, TORCH_IMAGE_GENERATION_CAPABILITY, TORCH_IMAGE_SAMPLING_CAPABILITY,
 };
 pub use version_manager::{
-    ProgressUpdate, ReleaseSize, SizeBreakdown, SizeCalculator, VersionManager,
+    ProgressUpdate, ReleaseSize, SizeBreakdown, SizeCalculator, TorchIdentityFailure,
+    VersionManager,
 };
 
 // Re-export pumas-core types that are commonly needed with app manager

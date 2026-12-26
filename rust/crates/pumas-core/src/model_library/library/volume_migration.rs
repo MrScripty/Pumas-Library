@@ -9,12 +9,12 @@
 //! One model is done at a time, under the library's lock. Where its folder is
 //! tells recovery what is left: under `payloads/` the model is started again,
 //! under `library/` the links of the main drive are finished.
-use super::volume_homes::is_volume_refusal;
+use super::volume_homes::{is_volume_refusal, DATABASE_BYTES};
 use super::*;
-use crate::index::VolumeIndex;
+use crate::index::{ModelHome, VolumeIndex};
 use crate::model_library::volumes::filesystem::{in_use_hint, keeps_renamed_folders};
 use crate::model_library::volumes::homes::{complete, make_parents, rename_folder, Use};
-use crate::model_library::volumes::journal::{hash_file, ManifestFile};
+use crate::model_library::volumes::journal::hash_file;
 use crate::model_library::volumes::{HeldBackModel, VolumeCompletion};
 
 type Attempt<T> = std::result::Result<T, NotNow>;
@@ -47,9 +47,6 @@ fn pause(time: Duration, control: &CopyControl) {
 
 /// The longest pause between two models.
 const MAX_PAUSE: Duration = Duration::from_secs(2);
-
-/// Room left for the volume's database beside the small files.
-const DATABASE_BYTES: u64 = 1 << 20;
 
 impl ModelLibrary {
     /// Complete every model that v0.9.0 placed on a connected volume. Doing
@@ -381,6 +378,7 @@ impl ModelLibrary {
                 && !crate::model_library::volumes::homes::same_content(
                     &model_dir.join(relative),
                     &folder.join(relative),
+                    &CopyControl::default(),
                 )
                 .map_err(failed)?
             {
@@ -547,54 +545,75 @@ impl ModelLibrary {
 
     /// Hash one file that was renamed with its folder and not read then, and
     /// compare it with its record. `false` when none is left. A difference is
-    /// only reported.
-    pub(crate) fn hash_next_file(&self, control: &CopyControl) -> Result<bool> {
+    /// only reported. A file that cannot be read goes into `unread`, and is
+    /// passed over while it is there.
+    pub(crate) fn hash_next_file(
+        &self,
+        control: &CopyControl,
+        unread: &mut HashSet<PathBuf>,
+    ) -> Result<bool> {
         for home in self.index.homes()? {
             let Some(payload_id) = home.payload_id.as_deref() else {
-                continue;
-            };
-            let settled = Settled::read(&self.library_root, payload_id);
-            let Some(relative) = settled.next_to_hash() else {
                 continue;
             };
             let Some(root) = self.online_root(&home.volume_id)? else {
                 continue;
             };
-            let recorded = self
-                .volumes
-                .journals
-                .read_manifest(payload_id)?
-                .and_then(|manifest| manifest.file(&relative).cloned());
-            let path = home_dir(&root, &home.model_id).join(&relative);
-            let hashed = match hash_file(&path, control) {
-                Ok(hashed) => hashed,
-                Err(CopyError::Cancelled) => return Ok(false),
-                // The drive went away, or cannot read the file: the next
-                // start tries again.
-                Err(error) => {
-                    return Err(crate::model_library::volumes::homes::copy_problem(error))
+            let folder = home_dir(&root, &home.model_id);
+            let settled = Settled::read(&self.library_root, payload_id);
+            for relative in settled.to_hash() {
+                let path = folder.join(relative);
+                if unread.contains(&path) {
+                    continue;
                 }
-            };
-            let differs = recorded.is_some_and(|file: ManifestFile| file.sha256 != hashed);
-            if differs {
-                tracing::warn!(
-                    model_id = home.model_id,
-                    file = %relative.display(),
-                    "A model file on a library volume does not match the hash recorded for it"
-                );
+                let hashed = match hash_file(&path, control) {
+                    Ok(hashed) => hashed,
+                    Err(CopyError::Cancelled) => return Ok(false),
+                    // The drive went away, or cannot read the file.
+                    Err(error) => {
+                        let error = crate::model_library::volumes::homes::copy_problem(error);
+                        tracing::warn!(model_id = home.model_id, %error, "A model file on a library volume could not be read");
+                        unread.insert(path);
+                        continue;
+                    }
+                };
+                self.note_hash(&home, payload_id, relative, &hashed)?;
+                return Ok(true);
             }
-            let _homes = lock(&self.volumes.homes_lock);
-            let mut settled = Settled::read(&self.library_root, payload_id);
-            settled.hashed(&relative, differs);
-            settled.write(&self.library_root, payload_id)?;
-            if differs {
-                // Read again, so that it is in the report.
-                lock(&self.volumes.readings).remove(&home.volume_id);
-                self.volumes.changed.notify_one();
-            }
-            return Ok(true);
         }
         Ok(false)
+    }
+
+    fn note_hash(
+        &self,
+        home: &ModelHome,
+        payload_id: &str,
+        relative: &Path,
+        hashed: &str,
+    ) -> Result<()> {
+        let recorded = self
+            .volumes
+            .journals
+            .read_manifest(payload_id)?
+            .and_then(|manifest| manifest.file(relative).cloned());
+        let differs = recorded.is_some_and(|file| file.sha256 != hashed);
+        if differs {
+            tracing::warn!(
+                model_id = home.model_id,
+                file = %relative.display(),
+                "A model file on a library volume does not match the hash recorded for it"
+            );
+        }
+        let _homes = lock(&self.volumes.homes_lock);
+        let mut settled = Settled::read(&self.library_root, payload_id);
+        settled.hashed(relative, differs);
+        settled.write(&self.library_root, payload_id)?;
+        if differs {
+            // Read again, so that it is in the report.
+            lock(&self.volumes.readings).remove(&home.volume_id);
+            self.volumes.changed.notify_one();
+        }
+        Ok(())
     }
 
     fn online_root(&self, volume_id: &str) -> Result<Option<PathBuf>> {

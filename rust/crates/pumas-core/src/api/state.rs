@@ -1054,8 +1054,8 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     .and_then(|value| value.as_bool())
                     .unwrap_or(true);
                 self.model_library
-                    .index()
-                    .set_link_exclusion(model_id, app_id, excluded)?;
+                    .set_link_exclusion(model_id, app_id, excluded)
+                    .await?;
                 Ok(serde_json::to_value(models::BaseResponse::success())?)
             }
             "get_link_exclusions" => {

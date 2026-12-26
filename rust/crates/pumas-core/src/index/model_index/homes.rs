@@ -1025,12 +1025,13 @@ fn home_refusal(volume_id: &str, why: &str) -> PumasError {
     PumasError::Validation {
         field: "library_volumes".into(),
         message: format!(
-            "the volume {volume_id} that holds this model cannot record the change: {why}"
+            "This model cannot be changed now: its volume {volume_id} cannot record the change: \
+             {why}"
         ),
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl ModelIndex {
     /// Change `record` in a volume's own database, as another library does.
     pub(crate) fn change_as_another_library(&self, record: &ModelRecord) -> Result<()> {

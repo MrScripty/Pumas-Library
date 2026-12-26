@@ -1348,7 +1348,7 @@ impl ModelLibrary {
     /// A model whose volume cannot take a change now is left as it is: its
     /// row is the copy of the one on its volume.
     pub async fn index_model_dir(&self, model_dir: &Path) -> Result<()> {
-        if self.waits_for_its_volume(model_dir).await? {
+        if self.its_volume_refuses(model_dir).await? {
             return Ok(());
         }
         self.validate_import_effect_async(model_dir).await?;
@@ -2311,13 +2311,18 @@ impl ModelLibrary {
                 let record = metadata_to_record(&model_id, model_dir, &metadata);
                 match self
                     .index
-                    .upsert_projection_if_unchanged(&record, expected.as_ref())?
+                    .upsert_projection_if_unchanged(&record, expected.as_ref())
                 {
-                    crate::index::ProjectionCommit::Conflict => result.errors.push((
+                    Ok(crate::index::ProjectionCommit::Conflict) => result.errors.push((
                         model_dir.clone(),
                         "Index changed during rebuild; newer row preserved".into(),
                     )),
-                    _ => result.indexed += 1,
+                    Ok(_) => result.indexed += 1,
+                    // Its volume takes no change now. The others go on.
+                    Err(error) if is_volume_refusal(&error) => {
+                        result.errors.push((model_dir.clone(), error.to_string()));
+                    }
+                    Err(error) => return Err(error),
                 }
             }
         }
@@ -2372,13 +2377,18 @@ impl ModelLibrary {
 
         for mut record in rows {
             let expected = record.clone();
-            if cleanup_metadata_projection_record(&mut record)
-                && self
-                    .index
-                    .upsert_projection_if_unchanged(&record, Some(&expected))?
-                    .changed()
+            if !cleanup_metadata_projection_record(&mut record) {
+                continue;
+            }
+            match self
+                .index
+                .upsert_projection_if_unchanged(&record, Some(&expected))
             {
-                updated_models += 1;
+                Ok(commit) => updated_models += usize::from(commit.changed()),
+                Err(error) if is_volume_refusal(&error) => {
+                    tracing::info!(model_id = record.id, %error, "A model waits for its volume");
+                }
+                Err(error) => return Err(error),
             }
         }
 
@@ -3737,6 +3747,23 @@ impl ModelLibrary {
             return Err(PumasError::Validation {
                 field: "import_publication".into(),
                 message: format!("model '{model_id}' has an unconfirmed copied import publication and is unavailable"),
+            });
+        }
+        let problem = self
+            .store_lifetime
+            .spawn_blocking({
+                let library = self.clone();
+                let model_id = model_id.to_string();
+                move || library.placed_files_problem(&model_id)
+            })
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!("Failed to check a model's files: {error}"))
+            })?;
+        if let Some(problem) = problem {
+            return Err(PumasError::Validation {
+                field: "model_files".into(),
+                message: format!("model '{model_id}' cannot be used: {problem}"),
             });
         }
         let storage_kind = metadata.storage_kind.unwrap_or(StorageKind::LibraryOwned);
@@ -5793,6 +5820,14 @@ impl ModelLibrary {
                 }
                 Err(error) => return Err(error),
             }
+            if let Some(refusal) = self.volume_refusal(&model_id)? {
+                tracing::info!(
+                    model_id,
+                    reason = refusal.reason,
+                    "Duplicate cleanup passes over a model that waits for its volume"
+                );
+                continue;
+            }
             let payload_file_count = count_payload_files_in_model_dir(&model_dir);
             let payload_size_bytes = payload_size_bytes_in_model_dir(&model_dir);
             let download_incomplete = metadata.match_source.as_deref() == Some("download_partial")
@@ -5985,10 +6020,15 @@ impl ModelLibrary {
                     if retained.model_id == preferred.model_id {
                         let record =
                             metadata_to_record(&retained.model_id, &retained.model_dir, &metadata);
-                        mutated |= self
+                        match self
                             .index
-                            .upsert_projection_if_unchanged(&record, expected_index.as_ref())?
-                            .changed();
+                            .upsert_projection_if_unchanged(&record, expected_index.as_ref())
+                        {
+                            Ok(commit) => mutated |= commit.changed(),
+                            // Its volume left since it was asked above.
+                            Err(error) if is_volume_refusal(&error) => unresolved = true,
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
 

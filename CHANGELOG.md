@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- New Torch installs on Linux and macOS work again. Since 2026-12-26 they failed
+  at the end with "Staged wheel RECORD names a missing or linked file", in every
+  version that checks installed packages: `regex` 2026.12.26, which Transformers
+  needs, brings compiled Python files that pip records twice.
 - Rescanning or rebuilding the library no longer loses your review edits, their
   history, dependency choices or link exclusions. Before, a deep scan removed
   them for every model, and a normal start or rescan removed them for any model

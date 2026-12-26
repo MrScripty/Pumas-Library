@@ -316,9 +316,12 @@ def installed_file_manifest(target: Path, artifacts: list[dict] | None = None) -
                         continue
                     raise ValueError(f"Duplicate staged wheel file: {relative[:256]!r}")
                 file = target / path
-                if relative.endswith(".pyc") and not recorded_hash and not recorded_size:
-                    # pip compiles these during installation; the wheel provides no
-                    # digest. The interpreter will regenerate them from checked source.
+                if relative.endswith(".pyc") and (
+                    path.parent.name == "__pycache__" or not (recorded_hash or recorded_size)
+                ):
+                    # pip compiles these during installation, without a digest. A
+                    # wheel can also bring its own, which pip then records a second
+                    # time. The interpreter regenerates them from checked source.
                     if file.is_symlink():
                         raise ValueError("Staged packages contain a symlink")
                     if file.exists():

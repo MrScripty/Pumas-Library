@@ -150,6 +150,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
   `remove_access_grant`, `check_access`, `set_access_settings`,
   `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
+- **Forget this drive** (Library maintenance → Library volumes) for a library
+  drive that is not coming back. It says first which models leave the library
+  and which stay with files they have elsewhere. It also settles moves that
+  waited for the drive and held their model, and keeps files that a move back had
+  already copied. The details of the models that go are saved in the library's
+  folder, and the app says where. Nothing on the drive is changed, and a
+  connected drive is refused. The new RPC method is `forget_library_volume`.
 - Pumas looks for library drives it does not use yet: at startup, on request and
   when a drive is connected. It offers them and never adds one by itself; a
   dismissed offer stays dismissed. A found library or v0.9.0 volume can be

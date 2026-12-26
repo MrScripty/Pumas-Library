@@ -667,6 +667,11 @@ pub(crate) enum RpcCommand {
     CancelModelMove {
         model_id: String,
     },
+    /// Forget a volume whose drive is not coming back.
+    ForgetLibraryVolume {
+        volume_id: String,
+        confirmation: Option<String>,
+    },
     /// Settle which records stay on a volume that went another way.
     ChooseLibraryVolumeRecords {
         volume_id: String,
@@ -850,6 +855,7 @@ impl RpcCommand {
             Self::UnregisterLibraryVolume { .. } => "unregister_library_volume",
             Self::MoveModelToVolume { .. } => "move_model_to_volume",
             Self::CancelModelMove { .. } => "cancel_model_move",
+            Self::ForgetLibraryVolume { .. } => "forget_library_volume",
             Self::ChooseLibraryVolumeRecords { .. } => "choose_library_volume_records",
             Self::FindLibraryVolumes => "find_library_volumes",
             Self::OpenFoundLibraryVolume { .. } => "open_found_library_volume",
@@ -1013,6 +1019,7 @@ pub(crate) enum RpcOutcome {
     UnregisterLibraryVolume(UnregisterLibraryVolumeOutcome),
     OpenFoundLibraryVolume(Box<OpenFoundLibraryVolumeOutcome>),
     DismissFoundLibraryVolume(Box<DismissFoundLibraryVolumeOutcome>),
+    ForgetLibraryVolume(ForgetLibraryVolumeOutcome),
     ChooseLibraryVolumeRecords(ChooseLibraryVolumeRecordsOutcome),
     ModelMove(Box<ModelMoveRequestOutcome>),
     IntentQueryModels(Box<QueryModelsOutcome>),
@@ -1165,6 +1172,7 @@ impl RpcOutcome {
             Self::UnregisterLibraryVolume(value) => serde_json::to_value(value),
             Self::OpenFoundLibraryVolume(value) => serde_json::to_value(value),
             Self::DismissFoundLibraryVolume(value) => serde_json::to_value(value),
+            Self::ForgetLibraryVolume(value) => serde_json::to_value(value),
             Self::ChooseLibraryVolumeRecords(value) => serde_json::to_value(value),
             Self::ModelMove(value) => serde_json::to_value(value),
             Self::IntentQueryModels(value) => serde_json::to_value(value),
@@ -9050,6 +9058,25 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::CancelModelMove { model_id })
         }),
+        "forget_library_volume" => {
+            parse_params::<ForgetLibraryVolumeParams>(params).and_then(|params| {
+                let volume_id = validate_bounded_non_empty(
+                    "volume_id",
+                    params.volume_id,
+                    MAX_IDENTIFIER_BYTES,
+                )?;
+                let confirmation = params
+                    .confirmation
+                    .map(|given| {
+                        validate_bounded_non_empty("confirmation", given, MAX_IDENTIFIER_BYTES)
+                    })
+                    .transpose()?;
+                Ok(RpcCommand::ForgetLibraryVolume {
+                    volume_id,
+                    confirmation,
+                })
+            })
+        }
         "choose_library_volume_records" => parse_params::<ChooseLibraryVolumeRecordsParams>(params)
             .and_then(|params| {
                 validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES).map(
@@ -11089,6 +11116,16 @@ mod tests {
             decode("unregister_library_volume", Some(json!({"volume_id": "v"}))),
             RpcCommand::UnregisterLibraryVolume { .. }
         ));
+        for (params, given) in [
+            (json!({"volume_id": "v"}), None),
+            (json!({"volume_id": "v", "confirmation": "c"}), Some("c")),
+        ] {
+            assert!(matches!(
+                decode("forget_library_volume", Some(params)),
+                RpcCommand::ForgetLibraryVolume { volume_id, confirmation }
+                    if volume_id == "v" && confirmation.as_deref() == given
+            ));
+        }
         assert!(matches!(
             decode(
                 "choose_library_volume_records",
@@ -11122,6 +11159,11 @@ mod tests {
             ("register_library_volume", json!({"path": "  "})),
             ("register_library_volume", json!({"path": "/a", "extra": 1})),
             ("unregister_library_volume", json!({"volume_id": ""})),
+            ("forget_library_volume", json!({"confirmation": "c"})),
+            (
+                "forget_library_volume",
+                json!({"volume_id": "v", "confirmation": " "}),
+            ),
             ("move_model_to_volume", json!({"model_id": "llm/a/b"})),
             (
                 "move_model_to_volume",

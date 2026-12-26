@@ -821,6 +821,26 @@ impl ModelIndex {
         Ok(change)
     }
 
+    /// Save the records of `id` as this index has them in a database of their
+    /// own in the existing folder `library`, and read them back.
+    pub(crate) fn save_records_to(&self, id: &str, library: &Path) -> Result<()> {
+        VolumeIndex::create(library, || Ok(()))?;
+        let records = self.records(id)?;
+        let mut saved = VolumeIndex::open(library)?;
+        let last = saved.last_change()?.ok_or_else(no_changes)?;
+        saved.commit(&[(id.to_string(), records.clone())], &last)?;
+        drop(saved);
+        if !VolumeIndex::open_to_read(library)?
+            .records(id)?
+            .same(&records)
+        {
+            return Err(PumasError::Other(format!(
+                "the saved records of {id} read back differently from what was written"
+            )));
+        }
+        Ok(())
+    }
+
     /// The folder of the model has become its home. Up to now the records
     /// here decided, so what changed since they were copied goes along,
     /// unless the volume was changed elsewhere after that. `before_commit`

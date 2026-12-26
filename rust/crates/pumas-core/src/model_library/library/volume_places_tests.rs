@@ -36,17 +36,7 @@ fn mount(fixture: &Fixture, places: &[&Path]) {
 /// host makes no links, so nothing can be placed.
 async fn on_a_drive() -> Option<(Fixture, PathBuf)> {
     let mut fixture = fixture().await;
-    let link = fixture.library_root.join("probe");
-    let links = crate::model_library::volumes::filesystem::create_file_symlink(
-        &fixture.library_root.join("models.db"),
-        &link,
-    );
-    let _ = std::fs::remove_file(link);
-    if links.is_err() {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "CI hosts must allow links"
-        );
+    if !makes_links(&fixture) {
         return None;
     }
     fixture.library.set_filesystem_probe(FilesystemProbe {

@@ -1,7 +1,7 @@
 import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/desktop-contract';
 import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
 import type { CardMediaSettingsOutcome, HfCacheSettingsOutcome } from '@pumas/desktop-contract';
-import type { ChooseLibraryVolumeRecordsOutcome, DismissFoundLibraryVolumeOutcome, LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
+import type { ChooseLibraryVolumeRecordsOutcome, DismissFoundLibraryVolumeOutcome, ForgetLibraryVolumeOutcome, LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
@@ -172,6 +172,12 @@ export interface DesktopBridgeModelAPI {
 
   /** Cancel a running move before it switches. */
   cancel_model_move(modelId: string): Promise<ModelMoveRequestOutcome>;
+
+  /**
+   * Forget a volume whose drive is not coming back. Without the confirmation
+   * of its reply nothing changes.
+   */
+  forget_library_volume(volumeId: string, confirmation?: string | null): Promise<ForgetLibraryVolumeOutcome>;
 
   /** Settle which records stay on a volume whose `changes_refused` says `records_diverged`. */
   choose_library_volume_records(

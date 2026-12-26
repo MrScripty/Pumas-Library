@@ -136,7 +136,8 @@ pub(crate) struct MoveJournal {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_deleted: bool,
     pub phase: JournalPhase,
-    /// Files and their verified hashes; empty until the copy is verified.
+    /// Files and their verified hashes. A move back lists each one when its
+    /// copy is finished; others are empty until the whole copy is verified.
     #[serde(default)]
     pub files: Vec<ManifestFile>,
     pub bytes_total: u64,

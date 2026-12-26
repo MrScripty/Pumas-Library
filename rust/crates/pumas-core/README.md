@@ -548,6 +548,11 @@ restoring an older copy of the drive, nothing on it changes until a person
 calls `choose_library_volume_records(volume_id, keep)`. See
 [ADR 0019](../../../docs/adr/0019-self-contained-library-volumes.md).
 
+`forget_library_volume(volume_id, confirmation)` is for a drive that is not
+coming back. Without the confirmation it changes nothing and says which models
+go and which stay with files they have elsewhere. It is refused while the drive
+is connected, settles moves that wait for it, and writes nothing on it.
+
 `start_library_volume_search(source)` looks for library drives this library
 does not use, now and whenever a drive is connected, and writes the marker at
 the top of the library's own drive. It is off until it is called.

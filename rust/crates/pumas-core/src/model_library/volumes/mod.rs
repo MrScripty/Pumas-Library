@@ -51,6 +51,9 @@ pub(crate) const VOLUME_LIBRARY_DIR: &str = "library";
 pub(crate) const INDEX_FILENAME: &str = "models.db";
 /// Move journals under [`LIBRARY_STATE_DIR`].
 pub(crate) const MOVES_DIR: &str = "moves";
+/// Under [`LIBRARY_STATE_DIR`]: the records and small files of the models that
+/// went with a forgotten volume.
+pub(crate) const FORGOTTEN_DIR: &str = "forgotten";
 /// The registration file under [`LIBRARY_STATE_DIR`].
 pub(crate) const REGISTRY_FILENAME: &str = "volumes.json";
 /// The marker naming a volume, under [`VOLUME_STATE_DIR`].

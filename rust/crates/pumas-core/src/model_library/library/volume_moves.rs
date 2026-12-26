@@ -523,7 +523,7 @@ impl ModelLibrary {
         *lock(&self.volumes.mounts) = mounts;
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn set_volume_crash_point(&self, point: Option<(JournalPhase, usize)>) {
         *lock(&self.volumes.crash_point) = point;
     }
@@ -1373,6 +1373,30 @@ impl ModelLibrary {
         }
     }
 
+    /// The models that link into a volume or are at home there.
+    fn models_on_volume(
+        &self,
+        volume_id: &str,
+        registered: &[RegisteredVolume],
+    ) -> Result<BTreeSet<String>> {
+        let mut users = BTreeSet::new();
+        for record in self.index.list_all()? {
+            for (link, target) in placed_links(&self.library_root.join(&record.id)) {
+                if self.volume_of_copy(&target, &link, registered).as_deref() == Some(volume_id) {
+                    users.insert(record.id.clone());
+                }
+            }
+        }
+        users.extend(
+            self.index
+                .homes()?
+                .into_iter()
+                .filter(|home| home.volume_id == volume_id)
+                .map(|home| home.model_id),
+        );
+        Ok(users)
+    }
+
     fn unregister_library_volume_sync(&self, volume_id: &str) -> Result<UnregisterVolumeOutcome> {
         // Cleanup that waits only for this volume runs first while it is
         // connected.
@@ -1407,23 +1431,8 @@ impl ModelLibrary {
             )
             .into());
         }
-        let registered = registry.load()?;
-        let mut users = BTreeSet::new();
-        for record in self.index.list_all()? {
-            for (link, target) in placed_links(&self.library_root.join(&record.id)) {
-                if self.volume_of_copy(&target, &link, &registered).as_deref() == Some(volume_id) {
-                    users.insert(record.id.clone());
-                }
-            }
-        }
+        let mut users = self.models_on_volume(volume_id, &registry.load()?)?;
         let resolution = registry.resolve(&volume);
-        users.extend(
-            self.index
-                .homes()?
-                .into_iter()
-                .filter(|home| home.volume_id == volume_id)
-                .map(|home| home.model_id),
-        );
         let online = resolution.online_root().is_some();
         let mut forgotten = Vec::new();
         let mut left_there = BTreeSet::new();
@@ -2229,7 +2238,6 @@ impl ModelLibrary {
             );
         }
         let payload = journal.copy_dir();
-        let mut verified = Vec::new();
         for (index, file) in plan.files.iter().enumerate() {
             if self.volumes.crashes_at(JournalPhase::Copying, index) {
                 return MoveEnd::Interrupted("simulated crash".into());
@@ -2258,7 +2266,16 @@ impl ModelLibrary {
                 Ok(mut copied) => {
                     copied.relative = file.relative.clone();
                     copied.copied_from = (placed != file.relative).then_some(placed);
-                    verified.push(copied);
+                    // When the volume is lost now, this can be the only copy.
+                    journal.files.push(copied);
+                    let recorded = staging
+                        .join(&file.relative)
+                        .parent()
+                        .map_or(Ok(()), sync_dir)
+                        .and_then(|()| journals.write(&journal));
+                    if let Err(error) = recorded {
+                        return self.abandon_copy(&journal, CopyError::Io(error));
+                    }
                 }
                 Err(error) => return self.abandon_copy(&journal, error),
             }
@@ -2267,7 +2284,6 @@ impl ModelLibrary {
             return self.abandon_copy(&journal, CopyError::Io(error));
         }
         entry.set_phase(ModelMovePhase::Verifying);
-        journal.files = verified;
         journal.phase = JournalPhase::Verified;
         if let Err(error) = journals.write(&journal) {
             return self.abandon_copy(&journal, CopyError::Io(error));
@@ -2704,17 +2720,25 @@ impl ModelLibrary {
     /// Fail when the finished copy in `staged` may be the only one of a file:
     /// the one it was made from is gone, or its volume is away.
     fn require_still_there(&self, journal: &MoveJournal, staged: &Path) -> Result<()> {
-        if journal.phase != JournalPhase::Verified || journal.model_deleted || !staged.is_dir() {
-            return Ok(());
-        }
+        let from_volume = journal.kind == JournalKind::ToPrimary;
+        let files = match journal.phase {
+            _ if journal.model_deleted || !staged.is_dir() => return Ok(()),
+            JournalPhase::Verified => journal.files.clone(),
+            // Those that were finished before the copy stopped.
+            JournalPhase::Copying if from_volume => {
+                let (mut finished, unsure) = self.copied_back(journal, staged)?;
+                finished.extend(unsure);
+                finished
+            }
+            _ => return Ok(()),
+        };
         // One of another size may be cut off, or another version. The copy is
         // the last one of the old version then, so a person decides.
         let is_file = |path: PathBuf, size: u64| {
             std::fs::metadata(path).is_ok_and(|now| now.is_file() && now.len() == size)
         };
-        let from_volume = journal.kind == JournalKind::ToPrimary;
         let online = !from_volume || self.volume_still_online(journal).is_ok();
-        for file in &journal.files {
+        for file in &files {
             let there = online
                 && (is_file(journal.model_dir.join(&file.relative), file.size)
                     || (from_volume && is_file(journal.copy_dir().join(file.there()), file.size)));
@@ -2734,6 +2758,47 @@ impl ModelLibrary {
             }
         }
         Ok(())
+    }
+
+    /// The copies in `staged` of a move back that stopped: the finished ones,
+    /// and the ones that may be. One that was certainly cut off is neither.
+    pub(super) fn copied_back(
+        &self,
+        journal: &MoveJournal,
+        staged: &Path,
+    ) -> Result<(Vec<ManifestFile>, Vec<ManifestFile>)> {
+        let there = |file: &ManifestFile| {
+            std::fs::symlink_metadata(staged.join(&file.relative))
+                .is_ok_and(|now| now.is_file() && now.len() == file.size)
+        };
+        let finished: Vec<_> = journal.files.iter().filter(|f| there(f)).cloned().collect();
+        let manifest = self.volumes.journals.read_manifest(&journal.payload_id)?;
+        let mut unsure = Vec::new();
+        for entry in WalkDir::new(staged).min_depth(1) {
+            let entry = entry.map_err(|error| PumasError::Other(error.to_string()))?;
+            let relative = entry.path().strip_prefix(staged).unwrap_or(entry.path());
+            if !entry.file_type().is_file() || finished.iter().any(|f| f.relative == relative) {
+                continue;
+            }
+            let size = entry
+                .metadata()
+                .map_err(|error| PumasError::Other(error.to_string()))?
+                .len();
+            let known = manifest
+                .as_ref()
+                .and_then(|manifest| manifest.file(relative));
+            if size == 0 || known.is_some_and(|known| size < known.size) {
+                continue;
+            }
+            unsure.push(ManifestFile {
+                relative: relative.to_path_buf(),
+                size,
+                sha256: String::new(),
+                source: None,
+                copied_from: None,
+            });
+        }
+        Ok((finished, unsure))
     }
 
     /// Fail unless every file of a move back is in the library, as the move
@@ -3364,11 +3429,13 @@ impl ModelLibrary {
     /// Before a model directory is deleted: refuse while a move holds the
     /// model; otherwise journal the removal of its placed payloads. A
     /// payload on an offline volume is removed when the volume is connected
-    /// again. Runs under the deletion's held mutation.
+    /// again. What is on a volume that is being `forgotten` stays as it is.
+    /// Runs under the deletion's held mutation.
     pub(crate) fn prepare_placed_payload_delete(
         &self,
         model_id: &str,
         model_dir: &Path,
+        forgotten: Option<&str>,
     ) -> Result<Vec<MoveJournal>> {
         if self.volumes.running_move(model_id).is_some() {
             return Err(PumasError::Validation {
@@ -3393,7 +3460,14 @@ impl ModelLibrary {
                 ),
             });
         }
-        let home = self.index.home_of(model_id)?;
+        if let Some(volume_id) = forgotten {
+            self.require_only_on_forgotten(model_id, volume_id)?;
+        }
+        let stays_there = |volume_id: &str| forgotten == Some(volume_id);
+        let home = self
+            .index
+            .home_of(model_id)?
+            .filter(|home| !stays_there(&home.volume_id));
         if home.is_some() {
             // Its records there go first, which its volume must take.
             self.require_deletable(model_id)?;
@@ -3443,6 +3517,9 @@ impl ModelLibrary {
                 // removes only the link.
                 continue;
             };
+            if stays_there(&volume.volume_id) {
+                continue;
+            }
             let root = registry
                 .resolve(volume)
                 .online_root()
@@ -3689,6 +3766,9 @@ pub(crate) use volume_homes::{change_refusal, is_volume_refusal};
 #[path = "volume_home_moves.rs"]
 mod volume_home_moves;
 
+#[path = "volume_forget.rs"]
+mod volume_forget;
+
 #[path = "volume_migration.rs"]
 mod volume_migration;
 
@@ -3719,3 +3799,7 @@ mod volume_platform_tests;
 #[cfg(test)]
 #[path = "volume_places_tests.rs"]
 mod volume_places_tests;
+
+#[cfg(test)]
+#[path = "volume_forget_tests.rs"]
+mod volume_forget_tests;

@@ -1434,6 +1434,13 @@ async fn dispatch_admitted_command(
                 .map(Box::new)
                 .map(RpcOutcome::OpenFoundLibraryVolume)
         }
+        RpcCommand::ForgetLibraryVolume {
+            volume_id,
+            confirmation,
+        } => boxed(|| state.api.forget_library_volume(&volume_id, confirmation))
+            .await
+            .map(crate::contract::ForgetLibraryVolumeOutcome::new)
+            .map(RpcOutcome::ForgetLibraryVolume),
         RpcCommand::ChooseLibraryVolumeRecords { volume_id, keep } => {
             boxed(|| state.api.choose_library_volume_records(&volume_id, keep))
                 .await

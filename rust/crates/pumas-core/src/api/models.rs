@@ -1390,6 +1390,30 @@ impl PumasApi {
             .await
     }
 
+    /// Forget a volume whose drive is not coming back: its models leave the
+    /// library, and nothing on the drive is touched. Without `confirmation`,
+    /// or with one for another state than now, nothing changes and the answer
+    /// says what would happen. Refused while the drive is connected.
+    pub async fn forget_library_volume(
+        &self,
+        volume_id: &str,
+        confirmation: Option<String>,
+    ) -> Result<model_library::ForgetVolumeOutcome> {
+        self.try_primary()?;
+        let forgotten = volume_id.to_string();
+        self.primary()
+            .model_library
+            .forget_library_volume_with(volume_id, confirmation, |model_id| {
+                let forgotten = forgotten.clone();
+                async move {
+                    self.primary()
+                        .delete_library_model_forgetting(&model_id, Some(forgotten))
+                        .await
+                }
+            })
+            .await
+    }
+
     /// Choose which records stay on a volume that holds others than the ones
     /// this library knows (`changes_refused` with `records_diverged`), as
     /// after an older copy of the drive was restored.

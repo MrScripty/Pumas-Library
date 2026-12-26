@@ -6,8 +6,9 @@
 //! show.
 
 use pumas_library::model_library::{
-    DismissFoundVolumeOutcome, LibraryVolumesReport, ModelMoveOutcome, OpenFoundVolumeOutcome,
-    RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeRecordsChoice, VolumeRecordsOutcome,
+    DismissFoundVolumeOutcome, ForgetVolumeOutcome, LibraryVolumesReport, ModelMoveOutcome,
+    OpenFoundVolumeOutcome, RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeRecordsChoice,
+    VolumeRecordsOutcome,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +35,18 @@ pub(crate) struct RegisterLibraryVolumeParams {
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct LibraryVolumeIdParams {
     pub(crate) volume_id: String,
+}
+
+/// `forget_library_volume` request. The first call has no `confirmation`: its
+/// reply says what forgetting the volume does.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ForgetLibraryVolumeParams {
+    pub(crate) volume_id: String,
+    /// From the `needs_confirmation` reply a person agreed to.
+    #[serde(default)]
+    pub(crate) confirmation: Option<String>,
 }
 
 /// `move_model_to_volume` request. `volume_id: "primary"` moves the model's
@@ -134,6 +147,23 @@ impl UnregisterLibraryVolumeOutcome {
     pub(crate) fn new(result: UnregisterVolumeOutcome) -> Self {
         Self {
             success: matches!(result, UnregisterVolumeOutcome::Unregistered { .. }),
+            result,
+        }
+    }
+}
+
+/// `forget_library_volume` reply. `success` is true when it is forgotten.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ForgetLibraryVolumeOutcome {
+    success: bool,
+    result: ForgetVolumeOutcome,
+}
+
+impl ForgetLibraryVolumeOutcome {
+    pub(crate) fn new(result: ForgetVolumeOutcome) -> Self {
+        Self {
+            success: matches!(result, ForgetVolumeOutcome::Forgotten { .. }),
             result,
         }
     }
@@ -431,6 +461,41 @@ pub(crate) fn library_volumes_fixtures(
                 code: VolumeRefusalCode::InsufficientSpace,
                 reason: "Second drive has 1.0 GiB free; the move needs 7.5 GiB".into(),
             }))?,
+        ),
+        (
+            "forget_library_volume_needs_confirmation",
+            serde_json::to_value(ForgetLibraryVolumeOutcome::new(
+                ForgetVolumeOutcome::NeedsConfirmation {
+                    volume_id: volume_id.into(),
+                    confirmation: "9f2b".into(),
+                    warning: "Forget Second drive only when its drive will not come back.".into(),
+                    removed: vec!["llm/example/on-second-drive".into()],
+                    kept: vec![pumas_library::model_library::KeptModel {
+                        model_id: "llm/example/split".into(),
+                        reason: "1 of its model files are on Main volume".into(),
+                    }],
+                },
+            ))?,
+        ),
+        (
+            "forget_library_volume_forgotten",
+            serde_json::to_value(ForgetLibraryVolumeOutcome::new(
+                ForgetVolumeOutcome::Forgotten {
+                    volume_id: volume_id.into(),
+                    removed: vec!["llm/example/on-second-drive".into()],
+                    kept: Vec::new(),
+                    saved_to: Some("/library/.pumas-volumes/forgotten/20261226T120000Z".into()),
+                },
+            ))?,
+        ),
+        (
+            "forget_library_volume_refused",
+            serde_json::to_value(ForgetLibraryVolumeOutcome::new(
+                ForgetVolumeOutcome::Refused {
+                    code: VolumeRefusalCode::VolumeConnected,
+                    reason: "Second drive is connected".into(),
+                },
+            ))?,
         ),
         (
             "choose_library_volume_records_chosen",

@@ -268,6 +268,8 @@ pub enum VolumeRefusalCode {
     /// There is nothing to choose: the volume continues from the records
     /// this library knows.
     RecordsNotDiverged,
+    /// Only a volume that is away can be forgotten, and this one is there.
+    VolumeConnected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -653,6 +655,58 @@ pub enum UnregisterVolumeOutcome {
         code: VolumeRefusalCode,
         reason: String,
     },
+}
+
+/// A model that keeps files elsewhere when its volume is forgotten.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct KeptModel {
+    pub model_id: String,
+    /// What it keeps, for people.
+    pub reason: String,
+}
+
+/// Forgetting a volume that is not coming back (ADR 0019 §3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum ForgetVolumeOutcome {
+    /// Nothing was changed. Ask the person, and call again with
+    /// `confirmation` when they agree. It is good for what is listed here
+    /// only: when that has changed since, the answer is this one again.
+    NeedsConfirmation {
+        volume_id: String,
+        confirmation: String,
+        /// What will happen, for people.
+        warning: String,
+        /// Models that are removed from the library: all their files are on
+        /// the volume.
+        removed: Vec<String>,
+        /// Models that stay, with the files they have elsewhere.
+        kept: Vec<KeptModel>,
+    },
+    Forgotten {
+        volume_id: String,
+        removed: Vec<String>,
+        kept: Vec<KeptModel>,
+        /// Where the records and small files of the removed models are kept.
+        /// Absent when none was removed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_to: Option<String>,
+    },
+    Refused {
+        code: VolumeRefusalCode,
+        reason: String,
+    },
+}
+
+impl From<VolumeRefusal> for ForgetVolumeOutcome {
+    fn from(refusal: VolumeRefusal) -> Self {
+        Self::Refused {
+            code: refusal.code,
+            reason: refusal.reason,
+        }
+    }
 }
 
 /// Whose records stay when a volume went another way than this library knows.

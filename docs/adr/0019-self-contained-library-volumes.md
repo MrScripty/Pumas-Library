@@ -147,6 +147,24 @@ read-only refuses the same changes, and its models still run.
 removes the drive's models from the list. Nothing on the drive is touched, and
 if it is connected again it is offered as a found drive (§7).
 
+- The warning lists the models that go and the ones that stay. A person confirms
+  that very list: if it changed meanwhile, Pumas asks again.
+- A model stays when it has a weight file or a link in another place. It keeps
+  those and loses its links into the drive.
+- A move that waited for the drive is settled with what is on the main drive.
+  Files that a move back had already copied may be the last ones, so they are
+  kept, also when the move stopped while copying. Finished copies take their
+  places in the model. One whose place another file has taken, or that cannot be
+  confirmed, is kept in `.pumas-volumes/replaced/<model_id>/`, and the answer
+  names that folder. Until then such copies wait for the drive: when it comes
+  back, the move is undone and they are removed.
+- The records and small files of the models that go are saved first, laid out as
+  on a volume, in `.pumas-volumes/forgotten/<time>-<volume_id>/`. Pumas never
+  reads them by itself.
+- It is refused while the drive is connected, also when it cannot be used, and
+  every step checks that again. The registration goes last, so a forgetting that
+  was interrupted is repeated, or undone by connecting the drive.
+
 ### 4. When a volume returns
 
 The home's records replace the main drive's copy. Only one side could change,
@@ -354,7 +372,7 @@ unmount at every step.
 | 2. Safe, small index ([#433](https://github.com/MrScripty/Pumas-Library/issues/433), in progress) | Rebuilds keep every record. The database gives back empty space by itself | A test for each rebuild path keeps review edits, history and bindings, including with a model folder missing. Repeated scans without changes do not grow the database. A kill while shrinking leaves it valid |
 | 3. Complete volumes | Automatic migration, whole-folder moves, records decided by the home, and no changes while a volume is away | An interruption at each step of a migration, move or edit loses no weight byte and no confirmed record. Each reason in §9 leaves the model working. The unplugged drive opens read-only on another machine with the same records and files. v0.9.0 refuses the library without writing. Each §4 case gets its answer |
 | 4. Use a volume alone | A volume opened alone can be edited, and a found volume can be added to another library | Edits, additions and deletions made alone appear as §4 says when the main drive is back. Joining twice changes nothing the second time |
-| 5. Everyday use | Downloads to a chosen volume. Stable identity on Windows and macOS | A download resumes after its drive is pulled. A drive at a new letter or mount point is online without registering again |
+| 5. Everyday use | Downloads to a chosen volume. Stable identity on Windows and macOS. Forget this drive | A download resumes after its drive is pulled. A drive at a new letter or mount point is online without registering again. A drive that is gone for good leaves the list, nothing waits for it any more, and every file and record that is left on the main drive is kept |
 
 Phase 1 changes no existing file. Phase 3 needs phase 2, because a rebuild must
 not drop the rows of absent models. Phase 1 cannot use `PumasReadOnlyLibrary`

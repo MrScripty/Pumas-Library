@@ -165,8 +165,21 @@ impl PumasApi {
 
 impl crate::api::PrimaryState {
     pub(crate) async fn delete_library_model(&self, model_id: &str) -> Result<()> {
+        self.delete_library_model_forgetting(model_id, None).await
+    }
+
+    /// As [`Self::delete_library_model`]. `forgotten` is the volume a person
+    /// forgets: nothing of the model there is changed.
+    pub(crate) async fn delete_library_model_forgetting(
+        &self,
+        model_id: &str,
+        forgotten: Option<String>,
+    ) -> Result<()> {
         let Some(client) = self.hf_client.clone() else {
-            return self.model_library.delete_model(model_id, true).await;
+            return self
+                .model_library
+                .delete_model_forgetting(model_id, true, None, forgotten)
+                .await;
         };
         let library = self.model_library.clone();
         let model_id = model_id.to_owned();
@@ -178,7 +191,7 @@ impl crate::api::PrimaryState {
                     .protect_model_deletion(&context, &model_dir)
                     .await?;
                 library
-                    .delete_model_with_execution(&model_id, true, Some(execution))
+                    .delete_model_forgetting(&model_id, true, Some(execution), forgotten)
                     .await
             })
             .await

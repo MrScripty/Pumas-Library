@@ -193,6 +193,11 @@ class ModelsAPI {
     return await this.getAPI().cancel_model_move(modelId);
   }
 
+  /** Asks first: only the `confirmation` of its reply makes it forget. */
+  async forgetLibraryVolume(volumeId: string, confirmation?: string) {
+    return await this.getAPI().forget_library_volume(volumeId, confirmation);
+  }
+
   /** Settle whose records stay when a volume and the library went different ways. */
   async chooseLibraryVolumeRecords(volumeId: string, keep: 'volume' | 'library') {
     return await this.getAPI().choose_library_volume_records(volumeId, keep);

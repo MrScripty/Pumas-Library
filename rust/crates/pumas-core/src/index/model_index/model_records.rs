@@ -184,8 +184,26 @@ impl ModelIndex {
 
     /// A person deletes the model: its row goes with every record of it.
     pub fn delete_with_records(&self, id: &str) -> Result<bool> {
+        self.delete_leaving_volume(id, None)
+    }
+
+    /// As [`Self::delete_with_records`], for a model whose home may be on
+    /// `volume_id`, which a person forgets: the records there stay as they are.
+    pub(crate) fn delete_with_forgotten_home(&self, id: &str, volume_id: &str) -> Result<bool> {
+        self.delete_leaving_volume(id, Some(volume_id))
+    }
+
+    fn delete_leaving_volume(&self, id: &str, forgotten: Option<&str>) -> Result<bool> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(volume_id) = forgotten {
+            if Self::homes_schema_on(&tx)? {
+                tx.execute(
+                    "DELETE FROM model_homes WHERE model_id = ?1 AND volume_id = ?2",
+                    params![id, volume_id],
+                )?;
+            }
+        }
         tx.execute(
             "INSERT OR IGNORE INTO person_deletes (model_id) VALUES (?1)",
             params![id],

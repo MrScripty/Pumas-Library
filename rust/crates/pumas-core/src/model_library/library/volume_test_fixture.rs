@@ -56,6 +56,22 @@ pub(super) async fn fixture() -> Fixture {
     fixture_in(None).await
 }
 
+/// Whether this host makes links. Without them nothing can be placed on a
+/// volume, as on Windows without Developer Mode.
+pub(super) fn makes_links(fixture: &Fixture) -> bool {
+    let link = fixture.library_root.join("probe");
+    let made = crate::model_library::volumes::filesystem::create_file_symlink(
+        &fixture.library_root.join("models.db"),
+        &link,
+    );
+    let _ = std::fs::remove_file(link);
+    assert!(
+        made.is_ok() || std::env::var_os("CI").is_none(),
+        "CI hosts must allow links"
+    );
+    made.is_ok()
+}
+
 pub(super) fn weights(name: &str) -> Vec<u8> {
     // Small and distinct per file, which is what verification compares.
     format!("GGUF fake weights for {name}")

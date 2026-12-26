@@ -362,7 +362,11 @@ async fn check_body(
             ))
         }
     };
-    let parsing = shared.admission.parsing.lock().await;
+    let parsing = if bytes.len() > PARSED_TOGETHER {
+        Some(shared.admission.parsing.lock().await)
+    } else {
+        None
+    };
     let (checked, wanted) = match rules {
         BodyRules::Upload => {
             let wanted = uploaded_model(&parts.headers, bytes.clone()).await;
@@ -476,6 +480,9 @@ fn too_large(path: &str) -> Response {
         &format!("the request body exceeds {MAX_REQUEST_BODY_BYTES} bytes"),
     )
 }
+
+/// Larger bodies are parsed one at a time: that takes many times their size.
+const PARSED_TOGETHER: usize = 1024 * 1024;
 
 enum BodyFailure {
     TooLarge,

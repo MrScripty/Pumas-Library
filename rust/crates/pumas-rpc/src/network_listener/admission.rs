@@ -99,7 +99,7 @@ struct Connections {
 
 /// The listener's bounds and its open connections.
 pub(super) struct Admission {
-    /// Held while a body is parsed, which takes many times its size.
+    /// Held while a large body is parsed, which takes many times its size.
     pub(super) parsing: tokio::sync::Mutex<()>,
     connections: Mutex<Connections>,
     next_id: AtomicU64,

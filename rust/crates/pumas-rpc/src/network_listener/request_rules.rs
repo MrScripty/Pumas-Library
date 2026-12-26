@@ -98,6 +98,9 @@ const IMAGE: Fields = &[
     ("n", Shape::One),
     ("width", Shape::Plain),
     ("height", Shape::Plain),
+    // A cloud model's; the route refuses them for a local one.
+    ("size", Shape::Plain),
+    ("quality", Shape::Plain),
     ("response_format", Shape::Plain),
     ("seed", Shape::Plain),
 ];

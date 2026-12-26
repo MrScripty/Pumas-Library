@@ -340,7 +340,7 @@ impl ModelLibrary {
             let mut undo = LetGo::default();
             let mut done = self.let_go(&volume.volume_id, &kept_now, &mut undo);
             if !matches!(done, Ok(Ok(()))) {
-                if self.volumes.registry().find(&volume.volume_id)?.is_none() {
+                if matches!(self.volumes.registry().find(&volume.volume_id), Ok(None)) {
                     tracing::warn!(
                         ?done,
                         "A volume left the list, but not all that follows worked"

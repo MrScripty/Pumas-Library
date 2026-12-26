@@ -490,6 +490,54 @@ async fn a_link_that_a_person_changed_is_not_replaced_by_an_older_copy() {
     }
 }
 
+/// The drive was there for a moment while it was forgotten, and a move back
+/// began and stopped: what it copied can be the last of it.
+#[tokio::test]
+async fn a_move_that_began_while_its_drive_is_forgotten_keeps_its_copies() {
+    let Some(mut lost) = Lost::homed().await else {
+        return;
+    };
+    lost.library()
+        .set_volume_crash_point(Some((JournalPhase::Copying, 1)));
+    move_and_wait(lost.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    let journals = &lost.library().volumes.journals;
+    let journal = journals.list().unwrap().remove(0);
+    let name = journal.files[0].relative.clone();
+    let staging = journals.primary_staging(&journal.move_id);
+    let copied = staging.join(&name);
+    let content = std::fs::read(&copied).unwrap();
+    // It comes after the moves were settled.
+    let later = lost.fixture.drive.with_file_name("later");
+    std::fs::rename(&staging, &later).unwrap();
+    journals.remove(&journal.move_id).unwrap();
+    std::fs::write(lost.dir.join("more.gguf"), b"more").unwrap();
+    lost.unplug().await;
+    let library = lost.library().clone();
+    let begins = std::sync::Once::new();
+    *lock(&lost.library().volumes.at_step) = Some(Arc::new(move |now: &str| {
+        if now == "forget: homes left" {
+            begins.call_once(|| {
+                std::fs::rename(&later, &staging).unwrap();
+                library.volumes.journals.write(&journal).unwrap();
+            });
+        }
+    }));
+    let (.., confirmation) = lost.ask().await;
+    let outcome = lost.forget(Some(&confirmation)).await.unwrap();
+    // It holds the library.
+    *lock(&lost.library().volumes.at_step) = None;
+    assert!(
+        matches!(&outcome, ForgetVolumeOutcome::Refused { code, .. }
+            if *code == VolumeRefusalCode::VolumeInUse),
+        "{outcome:?}"
+    );
+    assert_eq!(std::fs::read(&copied).unwrap(), content);
+    // Asked again, the copy gets its place.
+    lost.confirmed().await;
+    lost.assert_forgotten().await;
+    assert_eq!(std::fs::read(lost.dir.join(&name)).unwrap(), content);
+}
+
 /// A move back that stopped while copying, and then the drive is gone for
 /// good: what was copied can be the last of it.
 #[tokio::test]

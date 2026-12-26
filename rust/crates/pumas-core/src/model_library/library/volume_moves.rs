@@ -1471,7 +1471,10 @@ impl ModelLibrary {
             if journal.volume_id != volume_id {
                 continue;
             }
-            if blocks_model(&journal) {
+            // Forgetting has settled the moves that waited for a lost volume,
+            // so this one began since, and can hold the last copy of a file.
+            let began_since = lost && journal.kind.direction().is_some() && !journal.model_deleted;
+            if began_since || blocks_model(&journal) {
                 users.insert(journal.model_id);
             } else if online {
                 left_there.insert(journal.model_id);

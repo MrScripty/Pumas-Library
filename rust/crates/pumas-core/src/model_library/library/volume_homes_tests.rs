@@ -500,7 +500,11 @@ async fn a_move_that_stopped_before_its_first_link_is_shown_as_stopped() {
     assert!(placement.reason.is_some());
     assert!(placement.changes_refused.is_some());
     assert!(placement.deletion_refused.is_some());
-    homed.library().delete_model(other, false).await.unwrap_err();
+    homed
+        .library()
+        .delete_model(other, false)
+        .await
+        .unwrap_err();
     homed.plug_in();
 }
 

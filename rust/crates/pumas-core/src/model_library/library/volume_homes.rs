@@ -179,8 +179,8 @@ impl VolumeService {
     pub(super) fn stops_at(&self, step: &str) -> bool {
         #[cfg(test)]
         {
-            if std::env::var("PUMAS_TEST_ABORT_AT").is_ok_and(|at| at == step) {
-                std::process::abort();
+            if std::env::var("PUMAS_TEST_KILL_AT").is_ok_and(|at| at == step) {
+                crate::platform::process::kill_this_process();
             }
             if lock(&self.stop_at).as_deref() == Some(step) {
                 return true;

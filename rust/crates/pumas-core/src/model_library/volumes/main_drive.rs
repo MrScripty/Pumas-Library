@@ -15,6 +15,7 @@ use super::{INDEX_FILENAME, VOLUME_STATE_DIR};
 use crate::platform::platform_display_path;
 use std::io::Write;
 use std::path::{Component, Path};
+use std::time::{Duration, Instant};
 
 /// Mark the top of the drive holding `library_root`, or say why it is not.
 pub(crate) fn mark_main_drive(mounts: &MountList, library_root: &Path) -> MainDriveMarker {
@@ -237,26 +238,41 @@ fn reserve(path: &Path, complete: tempfile::TempPath) -> std::io::Result<bool> {
     })
 }
 
-/// How long an empty marker may be another Pumas's [`reserve`]. After that
-/// it is what an interrupted one left, and holds nothing.
-const RESERVED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long an empty marker may be another Pumas's [`reserve`], which only
+/// renames a complete file meanwhile. After that it is what an interrupted
+/// one left, and holds nothing.
+const RESERVED_FOR: Duration = Duration::from_secs(10);
+const RESERVED_CHECK: Duration = Duration::from_millis(200);
 
-fn clear_reserved(path: &Path) -> Result<(), NotMarked> {
-    let left = std::fs::symlink_metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= RESERVED_FOR));
+/// The bytes at `path` once nobody is putting a marker there. An empty one
+/// that was left behind is removed.
+fn finished_marker(path: &Path) -> Result<Option<Vec<u8>>, NotMarked> {
     let unavailable = |reason: String| (MainDriveMarkerState::Unavailable, reason);
-    if !left {
-        return Err(unavailable(
-            "another Pumas is marking this drive now".into(),
-        ));
+    let started = Instant::now();
+    loop {
+        let bytes = read_small_file(path, MAX_MARKER_BYTES).map_err(|refusal| {
+            unavailable(format!("{}, so it is left as it is", refusal.reason))
+        })?;
+        if bytes.as_ref().is_none_or(|bytes| !bytes.is_empty()) {
+            return Ok(bytes);
+        }
+        // Its own time may be wrong, so the wait has an end of its own.
+        let old = std::fs::symlink_metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= RESERVED_FOR));
+        if old || started.elapsed() >= RESERVED_FOR {
+            return match std::fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(unavailable(format!(
+                        "{} is empty and cannot be removed: {error}",
+                        platform_display_path(path)
+                    )))
+                }
+                _ => Ok(None),
+            };
+        }
+        std::thread::sleep(RESERVED_CHECK);
     }
-    std::fs::remove_file(path).map_err(|error| {
-        unavailable(format!(
-            "{} is empty and cannot be removed: {error}",
-            platform_display_path(path)
-        ))
-    })
 }
 
 fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotMarked> {
@@ -287,14 +303,9 @@ fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotM
             platform_display_path(path)
         ))
     };
-    let Some(bytes) = read_small_file(path, MAX_MARKER_BYTES)
-        .map_err(|refusal| unavailable(format!("{}, so it is left as it is", refusal.reason)))?
-    else {
+    let Some(bytes) = finished_marker(path)? else {
         return Ok(None);
     };
-    if bytes.is_empty() {
-        return clear_reserved(path).map(|()| None);
-    }
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|error| unread(error.to_string()))
@@ -348,6 +359,7 @@ fn not_written(top: &Path, error: &str) -> NotMarked {
 
 #[cfg(test)]
 mod tests {
+    use super::super::found_test_fixture;
     use super::super::mounts::{Mount, MountKind};
     use super::*;
     use std::path::PathBuf;
@@ -590,19 +602,13 @@ mod tests {
         assert!(!cannot_refuse(&std::io::ErrorKind::PermissionDenied.into()));
     }
 
-    /// What an interrupted marking leaves is empty. A new one waits for it
-    /// only as long as it could still be going on.
+    /// What an interrupted marking leaves is empty, and is made again.
     #[test]
     fn an_empty_marker_left_behind_is_made_again() {
         let (_temp, top, mounts) = drive();
         let root = library(&top, "pumas/models");
         std::fs::create_dir(top.join(VOLUME_STATE_DIR)).unwrap();
         let empty = std::fs::File::create(marker_path(&top)).unwrap();
-        assert_eq!(
-            mark_main_drive(&mounts, &root).state,
-            MainDriveMarkerState::Unavailable
-        );
-        assert_eq!(std::fs::metadata(marker_path(&top)).unwrap().len(), 0);
         empty
             .set_modified(std::time::SystemTime::now() - 2 * RESERVED_FOR)
             .unwrap();
@@ -612,5 +618,33 @@ mod tests {
             MainDriveMarkerState::Marked
         );
         assert_eq!(read(&top).library_path.as_deref(), Some("pumas/models"));
+    }
+
+    /// An empty marker made just now is another Pumas's: its library is seen
+    /// once the marker is whole.
+    #[test]
+    fn an_empty_marker_made_just_now_is_waited_for() {
+        let (_temp, top, mounts) = drive();
+        let root = library(&top, "pumas/models");
+        library(&top, "other/models");
+        let state = top.join(VOLUME_STATE_DIR);
+        std::fs::create_dir(&state).unwrap();
+        let path = marker_path(&top);
+        std::fs::File::create(&path).unwrap();
+        let other = VolumeMarker {
+            library_path: Some("other/models".into()),
+            set_id: Some(uuid::Uuid::new_v4().to_string()),
+            ..found_test_fixture::marker(&uuid::Uuid::new_v4().to_string())
+        };
+        let bytes = serde_json::to_vec(&other).unwrap();
+        let whole = written(&state, &bytes).unwrap();
+        let finish = std::thread::spawn(move || {
+            std::thread::sleep(2 * RESERVED_CHECK);
+            whole.persist(path).unwrap();
+        });
+        let marker = mark_main_drive(&mounts, &root);
+        finish.join().unwrap();
+        assert_eq!(marker.state, MainDriveMarkerState::OtherLibrary);
+        assert_eq!(read(&top), other);
     }
 }

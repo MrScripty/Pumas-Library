@@ -652,6 +652,9 @@ the owner money:
   a fixed price because it passes the request on to a model of its choice. A
   web search that the owner's OpenRouter account adds to each request is turned
   off for every caller but the owner, unless the account forbids that.
+- **No tools with Gemini.** Its tool calls go back only with a signature that
+  Google adds, which would show callers whose model it is. A shared request
+  with tools is refused for it with the reason.
 - **Withdrawn before it refuses.** The model leaves the connector's list as
   soon as what is spent leaves no room for that largest request, and returns
   when the budget resets, is raised, or the price or provider comes back. What

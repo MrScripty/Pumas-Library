@@ -10,7 +10,7 @@ use crate::connector_listener::{CloudOffer, CloudSharing};
 use crate::contract::{
     CloudSharingCode, CloudSharingRefusal, ConnectorCloudModel, ConnectorCloudProvider,
 };
-use crate::plugins::remote::longest_chat;
+use crate::plugins::remote::{adapter, longest_chat};
 use crate::server::AppState;
 use chrono::Utc;
 use futures::future::BoxFuture;
@@ -494,6 +494,13 @@ pub(crate) async fn overview(
     Ok((providers, models))
 }
 
+/// Whether shared callers can send the model's tool calls back to it.
+fn takes_tools(state: &AppState, model_id: &str) -> bool {
+    (state.remote_providers.split_model_id(model_id))
+        .and_then(|(manifest, _)| adapter(manifest))
+        .is_some_and(|adapter| !adapter.signs_tool_calls())
+}
+
 /// Pumas's own answers for a connector's listener and its supervisor.
 pub(crate) struct AppCloudSharing(Weak<AppState>);
 
@@ -520,13 +527,16 @@ impl CloudSharing for AppCloudSharing {
         let state = self.0.upgrade().ok_or_else(shutting_down);
         let (connector_id, model_id) = (connector_id.to_owned(), model_id.to_owned());
         Box::pin(async move {
-            let (model, longest) = offer_granted(&*state?, &connector_id, &model_id).await?;
+            let state = state?;
+            let (model, longest) = offer_granted(&state, &connector_id, &model_id).await?;
             let facts = &model.entry.model;
+            let takes_tools = takes_tools(&state, &facts.id);
             Ok(CloudOffer {
                 context_length: facts.context_length,
                 // As `longest` counts an answer.
                 most_output: (facts.max_output_tokens.or(facts.context_length)).unwrap_or(0),
                 states_output: facts.max_output_tokens.is_some(),
+                takes_tools,
                 most_cost: dollars(&longest),
             })
         })

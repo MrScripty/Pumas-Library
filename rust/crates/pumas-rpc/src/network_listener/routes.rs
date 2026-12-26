@@ -27,7 +27,7 @@ use axum::routing::{get, post, MethodRouter};
 use axum::Router;
 use futures::StreamExt;
 use pumas_library::access::{AccessPolicy, AccessSnapshot, KeyRefusalCode, Principal};
-use pumas_library::models::ServedModelLoadState;
+use pumas_library::models::{RuntimeProviderId, ServedModelLoadState};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -362,25 +362,24 @@ async fn check_body(
             ))
         }
     };
-    let (bytes, wanted, batch) = match rules {
+    let parsing = shared.admission.parsing.lock().await;
+    let (checked, wanted) = match rules {
         BodyRules::Upload => {
             let wanted = uploaded_model(&parts.headers, bytes.clone()).await;
-            (bytes, wanted, None)
+            (Checked::Whole(bytes), wanted)
         }
         rules => match serde_json::from_slice::<Value>(&bytes) {
             Ok(mut body) => {
+                drop(bytes);
                 if let Err(reason) = request_rules::check(rules, &mut body) {
                     return refuse(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, &reason);
                 }
                 let wanted = Wanted::of(&body);
-                match serde_json::to_vec(&body) {
-                    Ok(checked) => (Bytes::from(checked), wanted, Batch::of(rules, &body)),
-                    Err(_) => {
-                        return refuse(
-                            StatusCode::BAD_REQUEST,
-                            ErrorCode::InvalidRequest,
-                            ErrorCode::InvalidRequest.default_message(),
-                        )
+                match Batch::of(rules, &mut body) {
+                    Ok(Some(batch)) => (Checked::List(batch), wanted),
+                    Ok(None) => (Checked::Whole(body.to_string().into()), wanted),
+                    Err(reason) => {
+                        return refuse(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, &reason)
                     }
                 }
             }
@@ -398,6 +397,20 @@ async fn check_body(
             }
         },
     };
+    drop(parsing);
+    let quitting = shared.state.shutdown_request.clone();
+    let mut stop = std::pin::pin!(async move {
+        tokio::select! {
+            () = gone => HttpRejection::HandlerLost,
+            () = quitting.requested() => HttpRejection::ShuttingDown,
+        }
+    });
+    let stopped = |why: HttpRejection| {
+        if matches!(why, HttpRejection::HandlerLost) {
+            caller.record(RequestRecord::stopped);
+        }
+        why.into_response()
+    };
     let waiting = async {
         match turns_of(&shared, &caller, wanted).await {
             Some(turns) => Some((turns.take().await, turns)),
@@ -406,13 +419,7 @@ async fn check_body(
     };
     let turn = tokio::select! {
         turn = waiting => turn,
-        () = gone => {
-            caller.record(RequestRecord::stopped);
-            return HttpRejection::HandlerLost.into_response();
-        }
-        () = shared.state.shutdown_request.clone().requested() => {
-            return HttpRejection::ShuttingDown.into_response();
-        }
+        why = stop.as_mut() => return stopped(why),
     };
     parts.headers.remove(header::TRANSFER_ENCODING);
     let run = |bytes: Bytes| {
@@ -424,22 +431,38 @@ async fn check_body(
             .run(Request::from_parts(parts, Body::from(bytes)))
     };
     let (turn, turns) = turn.unzip();
-    if let (Some(batch), Some(turns)) = (batch, turns.filter(|turns| turns.has_slots())) {
-        let first = turn.expect("a turn comes with its turns");
-        return match batch.run(&turns, first, run).await {
-            Ok(response) | Err(Broken::Answer(response)) => response,
-            Err(Broken::TooLarge) => refuse(
-                StatusCode::BAD_GATEWAY,
-                ErrorCode::ResponseLimit,
-                "the answer for all these texts is too large; send fewer in one request",
-            ),
-            Err(Broken::Unreadable) => refuse(
-                StatusCode::BAD_GATEWAY,
-                ErrorCode::InvalidProviderResult,
-                ErrorCode::InvalidProviderResult.default_message(),
-            ),
-        };
-    }
+    let bytes = match checked {
+        Checked::Whole(bytes) => bytes,
+        Checked::List(batch) => match turns.filter(|turns| turns.takes_texts_apart()) {
+            None => batch.whole(),
+            Some(turns) => {
+                let first = turn.expect("a turn comes with its turns");
+                let run_part = |part| {
+                    caller.record(RequestRecord::next_part);
+                    run(part)
+                };
+                let ran = batch.run(&turns, first, stop, run_part).await;
+                if ran.answer.is_err() {
+                    let usage = serde_json::json!({"usage": ran.usage});
+                    caller.record(|record| record.report_answer(&usage));
+                }
+                return match ran.answer {
+                    Ok(response) | Err(Broken::Answer(response)) => response,
+                    Err(Broken::Stopped(why)) => stopped(why),
+                    Err(Broken::TooLarge) => refuse(
+                        StatusCode::BAD_GATEWAY,
+                        ErrorCode::ResponseLimit,
+                        "the answer for all these texts is too large; send fewer in one request",
+                    ),
+                    Err(Broken::Unreadable) => refuse(
+                        StatusCode::BAD_GATEWAY,
+                        ErrorCode::InvalidProviderResult,
+                        ErrorCode::InvalidProviderResult.default_message(),
+                    ),
+                };
+            }
+        },
+    };
     let response = run(bytes).await;
     drop(memory);
     held_until_delivered(response, turn)
@@ -485,6 +508,13 @@ async fn read_body(body: Body, memory: &mut BodyMemory) -> Result<Bytes, BodyFai
     tokio::time::timeout(BODY_WAIT, read)
         .await
         .unwrap_or(Err(BodyFailure::Slow))
+}
+
+/// A body that was held against its route's rules.
+enum Checked {
+    Whole(Bytes),
+    /// One that holds a list, which some runtimes get in parts.
+    List(Batch),
 }
 
 /// The model a request names.
@@ -563,7 +593,8 @@ async fn turns_of(shared: &Shared, caller: &Caller, wanted: Option<Wanted>) -> O
             .await
             .ok()
             .and_then(|capacity| capacity.first()?.slots);
-        turns.set_capacity(capacity);
+        // The others run a list as one, or do not say.
+        turns.set_capacity(capacity, model.provider == RuntimeProviderId::LlamaCpp);
     }
     Some(turns)
 }

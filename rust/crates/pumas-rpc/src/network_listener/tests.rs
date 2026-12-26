@@ -1043,6 +1043,21 @@ async fn a_change_that_cannot_be_made_changes_nothing() {
 #[tokio::test]
 async fn turning_it_off_closes_it_even_if_that_cannot_be_saved() {
     let network = Network::plain().await;
+    // Settings that cannot be read change nothing, "off" included.
+    let mut settings = settings(&network.pumas, network.port, "none").await;
+    settings["address"] = json!("here");
+    let refused = network
+        .pumas
+        .rpc(
+            "set_network_endpoint",
+            json!({"enabled": false, "settings": settings}),
+        )
+        .await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(refused["status"]["listening"], true);
+    assert!(TcpStream::connect(("127.0.0.1", network.port))
+        .await
+        .is_ok());
     let file = network
         .pumas
         .root

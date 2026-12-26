@@ -231,6 +231,20 @@ const NOT_CHOSEN: &str = "choose an address and a port first";
 const QUITTING: &str = "Pumas is quitting";
 const TURNED_OFF: &str = "network access was turned off meanwhile";
 
+fn read_input(input: NetworkEndpointSettingsInput) -> Result<Listen, String> {
+    Listen {
+        interface: input.interface,
+        address: input
+            .address
+            .parse()
+            .map_err(|_| format!("{:?} is not an IP address", input.address))?,
+        port: input.port,
+        encryption: input.encryption,
+        host_names: input.host_names,
+    }
+    .validated()
+}
+
 impl NetworkEndpoint {
     pub(crate) fn new(
         state: &Arc<AppState>,
@@ -371,6 +385,7 @@ impl NetworkEndpoint {
         enabled: bool,
         listen: Option<NetworkEndpointSettingsInput>,
     ) -> Result<(), String> {
+        let listen = listen.map(read_input).transpose()?;
         if !enabled && !self.view().set_by_flags {
             self.end_now();
         }
@@ -380,21 +395,7 @@ impl NetworkEndpoint {
             *self.0.keychain.turned_off() = ShutdownRequest::default();
         }
         let mut next = work.saved.current()?.clone();
-        if let Some(input) = listen {
-            next.listen = Some(
-                Listen {
-                    interface: input.interface,
-                    address: input
-                        .address
-                        .parse()
-                        .map_err(|_| format!("{:?} is not an IP address", input.address))?,
-                    port: input.port,
-                    encryption: input.encryption,
-                    host_names: input.host_names,
-                }
-                .validated()?,
-            );
-        }
+        next.listen = listen.or(next.listen);
         next.enabled = enabled;
         if !enabled {
             return self.turn_off(&mut work, next).await;

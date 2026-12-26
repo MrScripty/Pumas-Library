@@ -79,6 +79,8 @@ pub struct Used {
     /// Every output token, reasoning included.
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
+    /// Of the output tokens, those of images. `None`: the answer does not say.
+    pub image_tokens: Option<u64>,
     pub images: u64,
     pub tier: ServedTier,
     /// Why the usage does not say what it cost, if so.
@@ -489,17 +491,17 @@ impl Quote {
             Prompt::Exactly(used.input_tokens),
         );
         let mut total = Parts::ZERO;
-        let mut add = |units: &[PriceUnit], needed: bool, count: u64, long: bool| {
+        let mut add = |quote: &Self, units: &[PriceUnit], needed: bool, count: u64, long: bool| {
             if count == 0 {
                 return Ok(());
             }
             for unit in units {
-                if let Some(reason) = self.unread(*unit, tier) {
+                if let Some(reason) = quote.unread(*unit, tier) {
                     return Err(reason);
                 }
                 let prices = match unit {
-                    PriceUnit::CacheWriteToken => self.write_prices(tier, prompt, long),
-                    unit => self.prices(*unit, tier, prompt),
+                    PriceUnit::CacheWriteToken => quote.write_prices(tier, prompt, long),
+                    unit => quote.prices(*unit, tier, prompt),
                 };
                 if let Some(reason) = earlier(&prices) {
                     return Err(reason);
@@ -507,8 +509,8 @@ impl Quote {
                 // What else it would be charged as is a guess, except that
                 // cached input costs no more than other input.
                 let is_cached = *unit == PriceUnit::CachedInputToken;
-                if prices.is_empty() && !is_cached && self.has_own_price(*unit) {
-                    return Err(self.unpriced(*unit, tier));
+                if prices.is_empty() && !is_cached && quote.has_own_price(*unit) {
+                    return Err(quote.unpriced(*unit, tier));
                 }
                 if differs_by_kind(&prices) {
                     return Err(format!(
@@ -523,7 +525,7 @@ impl Quote {
                 }
             }
             if needed {
-                return Err(self.unpriced(units[0], tier));
+                return Err(quote.unpriced(units[0], tier));
             }
             Ok(())
         };
@@ -538,47 +540,77 @@ impl Quote {
             None => 0,
         };
         let reasoning = used.reasoning_tokens.min(used.output_tokens);
+        // Where the answer says what its output was, each kind has its price.
+        let making = |kind| Self {
+            output: [kind].into(),
+            ..self.clone()
+        };
+        let (text, of_images) = match used.image_tokens {
+            Some(tokens) => (
+                making(RemoteModality::Text),
+                tokens.min(used.output_tokens - reasoning),
+            ),
+            None => (self.clone(), 0),
+        };
         let has_image_price = self.has_own_price(Unit::OutputImage);
         let needed = used.images == 0 || !has_image_price;
         if used.images > 0 && needed && used.output_tokens == 0 {
             return Err("the answer does not say how many tokens its images took".to_owned());
         }
-        add(&[Unit::InputToken], needed, input - cached - written, false)?;
         add(
+            self,
+            &[Unit::InputToken],
+            needed,
+            input - cached - written,
+            false,
+        )?;
+        add(
+            self,
             &[Unit::CachedInputToken, Unit::InputToken],
             needed,
             cached,
             false,
         )?;
         add(
+            self,
             &[Unit::CacheWriteToken, Unit::InputToken],
             needed,
             written - long,
             false,
         )?;
         add(
+            self,
             &[Unit::CacheWriteToken, Unit::InputToken],
             needed,
             long,
             true,
         )?;
         add(
+            &text,
             &[Unit::OutputToken],
             needed,
-            used.output_tokens - reasoning,
+            used.output_tokens - reasoning - of_images,
             false,
         )?;
         add(
+            &making(RemoteModality::Image),
+            &[Unit::OutputToken],
+            needed,
+            of_images,
+            false,
+        )?;
+        add(
+            &text,
             &[Unit::ReasoningToken, Unit::OutputToken],
             needed,
             reasoning,
             false,
         )?;
         if has_image_price {
-            add(&[Unit::OutputImage], true, used.images, false)?;
+            add(self, &[Unit::OutputImage], true, used.images, false)?;
         }
-        add(&[Unit::InputImage], false, self.input_images, false)?;
-        add(&[Unit::Request], false, 1, false)?;
+        add(self, &[Unit::InputImage], false, self.input_images, false)?;
+        add(self, &[Unit::Request], false, 1, false)?;
         let total = total.rounded_up().ok_or(TOO_LARGE)?;
         Ok(cost(total, CostSource::Computed, Some(self.basis())))
     }

@@ -10,13 +10,14 @@ mod openai;
 
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{
-    RemoteFamily, RemoteModality, RemoteProviderManifest,
+    PriceUnit, RemoteFamily, RemoteModality, RemoteProviderManifest,
 };
 use pumas_library::remote_providers::catalog::RemoteModel;
 use pumas_library::remote_providers::cost::{CacheWrites, RequestShape, ServedTier, Used};
 use pumas_library::usage::Nanos;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
+use std::io;
 
 /// A request as the caller made it, for one model.
 pub(crate) struct Asked<'a> {
@@ -36,6 +37,10 @@ pub(crate) struct Call {
     pub(crate) most: Most,
 }
 
+/// What a provider adds to a prompt for functions or an answer's schema, in
+/// tokens. The most that one documents is under a thousand.
+pub(super) const ADDED_INSTRUCTIONS: u64 = 4_096;
+
 /// What a request can use at most, as far as the request says.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Most {
@@ -43,6 +48,8 @@ pub(crate) struct Most {
     pub(crate) output_tokens: Option<u64>,
     /// How many answers are asked for.
     pub(crate) answers: u64,
+    /// How many prompts or inputs it holds, each as long as the model takes.
+    pub(crate) prompts: u64,
     /// Answers have no output tokens (embeddings).
     pub(crate) no_output: bool,
     /// Images to make.
@@ -52,6 +59,8 @@ pub(crate) struct Most {
     pub(crate) media: BTreeSet<RemoteModality>,
     /// The provider counts input that is not in the request's text, and what.
     pub(crate) adds_input: Option<&'static str>,
+    /// Tokens the provider adds to the prompt by itself, at most.
+    pub(crate) adds_tokens: u64,
     pub(crate) cache_writes: CacheWrites,
     pub(crate) tier: Option<String>,
     /// Why the cost of what is asked for cannot be bounded, if so.
@@ -60,13 +69,16 @@ pub(crate) struct Most {
 
 impl Most {
     /// The bounds for `model`, of a request whose body has `bytes`.
-    /// `per_image`: the model's images have a price each.
-    pub(crate) fn shape(&self, model: &RemoteModel, bytes: u64, per_image: bool) -> RequestShape {
+    pub(crate) fn shape(&self, model: &RemoteModel, bytes: u64) -> RequestShape {
+        let prices = model.pricing.iter().flat_map(|pricing| &pricing.prices);
+        let per_image = (prices.clone()).any(|price| price.unit == PriceUnit::OutputImage);
         let window = model.context_length;
+        let windows = window.map(|window| window.saturating_mul(self.prompts.max(1)));
         // Every token of a text stands for at least one of its bytes.
+        let bytes = bytes.saturating_add(self.adds_tokens);
         let input = match self.adds_input {
-            None => Ok(window.map_or(bytes, |window| window.min(bytes))),
-            Some(what) => window.ok_or_else(|| {
+            None => Ok(windows.map_or(bytes, |windows| windows.min(bytes))),
+            Some(what) => windows.ok_or_else(|| {
                 format!("the provider does not state how many tokens {what} can take")
             }),
         };
@@ -91,20 +103,36 @@ impl Most {
                         .ok_or_else(|| "it asks for too many answers to count".to_owned())
                 })
         };
+        let kinds: BTreeSet<RemoteModality> = if self.images > 0 {
+            [RemoteModality::Image].into()
+        } else if let Some(stated) = &model.output_modalities {
+            stated.iter().copied().collect()
+        } else {
+            // It can make what it has a price for.
+            prices
+                .filter(|price| price.unit == PriceUnit::OutputToken)
+                .filter_map(|price| price.condition.as_ref())
+                .flat_map(|condition| condition.modalities.iter().copied())
+                .chain([RemoteModality::Text])
+                .collect()
+        };
+        let makes_images = kinds.contains(&RemoteModality::Image);
+        let mut uncounted = self.uncounted.clone();
+        if per_image && makes_images && self.images == 0 && !self.no_output {
+            uncounted.get_or_insert_with(|| {
+                "each image has a price, and an answer can hold any number of them".to_owned()
+            });
+        }
         RequestShape {
             input_tokens: input,
             output_tokens: output,
             input_images: self.input_images,
             images: self.images,
             media: self.media.clone(),
-            output: if self.images > 0 {
-                [RemoteModality::Image].into()
-            } else {
-                (model.output_modalities.iter().flatten().copied()).collect()
-            },
+            output: kinds,
             cache_writes: self.cache_writes,
             tier: self.tier.clone(),
-            uncounted: self.uncounted.clone(),
+            uncounted,
         }
     }
 
@@ -186,6 +214,38 @@ pub(crate) fn adapter(manifest: &RemoteProviderManifest) -> Option<&'static dyn 
         RemoteFamily::Gemini => &super::gemini::Gemini,
         _ => return None,
     })
+}
+
+/// The length of a request as sent, which no prompt in it can exceed.
+pub(crate) fn text_bytes(body: &Map<String, Value>) -> u64 {
+    struct Count(u64);
+    impl io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len() as u64;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut count = Count(0);
+    // Writing to a counter cannot fail.
+    let _ = serde_json::to_writer(&mut count, body);
+    count.0
+}
+
+/// What an earlier answer holds besides text and tool calls, for a family
+/// that has no place for it: the words of a refusal are text, and a model's
+/// reasoning is left out, which every client sends back as it got it.
+pub(super) fn refusal_words(message: &Value) -> Result<Option<&str>, String> {
+    for name in ["function_call", "audio"] {
+        if !message[name].is_null() {
+            return Err(format!("this provider does not take a message's {name:?}"));
+        }
+    }
+    Ok(message["refusal"]
+        .as_str()
+        .filter(|words| !words.is_empty()))
 }
 
 /// The names of the standard tier. Any other has prices of its own.

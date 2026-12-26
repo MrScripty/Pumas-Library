@@ -75,7 +75,7 @@ fn a_manifest_says_how_a_provider_differs_from_its_family() {
 
 #[test]
 fn every_answer_asked_for_is_counted() {
-    let shape = |call: &Call| call.most.shape(&model(), 30, false).output_tokens;
+    let shape = |call: &Call| call.most.shape(&model(), 30).output_tokens;
     assert_eq!(
         shape(&chat("openai", json!({"max_tokens": 7, "n": 3})).unwrap()),
         Ok(21)
@@ -86,6 +86,22 @@ fn every_answer_asked_for_is_counted() {
         |fields: Value| sent("openai", GatewayEndpointKey::Completion, fields, true).unwrap();
     let call = completion(json!({"prompt": ["a", "b"], "max_tokens": 7, "n": 2, "best_of": 5}));
     assert_eq!(shape(&call), Ok(70));
+    // Each prompt can fill the model's window.
+    assert_eq!(call.most.shape(&model(), 9_000).input_tokens, Ok(2000));
+    let endpoint = GatewayEndpointKey::Embedding;
+    for (input, most) in [
+        (json!("a"), 1000),
+        (json!([1, 2, 3]), 1000),
+        (json!(["a", "b", "c"]), 3000),
+        (json!([[1, 2], [3]]), 2000),
+    ] {
+        let call = sent("openai", endpoint, json!({"input": input}), false).unwrap();
+        assert_eq!(
+            call.most.shape(&model(), 9_000).input_tokens,
+            Ok(most),
+            "{input}"
+        );
+    }
     // Token numbers are one prompt.
     let call = completion(json!({"prompt": [1, 2, 3], "max_tokens": 7}));
     assert_eq!(shape(&call), Ok(7));
@@ -118,7 +134,7 @@ fn what_pumas_cannot_price_has_no_bound() {
         {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}]});
     for provider in ["openai", "anthropic"] {
         let call = chat(provider, picture.clone()).unwrap();
-        let shape = call.most.shape(&model(), 30, false);
+        let shape = call.most.shape(&model(), 30);
         assert_eq!(
             (shape.input_tokens, shape.input_images),
             (Ok(1000), 1),
@@ -141,8 +157,11 @@ fn a_request_says_what_its_price_depends_on() {
     );
     // Output of every kind the model can make has to fit the budget.
     let mut model = model();
-    let output = |most: &Most, model: &RemoteModel| most.shape(model, 30, false).output;
-    assert!(output(&Most::default(), &model).is_empty());
+    let output = |most: &Most, model: &RemoteModel| most.shape(model, 30).output;
+    assert_eq!(
+        output(&Most::default(), &model),
+        [RemoteModality::Text].into()
+    );
     model.output_modalities = Some(vec![RemoteModality::Text, RemoteModality::Image]);
     let both = [RemoteModality::Text, RemoteModality::Image];
     assert_eq!(output(&Most::default(), &model), both.into());
@@ -160,4 +179,90 @@ fn a_stream_always_asks_for_its_figures() {
         assert_eq!(body(call)["stream_options"], json!({"include_usage": true}));
     }
     assert!(chat("openai", json!({"stream": true, "stream_options": 1})).is_err());
+}
+
+#[test]
+fn a_request_without_a_limit_gets_the_one_that_is_reserved() {
+    let ask = |model: &RemoteModel, fields: Value| {
+        let manifest = manifest("openrouter");
+        let mut body = json!({"messages": [{"role": "user", "content": "hi"}]});
+        let fields = fields.as_object().unwrap().clone();
+        body.as_object_mut().unwrap().extend(fields);
+        let Value::Object(body) = body else {
+            unreachable!()
+        };
+        let call = adapter(&manifest).unwrap().call(Asked {
+            manifest: &manifest,
+            model,
+            endpoint: GatewayEndpointKey::Chat,
+            body,
+            is_owner: false,
+        });
+        let call = call.unwrap();
+        let most = call.most.shape(model, 100).output_tokens;
+        (call.body.get("max_tokens").cloned(), most)
+    };
+    assert_eq!(ask(&model(), json!({})), (Some(json!(50)), Ok(50)));
+    let own = json!({"max_tokens": 9});
+    assert_eq!(ask(&model(), own), (Some(json!(9)), Ok(9)));
+    // Where the prompt may leave no room for it, another host could write
+    // more, up to what fits the model.
+    let mut wide = model();
+    wide.max_output_tokens = Some(1000);
+    assert_eq!(ask(&wide, json!({})), (None, Ok(1000)));
+    wide.max_output_tokens = None;
+    assert_eq!(ask(&wide, json!({})), (None, Ok(1000)));
+    wide.context_length = None;
+    assert!(ask(&wide, json!({})).1.is_err());
+}
+
+#[test]
+fn what_a_provider_adds_to_a_prompt_is_counted() {
+    let tools = json!([{"type": "function", "function": {"name": "f"}}]);
+    let format = json!({"type": "json_schema", "json_schema": {"schema": {"type": "object"}}});
+    for provider in ["openrouter", "anthropic", "gemini"] {
+        for fields in [json!({"tools": tools}), json!({"response_format": format})] {
+            let most = chat(provider, fields).unwrap().most;
+            assert_eq!(most.adds_tokens, ADDED_INSTRUCTIONS, "{provider}");
+            assert!(most.adds_input.is_none() && most.uncounted.is_none());
+        }
+        let most = chat(provider, json!({})).unwrap().most;
+        assert_eq!(most.adds_tokens, 0, "{provider}");
+    }
+    let spoken = json!({"messages": [{"role": "user", "content": "hi"},
+        {"role": "assistant", "audio": {"id": "a1"}}]});
+    assert!(chat("openai", spoken.clone())
+        .unwrap()
+        .most
+        .uncounted
+        .is_some());
+    for provider in ["anthropic", "gemini"] {
+        assert!(chat(provider, spoken.clone()).is_err());
+    }
+}
+
+#[test]
+fn a_model_that_may_make_images_is_reserved_at_their_price() {
+    let priced = |unit: &str| {
+        let mut model = model();
+        model.pricing = serde_json::from_value(json!({
+            "source": "price_list", "currency": "USD", "observed_at": "2026-12-25T00:00:00Z",
+            "prices": [
+                {"unit": "output_token", "per": 1_000_000, "amount": "3",
+                    "condition": {"description": "text", "modalities": ["text"]}},
+                {"unit": unit, "per": 1, "amount": "0.05",
+                    "condition": {"description": "images", "modalities": ["image"]}}],
+            "unread": [],
+        }))
+        .unwrap();
+        model
+    };
+    let most = chat("gemini", json!({})).unwrap().most;
+    let shape = most.shape(&priced("output_token"), 30);
+    let both = [RemoteModality::Text, RemoteModality::Image];
+    assert_eq!((shape.output, shape.uncounted), (both.into(), None));
+    // A price for each image bounds nothing when nobody says how many.
+    let mut model = priced("output_image");
+    model.output_modalities = Some(both.to_vec());
+    assert!(most.shape(&model, 30).uncounted.is_some());
 }

@@ -76,3 +76,52 @@ fn the_providers_words_are_kept_only_without_a_part_of_the_key() {
     // What it says of a rejected key is not shown at all.
     assert_eq!(refusal(401, json!({"error": "no"})).detail, None);
 }
+
+#[test]
+fn a_key_is_taken_out_of_an_answer_however_it_is_written() {
+    let key = "fx-0123456789abcdefghijklmnopqrstuvwxyz";
+    let clean = |answer: &str| {
+        let mut answer = serde_json::from_str(answer).unwrap();
+        KeyGuard::new(key).clean(&mut answer);
+        answer
+    };
+    assert_eq!(
+        clean(&format!(r#"{{"a": ["é {key}, {key}x"], "{key}": 1}}"#)),
+        json!({"a": ["é [API key], [API key]x"], "[API key]": 1})
+    );
+    let escaped = key.replace('0', "\\u0030");
+    assert_eq!(clean(&format!(r#""is {escaped}""#)), json!("is [API key]"));
+    // Most of it is as good as all of it, and a few characters are a chance.
+    assert_eq!(clean(&format!(r#""{}""#, &key[1..])), json!("[API key]"));
+    assert_eq!(clean(r#""fx-0123 mnopq""#), json!("fx-0123 mnopq"));
+}
+
+#[test]
+fn a_key_split_over_a_stream_is_not_given_on() {
+    let key = "fx-0123456789abcdefghijklmnopqrstuvwxyz";
+    for size in 1..key.len() {
+        let mut guard = KeyGuard::new(key);
+        let mut given = [String::new(), String::new()];
+        let text = format!("It is {key}. That was it.");
+        for part in text.as_bytes().chunks(size) {
+            let part = std::str::from_utf8(part).unwrap();
+            // Two answers at once do not mix.
+            let mut chunk = json!({"choices": [
+                {"index": 1, "delta": {"content": "other"}},
+                {"index": 0, "delta": {"content": part}}]});
+            guard.clean(&mut chunk);
+            for choice in chunk["choices"].as_array().unwrap() {
+                given[choice["index"].as_u64().unwrap() as usize] +=
+                    choice["delta"]["content"].as_str().unwrap();
+            }
+        }
+        assert!(!shares_run(key, &given[0]), "{size}: {}", given[0]);
+        assert!(given[0].ends_with("That was it."), "{size}: {}", given[0]);
+        assert!(!given[1].contains('['), "{size}");
+    }
+}
+
+fn shares_run(key: &str, text: &str) -> bool {
+    let mut runs = key.as_bytes().windows(KEY_RUN);
+    runs.any(|run| text.as_bytes().windows(KEY_RUN).any(|text| text == run))
+}

@@ -1234,6 +1234,15 @@ impl OpenRecord {
         });
     }
 
+    /// Take back what `settle` said: all of the reservation stays charged.
+    pub fn leave_unsettled(&self) {
+        self.update(|state| {
+            if let Some(reserved) = &mut state.reserved {
+                reserved.settlement = None;
+            }
+        });
+    }
+
     /// Complete the record. Only the first end counts.
     pub fn finish(&self, outcome: Outcome, code: Option<&str>) {
         let state = self

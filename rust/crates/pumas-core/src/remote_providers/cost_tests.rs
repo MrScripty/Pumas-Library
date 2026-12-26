@@ -693,3 +693,38 @@ fn a_part_of_the_page_that_is_missing_counts_for_models_that_can_be_in_it() {
     let audio = bound(&own, &request(None, &[RemoteModality::Audio])).unwrap_err();
     assert!(audio.contains("no table"), "{audio}");
 }
+
+#[test]
+fn text_and_images_in_one_answer_cost_what_each_costs() {
+    let images = when(PriceCondition {
+        modalities: vec![RemoteModality::Image],
+        ..Default::default()
+    });
+    let prices = pricing(vec![
+        price(PriceUnit::InputToken, "1", None),
+        price(PriceUnit::OutputToken, "10", None),
+        price(PriceUnit::OutputToken, "100", images),
+    ]);
+    let both = RequestShape {
+        output: [RemoteModality::Text, RemoteModality::Image].into(),
+        ..shape(1_000, 2_000)
+    };
+    assert_eq!(bound(&prices, &both).unwrap(), "0.201");
+    let quote = Quote::new(Some(&prices), &both, Utc::now()).unwrap();
+    let cost = |image_tokens| {
+        let used = Used {
+            input_tokens: 1_000,
+            output_tokens: 2_000,
+            reasoning_tokens: 500,
+            image_tokens,
+            ..Default::default()
+        };
+        quote
+            .cost(&used)
+            .map(|cost| cost.amount.unwrap().to_string())
+    };
+    assert_eq!(cost(Some(0)).unwrap(), "0.021");
+    assert_eq!(cost(Some(1_000)).unwrap(), "0.111");
+    // Which tokens were which is not known.
+    assert!(cost(None).is_err());
+}

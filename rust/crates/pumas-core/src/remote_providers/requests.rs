@@ -3,10 +3,12 @@
 //! A request is prepared with the provider's key and sent once, to the
 //! provider's own origin: no redirect is followed and nothing is sent again,
 //! for it may already have been charged. The key is never repeated: an answer
-//! that holds it is given on without it, and the words of a refusal are left
-//! out when they hold any part of it.
+//! that holds it is given on without it, and the words of a refusal and the
+//! id of a request are left out when they hold any part of it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -25,9 +27,14 @@ use crate::secret_store::Secret;
 
 /// A refusal's body is read up to here.
 const MAX_REFUSAL: usize = 64 * 1024;
+/// It is read for no longer than this. The status says enough.
+const REFUSAL_WAIT: Duration = Duration::from_secs(10);
 /// This many characters of a key in a row count as a part of it. Providers
 /// that mask a key in a message leave the first or last few.
 const KEY_PART: usize = 4;
+/// A model may write a few characters of a key by chance. This many, or more
+/// than half of the key, are no chance.
+const KEY_RUN: usize = 20;
 
 /// A request that is ready to be sent, with the key as it is now.
 pub struct ProviderCall {
@@ -189,14 +196,9 @@ impl ProviderAnswer {
         self.response.chunk().await.map_err(broken)
     }
 
-    /// `text` without the key, should the provider repeat it.
-    pub fn without_key(&self, text: String) -> String {
-        let key = self.call.key.expose();
-        if text.contains(key) {
-            text.replace(key, "[API key]")
-        } else {
-            text
-        }
+    /// Takes the key out of this answer, should the provider repeat it.
+    pub fn key_guard(&self) -> KeyGuard {
+        KeyGuard::new(self.call.key.expose())
     }
 
     /// The answer is complete: the provider works.
@@ -213,13 +215,17 @@ impl ProviderAnswer {
     /// Why the provider refused, read from its status and its body.
     pub async fn refusal(mut self) -> ProviderRefusal {
         let mut body = Vec::new();
-        while let Ok(Some(chunk)) = self.chunk().await {
-            let room = MAX_REFUSAL - body.len();
-            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
-            if body.len() == MAX_REFUSAL {
-                break;
+        let read = async {
+            while let Ok(Some(chunk)) = self.chunk().await {
+                let room = MAX_REFUSAL - body.len();
+                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                if body.len() == MAX_REFUSAL {
+                    break;
+                }
             }
-        }
+        };
+        // What came by then is used.
+        let _ = tokio::time::timeout(REFUSAL_WAIT, read).await;
         let body = String::from_utf8_lossy(&body).into_owned();
         let refusal = refusal_of(
             &self.call.provider.manifest,
@@ -253,7 +259,7 @@ impl Sent {
         (!id.is_empty()
             && id.len() <= 200
             && id.chars().all(plain)
-            && !id.contains(self.key.expose()))
+            && !shares_part(self.key.expose(), id))
         .then(|| id.to_string())
     }
 
@@ -397,14 +403,116 @@ fn own_words(error: &Value, key: &str) -> Option<String> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    (!message.is_empty() && !shares_part(key, &message))
+        .then(|| message.chars().take(500).collect())
+}
+
+fn shares_part(key: &str, text: &str) -> bool {
     let key = key.as_bytes();
-    let shared = key.windows(KEY_PART.min(key.len().max(1))).any(|part| {
-        message
-            .as_bytes()
-            .windows(part.len())
-            .any(|text| text == part)
-    });
-    (!message.is_empty() && !shared).then(|| message.chars().take(500).collect())
+    key.windows(KEY_PART.min(key.len().max(1)))
+        .any(|part| (text.as_bytes().windows(part.len())).any(|text| text == part))
+}
+
+/// Takes a key out of the texts of an answer, or of the events of a stream:
+/// each text there goes on where the one at the same place ended.
+pub struct KeyGuard {
+    key: Vec<u8>,
+    /// So many characters of the key in a row are taken out.
+    run: usize,
+    /// Which two bytes follow each other in the key, to look at most text
+    /// only once.
+    pairs: Vec<bool>,
+    /// How the texts so far ended, by their place.
+    ends: HashMap<String, Vec<u8>>,
+}
+
+impl KeyGuard {
+    fn new(key: &str) -> Self {
+        let key = key.as_bytes().to_vec();
+        let mut pairs = vec![false; 1 << 16];
+        for pair in key.windows(2) {
+            pairs[usize::from(pair[0]) << 8 | usize::from(pair[1])] = true;
+        }
+        Self {
+            run: (key.len() / 2 + 1).clamp(KEY_PART, KEY_RUN).min(key.len()),
+            key,
+            pairs,
+            ends: HashMap::new(),
+        }
+    }
+
+    pub fn clean(&mut self, answer: &mut Value) {
+        if self.run >= 2 {
+            self.clean_at(answer, &mut String::new());
+        }
+    }
+
+    fn clean_at(&mut self, value: &mut Value, place: &mut String) {
+        let length = place.len();
+        match value {
+            Value::String(text) => {
+                let end = self.ends.remove(place.as_str()).unwrap_or_default();
+                let clean = self.without_key(&end, text);
+                let mut end = [&end, text.as_bytes()].concat();
+                end.drain(..end.len().saturating_sub(self.run - 1));
+                self.ends.insert(place.clone(), end);
+                if let Some(clean) = clean {
+                    *text = clean;
+                }
+            }
+            Value::Array(items) => {
+                for (position, item) in items.iter_mut().enumerate() {
+                    let index = item.get("index").and_then(Value::as_u64);
+                    place.push_str(&format!("/{}", index.unwrap_or(position as u64)));
+                    self.clean_at(item, place);
+                    place.truncate(length);
+                }
+            }
+            Value::Object(fields) => {
+                if fields
+                    .keys()
+                    .any(|name| self.without_key(&[], name).is_some())
+                {
+                    *fields = std::mem::take(fields)
+                        .into_iter()
+                        .map(|(name, value)| (self.without_key(&[], &name).unwrap_or(name), value))
+                        .collect();
+                }
+                for (name, value) in fields {
+                    place.push('/');
+                    place.push_str(name);
+                    self.clean_at(value, place);
+                    place.truncate(length);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `text` without what of the key is in it, when it comes after `end`.
+    /// `None`: there is nothing of it.
+    fn without_key(&self, end: &[u8], text: &str) -> Option<String> {
+        let whole = [end, text.as_bytes()].concat();
+        let mut clean = Vec::new();
+        // How far `whole` was given on, and up to where the key was found.
+        let (mut given, mut found) = (end.len(), None::<usize>);
+        for (at, part) in whole.windows(self.run).enumerate() {
+            if !self.pairs[usize::from(part[0]) << 8 | usize::from(part[1])]
+                || !self.key.windows(self.run).any(|key| key == part)
+            {
+                continue;
+            }
+            if found.is_none_or(|until| at > until) {
+                clean.extend_from_slice(whole.get(given..at).unwrap_or_default());
+                clean.extend_from_slice(b"[API key]");
+            }
+            found = Some(at + self.run);
+            given = at + self.run;
+        }
+        found?;
+        clean.extend_from_slice(&whole[given..]);
+        Some(String::from_utf8_lossy(&clean).into_owned())
+    }
 }
 
 #[cfg(test)]

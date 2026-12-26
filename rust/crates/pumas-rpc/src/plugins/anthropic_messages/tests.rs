@@ -178,3 +178,29 @@ fn work_priced_otherwise_is_not_priced_as_usual() {
         ServedTier::Named("priority".into())
     );
 }
+
+#[test]
+fn a_streamed_tool_call_without_arguments_has_empty_ones() {
+    let (chunks, _) = events(
+        &[
+            json!({"type": "content_block_start", "index": 0,
+                "content_block": {"type": "tool_use", "id": "t1", "name": "f", "input": {}}}),
+            json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "input_json_delta", "partial_json": ""}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_start", "index": 1,
+                "content_block": {"type": "tool_use", "id": "t2", "name": "g", "input": {}}}),
+            json!({"type": "content_block_delta", "index": 1,
+                "delta": {"type": "input_json_delta", "partial_json": "{\"a\":1}"}}),
+            json!({"type": "content_block_stop", "index": 1}),
+        ],
+        false,
+    );
+    let mut arguments = [String::new(), String::new()];
+    for chunk in &chunks {
+        let call = &chunk["choices"][0]["delta"]["tool_calls"][0];
+        let index = call["index"].as_u64().unwrap() as usize;
+        arguments[index] += call["function"]["arguments"].as_str().unwrap();
+    }
+    assert_eq!(arguments, ["{}", "{\"a\":1}"]);
+}

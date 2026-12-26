@@ -667,8 +667,25 @@ async fn an_error_or_false_figures_inside_an_answer_leave_it_unsettled() {
             json!({"error": {"message": format!("no {KEY}"), "code": 502}}),
             502,
         ),
+        // One choice failed, and says so in the provider's words.
+        (
+            json!({"choices": [{"index": 0, "finish_reason": "error",
+                "message": {"role": "assistant", "content": "half"},
+                "error": {"code": 502, "message": format!("no {KEY}")}}],
+                "usage": openai_usage("openrouter")}),
+            502,
+        ),
         (json!({"choices": []}), 502),
         (json!([]), 502),
+        // Paid on the owner's account with the model's host, which only that
+        // host knows.
+        (
+            usage(
+                json!({"prompt_tokens": 10, "completion_tokens": 20, "cost": 0,
+                "is_byok": true, "cost_details": {"upstream_inference_cost": null}}),
+            ),
+            200,
+        ),
         (
             usage(json!({"prompt_tokens": 0, "completion_tokens": 0, "cost": 0})),
             200,
@@ -960,5 +977,170 @@ async fn a_redirect_is_not_followed_and_the_key_stays_with_the_provider() {
             assert_eq!(pumas.api.posted().len(), 1);
             assert!(elsewhere.posted().is_empty() && elsewhere.seen().is_empty());
         }
+    }
+}
+
+#[tokio::test]
+async fn what_a_request_cost_on_the_owners_own_account_counts() {
+    let pumas = Pumas::granted(&case("openrouter")).await;
+    let mut answer = serde_json::from_str::<Value>(&answered("openrouter").pieces[0]).unwrap();
+    answer["usage"]["cost"] = json!(0.0001);
+    answer["usage"]["is_byok"] = json!(true);
+    answer["usage"]["cost_details"] = json!({"upstream_inference_cost": 0.002});
+    pumas.api.answers_with(ModelAnswer {
+        pieces: vec![answer.to_string()],
+        ..answered("openrouter")
+    });
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+    let totals = pumas.report().await.totals;
+    assert_eq!(totals.known_cost["USD"], "0.0021");
+}
+
+#[tokio::test]
+async fn figures_that_turn_false_leave_a_stream_unsettled() {
+    let pumas = Pumas::granted(&case("openrouter")).await;
+    let mut answer = streamed("openrouter");
+    let end = answer.pieces.pop().unwrap();
+    let wrong = json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": -1}});
+    answer.pieces.push(format!("data: {wrong}\n\n"));
+    answer.pieces.push(end);
+    pumas.api.answers_with(answer);
+    let request = with(chat(&pumas.id), "stream", json!(true));
+    assert!(pumas.stream(CHAT, request).await.contains("[DONE]"));
+    let totals = pumas.report().await.totals;
+    assert_eq!(totals.unsettled.unwrap().requests, 1);
+    assert!(totals.cost.is_empty(), "{:?}", totals.cost);
+}
+
+#[tokio::test]
+async fn a_key_an_answer_repeats_reaches_nobody() {
+    let pumas = Pumas::granted(&case("openrouter")).await;
+    let escaped: String = KEY
+        .chars()
+        .map(|ch| format!("\\u{:04x}", ch as u32))
+        .collect();
+    let whole = answered("openrouter").pieces[0]
+        .replace(ANSWER, &escaped)
+        .replace("chatcmpl-01", &KEY[..KEY.len() - 1]);
+    pumas.api.answers_with(ModelAnswer {
+        pieces: vec![whole],
+        ..answered("openrouter")
+    });
+    let (status, body) = pumas.ask(chat(&pumas.id)).await;
+    assert_eq!(status, 200);
+    assert_eq!(body["choices"][0]["message"]["content"], "[API key]");
+    assert!(!body.to_string().contains(&KEY[..KEY.len() - 1]), "{body}");
+
+    let mut answer = streamed("openrouter");
+    let half = ANSWER.len() / 2;
+    let cut = KEY.len() / 2;
+    answer.pieces[0] = answer.pieces[0].replace(&ANSWER[..half], &KEY[..cut]);
+    answer.pieces[1] = answer.pieces[1].replace(&ANSWER[half..], &KEY[cut..]);
+    pumas.api.answers_with(answer);
+    let request = with(chat(&pumas.id), "stream", json!(true));
+    let text = pumas.stream(CHAT, request).await;
+    let said: String = events(&text)
+        .iter()
+        .filter_map(|chunk| chunk["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    assert!(said.contains("[API key]") && !said.contains(KEY), "{said}");
+    pumas.report().await;
+    assert!(!holds(&pumas.files(), &KEY[..KEY.len() - 1]));
+}
+
+#[tokio::test]
+async fn a_refusal_that_never_ends_is_told_and_others_hear_no_address() {
+    let pumas = Pumas::granted(&case("openai")).await;
+    pumas.api.answers_with(ModelAnswer {
+        status: 500,
+        pieces: vec!["{".into()],
+        end: End::Hangs,
+        ..answered("openai")
+    });
+    let asked = tokio::time::timeout(Duration::from_secs(60), pumas.ask(chat(&pumas.id)));
+    assert_eq!(asked.await.unwrap().0, 502);
+    closed(&pumas).await;
+
+    let policy = pumas.state.api.access_policy().unwrap();
+    let issued = policy.create_endpoint_key("Laptop", None).await.unwrap();
+    let principal = Principal::EndpointKey(issued.record.id.clone());
+    pumas.grant(principal.clone(), ModelSelector::AllRemote {});
+    let limit = json!({"unit": "requests", "amount": 9});
+    pumas
+        .set_budget(json!({"principal": principal.to_string(), "limit": limit}))
+        .await;
+    let elsewhere = "http://elsewhere.example";
+    let redirect = ModelAnswer {
+        status: 307,
+        headers: vec![("location", elsewhere.into())],
+        pieces: vec![],
+        end: End::Closes,
+    };
+    let breaks = ModelAnswer {
+        pieces: vec!["{".into()],
+        end: End::Breaks,
+        ..answered("openai")
+    };
+    for answer in [redirect, breaks] {
+        pumas.api.answers_with(answer);
+        let key = Some(issued.key.expose());
+        let (status, body) = pumas.send(key, CHAT, Some(chat(&pumas.id))).await;
+        assert_eq!(status, 502, "{body}");
+        let told = body.to_string();
+        assert!(
+            !told.contains("127.0.0.1") && !told.contains("elsewhere"),
+            "{told}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn quitting_ends_a_request_and_keeps_what_it_may_cost() {
+    // Before the first byte of an answer, and in the middle of one.
+    for pieces in [0, 1] {
+        let pumas = Pumas::granted(&case("openai")).await;
+        pumas
+            .set_budget(json!({"limit": {"unit": "usd", "amount": "100"}}))
+            .await;
+        let mut silent = streamed("openai");
+        silent.pieces.truncate(pieces);
+        silent.end = End::Hangs;
+        pumas.api.answers_with(silent);
+        let request = with(chat(&pumas.id), "stream", json!(true));
+        let asked = async {
+            let response = pumas.request(None, &[], CHAT, Some(request)).await;
+            // A stream breaks off, for it has no end to tell.
+            axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .is_ok()
+        };
+        let quit = async {
+            while pumas.api.open.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let held = pumas.budget().await;
+            assert_ne!(held.reserved, "0.00");
+            pumas.state.shutdown_request.request();
+        };
+        let both = async { tokio::join!(asked, quit) };
+        let (whole, ()) = tokio::time::timeout(Duration::from_secs(20), both)
+            .await
+            .expect("quitting waits for no provider");
+        assert!(!whole, "{pieces}");
+        closed(&pumas).await;
+        let totals = pumas.report().await.totals;
+        assert_eq!(totals.outcomes, [(Outcome::Cancelled, 1)].into());
+        assert_eq!(totals.unsettled.unwrap().requests, 1);
+        // Nothing is held for it any more, and all of it is charged.
+        let budget = pumas.budget().await;
+        assert_eq!(budget.reserved, "0.00");
+        assert!(budget.spent.parse::<f64>().unwrap() > 0.0, "{budget:?}");
+
+        // A request that quitting stops before it is sent costs nothing.
+        let (status, body) = pumas.ask(chat(&pumas.id)).await;
+        assert_eq!(status, 502, "{body}");
+        assert_eq!(pumas.budget().await.spent, budget.spent);
+        assert_eq!(pumas.api.posted().len(), 1);
     }
 }

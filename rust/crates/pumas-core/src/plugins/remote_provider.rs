@@ -700,6 +700,20 @@ pub struct RemoteUsageFields {
     /// `remote.currency`.
     #[serde(default)]
     pub cost: Option<String>,
+    /// What a request that ran on the owner's own account with the model's
+    /// host cost there, which `cost` leaves out.
+    #[serde(default)]
+    pub own_account: Option<OwnAccountCost>,
+}
+
+/// JSON pointers in the answer's `usage`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct OwnAccountCost {
+    /// `true` there says that the request ran on such an account.
+    pub flag: String,
+    pub cost: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]

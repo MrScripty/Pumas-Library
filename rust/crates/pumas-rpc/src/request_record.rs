@@ -97,6 +97,11 @@ impl RequestRecord {
         self.0.open.settle(settlement);
     }
 
+    /// What the answer says was used cannot be right after all.
+    pub(crate) fn leave_unsettled(&self) {
+        self.0.open.leave_unsettled();
+    }
+
     pub(crate) fn set_provider_request_id(&self, id: String) {
         self.0.open.set_provider_request_id(id);
     }

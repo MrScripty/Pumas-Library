@@ -236,7 +236,10 @@ them. It never holds a model name, a fact about a model or a price.
   read as HTTP defines it. The provider's own message is shown to the owner
   only, and only when it holds no part of the key.
 - `pipeline.usage.cost` is where the `usage` of an answer says what the
-  request cost, and `pipeline.requestId` the response `header` or the
+  request cost. `pipeline.usage.ownAccount` is for a provider that can use the
+  owner's own account with a model's host: where its `flag` is `true`, the
+  `cost` there is added, and without one the reservation stays charged.
+  `pipeline.requestId` is the response `header` or the
   `pointer` in the answer that holds the provider's id of the request.
 - `pipeline.request` says, by endpoint, how requests differ from the family's:
   `defaults` for fields the caller left out, fields to `rename`, and `fields`

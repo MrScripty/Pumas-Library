@@ -24,7 +24,7 @@ use chrono::{DateTime, Utc};
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{PriceCap, PriceUnit, RequestErrorCode};
 use pumas_library::remote_providers::cost::{upper_bound, Quote, Used};
-use pumas_library::remote_providers::requests::{ProviderAnswer, ProviderRefusal};
+use pumas_library::remote_providers::requests::{KeyGuard, ProviderAnswer, ProviderRefusal};
 use pumas_library::remote_providers::DiscoveredRemoteModel;
 use pumas_library::usage::{CostSource, RequestCost, Settlement, SpendRefusal, SpendRefusalKind};
 use pumas_library::OpenAiGatewayEndpoint;
@@ -238,13 +238,8 @@ pub(super) async fn answer(
     }
 
     let now = Utc::now();
-    let bytes = text_bytes(&call.body);
     let pricing = facts.pricing.as_ref();
-    let per_image = pricing.is_some_and(|pricing| {
-        let mut prices = pricing.prices.iter();
-        prices.any(|price| price.unit == PriceUnit::OutputImage)
-    });
-    let shape = call.most.shape(facts, bytes, per_image);
+    let shape = call.most.shape(facts, remote::text_bytes(&call.body));
     let quote = Quote::new(pricing, &shape, now);
     if let (Some(cap), Some(quote)) = (&manifest.remote.price_cap, &quote) {
         cap_prices(&mut call.body, cap, quote).map_err(invalid)?;
@@ -266,6 +261,12 @@ pub(super) async fn answer(
         currency: manifest.remote.currency.clone(),
         named: false,
     };
+    // What is not sent is not charged.
+    tokio::select! {
+        biased;
+        () = lifetime.cancelled() => return Err(cancelled()),
+        () = std::future::ready(()) => {}
+    }
     record.may_be_charged();
     let sent = tokio::select! {
         biased;
@@ -276,11 +277,13 @@ pub(super) async fn answer(
         Ok(answer) => answer,
         Err(error) if error.unsent => {
             record.settle(Settlement::Released);
-            return Err(Refusal::new(ErrorCode::ProviderFailure, error.reason));
+            let reason = told(caller, &model.provider_name, error.reason);
+            return Err(Refusal::new(ErrorCode::ProviderFailure, reason));
         }
         Err(error) => {
             record.result_unknown();
-            return Err(Refusal::new(ErrorCode::TransportLost, error.reason).after_sending());
+            let reason = told(caller, &model.provider_name, error.reason);
+            return Err(Refusal::new(ErrorCode::TransportLost, reason).after_sending());
         }
     };
     if let Some(id) = answer.request_id() {
@@ -300,7 +303,9 @@ pub(super) async fn answer(
     if streamed && answer.is_stream() {
         let events = adapter.events(manifest, endpoint, call.most.answers, with_usage);
         return Ok(Reply::Stream(stream(Streaming {
+            guard: answer.key_guard(),
             answer,
+            provider: model.provider_name.clone(),
             decoder: SseDecoder::within(MAX_EVENT),
             events,
             meter,
@@ -323,19 +328,27 @@ pub(super) async fn answer(
         record.result_unknown();
         Refusal::new(code, reason).after_sending()
     };
-    let whole = whole.map_err(|(code, reason)| broken(code, &reason))?;
-    let Ok(Value::Object(whole)) = serde_json::from_str(&whole) else {
+    let whole = whole.map_err(|(code, reason)| {
+        let refusal = broken(code, &reason);
+        let reason = match code {
+            ErrorCode::TransportLost => told(caller, &model.provider_name, reason),
+            _ => reason,
+        };
+        Refusal {
+            message: crate::public_text::public_reason(&reason),
+            ..refusal
+        }
+    })?;
+    let mut whole = serde_json::from_slice(&whole).unwrap_or_default();
+    if let Some(id) = answer.request_id_in(&whole) {
+        meter.name(id);
+    }
+    answer.key_guard().clean(&mut whole);
+    let Value::Object(whole) = whole else {
         return Err(broken(
             ErrorCode::InvalidProviderResult,
             "the provider's answer is not in a form Pumas knows",
         ));
-    };
-    let whole = Value::Object(whole);
-    if let Some(id) = answer.request_id_in(&whole) {
-        meter.name(id);
-    }
-    let Value::Object(whole) = whole else {
-        unreachable!("it was made as an object");
     };
     let read = adapter.answer(manifest, endpoint, whole);
     let Answer {
@@ -393,6 +406,15 @@ fn refused(refusal: ProviderRefusal, caller: &Caller) -> Refusal {
     }
 }
 
+/// Why the connection failed. It names the address the owner chose, so others
+/// are told less.
+fn told(caller: &Caller, provider: &str, reason: String) -> String {
+    match caller.is_owner() {
+        true => reason,
+        false => format!("the connection to {provider} failed"),
+    }
+}
+
 /// The value at a JSON pointer, made when it is not there.
 fn at<'a>(body: &'a mut Map<String, Value>, pointer: &str) -> Result<&'a mut Value, String> {
     let mut names = pointer.split('/').skip(1);
@@ -428,25 +450,7 @@ fn cap_prices(body: &mut Map<String, Value>, cap: &PriceCap, quote: &Quote) -> R
     Ok(())
 }
 
-/// The length of the request as sent, which no prompt in it can exceed.
-fn text_bytes(body: &Map<String, Value>) -> u64 {
-    struct Count(u64);
-    impl io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 += bytes.len() as u64;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut count = Count(0);
-    // Writing to a counter cannot fail.
-    let _ = serde_json::to_writer(&mut count, body);
-    count.0
-}
-
-async fn read_whole(answer: &mut ProviderAnswer) -> Result<String, (ErrorCode, String)> {
+async fn read_whole(answer: &mut ProviderAnswer) -> Result<Vec<u8>, (ErrorCode, String)> {
     let mut bytes = Vec::new();
     loop {
         match answer.chunk().await {
@@ -454,17 +458,10 @@ async fn read_whole(answer: &mut ProviderAnswer) -> Result<String, (ErrorCode, S
                 bytes.extend_from_slice(&chunk);
             }
             Ok(Some(_)) => return Err((ErrorCode::ResponseLimit, too_large())),
-            Ok(None) => break,
+            Ok(None) => return Ok(bytes),
             Err(reason) => return Err((ErrorCode::TransportLost, reason)),
         }
     }
-    let text = String::from_utf8(bytes).map_err(|_| {
-        (
-            ErrorCode::InvalidProviderResult,
-            "the provider's answer is not text".to_owned(),
-        )
-    })?;
-    Ok(answer.without_key(text))
 }
 
 fn too_large() -> String {
@@ -520,13 +517,14 @@ impl Meter {
                 let used = match &used {
                     Some(used) => used,
                     None if by_image || quote.is_free() => &made,
-                    None => return,
+                    // Earlier figures of a stream do not count either.
+                    None => return self.record.leave_unsettled(),
                 };
                 match quote.cost(used) {
                     Ok(cost) => cost,
                     Err(reason) => {
                         tracing::warn!(%reason, "A cloud request stays charged as reserved");
-                        return;
+                        return self.record.leave_unsettled();
                     }
                 }
             }
@@ -536,7 +534,7 @@ impl Meter {
                 source: CostSource::Unknown,
                 prices: None,
             },
-            (None, None) => return,
+            (None, None) => return self.record.leave_unsettled(),
         };
         self.record.settle(Settlement::Used {
             cost,
@@ -574,6 +572,8 @@ fn keep_text(body: &mut Map<String, Value>, field: &str) {
 /// A streamed answer on its way to the caller.
 struct Streaming {
     answer: ProviderAnswer,
+    guard: KeyGuard,
+    provider: String,
     decoder: SseDecoder,
     events: Box<dyn Events>,
     meter: Meter,
@@ -671,12 +671,18 @@ impl Streaming {
                 ErrorCode::TransportLost,
                 "the provider's answer ended before it was complete",
             )),
-            Step::Broken(code, reason) => self.fail(Refusal::new(code, reason)),
+            Step::Broken(code, reason) => {
+                self.answer.broke_off(&reason);
+                let reason = match code {
+                    ErrorCode::TransportLost => told(&self.caller, &self.provider, reason),
+                    _ => reason,
+                };
+                self.end(Refusal::new(code, reason));
+            }
         }
     }
 
     fn event(&mut self, data: String) {
-        let data = self.answer.without_key(data);
         if !self.meter.named {
             let id = serde_json::from_str(&data)
                 .ok()
@@ -719,7 +725,9 @@ impl Streaming {
                 return;
             }
         }
-        self.push(&Value::Object(chunk));
+        let mut chunk = Value::Object(chunk);
+        self.guard.clean(&mut chunk);
+        self.push(&chunk);
     }
 
     fn push(&mut self, value: &Value) {
@@ -737,6 +745,10 @@ impl Streaming {
     /// The caller is told why. The reservation stays charged.
     fn fail(&mut self, refusal: Refusal) {
         self.answer.broke_off(&refusal.message);
+        self.end(refusal);
+    }
+
+    fn end(&mut self, refusal: Refusal) {
         self.meter.record.result_unknown();
         self.push(&json!({"error": refusal.error()}));
         self.over = true;

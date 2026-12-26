@@ -1,14 +1,17 @@
 //! The Gemini family (ADR 0018 section 3): chat over `generateContent`, from
 //! and to OpenAI's chat form.
 //!
-//! What the API has no place for is refused by name, never dropped. A tool
+//! What the API has no place for is refused by name, never dropped, except
+//! the reasoning of an earlier answer. Images in an answer are in the
+//! message's `images`, where OpenRouter's chat API has them. A tool
 //! call's `thoughtSignature`, which the model needs back, travels in the
 //! call's `extra_content.google.thought_signature`, where Google's own
 //! OpenAI-compatible API has it.
 
 use super::remote::{
-    chooses_other_model, count, data_url, envelope, is_neutral, served_tier, shown_usage,
-    stop_list, Adapter, Answer, Asked, Call, Events, Most, Unusable, Usage,
+    chooses_other_model, count, data_url, envelope, is_neutral, refusal_words, served_tier,
+    shown_usage, stop_list, Adapter, Answer, Asked, Call, Events, Most, Unusable, Usage,
+    ADDED_INSTRUCTIONS,
 };
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{RemoteModality, RemoteProviderManifest};
@@ -80,7 +83,7 @@ impl Adapter for Gemini {
                 "tools" => {
                     let functions = functions(value)?;
                     if !functions.is_empty() {
-                        most.adds_input = Some("the instructions it adds for tools");
+                        most.adds_tokens = ADDED_INSTRUCTIONS;
                         body.insert("tools".into(), json!([{"functionDeclarations": functions}]));
                     }
                 }
@@ -100,6 +103,7 @@ impl Adapter for Gemini {
                         config.insert("responseMimeType".into(), json!("application/json"));
                     }
                     Some("json_schema") => {
+                        most.adds_tokens = ADDED_INSTRUCTIONS;
                         config.insert("responseMimeType".into(), json!("application/json"));
                         config.insert(
                             "responseJsonSchema".into(),
@@ -210,6 +214,8 @@ fn contents(messages: &Value, most: &mut Most) -> Result<(Vec<Value>, Vec<Value>
             }
             Some("user") => "user",
             Some("assistant") => {
+                let refusal = refusal_words(message).map_err(|what| wrong(&what))?;
+                parts.extend(refusal.map(|words| json!({"text": words})));
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
                     let function = &call["function"];
                     let arguments: Value = match function["arguments"].as_str() {
@@ -236,6 +242,9 @@ fn contents(messages: &Value, most: &mut Most) -> Result<(Vec<Value>, Vec<Value>
                     .as_str()
                     .and_then(|id| called.get(id))
                     .ok_or_else(|| wrong("no earlier message made the tool call it answers"))?;
+                if parts.iter().any(|part| part["text"].is_null()) {
+                    return Err(wrong("this provider takes only text as a tool's result"));
+                }
                 let text: String = parts
                     .iter()
                     .filter_map(|part| part["text"].as_str())
@@ -357,6 +366,8 @@ struct Reader {
     id: String,
     usage: Value,
     wrote: bool,
+    /// An answer holds an image.
+    pictured: bool,
     /// Tool calls so far, by answer.
     calls: HashMap<u64, u64>,
     finished: BTreeSet<u64>,
@@ -392,6 +403,7 @@ impl Reader {
             let index = candidate["index"].as_u64().unwrap_or(position as u64);
             let mut message = Map::new();
             let (mut text, mut thoughts, mut calls) = (String::new(), String::new(), Vec::new());
+            let mut images = Vec::new();
             for part in candidate["content"]["parts"]
                 .as_array()
                 .into_iter()
@@ -403,6 +415,21 @@ impl Reader {
                         Some(true) => thoughts.push_str(words),
                         _ => text.push_str(words),
                     }
+                }
+                let data = &part["inlineData"];
+                if data.is_object() {
+                    let kind = data["mimeType"].as_str().unwrap_or_default();
+                    let Some(bytes) = data["data"].as_str().filter(|_| kind.starts_with("image/"))
+                    else {
+                        return Err(Unusable::Invalid(
+                            "it holds data that is neither text nor an image",
+                        ));
+                    };
+                    self.pictured = true;
+                    images.push(json!({
+                        "type": "image_url",
+                        "image_url": {"url": format!("data:{kind};base64,{bytes}")},
+                    }));
                 }
                 let call = &part["functionCall"];
                 if call.is_object() {
@@ -439,6 +466,9 @@ impl Reader {
             if !calls.is_empty() {
                 message.insert("tool_calls".into(), calls.into());
             }
+            if !images.is_empty() {
+                message.insert("images".into(), images.into());
+            }
             let finish = candidate["finishReason"]
                 .as_str()
                 .map(|reason| match reason {
@@ -469,7 +499,18 @@ impl Reader {
             figure("thoughtsTokenCount")?,
             figure("toolUsePromptTokenCount")?,
         );
+        // The output's tokens by kind, where the answer states them.
+        let kinds = self.usage["candidatesTokensDetails"].as_array();
+        let of = |kind: &Value| kind["tokenCount"].as_u64();
+        let mut kinds = kinds
+            .into_iter()
+            .flatten()
+            .filter(|kind| kind["modality"] != "TEXT");
+        let image_tokens = kinds.try_fold(0u64, |sum, kind| {
+            (kind["modality"] == "IMAGE").then(|| sum.checked_add(of(kind)?))?
+        });
         let used = Used {
+            image_tokens: image_tokens.filter(|tokens| *tokens > 0 || !self.pictured),
             input_tokens: figure("promptTokenCount")?.checked_add(tools)?,
             cached_input_tokens: figure("cachedContentTokenCount")?,
             output_tokens: figure("candidatesTokenCount")?.checked_add(thoughts)?,

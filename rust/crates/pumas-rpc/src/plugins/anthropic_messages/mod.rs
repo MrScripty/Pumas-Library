@@ -1,13 +1,15 @@
 //! The Anthropic Messages family (ADR 0018 section 3): chat over
 //! `POST /v1/messages`, from and to OpenAI's chat form.
 //!
-//! What the API has no place for is refused by name, never dropped. Prompt
+//! What the API has no place for is refused by name, never dropped, except
+//! the reasoning of an earlier answer, which the API takes back only signed. Prompt
 //! caching (`cache_control` on a message part), `top_k` and `thinking` are
 //! the API's own and are passed on.
 
 use super::remote::{
-    asks_for_cache, chooses_other_model, count, data_url, envelope, is_neutral, served_tier,
-    shown_usage, stop_list, Adapter, Answer, Asked, Call, Events, Most, Unusable, Usage,
+    asks_for_cache, chooses_other_model, count, data_url, envelope, is_neutral, refusal_words,
+    served_tier, shown_usage, stop_list, Adapter, Answer, Asked, Call, Events, Most, Unusable,
+    Usage, ADDED_INSTRUCTIONS,
 };
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{RemoteModality, RemoteProviderManifest};
@@ -66,8 +68,7 @@ impl Adapter for AnthropicMessages {
                 "tools" => {
                     let tools = tools(value)?;
                     if !tools.is_empty() {
-                        // The provider adds instructions of its own for them.
-                        most.adds_input = Some("the instructions it adds for tools");
+                        most.adds_tokens = ADDED_INSTRUCTIONS;
                         body.insert("tools".into(), tools.into());
                     }
                 }
@@ -89,6 +90,7 @@ impl Adapter for AnthropicMessages {
                     match value["type"].as_str() {
                         Some("text") => {}
                         Some("json_schema") => {
+                            most.adds_tokens = ADDED_INSTRUCTIONS;
                             output_config(&mut body)["format"] = json!({
                                 "type": "json_schema",
                                 "schema": value["json_schema"]["schema"],
@@ -210,6 +212,7 @@ impl Adapter for AnthropicMessages {
             id: String::new(),
             created: chrono::Utc::now().timestamp(),
             calls: 0,
+            bare_call: false,
             wrote: false,
             figures: Figures::default(),
             finished: false,
@@ -236,6 +239,8 @@ fn messages(messages: &Value, most: &mut Most) -> Result<(Vec<Value>, Vec<Value>
             }
             Some("user") => "user",
             Some("assistant") => {
+                let refusal = refusal_words(message).map_err(|what| wrong(&what))?;
+                blocks.extend(refusal.map(|words| json!({"type": "text", "text": words})));
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
                     let function = &call["function"];
                     let input: Value = match function["arguments"].as_str() {
@@ -447,6 +452,8 @@ struct Stream {
     created: i64,
     /// Tool calls begun so far.
     calls: u64,
+    /// The last one has no arguments yet.
+    bare_call: bool,
     wrote: bool,
     figures: Figures,
     finished: bool,
@@ -461,6 +468,13 @@ impl Stream {
             json!([{"index": 0, "delta": delta, "finish_reason": finish}]),
         );
         chunk
+    }
+
+    /// More of the last tool call's arguments.
+    fn arguments(&self, part: &str) -> Map<String, Value> {
+        let index = self.calls.saturating_sub(1);
+        let call = json!({"index": index, "function": {"arguments": part}});
+        self.chunk(json!({"tool_calls": [call]}), None)
     }
 }
 
@@ -480,6 +494,7 @@ impl Events for Stream {
             Some("content_block_start") if event["content_block"]["type"] == "tool_use" => {
                 let (block, index) = (&event["content_block"], self.calls);
                 self.calls += 1;
+                self.bare_call = true;
                 self.wrote = true;
                 one(self.chunk(
                     json!({"tool_calls": [{
@@ -499,15 +514,18 @@ impl Events for Stream {
                     Some("thinking_delta") => {
                         one(self.chunk(json!({"reasoning_content": delta["thinking"]}), None))
                     }
-                    Some("input_json_delta") if self.calls > 0 => one(self.chunk(
-                        json!({"tool_calls": [{
-                            "index": self.calls - 1,
-                            "function": {"arguments": delta["partial_json"]},
-                        }]}),
-                        None,
-                    )),
+                    Some("input_json_delta") if self.calls > 0 => {
+                        let part = delta["partial_json"].as_str().unwrap_or_default();
+                        self.bare_call &= part.is_empty();
+                        one(self.arguments(part))
+                    }
                     _ => Ok(Vec::new()),
                 }
+            }
+            // OpenAI's clients read the arguments as JSON, also when a tool
+            // takes none.
+            Some("content_block_stop") if std::mem::take(&mut self.bare_call) => {
+                one(self.arguments("{}"))
             }
             Some("message_delta") => {
                 self.figures.take(&event["usage"]);

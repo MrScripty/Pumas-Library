@@ -2,11 +2,12 @@
 //! own form. A provider differs only in what its manifest says.
 
 use super::{
-    asks_for_cache, chooses_other_model, count, given, is_standard_tier, served_tier, Adapter,
-    Answer, Asked, Call, Events, Most, Unusable, Usage,
+    asks_for_cache, chooses_other_model, count, given, is_standard_tier, served_tier, text_bytes,
+    Adapter, Answer, Asked, Call, Events, Most, Unusable, Usage, ADDED_INSTRUCTIONS,
 };
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{RemoteModality, RemoteProviderManifest};
+use pumas_library::remote_providers::catalog::RemoteModel;
 use pumas_library::remote_providers::cost::{CacheWrites, Used};
 use pumas_library::usage::Nanos;
 use serde_json::{json, Map, Value};
@@ -147,17 +148,16 @@ impl Adapter for OpenAiCompatible {
             }
             GatewayEndpointKey::Completion => {
                 let best_of = count(&body, "best_of")?.unwrap_or(1);
+                most.prompts = prompts(&body, "prompt")?;
                 most.answers = n
                     .max(best_of)
-                    .checked_mul(prompts(&body)?)
+                    .checked_mul(most.prompts)
                     .ok_or("it asks for too many answers to count")?;
                 most.output_tokens = count(&body, "max_tokens")?;
             }
             GatewayEndpointKey::Embedding => {
                 most.no_output = true;
-                if given(&body, "input").is_none() {
-                    return Err("the request needs an \"input\"".into());
-                }
+                most.prompts = prompts(&body, "input")?;
                 embedding_media(&body, &mut most);
             }
             _ => {
@@ -166,6 +166,15 @@ impl Adapter for OpenAiCompatible {
                     return Err("the request needs a \"prompt\" text".into());
                 }
             }
+        }
+        if !most.no_output && most.images == 0 && most.output_tokens.is_none() {
+            let name = rules.and_then(|rules| rules.rename.get("max_tokens"));
+            limit_output(
+                &mut body,
+                name.map_or("max_tokens", String::as_str),
+                model,
+                &mut most,
+            );
         }
         if given(&body, "stream").is_some_and(|stream| stream != &json!(false)) {
             if !matches!(
@@ -199,6 +208,9 @@ impl Adapter for OpenAiCompatible {
     ) -> Result<Answer, Unusable> {
         if let Some(error) = answer.get("error").filter(|error| !error.is_null()) {
             return Err(Unusable::Error(error.clone()));
+        }
+        if let Some(error) = answer.get("choices").and_then(failed_choice) {
+            return Err(Unusable::Error(error));
         }
         let list = |name: &str| answer.get(name).and_then(Value::as_array);
         let items = match endpoint {
@@ -249,6 +261,34 @@ impl Adapter for OpenAiCompatible {
     }
 }
 
+/// A provider that passes requests on to several hosts states the output
+/// limit of one of them. With no limit of the caller's, that one is sent
+/// where the prompt surely leaves room for it. Otherwise no host can write
+/// more than fits the model's context.
+fn limit_output(body: &mut Map<String, Value>, name: &str, model: &RemoteModel, most: &mut Most) {
+    let window = model.context_length;
+    let fits = |limit: &u64| {
+        let whole = limit.checked_add(text_bytes(body));
+        window.is_none_or(|window| whole.is_some_and(|whole| whole <= window))
+    };
+    match model.max_output_tokens.filter(fits) {
+        Some(limit) => {
+            body.insert(name.to_owned(), json!(limit));
+            most.output_tokens = Some(limit);
+        }
+        None => most.output_tokens = window.max(model.max_output_tokens),
+    }
+}
+
+/// The error a choice has in place of the rest of its answer.
+fn failed_choice(choices: &Value) -> Option<Value> {
+    choices.as_array()?.iter().find_map(|choice| {
+        let error = choice.get("error").filter(|error| !error.is_null());
+        let failed = error.is_some() || choice.get("finish_reason") == Some(&json!("error"));
+        failed.then(|| error.cloned().unwrap_or_default())
+    })
+}
+
 /// Reads what bears on the cost of a chat.
 fn chat(body: &Map<String, Value>, most: &mut Most) -> Result<(), String> {
     let limits = [
@@ -274,6 +314,15 @@ fn chat(body: &Map<String, Value>, most: &mut Most) -> Result<(), String> {
                 kind.unwrap_or("none")
             )),
         }
+    }
+    if (messages.iter()).any(|message| message.get("audio").is_some_and(|audio| !audio.is_null())) {
+        most.cannot_count("Pumas cannot tell how long an earlier spoken answer is".into());
+    }
+    if ["tools", "functions", "response_format"]
+        .iter()
+        .any(|name| given(body, name).is_some())
+    {
+        most.adds_tokens = ADDED_INSTRUCTIONS;
     }
     let tools = given(body, "tools").and_then(Value::as_array);
     for tool in tools.into_iter().flatten() {
@@ -306,14 +355,13 @@ impl Most {
     }
 }
 
-/// How many prompts a completion holds: each gets its own answers.
-fn prompts(body: &Map<String, Value>) -> Result<u64, String> {
-    match given(body, "prompt") {
-        Some(Value::String(_)) => Ok(1),
+/// How many prompts a field holds: each has its own length and answers.
+fn prompts(body: &Map<String, Value>, name: &str) -> Result<u64, String> {
+    match given(body, name) {
         // One prompt as tokens, or a list of prompts.
-        Some(Value::Array(items)) if items.iter().all(Value::is_u64) => Ok(1),
-        Some(Value::Array(items)) => Ok(items.len() as u64),
-        _ => Err("the request needs a \"prompt\"".into()),
+        Some(Value::Array(items)) if !items.iter().all(Value::is_u64) => Ok(items.len() as u64),
+        Some(_) => Ok(1),
+        None => Err(format!("the request needs {name:?}")),
     }
 }
 
@@ -404,13 +452,21 @@ fn read_usage(
     if tools.is_some_and(|tools| tools.values().any(|uses| uses.as_u64() != Some(0))) {
         used.uncounted = Some("the provider used tools of its own".into());
     }
-    let cost = manifest
-        .pipeline
-        .usage
-        .cost
-        .as_ref()
-        .and_then(|pointer| usage.pointer(pointer)?.as_number())
-        .and_then(|cost| Nanos::parse(&cost.to_string()));
+    let fields = &manifest.pipeline.usage;
+    let amount = |pointer: &str| Nanos::parse(&usage.pointer(pointer)?.as_number()?.to_string());
+    let mut cost = fields.cost.as_deref().and_then(amount);
+    let own_account = (fields.own_account.as_ref())
+        .filter(|own| usage.pointer(&own.flag) == Some(&Value::Bool(true)));
+    if let Some(own) = own_account {
+        let there = amount(&own.cost).filter(|there| *there != Nanos::ZERO);
+        cost = cost
+            .zip(there)
+            .and_then(|(here, there)| here.checked_add(there));
+        if cost.is_none() {
+            used.uncounted =
+                Some("it ran on the owner's own account, and its cost there is not stated".into());
+        }
+    }
     Some(Usage {
         used,
         shown: usage.clone(),
@@ -447,6 +503,9 @@ impl Events for Stream {
             Some(Value::Array(choices)) => choices,
             Some(_) => return Err(Unusable::Invalid("an event's choices are no list")),
         };
+        if let Some(error) = chunk.get("choices").and_then(failed_choice) {
+            return Err(Unusable::Error(error));
+        }
         for (position, choice) in choices.iter().enumerate() {
             self.wrote |= wrote(choice);
             if choice

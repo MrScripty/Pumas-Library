@@ -62,12 +62,19 @@ fn a_chat_with_tools_becomes_a_generate_content_request() {
 fn what_the_api_has_no_place_for_is_refused_by_name() {
     let picture = json!([{"role": "user", "content": [
         {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}]);
+    let shown = json!([
+        {"role": "assistant", "tool_calls": [{"id": "c1", "function": {"name": "f"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": [{"type": "image_url",
+            "image_url": {"url": "data:image/png;base64,AAAA"}}]}]);
+    let old = json!([{"role": "assistant", "function_call": {"name": "f"}}]);
     let orphan = json!([{"role": "tool", "tool_call_id": "c9", "content": "x"}]);
     for (fields, named) in [
         (json!({"logit_bias": {"1": 2}}), "logit_bias"),
         (json!({"messages": picture}), "data URL"),
         (json!({"messages": orphan}), "tool call"),
         (json!({"parallel_tool_calls": false}), "parallel_tool_calls"),
+        (json!({"messages": shown}), "tool's result"),
+        (json!({"messages": old}), "function_call"),
     ] {
         let refused = chat("gemini", fields).unwrap_err();
         assert!(refused.contains(named), "{refused}");
@@ -144,4 +151,47 @@ fn a_stream_is_whole_once_every_answer_has_finished() {
     assert_eq!(last[0]["choices"][0]["finish_reason"], "length");
     assert_eq!(last[1]["usage"]["completion_tokens"], 2);
     assert!(stream.finished() && !stream.ended());
+}
+
+#[test]
+fn an_image_in_an_answer_is_given_on_and_counted_as_one() {
+    let picture = |kind: &str, details: Value| {
+        answer(
+            json!({"candidates": [{"finishReason": "STOP", "content": {"parts": [
+            {"text": "here"}, {"inlineData": {"mimeType": kind, "data": "AAAA"}}]}}],
+            "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 1300,
+                "candidatesTokensDetails": details}}),
+        )
+    };
+    let details = json!([{"modality": "TEXT", "tokenCount": 10},
+        {"modality": "IMAGE", "tokenCount": 1290}]);
+    let made = picture("image/png", details).unwrap();
+    let message = &made.body["choices"][0]["message"];
+    assert_eq!(message["content"], "here");
+    assert_eq!(
+        message["images"][0]["image_url"]["url"],
+        "data:image/png;base64,AAAA"
+    );
+    assert_eq!(made.usage.unwrap().used.image_tokens, Some(1290));
+    // Figures that leave the image out say nothing of its price.
+    let made = picture("image/png", Value::Null).unwrap();
+    assert_eq!(made.usage.unwrap().used.image_tokens, None);
+    assert!(picture("audio/wav", Value::Null).is_err());
+    let text = answer(
+        json!({"candidates": [{"content": {"parts": [{"text": "a"}]}}],
+        "usageMetadata": {"promptTokenCount": 4, "candidatesTokenCount": 1}}),
+    );
+    assert_eq!(text.unwrap().usage.unwrap().used.image_tokens, Some(0));
+}
+
+#[test]
+fn an_earlier_refusal_is_sent_as_text() {
+    let call = chat(
+        "gemini",
+        json!({"messages": [{"role": "user", "content": "hi"},
+        {"role": "assistant", "content": null, "refusal": "no", "reasoning_content": "hm"},
+        {"role": "user", "content": "why?"}]}),
+    )
+    .unwrap();
+    assert_eq!(body(call)["contents"][1]["parts"], json!([{"text": "no"}]));
 }

@@ -294,7 +294,11 @@
       }
     ],
     "usage": {
-      "cost": "/cost"
+      "cost": "/cost",
+      "ownAccount": {
+        "flag": "/is_byok",
+        "cost": "/cost_details/upstream_inference_cost"
+      }
     },
     "requestId": {
       "pointer": "/id"

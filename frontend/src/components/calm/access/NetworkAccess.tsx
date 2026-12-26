@@ -23,8 +23,9 @@ export function NetworkAccess({ onCopy }: { onCopy: Copies }) {
   }
   const { settings } = status;
   const toggle = async () => {
-    // Disabling the switch while it saves would take the focus from it.
-    if (busy) return;
+    // Disabling the switch while it saves would take the focus from it. "Off"
+    // never waits: the backend then ends what is under way.
+    if (busy && !status.enabled) return;
     if (!status.enabled && !settings) setEditing(true);
     else await change((api) => api.set_network_endpoint({ enabled: !status.enabled }));
   };
@@ -68,7 +69,11 @@ export function NetworkAccess({ onCopy }: { onCopy: Copies }) {
           }}
         />
       ) : (
-        settings && status.enabled && <Connecting status={status} busy={busy} change={change} onCopy={onCopy} />
+        settings && status.enabled && <Connecting status={status} onCopy={onCopy} />
+      )}
+      {/* Also while it is off: a certificate that has ended keeps it from being turned on. */}
+      {!editing && settings?.encryption === 'tls' && status.certificate && (
+        <Certificate certificate={status.certificate} busy={busy || status.set_by_flags} change={change} onCopy={onCopy} />
       )}
     </section>
   );
@@ -148,22 +153,17 @@ function Settings({ status, busy, onSave, onCancel }: {
   );
 }
 
-/** What a client needs: the base URL, the certificate, and examples. */
-function Connecting({ status, busy, change, onCopy }: {
+/** What a client needs besides the certificate: the base URL and examples. */
+function Connecting({ status, onCopy }: {
   status: NetworkEndpointStatus;
-  busy: boolean;
-  change: Change;
   onCopy: Copies;
 }) {
-  const { settings, certificate, firewall } = status;
+  const { settings, firewall } = status;
   const reach = status.addresses.find((entry) => settings && placeOf(entry) === placeOf(settings));
   return (
     <>
       {status.base_url && <CopyLine text={status.base_url} label="Copy the base URL" what="Base URL" onCopy={onCopy} />}
       {reach && <p className="note"><strong>Who can connect:</strong> {reach.who_can_connect}</p>}
-      {certificate && settings?.encryption === 'tls' && (
-        <Certificate certificate={certificate} busy={busy || status.set_by_flags} change={change} onCopy={onCopy} />
-      )}
       <details className="adv">
         <summary>Connect an app</summary>
         {status.examples.map((example) => (

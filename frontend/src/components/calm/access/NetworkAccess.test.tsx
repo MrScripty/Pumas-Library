@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { NetworkEndpointStatus } from '../../../types/api-access';
@@ -11,6 +11,11 @@ const BRIDGE = {
 const LAN = {
   interface: 'eth0', address: '192.168.1.2', reach: 'local_network' as const,
   who_can_connect: 'Devices on your network.', plain_http_refusal: 'Other devices could read it.',
+};
+
+const CERTIFICATE = {
+  source: 'pumas' as const, fingerprint_sha256: 'AB:CD', pem: 'PEM TEXT', expires_at: '2028-12-24T00:00:00+00:00',
+  hosts: ['192.168.1.2'], problem: null,
 };
 
 function off(overrides: Partial<NetworkEndpointStatus> = {}): NetworkEndpointStatus {
@@ -26,10 +31,7 @@ function on(overrides: Partial<NetworkEndpointStatus> = {}): NetworkEndpointStat
     enabled: true, listening: true,
     settings: { interface: 'eth0', address: '192.168.1.2', port: 9400, encryption: 'tls', host_names: ['desk.local'] },
     base_url: 'https://192.168.1.2:9400/v1',
-    certificate: {
-      source: 'pumas', fingerprint_sha256: 'AB:CD', pem: 'PEM TEXT', expires_at: '2028-12-24T00:00:00+00:00',
-      hosts: ['192.168.1.2'], problem: null,
-    },
+    certificate: CERTIFICATE,
     firewall: { note: 'Pumas does not change your firewall.', check: 'Look at ufw.' },
     examples: [{ title: 'Start a Docker container', command: 'docker run \\\n  your-image' }],
     ...overrides,
@@ -129,6 +131,52 @@ describe('NetworkAccess', () => {
     await user.type(screen.getByLabelText('Private key (PEM)'), 'KEY');
     await user.click(screen.getByRole('button', { name: 'Use it' }));
     expect(api.use_network_certificate).toHaveBeenCalledWith({ certificate_pem: 'CERT', private_key_pem: 'KEY' });
+  });
+
+  it('replaces a certificate that has ended while access is off', async () => {
+    const ended = on({ enabled: false, listening: false, base_url: null });
+    const { api, user } = open({ ...ended, certificate: { ...CERTIFICATE, problem: 'This certificate has expired.' } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('has expired');
+    await user.click(screen.getByRole('button', { name: 'Make a new one' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Make a new one' }));
+    expect(api.create_network_certificate).toHaveBeenCalled();
+    expect(screen.queryByText('Connect an app')).not.toBeInTheDocument();
+  });
+
+  it('turns off at once while another change runs, and shows the later answer', async () => {
+    const { api, user } = open(on());
+    let made = (_answer: { success: boolean; reason: string | null; status: NetworkEndpointStatus }) => {};
+    api.create_network_certificate.mockReturnValue(new Promise((resolve) => { made = resolve; }));
+    await user.click(await screen.findByText('Certificate', { exact: false, selector: 'summary' }));
+    await user.click(screen.getByRole('button', { name: 'Make a new one' }));
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Make a new one' }));
+    api.set_network_endpoint.mockResolvedValue({ success: true, reason: null, status: off() });
+    await user.click(await onSwitch());
+    expect(api.set_network_endpoint).toHaveBeenCalledWith({ enabled: false });
+    expect(await onSwitch()).not.toBeChecked();
+    await act(async () => made({ success: false, reason: 'turned off meanwhile', status: on() }));
+    expect(await onSwitch()).not.toBeChecked();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('looks again by itself, and stops when it is closed', async () => {
+    vi.useFakeTimers();
+    try {
+      const { api } = open(on());
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      api.get_network_endpoint.mockResolvedValue({
+        success: true, reason: null, status: on({ listening: false, problem: 'This address is gone.' }),
+      });
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(screen.getByRole('alert')).toHaveTextContent('This address is gone.');
+      cleanup();
+      const calls = api.get_network_endpoint.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.get_network_endpoint).toHaveBeenCalledTimes(calls);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows why it does not listen, and leaves what the command line set', async () => {

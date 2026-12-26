@@ -1,6 +1,6 @@
 //! What the owner chose for network access, and where it is saved.
 
-use super::certificate::Certificate;
+use super::certificate::{Certificate, CheckedCertificate};
 pub(crate) use crate::contract::Encryption;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
@@ -72,15 +72,33 @@ impl Listen {
         hosts
     }
 
-    pub(super) fn base_url(&self) -> String {
+    /// The host for clients to use: the address, or the first of its names that
+    /// `certificate` is for when it is not for the address.
+    pub(super) fn client_host(&self, certificate: Option<&CheckedCertificate>) -> String {
+        let address = self.address.to_string();
+        let certificate = certificate.filter(|_| self.encryption == Encryption::Tls);
+        match certificate {
+            Some(certificate) if !certificate.covers(&address) => {
+                let mut names = self.host_names.iter();
+                names
+                    .find(|name| certificate.covers(name))
+                    .cloned()
+                    .unwrap_or(address)
+            }
+            _ => address,
+        }
+    }
+
+    pub(super) fn base_url(&self, host: &str) -> String {
         let scheme = match self.encryption {
             Encryption::Tls => "https",
             Encryption::None => "http",
         };
-        format!(
-            "{scheme}://{}/v1",
-            std::net::SocketAddr::new(self.address, self.port)
-        )
+        let place = match host.parse::<IpAddr>() {
+            Ok(address) => std::net::SocketAddr::new(address, self.port).to_string(),
+            Err(_) => format!("{host}:{}", self.port),
+        };
+        format!("{scheme}://{place}/v1")
     }
 }
 

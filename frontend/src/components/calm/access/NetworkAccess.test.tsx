@@ -170,6 +170,22 @@ describe('NetworkAccess', () => {
     expect(await onSwitch()).not.toBeChecked();
   });
 
+  it('shows the last click until its own answer comes', async () => {
+    const isOff = on({ enabled: false, listening: false, base_url: null });
+    const { api, user } = open(isOff);
+    const answers: ((status: NetworkEndpointStatus) => void)[] = [];
+    api.set_network_endpoint.mockImplementation(() => new Promise((resolve) => {
+      answers.push((status) => resolve({ success: true, reason: null, status }));
+    }));
+    for (let click = 0; click < 3; click += 1) await user.click(await onSwitch());
+    expect(api.set_network_endpoint.mock.calls).toEqual([[{ enabled: true }], [{ enabled: false }], [{ enabled: true }]]);
+    await act(async () => answers[0]?.(on()));
+    await act(async () => answers[1]?.(isOff));
+    expect(await onSwitch()).toBeChecked();
+    await act(async () => answers[2]?.(isOff));
+    expect(await onSwitch()).not.toBeChecked();
+  });
+
   it('shows the switch as off again when turning on is refused', async () => {
     const status = on({ enabled: false, listening: false, base_url: null });
     const { user } = open(status, { success: false, reason: 'No keychain.', status });

@@ -569,6 +569,20 @@ fn not_admitted_code(status: StatusCode) -> ErrorCode {
     }
 }
 
+/// Decode a request from its original bytes, so that duplicate fields are
+/// refused: a `Value` would keep only the last one.
+fn decode(bytes: &[u8]) -> Result<modality::ModalityRequest, Rejection> {
+    serde_json::from_slice(bytes).map_err(|schema| {
+        Rejection::invalid(format!("request does not match the contract: {schema}"))
+    })
+}
+
+/// Why `bytes` are no model operation request, for a listener that writes the
+/// request anew before the route reads it.
+pub(crate) fn contract_refusal(bytes: &[u8]) -> Option<String> {
+    decode(bytes).err().map(|rejection| rejection.message)
+}
+
 pub async fn handle_model_operations(
     State(state): State<Arc<AppState>>,
     caller: Caller,
@@ -614,16 +628,9 @@ pub async fn handle_model_operations(
         }
     };
     let id = readable_request_id(&value);
-    // Deserialize from the original bytes so duplicate fields remain invalid
-    // rather than being collapsed by the inspection Value above.
-    let request: modality::ModalityRequest = match serde_json::from_slice(&bytes) {
+    let request = match decode(&bytes) {
         Ok(request) => request,
-        Err(schema) => {
-            return reject(
-                id,
-                Rejection::invalid(format!("request does not match the contract: {schema}")),
-            )
-        }
+        Err(rejection) => return reject(id, rejection),
     };
     operate(state, &caller, disconnect, request).await
 }

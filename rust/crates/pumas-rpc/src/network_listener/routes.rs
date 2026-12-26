@@ -388,8 +388,15 @@ async fn check_body(
         rules => match serde_json::from_slice::<Value>(&bytes) {
             Ok(mut body) => {
                 let arrived = bytes.len();
+                let unfit = match rules {
+                    BodyRules::Typed => handlers::contract_refusal(&bytes),
+                    _ => None,
+                };
                 drop(bytes);
                 if let Err(reason) = request_rules::check(rules, Sender::Network, &mut body) {
+                    return refuse(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, &reason);
+                }
+                if let Some(reason) = unfit {
                     return refuse(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, &reason);
                 }
                 if holds_files(rules, &mut body) {

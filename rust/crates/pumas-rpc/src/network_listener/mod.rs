@@ -808,6 +808,9 @@ impl NetworkEndpoint {
                 })
                 .map(|entry| networks.reach(entry))
         });
+        let certificate = (view.certificate.as_ref())
+            .and_then(|certificate| CheckedCertificate::read(&certificate.pem).ok());
+        let client_host = |listen: &Listen| listen.client_host(certificate.as_ref());
         NetworkEndpointStatus {
             enabled: view.enabled,
             listening: view.listening,
@@ -820,7 +823,7 @@ impl NetworkEndpoint {
                 encryption: listen.encryption,
                 host_names: listen.host_names.clone(),
             }),
-            base_url: chosen.map(Listen::base_url),
+            base_url: chosen.map(|listen| listen.base_url(&client_host(listen))),
             addresses: addresses
                 .iter()
                 .map(|entry| {
@@ -843,7 +846,9 @@ impl NetworkEndpoint {
             firewall: chosen
                 .zip(reach)
                 .and_then(|(listen, reach)| advice::firewall(listen, reach)),
-            examples: chosen.map(advice::examples).unwrap_or_default(),
+            examples: chosen
+                .map(|listen| advice::examples(listen, &client_host(listen)))
+                .unwrap_or_default(),
         }
     }
 }

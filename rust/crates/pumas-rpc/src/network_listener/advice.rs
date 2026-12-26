@@ -4,7 +4,7 @@
 use super::addresses::Reach;
 use super::settings::{Encryption, Listen, DOCKER_HOST_NAME};
 use crate::contract::{NetworkExample, NetworkFirewallAdvice};
-use std::net::SocketAddr;
+use std::net::IpAddr;
 
 const PEM_FILE: &str = "pumas.pem";
 
@@ -45,27 +45,34 @@ pub(super) fn firewall(listen: &Listen, reach: Reach) -> Option<NetworkFirewallA
     })
 }
 
-/// The address a container uses, and what `docker run` needs for it.
-fn from_container(listen: &Listen) -> (String, &'static str) {
-    if !listen.address.is_loopback() {
-        return (listen.address_and_port(), "");
-    }
-    if cfg!(target_os = "linux") {
-        // Docker on Linux reaches this computer's own loopback only so.
-        return (listen.address_and_port(), " --network host");
-    }
-    (format!("{DOCKER_HOST_NAME}:{}", listen.port), "")
+/// The host a container uses, and what `docker run` needs for it.
+fn from_container<'a>(listen: &Listen, host: &'a str) -> (&'a str, String) {
+    let is_name = host.parse::<IpAddr>().is_err();
+    // Docker on Linux reaches this computer's own loopback only so.
+    let (network, place) = match listen.address.is_loopback() {
+        true if cfg!(target_os = "linux") => (" --network host", listen.address.to_string()),
+        true if !is_name => return (DOCKER_HOST_NAME, String::new()),
+        true => ("", "host-gateway".to_owned()),
+        false => ("", listen.address.to_string()),
+    };
+    // A container may not find a name that this computer's network knows.
+    let known = match is_name {
+        true => format!(" --add-host {host}:{place}"),
+        false => String::new(),
+    };
+    (host, format!("{network}{known}"))
 }
 
-pub(super) fn examples(listen: &Listen) -> Vec<NetworkExample> {
+/// Commands for clients that use `host` ([`Listen::client_host`]).
+pub(super) fn examples(listen: &Listen, host: &str) -> Vec<NetworkExample> {
     let tls = listen.encryption == Encryption::Tls;
-    let scheme = if tls { "https" } else { "http" };
     let trust = if tls {
         format!(" --cacert {PEM_FILE}")
     } else {
         String::new()
     };
-    let (container, network) = from_container(listen);
+    let (container, network) = from_container(listen, host);
+    let container = listen.base_url(container);
     // Python and Node programs take the certificate to trust from these.
     let container_trust = if tls {
         format!(" \\\n  -v ./{PEM_FILE}:/{PEM_FILE}:ro -e SSL_CERT_FILE=/{PEM_FILE} -e NODE_EXTRA_CA_CERTS=/{PEM_FILE}")
@@ -82,22 +89,16 @@ pub(super) fn examples(listen: &Listen) -> Vec<NetworkExample> {
             title: format!("List the models with curl{save}"),
             command: format!(
                 "curl{trust} -H \"Authorization: Bearer $PUMAS_ENDPOINT_KEY\" {}/models",
-                listen.base_url()
+                listen.base_url(host)
             ),
         },
         NetworkExample {
             title: format!("Start a Docker container that uses the models{save}"),
             command: format!(
-                "docker run --rm{network} \\\n  -e OPENAI_BASE_URL={scheme}://{container}/v1 \\\n  -e OPENAI_API_KEY=\"$PUMAS_ENDPOINT_KEY\"{container_trust} \\\n  your-image"
+                "docker run --rm{network} \\\n  -e OPENAI_BASE_URL={container} \\\n  -e OPENAI_API_KEY=\"$PUMAS_ENDPOINT_KEY\"{container_trust} \\\n  your-image"
             ),
         },
     ]
-}
-
-impl Listen {
-    fn address_and_port(&self) -> String {
-        SocketAddr::new(self.address, self.port).to_string()
-    }
 }
 
 #[cfg(test)]
@@ -116,20 +117,26 @@ mod tests {
 
     #[test]
     fn examples_use_the_address_and_trust_the_certificate_only_with_tls() {
-        let [curl, docker] =
-            <[_; 2]>::try_from(examples(&listen("192.168.1.2", Encryption::Tls))).unwrap();
+        let [curl, docker] = <[_; 2]>::try_from(examples(
+            &listen("192.168.1.2", Encryption::Tls),
+            "192.168.1.2",
+        ))
+        .unwrap();
         assert!(curl.command.contains("--cacert pumas.pem"));
         assert!(curl.command.ends_with("https://192.168.1.2:9400/v1/models"));
         assert!(docker
             .command
             .contains("OPENAI_BASE_URL=https://192.168.1.2:9400/v1 "));
         assert!(docker.command.contains("SSL_CERT_FILE=/pumas.pem"));
-        let [curl, docker] =
-            <[_; 2]>::try_from(examples(&listen("172.17.0.1", Encryption::None))).unwrap();
+        let [curl, docker] = <[_; 2]>::try_from(examples(
+            &listen("172.17.0.1", Encryption::None),
+            "172.17.0.1",
+        ))
+        .unwrap();
         assert!(!curl.command.contains("--cacert"));
         assert!(docker.command.contains("=http://172.17.0.1:9400/v1 "));
         assert!(!docker.command.contains("pumas.pem"));
-        let docker = &examples(&listen("127.0.0.1", Encryption::None))[1].command;
+        let docker = &examples(&listen("127.0.0.1", Encryption::None), "127.0.0.1")[1].command;
         assert_eq!(
             docker.contains("--network host"),
             cfg!(target_os = "linux"),
@@ -140,6 +147,19 @@ mod tests {
             !cfg!(target_os = "linux"),
             "{docker}"
         );
+    }
+
+    #[test]
+    fn examples_use_the_name_that_the_certificate_is_for() {
+        let shown = examples(&listen("192.168.1.2", Encryption::Tls), "desk.local");
+        let [curl, docker] = <[_; 2]>::try_from(shown).unwrap();
+        assert!(curl.command.ends_with("https://desk.local:9400/v1/models"));
+        for part in [
+            " --add-host desk.local:192.168.1.2 ",
+            "OPENAI_BASE_URL=https://desk.local:9400/v1 ",
+        ] {
+            assert!(docker.command.contains(part), "{}", docker.command);
+        }
     }
 
     #[test]

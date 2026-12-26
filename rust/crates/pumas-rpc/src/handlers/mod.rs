@@ -133,7 +133,8 @@ pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
 pub(crate) use model_operations::samples;
 #[cfg(feature = "inference-plugins")]
 pub(crate) use model_operations::{
-    capability_name, enum_name, files_for, rewrite_files, FilesFor, Readers, Unread,
+    capability_name, contract_refusal, enum_name, files_for, rewrite_files, FilesFor, Readers,
+    Unread,
 };
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};

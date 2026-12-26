@@ -605,6 +605,34 @@ async fn a_runtime_gets_files_that_pumas_wrote() {
     assert!(network.pumas.sent_to_runtime().is_empty());
 }
 
+/// As on the main server: the listener writes the body anew, and that would
+/// keep only the last of them.
+#[tokio::test]
+async fn a_typed_request_with_a_field_twice_is_refused() {
+    let network = Network::plain().await;
+    let body = typed("writer").to_string();
+    for (once, twice) in [
+        (
+            "\"request_id\":",
+            "\"request_id\":\"other\",\"request_id\":",
+        ),
+        (
+            "\"capability\":",
+            "\"capability\":\"chat_generation\",\"capability\":",
+        ),
+    ] {
+        let request = network
+            .request(Method::POST, "/v1/model-operations")
+            .bearer_auth(&network.key)
+            .header("content-type", "application/json")
+            .body(body.replacen(once, twice, 1));
+        let (status, refused) = answer(request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert!(reason(&refused).contains("duplicate field"), "{refused}");
+    }
+    assert!(network.pumas.sent_to_runtime().is_empty());
+}
+
 /// Its own files are not at fault, so the caller is told to come back.
 #[tokio::test]
 async fn a_request_that_waits_too_long_for_the_files_of_others_is_told_to_retry() {
@@ -1013,6 +1041,11 @@ async fn with_tls_only_a_client_that_trusts_the_certificate_connects() {
         .await;
     assert_eq!(used["success"], true, "{used}");
     assert_eq!(used["status"]["certificate"]["source"], "supplied");
+    assert_eq!(
+        used["status"]["base_url"],
+        format!("https://desk.local:{}/v1", network.port),
+        "the certificate is not for the address"
+    );
     assert!(!used.to_string().contains("PRIVATE"));
     let client = trusting(&own);
     assert_eq!(

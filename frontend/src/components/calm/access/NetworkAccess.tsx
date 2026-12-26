@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Copy } from 'lucide-react';
 import type { NetworkEndpointSettingsInput, NetworkEndpointStatus } from '../../../types/api-access';
 import { useNetworkEndpoint } from '../../../hooks/useNetworkEndpoint';
@@ -20,6 +20,7 @@ export function NetworkAccess({ onCopy }: { onCopy: Copies }) {
   const [editing, setEditing] = useState(false);
   /** What the switch was last asked for, until the backend has answered. */
   const [wanted, setWanted] = useState<boolean | null>(null);
+  const clicks = useRef(0);
   if (!status) {
     return refusal && <p className="message error" role="alert">{refusal}</p>;
   }
@@ -27,10 +28,11 @@ export function NetworkAccess({ onCopy }: { onCopy: Copies }) {
   const isOn = wanted ?? status.enabled;
   // The switch works while a change runs: "off" ends it in the backend.
   const turn = async (enabled: boolean, next?: NetworkEndpointSettingsInput) => {
+    const click = ++clicks.current;
     setWanted(enabled);
     const made = await change((api) => api.set_network_endpoint(next ? { enabled, settings: next } : { enabled }));
     // Another click since then has its own answer to wait for.
-    setWanted((now) => (now === enabled ? null : now));
+    if (click === clicks.current) setWanted(null);
     return made;
   };
   const toggle = async () => {

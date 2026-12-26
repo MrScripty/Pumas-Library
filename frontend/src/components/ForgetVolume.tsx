@@ -3,7 +3,7 @@
  * goes with it and what stays, and gives the confirmation for exactly that; it
  * asks again when that changed meanwhile.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ForgetLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import { modelsAPI } from '../api/models';
 import { refreshAfterAction, type LibraryVolume } from '../hooks/useLibraryVolumes';
@@ -24,9 +24,9 @@ function ModelList({ label, children }: { label: string; children: React.ReactNo
 }
 
 /** Where everything is after a drive was forgotten. */
-export function ForgottenVolume({ label, outcome }: { label: string; outcome: Forgotten }) {
+function ForgottenText({ label, outcome }: { label: string; outcome: Forgotten }) {
   return (
-    <div role="status" className="flex flex-col gap-1 text-xs text-[hsl(var(--text-primary))]">
+    <>
       <p>
         {label} is forgotten.
         {outcome.saved_to && (
@@ -41,6 +41,28 @@ export function ForgottenVolume({ label, outcome }: { label: string; outcome: Fo
           <span className="break-all">{model.model_id}</span> stays: {model.reason}
         </p>
       ))}
+    </>
+  );
+}
+
+/**
+ * Says what happened to a forgotten drive. It is there before that, so that it
+ * is announced, and takes the focus of the button that went with the drive.
+ */
+export function ForgottenVolume({ forgotten }: { forgotten: { label: string; outcome: Forgotten } | null }) {
+  const region = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (forgotten) region.current?.focus();
+  }, [forgotten]);
+  return (
+    <div
+      ref={region}
+      role="status"
+      aria-label="Forgotten drive"
+      tabIndex={-1}
+      className="flex flex-col gap-1 text-xs text-[hsl(var(--text-primary))]"
+    >
+      {forgotten && <ForgottenText {...forgotten} />}
     </div>
   );
 }

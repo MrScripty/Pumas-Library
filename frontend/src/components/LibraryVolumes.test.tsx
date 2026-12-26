@@ -545,10 +545,12 @@ describe('forgetting a drive', () => {
     render(<LibraryVolumesPanel isShown />);
     fireEvent.click(await screen.findByRole('button', { name: 'Forget Second drive' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Forget this drive' }));
-    const status = await screen.findByRole('status');
+    const status = screen.getByRole('status', { name: 'Forgotten drive' });
+    await waitFor(() => expect(status).toHaveFocus());
     expect(status).toHaveTextContent('details of 1 model that left the library are saved in /library/.pumas-volumes/forgotten/one');
     expect(status).toHaveTextContent('llm/llama/split stays: Pumas keeps its files in /library/llm/llama/split');
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Forget Second drive' })).toBeNull());
+    expect(status).toHaveFocus();
   });
 });
 

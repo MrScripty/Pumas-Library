@@ -666,6 +666,15 @@ pub struct KeptModel {
     pub reason: String,
 }
 
+/// The volume that is being forgotten, while a model that was only there is
+/// deleted.
+#[derive(Debug, Clone)]
+pub(crate) struct ForgottenVolume {
+    pub(crate) volume_id: String,
+    /// The details of the model are saved here before it goes.
+    pub(crate) saved: std::path::PathBuf,
+}
+
 /// Forgetting a volume that is not coming back (ADR 0019 §3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]

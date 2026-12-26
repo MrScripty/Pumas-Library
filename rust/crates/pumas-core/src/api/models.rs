@@ -1400,16 +1400,12 @@ impl PumasApi {
         confirmation: Option<String>,
     ) -> Result<model_library::ForgetVolumeOutcome> {
         self.try_primary()?;
-        let forgotten = volume_id.to_string();
         self.primary()
             .model_library
-            .forget_library_volume_with(volume_id, confirmation, |model_id| {
-                let forgotten = forgotten.clone();
-                async move {
-                    self.primary()
-                        .delete_library_model_forgetting(&model_id, Some(forgotten))
-                        .await
-                }
+            .forget_library_volume_with(volume_id, confirmation, |model_id, forgotten| async move {
+                self.primary()
+                    .delete_library_model_forgetting(&model_id, Some(forgotten))
+                    .await
             })
             .await
     }

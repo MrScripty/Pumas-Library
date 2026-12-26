@@ -3287,13 +3287,14 @@ impl ModelLibrary {
     }
 
     /// As [`Self::delete_model_with_execution`]. `forgotten` is the volume a
-    /// person forgets: nothing of the model there is changed.
+    /// person forgets: nothing of the model there is changed, and its details
+    /// here are saved first.
     pub(crate) async fn delete_model_forgetting(
         &self,
         model_id: &str,
         cascade: bool,
         execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
-        forgotten: Option<String>,
+        forgotten: Option<super::volumes::ForgottenVolume>,
     ) -> Result<()> {
         let authority = self.mutation_authority()?;
         let tasks = authority.tasks();
@@ -3319,14 +3320,16 @@ impl ModelLibrary {
         authority: LibraryMutationAuthority,
         context: crate::api::RuntimeTaskContext,
         execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
-        forgotten: Option<String>,
+        forgotten: Option<super::volumes::ForgottenVolume>,
     ) -> Result<()> {
         let delete_records = {
             let index = self.index.clone();
             let model_id = model_id.to_string();
             let forgotten = forgotten.clone();
             move || match &forgotten {
-                Some(volume_id) => index.delete_with_forgotten_home(&model_id, volume_id),
+                Some(forgotten) => {
+                    index.delete_with_forgotten_home(&model_id, &forgotten.volume_id)
+                }
                 None => index.delete_with_records(&model_id),
             }
         };
@@ -3366,7 +3369,7 @@ impl ModelLibrary {
                 let placed_payloads = match volume_library.prepare_placed_payload_delete(
                     &targets[0].0,
                     &targets[0].1,
-                    forgotten.as_deref(),
+                    forgotten.as_ref(),
                 ) {
                     Ok(journals) => journals,
                     Err(error) => {

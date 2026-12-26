@@ -29,6 +29,7 @@ use crate::model_library::volumes::registry::{
     library_identity, lock_registry, space, AddedVolume, LibraryIdentity, RegisteredVolume,
     VolumeRegistry, VolumeResolution,
 };
+use crate::model_library::volumes::ForgottenVolume;
 use crate::model_library::volumes::{
     bytes_text, DismissFoundVolumeOutcome, FoundVolumeContents, LibraryVolume, LibraryVolumeIssue,
     LibraryVolumeIssueCode, LibraryVolumeKind, LibraryVolumeState, LibraryVolumesReport,
@@ -2730,6 +2731,14 @@ impl ModelLibrary {
                 finished.extend(unsure);
                 finished
             }
+            // The model may be on another volume since, which is away.
+            JournalPhase::Copying => ModelFiles::read(staged)
+                .map_err(|error| PumasError::io_with_path(error, staged))?
+                .regular
+                .into_iter()
+                .filter(|(_, weight)| *weight)
+                .map(|(relative, _)| not_verified(relative, 0))
+                .collect(),
             _ => return Ok(()),
         };
         // One of another size may be cut off, or another version. The copy is
@@ -2737,11 +2746,29 @@ impl ModelLibrary {
         let is_file = |path: PathBuf, size: u64| {
             std::fs::metadata(path).is_ok_and(|now| now.is_file() && now.len() == size)
         };
+        // A copy that was not verified may be cut off anywhere. It is no other
+        // version than a file it was made from that nobody has written since.
+        let is_source = |path: PathBuf, size: u64| {
+            std::fs::metadata(&path).is_ok_and(|now| now.is_file() && now.len() >= size)
+                && !self.volumes.journals.written_since(journal, &path)
+        };
         let online = !from_volume || self.volume_still_online(journal).is_ok();
         for file in &files {
+            let here = journal.model_dir.join(&file.relative);
             let there = online
-                && (is_file(journal.model_dir.join(&file.relative), file.size)
-                    || (from_volume && is_file(journal.copy_dir().join(file.there()), file.size)));
+                && match file.sha256.is_empty() {
+                    // A person may have changed the original meanwhile.
+                    true if !from_volume => here.is_file(),
+                    true => {
+                        is_source(here, file.size)
+                            || is_source(journal.copy_dir().join(file.there()), file.size)
+                    }
+                    false => {
+                        is_file(here, file.size)
+                            || (from_volume
+                                && is_file(journal.copy_dir().join(file.there()), file.size))
+                    }
+                };
             if !there {
                 return Err(PumasError::Other(format!(
                     "{} of {} is missing, changed or away where it was copied from, so the copy in {} \
@@ -2790,13 +2817,7 @@ impl ModelLibrary {
             if size == 0 || known.is_some_and(|known| size < known.size) {
                 continue;
             }
-            unsure.push(ManifestFile {
-                relative: relative.to_path_buf(),
-                size,
-                sha256: String::new(),
-                source: None,
-                copied_from: None,
-            });
+            unsure.push(not_verified(relative.to_path_buf(), size));
         }
         Ok((finished, unsure))
     }
@@ -3429,13 +3450,14 @@ impl ModelLibrary {
     /// Before a model directory is deleted: refuse while a move holds the
     /// model; otherwise journal the removal of its placed payloads. A
     /// payload on an offline volume is removed when the volume is connected
-    /// again. What is on a volume that is being `forgotten` stays as it is.
+    /// again. What is on a volume that is being `forgotten` stays as it is, and
+    /// the details of the model are saved.
     /// Runs under the deletion's held mutation.
     pub(crate) fn prepare_placed_payload_delete(
         &self,
         model_id: &str,
         model_dir: &Path,
-        forgotten: Option<&str>,
+        forgotten: Option<&ForgottenVolume>,
     ) -> Result<Vec<MoveJournal>> {
         if self.volumes.running_move(model_id).is_some() {
             return Err(PumasError::Validation {
@@ -3460,10 +3482,12 @@ impl ModelLibrary {
                 ),
             });
         }
-        if let Some(volume_id) = forgotten {
-            self.require_only_on_forgotten(model_id, volume_id)?;
+        if let Some(forgotten) = forgotten {
+            self.require_only_on_forgotten(model_id, &forgotten.volume_id)?;
+            self.save_forgotten(model_id, &forgotten.saved)?;
         }
-        let stays_there = |volume_id: &str| forgotten == Some(volume_id);
+        let stays_there =
+            |volume_id: &str| forgotten.is_some_and(|forgotten| forgotten.volume_id == volume_id);
         let home = self
             .index
             .home_of(model_id)?
@@ -3580,6 +3604,17 @@ impl ModelLibrary {
                 ),
             }
         }
+    }
+}
+
+/// A copy that nothing was recorded of.
+fn not_verified(relative: PathBuf, size: u64) -> ManifestFile {
+    ManifestFile {
+        relative,
+        size,
+        sha256: String::new(),
+        source: None,
+        copied_from: None,
     }
 }
 

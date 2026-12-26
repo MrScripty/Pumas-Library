@@ -169,11 +169,12 @@ impl crate::api::PrimaryState {
     }
 
     /// As [`Self::delete_library_model`]. `forgotten` is the volume a person
-    /// forgets: nothing of the model there is changed.
+    /// forgets: nothing of the model there is changed, and its details here are
+    /// saved first.
     pub(crate) async fn delete_library_model_forgetting(
         &self,
         model_id: &str,
-        forgotten: Option<String>,
+        forgotten: Option<crate::model_library::volumes::ForgottenVolume>,
     ) -> Result<()> {
         let Some(client) = self.hf_client.clone() else {
             return self

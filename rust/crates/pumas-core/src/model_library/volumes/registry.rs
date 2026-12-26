@@ -961,6 +961,20 @@ impl VolumeRegistry {
             .unwrap_or(at_registered)
     }
 
+    /// What each place of the volume's filesystem says, its own first.
+    pub(crate) fn resolve_everywhere(
+        &self,
+        volume: &RegisteredVolume,
+    ) -> Vec<(PathBuf, VolumeResolution)> {
+        std::iter::once(volume.root.clone())
+            .chain(self.found_by_identity(volume))
+            .map(|root| {
+                let found = check_root(volume, &root, self);
+                (root, found)
+            })
+            .collect()
+    }
+
     /// The other places the volume's filesystem is mounted at now.
     fn found_by_identity(&self, volume: &RegisteredVolume) -> Vec<PathBuf> {
         let (Some(identity), Some(relative)) = (volume.volume_identity, &volume.mount_relative)

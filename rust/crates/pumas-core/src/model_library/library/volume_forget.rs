@@ -6,24 +6,28 @@
 //! 1. Unfinished moves that wait for the volume are settled with what is on
 //!    the main drive. A copy from the volume can be the last one: finished
 //!    ones take their places, and what is in doubt is kept beside the model.
-//! 2. Models that have files elsewhere stay with those, without their links
+//! 2. The records and small files of the models that are only on the volume
+//!    are saved under `.pumas-volumes/forgotten/`. Then each is deleted here,
+//!    after what was written since was saved too.
+//! 3. Models that have files elsewhere stay with those, without their links
 //!    into the volume.
-//! 3. The records and small files of the other models are saved under
-//!    `.pumas-volumes/forgotten/`, and the models are deleted here.
 //! 4. The registration is removed.
 //!
 //! The volume stays registered until the last step, so an interrupted
 //! forgetting is repeated, or undone by connecting the drive: its homes decide
-//! again, and models that were already removed are added again. Nothing on the
-//! volume is written, and every step stops when it is connected.
+//! again, and models that were already removed are added again. Only between
+//! the last two steps, which follow each other at once, its copy of a model
+//! that stays would be a second one. Nothing on the volume is written, and
+//! every step stops when it is connected.
 
 use super::volume_homes::{being_switched, change_refusal};
 use super::*;
 use crate::model_library::volumes::homes::{self, exists, replaced_dir, take_name};
 use crate::model_library::volumes::{
-    ForgetVolumeOutcome, KeptModel, VolumeOfflineCategory, VolumeOfflineCode, FORGOTTEN_DIR,
-    LIBRARY_STATE_DIR,
+    ForgetVolumeOutcome, ForgottenVolume, KeptModel, VolumeOfflineCategory, VolumeOfflineCode,
+    FORGOTTEN_DIR, LIBRARY_STATE_DIR,
 };
+use crate::platform::platform_display_path;
 use sha2::{Digest, Sha256};
 use std::future::Future;
 
@@ -50,9 +54,8 @@ impl ModelLibrary {
         volume_id: &str,
         confirmation: Option<String>,
     ) -> Result<ForgetVolumeOutcome> {
-        self.forget_library_volume_with(volume_id, confirmation, |model_id| {
+        self.forget_library_volume_with(volume_id, confirmation, |model_id, forgotten| {
             let library = self.clone();
-            let forgotten = volume_id.to_string();
             async move {
                 library
                     .delete_model_forgetting(&model_id, true, None, Some(forgotten))
@@ -71,7 +74,7 @@ impl ModelLibrary {
         delete: Delete,
     ) -> Result<ForgetVolumeOutcome>
     where
-        Delete: Fn(String) -> Deleted,
+        Delete: Fn(String, ForgottenVolume) -> Deleted,
         Deleted: Future<Output = Result<()>>,
     {
         let library = self.clone();
@@ -85,11 +88,24 @@ impl ModelLibrary {
             Ok(forgetting) => forgetting,
             Err(answer) => return Ok(answer),
         };
-        let mut failed = Vec::new();
+        let mut failed = BTreeMap::new();
         for model_id in &forgetting.removed {
-            if let Err(error) = delete(model_id.clone()).await {
+            let asked_at = Instant::now();
+            let deleted = loop {
+                let forgotten = ForgottenVolume {
+                    volume_id: volume_id.to_string(),
+                    saved: forgetting.saved.clone(),
+                };
+                match delete(model_id.clone(), forgotten).await {
+                    Err(PumasError::DownloadRootBusy) if self.may_wait(asked_at) => {
+                        tokio::time::sleep(SWITCH_RETRY).await;
+                    }
+                    deleted => break deleted,
+                }
+            };
+            if let Err(error) = deleted {
                 tracing::warn!(model_id, %error, "A model of a forgotten volume was not removed");
-                failed.push(format!("{model_id}: {error}"));
+                failed.insert(model_id.clone(), error.to_string());
             }
             self.volumes.stop("forget: model removed")?;
         }
@@ -98,6 +114,29 @@ impl ModelLibrary {
             .spawn_blocking(move || library.finish_forgetting(forgetting, &failed))
             .await
             .map_err(join_error("forget a library volume"))?
+    }
+
+    fn may_wait(&self, asked_at: Instant) -> bool {
+        asked_at.elapsed() < WAIT_FOR_LIBRARY && !self.volumes.closing.cancelled()
+    }
+
+    /// Do `work` while nothing else writes the library, waiting for it.
+    fn when_free<T>(&self, work: impl FnOnce() -> Result<T>) -> Result<T> {
+        let authority = self.mutation_authority()?;
+        let asked_at = Instant::now();
+        let _grant = loop {
+            match authority.root().try_acquire_execution_grant() {
+                Err(PumasError::DownloadRootBusy) if self.may_wait(asked_at) => {
+                    std::thread::sleep(SWITCH_RETRY);
+                }
+                grant => break grant?,
+            }
+        };
+        if self.volumes.closing.cancelled() {
+            return Err(change_refusal("Pumas is closing"));
+        }
+        let _homes = lock(&self.volumes.homes_lock);
+        work()
     }
 
     /// Why a volume cannot be forgotten now. `None` when it is away.
@@ -112,30 +151,40 @@ impl ModelLibrary {
         let label = &volume.label;
         let connected =
             |why: String| Some(VolumeRefusal::new(VolumeRefusalCode::VolumeConnected, why));
-        Ok(match registry.resolve(&volume) {
-            VolumeResolution::Online { .. } => connected(format!(
-                "{label} is connected. Only a drive that is gone for good is forgotten. Move its \
-                 models to {PRIMARY_VOLUME_LABEL}, or delete them, and then remove the volume"
-            )),
-            VolumeResolution::Offline { code, reason }
-                if code.category() == VolumeOfflineCategory::Unusable =>
-            {
-                connected(format!(
-                    "{label} seems to be connected, but cannot be used: {reason}. To forget it \
-                     anyway, disconnect its drive first"
-                ))
+        // Every place its filesystem is at: it can be connected at another one
+        // and be unusable there.
+        for (root, resolution) in registry.resolve_everywhere(&volume) {
+            match resolution {
+                VolumeResolution::Online { .. } => {
+                    return Ok(connected(format!(
+                        "{label} is connected. Only a drive that is gone for good is forgotten. \
+                         Move its models to {PRIMARY_VOLUME_LABEL}, or delete them, and then \
+                         remove the volume"
+                    )))
+                }
+                VolumeResolution::Offline { code, reason }
+                    if code.category() == VolumeOfflineCategory::Unusable =>
+                {
+                    return Ok(connected(format!(
+                        "{label} seems to be connected, but cannot be used: {reason}. To forget it \
+                         anyway, disconnect its drive first"
+                    )))
+                }
+                // Only the marker is lost, and the models are still there.
+                VolumeResolution::Offline {
+                    code: VolumeOfflineCode::MarkerMissing,
+                    ..
+                } if exists(&root.join(VOLUME_STATE_DIR)) => {
+                    return Ok(connected(format!(
+                        "{} still holds files of {label}, although its marker is missing. Add that \
+                         folder again to use them",
+                        platform_display_path(&root)
+                    )))
+                }
+                VolumeResolution::Offline { .. } => {}
             }
-            // Only the marker is lost, and the models are still there.
-            VolumeResolution::Offline {
-                code: VolumeOfflineCode::MarkerMissing,
-                ..
-            } if exists(&volume.root.join(VOLUME_STATE_DIR)) => connected(format!(
-                "{} still holds files of {label}, although its marker is missing. Add that folder \
-                 again to use them",
-                volume.root.display()
-            )),
-            VolumeResolution::Offline { .. } => None,
-        })
+        }
+        Ok(None)
     }
 
     /// Everything up to deleting the models, or the answer when it ends here.
@@ -145,21 +194,15 @@ impl ModelLibrary {
         if let Err(answer) = self.confirmed_plan(volume_id, confirmation)? {
             return Ok(Err(answer));
         }
-        let authority = self.mutation_authority()?;
-        let asked_at = Instant::now();
-        let _grant = loop {
-            match authority.root().try_acquire_execution_grant() {
-                Ok(grant) => break grant,
-                Err(PumasError::DownloadRootBusy) if asked_at.elapsed() < WAIT_FOR_LIBRARY => {
-                    if self.volumes.closing.cancelled() {
-                        return Err(change_refusal("Pumas is closing"));
-                    }
-                    std::thread::sleep(SWITCH_RETRY);
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        let _homes = lock(&self.volumes.homes_lock);
+        self.when_free(|| self.settle_for_forgetting(volume_id, confirmation))
+    }
+
+    /// Settle what waits for the volume. The caller holds the library.
+    fn settle_for_forgetting(
+        &self,
+        volume_id: &str,
+        confirmation: Option<&str>,
+    ) -> Result<Prepared> {
         let (_, agreed, mut kept) = match self.confirmed_plan(volume_id, confirmation)? {
             Ok(plan) => plan,
             Err(answer) => return Ok(Err(answer)),
@@ -167,6 +210,9 @@ impl ModelLibrary {
         let mut notes = BTreeMap::new();
         for journal in self.volumes.journals.list()? {
             if journal.volume_id == volume_id {
+                if let Some(refusal) = self.forget_refusal(volume_id)? {
+                    return Ok(Err(refusal.into()));
+                }
                 let aside = self.settle_without_volume(&journal)?;
                 if !aside.is_empty() {
                     notes.insert(journal.model_id.clone(), aside.join("; "));
@@ -195,70 +241,101 @@ impl ModelLibrary {
                 model.reason = format!("{}. {note}", model.reason);
             }
         }
-        let saved_at = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ");
-        let forgetting = Forgetting {
-            saved: self.forgotten_dir().join(format!("{saved_at}-{volume_id}")),
-            volume,
-            removed,
-            kept,
-        };
-        for model in &forgetting.kept {
-            self.keep_without_volume(&model.model_id, volume_id)?;
-            self.volumes.stop("forget: model kept")?;
-        }
-        for model_id in &forgetting.removed {
-            let saved = self.save_forgotten(model_id, &forgetting.saved);
-            if let Err(error) = saved {
+        let saved_at = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
+        // One folder for each volume holds what all attempts saved.
+        let saved = self.forgotten_dir().join(volume_id).join(saved_at);
+        for model_id in &removed {
+            if let Err(error) = self.save_forgotten(model_id, &saved) {
                 // Nothing was removed yet, and trying again saves all anew.
-                let _ = remove_dir_if_present(&forgetting.saved);
+                let _ = remove_dir_if_present(&saved);
+                let _ = std::fs::remove_dir(saved_for(&saved));
                 return Err(error);
             }
             self.volumes.stop("forget: model saved")?;
         }
-        Ok(Ok(forgetting))
-    }
-
-    fn finish_forgetting(
-        &self,
-        forgetting: Forgetting,
-        failed: &[String],
-    ) -> Result<ForgetVolumeOutcome> {
-        let Forgetting {
+        Ok(Ok(Forgetting {
+            saved,
             volume,
             removed,
             kept,
-            saved,
-        } = forgetting;
-        if let Some(refusal) = self.forget_refusal(&volume.volume_id)? {
-            return Ok(refusal.into());
-        }
+        }))
+    }
+
+    /// Let go of the volume after its models were deleted, except the `failed`
+    /// ones. The caller holds nothing.
+    fn finish_forgetting(
+        &self,
+        forgetting: Forgetting,
+        failed: &BTreeMap<String, String>,
+    ) -> Result<ForgetVolumeOutcome> {
+        let refused = |VolumeRefusal { code, reason }| {
+            // Those that did go are not told otherwise.
+            let gone = forgetting.removed.len() - failed.len();
+            let reason = match gone {
+                0 => reason,
+                _ => format!(
+                    "{reason}. {gone} model(s) already left the library; their details are saved in {}",
+                    platform_display_path(saved_for(&forgetting.saved))
+                ),
+            };
+            ForgetVolumeOutcome::Refused { code, reason }
+        };
+        let volume = &forgetting.volume;
         if !failed.is_empty() {
-            return Ok(VolumeRefusal::new(
+            let failed: Vec<_> = failed
+                .iter()
+                .map(|(model_id, error)| format!("{model_id}: {error}"))
+                .collect();
+            return Ok(refused(VolumeRefusal::new(
                 VolumeRefusalCode::VolumeInUse,
                 format!(
                     "{} of {} model(s) of {} could not be removed, so it stays in the list ({}). \
                      Try again when the reason is gone",
                     failed.len(),
-                    removed.len(),
+                    forgetting.removed.len(),
                     volume.label,
                     failed.join("; ")
                 ),
-            )
-            .into());
+            )));
         }
-        // It refuses when a model came to use the volume meanwhile.
-        let outcome = self.unregister_library_volume_sync(&volume.volume_id)?;
-        self.volumes.changed.notify_one();
-        Ok(match outcome {
-            UnregisterVolumeOutcome::Refused { code, reason } => {
-                ForgetVolumeOutcome::Refused { code, reason }
+        let let_go = self.when_free(|| {
+            let kept_now = match self.plan_forgetting(&volume.volume_id)? {
+                Ok((_, removed, kept)) if removed.is_empty() => kept,
+                Ok(_) => {
+                    return refusal(
+                        VolumeRefusalCode::VolumeInUse,
+                        format!(
+                        "the models of {} changed meanwhile, so it stays in the list. Try again",
+                        volume.label
+                    ),
+                    )
+                }
+                Err(refused) => return Ok(Err(refused)),
+            };
+            for model in &kept_now {
+                self.keep_without_volume(&model.model_id, &volume.volume_id)?;
+                self.volumes.stop("forget: model kept")?;
             }
-            UnregisterVolumeOutcome::Unregistered { volume_id } => ForgetVolumeOutcome::Forgotten {
-                volume_id,
-                saved_to: (!removed.is_empty()).then(|| saved.display().to_string()),
-                removed,
-                kept,
-            },
+            // It refuses when a model came to use the volume meanwhile.
+            Ok(
+                match self.unregister_library_volume_sync(&volume.volume_id)? {
+                    UnregisterVolumeOutcome::Refused { code, reason } => {
+                        Err(VolumeRefusal::new(code, reason))
+                    }
+                    UnregisterVolumeOutcome::Unregistered { .. } => Ok(()),
+                },
+            )
+        })?;
+        if let Err(refusal) = let_go {
+            return Ok(refused(refusal));
+        }
+        self.volumes.changed.notify_one();
+        Ok(ForgetVolumeOutcome::Forgotten {
+            volume_id: volume.volume_id.clone(),
+            saved_to: (!forgetting.removed.is_empty())
+                .then(|| platform_display_path(saved_for(&forgetting.saved))),
+            removed: forgetting.removed,
+            kept: forgetting.kept,
         })
     }
 
@@ -370,6 +447,21 @@ impl ModelLibrary {
     ) -> Result<Option<String>> {
         let main = self.library_root.join(model_id);
         for journal in journals {
+            if journal.model_id == model_id
+                && journal.volume_id != volume_id
+                && journal.kind.direction().is_some()
+                && !journal.model_deleted
+                && self.may_hold_a_copy(journal, registered)
+            {
+                // Deleting the model would remove it there.
+                return Ok(Some(format!(
+                    "an unfinished move left a copy of its files on {}",
+                    registered
+                        .iter()
+                        .find(|volume| volume.volume_id == journal.volume_id)
+                        .map_or("a volume that was removed", |volume| volume.label.as_str())
+                )));
+            }
             if journal.model_id != model_id
                 || journal.volume_id != volume_id
                 || journal.kind != JournalKind::ToPrimary
@@ -380,7 +472,7 @@ impl ModelLibrary {
             if journal.phase != JournalPhase::Copying {
                 return Ok(Some(format!(
                     "its files were already copied to {PRIMARY_VOLUME_LABEL}, to {}",
-                    main.display()
+                    platform_display_path(&main)
                 )));
             }
             let staging = self.volumes.journals.primary_staging(&journal.move_id);
@@ -393,7 +485,7 @@ impl ModelLibrary {
                     "{} of its files were already copied to {PRIMARY_VOLUME_LABEL}. Pumas keeps \
                      them in {}. Files that are only on the volume go with it",
                     finished.len() + unsure.len(),
-                    main.display()
+                    platform_display_path(&main)
                 )));
             }
         }
@@ -411,7 +503,7 @@ impl ModelLibrary {
             if files.regular.values().any(|weight| *weight) {
                 return Ok(Some(format!(
                     "copies of its files that are not in use are kept in {}",
-                    aside.display()
+                    platform_display_path(&aside)
                 )));
             }
         }
@@ -436,6 +528,31 @@ impl ModelLibrary {
             return Ok(Some("it links to files in other places".into()));
         }
         Ok(None)
+    }
+
+    /// Whether an unfinished move has, or may have, model files on its volume.
+    fn may_hold_a_copy(&self, journal: &MoveJournal, registered: &[RegisteredVolume]) -> bool {
+        let Some(volume) = registered
+            .iter()
+            .find(|volume| volume.volume_id == journal.volume_id)
+        else {
+            return false;
+        };
+        let resolution = self.volumes.registry().resolve(volume);
+        let Some(root) = resolution.online_root() else {
+            return true;
+        };
+        let here = MoveJournal {
+            volume_root: root.to_path_buf(),
+            ..journal.clone()
+        };
+        [here.volume_staging(), here.copy_dir()]
+            .iter()
+            .filter(|folder| exists(folder))
+            .any(|folder| {
+                ModelFiles::read(folder)
+                    .map_or(true, |files| files.regular.values().any(|weight| *weight))
+            })
     }
 
     /// Settle a move or a cleanup that waits for a volume that is gone, with
@@ -470,22 +587,33 @@ impl ModelLibrary {
     fn use_finished_copies(&self, journal: &MoveJournal, staging: &Path) -> Result<Vec<String>> {
         let aside = replaced_dir(&self.library_root, &journal.model_id);
         let mut told = Vec::new();
-        let (mut finished, mut unsure) = self.copied_back(journal, staging)?;
+        let (mut finished, unsure) = self.copied_back(journal, staging)?;
         let manifest = self.volumes.journals.read_manifest(&journal.payload_id)?;
-        unsure.retain(|file| {
+        let mut in_doubt = Vec::new();
+        for file in unsure {
             let known = manifest
                 .as_ref()
                 .and_then(|manifest| manifest.file(&file.relative));
-            let whole = known.is_some_and(|known| {
-                hash_file(&staging.join(&file.relative), &self.volumes.closing)
-                    .is_ok_and(|hash| hash == known.sha256)
-            });
+            let whole = match known {
+                Some(known) => {
+                    match hash_file(&staging.join(&file.relative), &self.volumes.closing) {
+                        Ok(hash) => hash == known.sha256,
+                        // It says nothing about the file.
+                        Err(_) if self.volumes.closing.cancelled() => {
+                            return Err(change_refusal("Pumas is closing"))
+                        }
+                        Err(_) => false,
+                    }
+                }
+                None => false,
+            };
             if whole {
-                finished.push(file.clone());
+                finished.push(file);
+            } else {
+                in_doubt.push(file);
             }
-            !whole
-        });
-        let in_doubt = unsure.iter().map(|file| (file, false));
+        }
+        let in_doubt = in_doubt.iter().map(|file| (file, false));
         for (file, whole) in finished.iter().map(|file| (file, true)).chain(in_doubt) {
             let copy = staging.join(&file.relative);
             let place = journal.model_dir.join(&file.relative);
@@ -538,7 +666,7 @@ impl ModelLibrary {
                 } else {
                     "may not be complete"
                 },
-                kept_at.display()
+                platform_display_path(&kept_at)
             ));
         }
         Ok(told)
@@ -578,8 +706,9 @@ impl ModelLibrary {
     }
 
     /// Save the records and small files of a model that goes, laid out as on
-    /// a volume, so that nothing a person recorded is lost for good.
-    fn save_forgotten(&self, model_id: &str, saved: &Path) -> Result<()> {
+    /// a volume, so that nothing a person recorded is lost for good. Again
+    /// when the model is held for its deletion, with what was written since.
+    pub(super) fn save_forgotten(&self, model_id: &str, saved: &Path) -> Result<()> {
         let library = volume_library(saved);
         std::fs::create_dir_all(&library)
             .map_err(|error| PumasError::io_with_path(error, &library))?;
@@ -605,13 +734,34 @@ impl ModelLibrary {
                 std::fs::create_dir_all(parent)
                     .map_err(|error| PumasError::io_with_path(error, parent))?;
             }
-            // The original is deleted next, so a second name is enough.
-            if std::fs::hard_link(entry.path(), &target).is_err() {
-                homes::copy_file(&main, &folder, relative, homes::InPlaceOf::Nothing)?;
-            }
+            let in_place_of = match std::fs::symlink_metadata(&target) {
+                Ok(_) if homes::same_content(entry.path(), &target, &self.volumes.closing)? => {
+                    continue;
+                }
+                // It was written since it was saved, a moment ago.
+                Ok(saved) => homes::InPlaceOf::File(homes::Stamp::of(&saved)),
+                Err(_) => homes::InPlaceOf::Nothing,
+            };
+            homes::copy_file(&main, &folder, relative, in_place_of)?;
         }
-        sync_tree(saved)
+        sync_tree(saved)?;
+        // The folders above are new too.
+        let mut above = saved.parent();
+        while let Some(folder) = above {
+            sync_dir(folder)?;
+            if folder == self.library_root {
+                break;
+            }
+            above = folder.parent();
+        }
+        Ok(())
     }
+}
+
+/// The folder of all that was saved of a volume, of which `saved` is the
+/// newest.
+fn saved_for(saved: &Path) -> &Path {
+    saved.parent().unwrap_or(saved)
 }
 
 /// Names what a person agreed to.
@@ -645,7 +795,7 @@ fn warning(
         text.push_str(&format!(
             " Models that are only there leave the library, with your notes and changes. A copy of \
              those details is saved in {}; Pumas does not use it.",
-            saved.display()
+            platform_display_path(saved)
         ));
     }
     if !kept.is_empty() {

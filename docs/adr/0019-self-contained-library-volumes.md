@@ -149,8 +149,10 @@ if it is connected again it is offered as a found drive (§7).
 
 - The warning lists the models that go and the ones that stay. A person confirms
   that very list: if it changed meanwhile, Pumas asks again.
-- A model stays when it has a weight file or a link in another place. It keeps
-  those and loses its links into the drive.
+- A model stays when it has a weight file or a link in another place, or when a
+  move that stopped may have left a copy on another volume. It keeps those and
+  loses its links into the drive. A copy on another volume is not removed while
+  the model's own files cannot be read.
 - A move that waited for the drive is settled with what is on the main drive.
   Files that a move back had already copied may be the last ones, so they are
   kept, also when the move stopped while copying. Finished copies take their
@@ -159,11 +161,16 @@ if it is connected again it is offered as a found drive (§7).
   names that folder. Until then such copies wait for the drive: when it comes
   back, the move is undone and they are removed.
 - The records and small files of the models that go are saved first, laid out as
-  on a volume, in `.pumas-volumes/forgotten/<time>-<volume_id>/`. Pumas never
-  reads them by itself.
-- It is refused while the drive is connected, also when it cannot be used, and
-  every step checks that again. The registration goes last, so a forgetting that
-  was interrupted is repeated, or undone by connecting the drive.
+  on a volume, in `.pumas-volumes/forgotten/<volume_id>/<time>/`. What is
+  written until a model is deleted is saved too. Pumas never reads them by
+  itself.
+- It is refused while the drive is connected, at its own place or another one
+  and also when it cannot be used, and every step checks that again. The answer
+  then says which models already left and where their details are.
+- The models that stay lose their links last, right before the registration goes.
+  So a forgetting that was interrupted is repeated, or undone by connecting the
+  drive. Only when Pumas was stopped between these two is the drive's copy of
+  such a model reported as a second one.
 
 ### 4. When a volume returns
 

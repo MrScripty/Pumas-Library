@@ -135,6 +135,17 @@ fn files_below(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
+fn only_folder(dir: &Path) -> PathBuf {
+    let folders: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let [folder] = &folders[..] else {
+        panic!("{folders:?}");
+    };
+    folder.clone()
+}
+
 fn whole(dir: &Path) {
     for name in FILES {
         assert!(is_regular(&dir.join(name)), "{name}");
@@ -175,8 +186,9 @@ async fn a_lost_drive_is_forgotten_after_a_warning_and_can_come_back() {
     assert!(lost.library().index().get(MODEL).unwrap().is_none());
     assert!(lost.library().index().get(OTHER).unwrap().is_some());
 
-    // What a person recorded is saved, laid out as on a volume.
-    let saved = saved.unwrap();
+    // What a person recorded is saved, laid out as on a volume, in the only
+    // folder of the one that was told.
+    let saved = only_folder(&saved.unwrap());
     let there = VolumeIndex::open_to_read(&volume_library(&saved)).unwrap();
     assert!(there.records(MODEL).unwrap().same(&records));
     drop(there);
@@ -541,9 +553,9 @@ async fn files_copied_back_before_the_drive_left_are_removed_when_it_is_back() {
 
 const STEPS: [&str; 5] = [
     "forget: move settled",
-    "forget: model kept",
     "forget: model saved",
     "forget: model removed",
+    "forget: model kept",
     "",
 ];
 
@@ -597,9 +609,13 @@ async fn a_stopped_forgetting_is_repeated_or_undone_by_the_drive() {
                 for (model_id, name) in names {
                     let file = lost.fixture.library_root.join(model_id).join(name);
                     let reads = std::fs::read(&file);
-                    // The model that stays was cut loose: the drive's copy is
-                    // a second one, which Pumas reports.
-                    if reads.is_err() && model_id == "llm/acme/kept" {
+                    // Only at the last step before the volume leaves the list:
+                    // the model that stays was cut loose, and the drive's copy
+                    // is a second one, which Pumas reports.
+                    if reads.is_err()
+                        && model_id == "llm/acme/kept"
+                        && *step == "forget: model kept"
+                    {
                         let there = home_dir(&lost.fixture.drive, model_id).join(name);
                         assert!(there.is_file(), "{when}: {name}");
                         continue;
@@ -623,6 +639,175 @@ async fn a_stopped_forgetting_is_repeated_or_undone_by_the_drive() {
                 assert_eq!(left, ["llm/acme/kept", "llm/acme/moving"], "{when}");
             }
         }
+    }
+}
+
+/// The drive is connected again between two steps of forgetting: it stops,
+/// the volume stays, and nothing is lost. What had left is added again.
+#[tokio::test]
+async fn a_drive_that_returns_while_it_is_forgotten_stops_it() {
+    for step in STEPS.iter().take(3) {
+        let Some(mut lost) = with_everything().await else {
+            return;
+        };
+        let (.., confirmation) = lost.ask().await;
+        let (away, drive) = (lost.away(), lost.fixture.drive.clone());
+        let returns = std::sync::Once::new();
+        let at = *step;
+        *lock(&lost.library().volumes.at_step) = Some(Arc::new(move |now: &str| {
+            if now == at {
+                returns.call_once(|| std::fs::rename(&away, &drive).unwrap());
+            }
+        }));
+        match lost.forget(Some(&confirmation)).await.unwrap() {
+            ForgetVolumeOutcome::Refused { code, reason } => {
+                let told = [
+                    VolumeRefusalCode::VolumeConnected,
+                    VolumeRefusalCode::VolumeInUse,
+                ];
+                assert!(told.contains(&code), "{step}: {code:?}: {reason}");
+                assert!(reason.contains("is connected"), "{step}: {reason}");
+                if *step == "forget: model removed" {
+                    assert!(reason.contains("already left"), "{step}: {reason}");
+                    assert!(reason.contains("forgotten"), "{step}: {reason}");
+                }
+            }
+            other => panic!("{step}: {other:?}"),
+        }
+        restart(&mut lost.fixture).await;
+        lost.library().read_volumes(true).unwrap();
+        for (model_id, name) in [
+            (MODEL, FILES[0]),
+            (OTHER, "other.gguf"),
+            ("llm/acme/kept", "kept.gguf"),
+            ("llm/acme/kept", "more.gguf"),
+            ("llm/acme/moving", "moving.gguf"),
+        ] {
+            let file = lost.fixture.library_root.join(model_id).join(name);
+            assert!(std::fs::read(&file).is_ok(), "{step}: {}", file.display());
+        }
+        let row = lost.library().index().get(MODEL).unwrap().unwrap();
+        assert_eq!(row.metadata["notes"], "chosen by hand", "{step}");
+    }
+}
+
+/// A move to another volume stopped, the model went to this one, and this one
+/// is lost: what the first move had copied may be the last of it.
+#[tokio::test]
+async fn a_copy_that_a_stopped_move_left_on_another_volume_is_kept() {
+    for (phase, copied) in [(JournalPhase::Verified, 0), (JournalPhase::Copying, 1)] {
+        let when = format!("{phase:?}");
+        let Some(mut lost) = Lost::new().await else {
+            return;
+        };
+        let third = lost.fixture.drive.with_file_name("third");
+        std::fs::create_dir(&third).unwrap();
+        let RegisterVolumeOutcome::Registered { volume } = lost
+            .library()
+            .register_library_volume(&third, Some("Third drive".into()), false)
+            .await
+            .unwrap()
+        else {
+            panic!("the third drive was refused");
+        };
+        lost.library().set_volume_crash_point(Some((phase, copied)));
+        move_and_wait(lost.library(), MODEL, &volume.volume_id).await;
+        lost.library().set_volume_crash_point(None);
+        let third_away = third.with_file_name("third-away");
+        std::fs::rename(&third, &third_away).unwrap();
+        restart(&mut lost.fixture).await;
+        let status = move_and_wait(lost.library(), MODEL, &lost.volume).await;
+        assert_eq!(
+            status.phase,
+            ModelMovePhase::Completed,
+            "{when}: {status:?}"
+        );
+        let copy = files_below(&third_away.join(VOLUME_STATE_DIR).join(STAGING_DIR));
+        assert!(!copy.is_empty(), "{when}");
+
+        // The other drive returns while the model's is away: its copy stays.
+        lost.unplug().await;
+        std::fs::rename(&third_away, &third).unwrap();
+        restart(&mut lost.fixture).await;
+        lost.library().recover_volume_moves().await.unwrap();
+        let staging = third.join(VOLUME_STATE_DIR).join(STAGING_DIR);
+        assert_eq!(files_below(&staging), copy, "{when}");
+
+        let (removed, kept, confirmation) = lost.ask().await;
+        assert!(removed.is_empty(), "{when}: {removed:?}");
+        assert!(kept[0].reason.contains("Third drive"), "{when}: {kept:?}");
+        let outcome = lost.forget(Some(&confirmation)).await.unwrap();
+        assert!(
+            matches!(outcome, ForgetVolumeOutcome::Forgotten { .. }),
+            "{when}: {outcome:?}"
+        );
+        restart(&mut lost.fixture).await;
+        lost.library().recover_volume_moves().await.unwrap();
+        assert_eq!(files_below(&staging), copy, "{when}");
+        assert!(lost.library().index().get(MODEL).unwrap().is_some());
+        let report = lost.library().list_library_volumes().await.unwrap();
+        assert!(!report.issues.is_empty(), "{when}");
+    }
+}
+
+/// A note that is added after the question is saved too.
+#[tokio::test]
+async fn a_file_that_was_added_just_before_a_model_goes_is_saved() {
+    let Some(mut lost) = Lost::homed().await else {
+        return;
+    };
+    add_model(lost.library(), OTHER, &["other.gguf"]).await;
+    move_and_wait(lost.library(), OTHER, &lost.volume).await;
+    lost.unplug().await;
+    let (removed, _, confirmation) = lost.ask().await;
+    assert_eq!(removed, [OTHER, MODEL]);
+    let note = lost.dir.join("note.txt");
+    let added = std::sync::Once::new();
+    *lock(&lost.library().volumes.at_step) = Some(Arc::new(move |now: &str| {
+        if now == "forget: model removed" {
+            added.call_once(|| std::fs::write(&note, "late").unwrap());
+        }
+    }));
+    let outcome = lost.forget(Some(&confirmation)).await.unwrap();
+    let ForgetVolumeOutcome::Forgotten { saved_to, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    let saved = only_folder(Path::new(&saved_to.unwrap()));
+    let note = home_dir(&saved, MODEL).join("note.txt");
+    assert_eq!(std::fs::read(note).unwrap(), b"late");
+}
+
+/// A cut-off copy goes when the drive has the file, also when nothing here
+/// says how long that is.
+#[tokio::test]
+async fn a_cut_off_copy_of_a_home_without_hashes_is_removed() {
+    let Some(mut lost) = Lost::homed().await else {
+        return;
+    };
+    lost.library()
+        .set_volume_crash_point(Some((JournalPhase::Copying, 1)));
+    move_and_wait(lost.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    let journals = &lost.library().volumes.journals;
+    let mut journal = journals.list().unwrap().remove(0);
+    let name = journal.files[0].relative.clone();
+    let staging = journals.primary_staging(&journal.move_id);
+    let copy = std::fs::read(staging.join(&name)).unwrap();
+    std::fs::write(staging.join(&name), &copy[..copy.len() - 1]).unwrap();
+    let mut manifest = journals
+        .read_manifest(&journal.payload_id)
+        .unwrap()
+        .unwrap();
+    manifest.files.clear();
+    journals.write_manifest(&manifest).unwrap();
+    journal.files.clear();
+    journals.write(&journal).unwrap();
+    restart(&mut lost.fixture).await;
+    lost.library().recover_volume_moves().await.unwrap();
+    assert!(lost.library().volumes.journals.list().unwrap().is_empty());
+    assert!(!staging.exists());
+    for name in FILES {
+        assert!(is_link(&lost.dir.join(name)), "{name}");
+        assert_eq!(std::fs::read(lost.dir.join(name)).unwrap(), weights(name));
     }
 }
 

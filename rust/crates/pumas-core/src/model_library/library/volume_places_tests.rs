@@ -284,6 +284,47 @@ async fn an_older_copy_at_another_place_replaces_no_records_when_it_is_added() {
     note("third").await.unwrap_err();
 }
 
+/// The drive is connected at another place, where its marker cannot be read:
+/// it is not gone, so it is not forgotten.
+#[tokio::test]
+async fn a_drive_that_is_unusable_at_a_new_place_is_not_forgotten() {
+    use crate::model_library::volumes::ForgetVolumeOutcome;
+    let Some((fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    let id = register(&fixture).await;
+    let elsewhere = place.with_file_name("elsewhere");
+    std::fs::rename(&place, &elsewhere).unwrap();
+    mount(&fixture, &[&elsewhere]);
+    let state = elsewhere.join("pumas").join(VOLUME_STATE_DIR);
+    let marker = state.join("volume.json");
+    let content = std::fs::read(&marker).unwrap();
+    for change in [Some(b"not a marker".as_slice()), None] {
+        std::fs::remove_file(&marker).unwrap();
+        if let Some(change) = change {
+            std::fs::write(&marker, change).unwrap();
+        }
+        match fixture
+            .library
+            .forget_library_volume(&id, None)
+            .await
+            .unwrap()
+        {
+            ForgetVolumeOutcome::Refused { code, reason } => {
+                assert_eq!(code, VolumeRefusalCode::VolumeConnected, "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        std::fs::write(&marker, &content).unwrap();
+    }
+    // Unplugged, it can be.
+    mount(&fixture, &[]);
+    assert!(matches!(
+        fixture.library.forget_library_volume(&id, None).await,
+        Ok(ForgetVolumeOutcome::NeedsConfirmation { .. })
+    ));
+}
+
 /// Pumas was killed, or the drive pulled, after the links were pointed to its
 /// new place and before that was recorded. The drive is then back at the old one.
 #[tokio::test]

@@ -114,6 +114,10 @@ export function rpcRequestTimeoutMs(method: string): number {
   // A slow drive, and a database that must be copied before it is read: the
   // backend gives up after five minutes and says why.
   if (method === 'open_found_library_volume') return 330_000;
+  // It may wait for other work on the library, then read what a stopped move
+  // copied back, and save and delete one model after the other. The reply says
+  // where everything is; this deadline only bounds an abandoned call.
+  if (method === 'forget_library_volume') return 900_000;
   return 60_000;
 }
 

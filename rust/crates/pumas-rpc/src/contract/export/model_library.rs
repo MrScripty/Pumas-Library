@@ -108,7 +108,7 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
         }
         "ForgetLibraryVolumeParams" => {
             non_blank_identifier(&mut properties["volume_id"]);
-            properties["confirmation"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
+            non_blank_identifier(&mut properties["confirmation"]);
         }
         "MoveModelToVolumeParams" => {
             non_blank_identifier(&mut properties["model_id"]);

@@ -47,7 +47,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
   // The backend could not check the library that owns the folder; the person
   // may take the volume over once they know that library is gone.
   const [canTakeOver, setCanTakeOver] = useState(false);
-  const [forgotten, setForgotten] = useState<ComponentProps<typeof ForgottenVolume> | null>(null);
+  const [forgotten, setForgotten] = useState<ComponentProps<typeof ForgottenVolume>['forgotten']>(null);
 
   const register = async (takeOver = false) => {
     setBusy(true);
@@ -152,7 +152,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
           ))}
         </ul>
       )}
-      {forgotten && <ForgottenVolume {...forgotten} />}
+      <ForgottenVolume forgotten={forgotten} />
       {report && report.issues.length > 0 && (
         <ul className="flex flex-col gap-1" aria-label="Library volume notes">
           {report.issues.map((issue, index) => (

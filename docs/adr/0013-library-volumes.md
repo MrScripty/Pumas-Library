@@ -486,10 +486,9 @@ link is resolved. That is left as a follow-up for the owner to decide.
   or the symbolic-link privilege, refused up front with that reason, and
   hard links are counted through the file's own information. A disk mounted
   into a folder is its own volume (volume roots are compared, not drive
-  letters). On Windows and macOS, volume identity falls back to the path
-  (with the marker), so a drive mounted at another path reads as offline
-  until it is registered again from there. Windows has no file identity
-  either: an unchanged source is proven by size and modification time, and
+  letters). Version 0.9.0 knew a drive on Windows and macOS by its path (with
+  the marker) only; [ADR 0019](0019-self-contained-library-volumes.md) §4 says
+  how it is known since. Windows has no file identity: an unchanged source is proven by size and modification time, and
   the crash-recovery tests run on Linux and macOS only. Network detection on Linux uses the filesystem type, and for FUSE
   the mount's source and subtype; a FUSE filesystem not recognised as remote
   is treated as local.

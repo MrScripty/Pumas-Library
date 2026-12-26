@@ -177,6 +177,7 @@ async fn registration_refuses_a_drive_that_cannot_hold_links_or_is_network_stora
     fixture.library.set_filesystem_probe(FilesystemProbe {
         facts: local,
         symlink: no_symlinks,
+        ..FilesystemProbe::SYSTEM
     });
     match try_register(&fixture).await {
         RegisterVolumeOutcome::Refused { code, reason } => {
@@ -217,6 +218,7 @@ async fn a_move_is_refused_before_any_copy_by_what_the_volume_cannot_do() {
     fixture.library.set_filesystem_probe(FilesystemProbe {
         facts: local,
         symlink: no_symlinks,
+        ..FilesystemProbe::SYSTEM
     });
     let (code, reason) = refused(&fixture.library, MODEL, &volume).await;
     assert_eq!(code, VolumeRefusalCode::SymlinksUnavailable, "{reason}");

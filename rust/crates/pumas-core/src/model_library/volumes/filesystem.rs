@@ -42,19 +42,27 @@ pub(crate) struct FilesystemFacts {
     pub network: bool,
 }
 
-/// How volume checks reach the filesystem; tests replace either part.
+/// How volume checks reach the filesystem; tests replace any part.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FilesystemProbe {
     pub facts: fn(&Path) -> FilesystemFacts,
     /// Create a symbolic link at `link` (second) pointing to the file
     /// `target` (first).
     pub symlink: fn(&Path, &Path) -> std::io::Result<()>,
+    /// Which filesystem holds a path, by a name it keeps when it is mounted
+    /// somewhere else; `None` when it has none.
+    pub identity: fn(&Path) -> Option<u64>,
+    /// Whether the system can give a filesystem another name later. Windows
+    /// names its volumes itself, and anew when it is installed again.
+    pub renames: bool,
 }
 
 impl FilesystemProbe {
     pub(crate) const SYSTEM: Self = Self {
         facts: discover_facts,
         symlink: create_file_symlink,
+        identity: super::registry::stable_identity,
+        renames: cfg!(windows),
     };
 }
 
@@ -496,14 +504,32 @@ pub(crate) fn hard_link_count(path: &Path, metadata: &std::fs::Metadata) -> std:
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
 fn windows_hard_link_count(path: &Path) -> std::io::Result<u64> {
+    Ok(u64::from(windows_file_information(path)?.nNumberOfLinks))
+}
+
+/// The serial number of the volume a file or folder is on, which the volume
+/// itself keeps, and the file's number there.
+#[cfg(windows)]
+pub(crate) fn windows_file_number(path: &Path) -> std::io::Result<(u64, u64)> {
+    let information = windows_file_information(path)?;
+    Ok((
+        u64::from(information.dwVolumeSerialNumber),
+        u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow),
+    ))
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_file_information(
+    path: &Path,
+) -> std::io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
     };
 
-    use std::os::windows::fs::OpenOptionsExt;
     // Attributes only, with full sharing (and directory-capable): a file
     // another program holds or that denies reading still has a count.
     const FILE_READ_ATTRIBUTES: u32 = 0x80;
@@ -524,8 +550,7 @@ fn windows_hard_link_count(path: &Path) -> std::io::Result<u64> {
     }
     // SAFETY: the call succeeded, so it initialised every field (and the
     // structure was zeroed before, so it was never read uninitialised).
-    let information = unsafe { information.assume_init() };
-    Ok(u64::from(information.nNumberOfLinks))
+    Ok(unsafe { information.assume_init() })
 }
 
 /// The root of the Windows volume holding `path`: the drive (`C:\`) or the
@@ -925,6 +950,7 @@ mod tests {
         let probe = FilesystemProbe {
             facts: local,
             symlink: no_symlinks,
+            ..FilesystemProbe::SYSTEM
         };
         let refusal = admit_volume(&probe, &volume, &library, "Second drive").unwrap_err();
         assert_eq!(refusal.code, VolumeRefusalCode::SymlinksUnavailable);
@@ -953,6 +979,7 @@ mod tests {
                 &FilesystemProbe {
                     facts: local,
                     symlink,
+                    ..FilesystemProbe::SYSTEM
                 },
                 &volume,
                 &library,

@@ -52,6 +52,9 @@ function open(overrides: Record<string, unknown> = {}) {
       })),
     set_usage_settings: vi.fn(() => Promise.resolve({ success: true })),
     clear_usage_records: vi.fn(() => Promise.resolve({ success: true, cleared: 1204 })),
+    get_remote_providers: vi.fn(() => Promise.resolve({ success: true, providers: [{ id: 'openai', display_name: 'OpenAI', enabled: true }] })),
+    onRemoteProviderUpdate: vi.fn(() => () => undefined),
+    get_budgets: vi.fn(() => Promise.resolve({ success: true, budgets: [] })),
     ...overrides,
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
@@ -81,6 +84,51 @@ describe('UsagePage', () => {
     expect(within(table).getByRole('row', { name: /^Qwen/ })).toHaveTextContent('Qwen1,20352,0008,1003 refusedAccess denied: 3');
     expect(within(table).getByRole('row', { name: /^Not known/ })).toHaveTextContent('Not known1––1 with an unknown result');
     expect(screen.getByTestId('usage-without')).toHaveTextContent('2 of these requests reported no usage');
+  });
+
+  it('shows what cloud requests cost, where it comes from and what is not in it', async () => {
+    const cost = totals({
+      requests: 9,
+      cost: [
+        { unit: 'USD', source: 'provider_reported', amount: '1.25', requests: 3 },
+        { unit: 'USD', source: 'computed', prices: 'price_list', amount: '0.0125', requests: 1 },
+        { unit: 'USD', source: 'free', prices: 'free', amount: '0.00', requests: 2 },
+      ],
+      known_cost: { USD: '1.2625' },
+      unknown_cost: 1,
+      unsettled: { requests: 2, amounts: { USD: '0.40' } },
+      held: { requests: 1, amounts: { USD: '0.10' } },
+      overruns: { requests: 1, reserved: { USD: '0.10' }, charged: { USD: '0.20' } },
+    });
+    open({ get_usage_report: vi.fn(() => Promise.resolve({ ...REPORT, report: { ...FULL, totals: cost, rows: [
+      { key: { model: 'openai:small' }, totals: cost },
+      { key: { model: 'openai:odd' }, totals: totals({ unknown_cost: 1 }) },
+      { key: { model: 'llm/qwen' }, totals: totals() },
+    ] } })) });
+    expect(await screen.findByTestId('usage-totals')).toHaveTextContent('Cost$1.26252 unsettled, 1 not known');
+    const lines = within(screen.getByTestId('usage-cost')).getAllByRole('listitem').map((line) => line.textContent);
+    expect(lines).toEqual([
+      '$1.25 stated by the provider, 3 requests',
+      '$0.0125 computed with prices from its price page, 1 request',
+      '2 requests to a provider that charges nothing',
+      '1 request at a cost that is not known.',
+      '2 requests ended without saying what they used. The provider may bill for them. Budgets count $0.40, the most that those with a known price can cost.',
+      '1 request cost $0.20, more than the $0.10 Pumas had reserved.',
+      '1 request running now. $0.10 is held for those with a known price.',
+    ]);
+    // What is not known is never a zero, and a local model has no cost.
+    expect(screen.getByRole('row', { name: /^openai:odd/ })).toHaveTextContent('Not known');
+    expect(screen.getByRole('row', { name: /^Qwen/ })).not.toHaveTextContent('$');
+    expect(await screen.findByRole('heading', { name: 'Budgets' })).toBeInTheDocument();
+  });
+
+  it('has no budgets while no provider is on and none is set', async () => {
+    const { api } = open({
+      get_remote_providers: vi.fn(() => Promise.resolve({ success: true, providers: [{ id: 'openai', display_name: 'OpenAI', enabled: false }] })),
+    });
+    await screen.findByTestId('usage-totals');
+    await waitFor(() => expect(api.get_budgets).toHaveBeenCalled());
+    expect(screen.queryByRole('heading', { name: 'Budgets' })).toBeNull();
   });
 
   it('asks the backend for each period and grouping', async () => {

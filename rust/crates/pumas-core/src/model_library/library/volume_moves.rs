@@ -2389,13 +2389,18 @@ impl ModelLibrary {
                 format!("{reason}; the copy stopped ({error}) and {unchanged}"),
             );
         }
-        let code = match error {
-            PumasError::Io {
-                source: Some(source),
-                ..
-            } => write_failure_code(source),
+        let source = match error {
+            PumasError::Io { source, .. } => source.as_ref(),
             _ => None,
         };
+        // Windows does not rename a folder with an open file in it.
+        if let Some(hint) = source.and_then(in_use_hint) {
+            return (
+                VolumeRefusalCode::FileInUse,
+                format!("a file or folder of the model could not be changed ({error}); {hint}. The model was not changed"),
+            );
+        }
+        let code = source.and_then(write_failure_code);
         // The drive the failing write was on: the move's records (journal,
         // manifest) and a move home are written to the primary volume.
         let on_primary = match error {
@@ -3177,7 +3182,7 @@ fn is_unchanged(plan: &MovePlan, file: &PlannedFile) -> bool {
 
 #[path = "volume_homes.rs"]
 mod volume_homes;
-pub(crate) use volume_homes::is_volume_refusal;
+pub(crate) use volume_homes::{change_refusal, is_volume_refusal};
 
 #[path = "volume_home_moves.rs"]
 mod volume_home_moves;

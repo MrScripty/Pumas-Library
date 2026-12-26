@@ -173,6 +173,10 @@ impl ModelLibrary {
         {
             return Ok(false);
         }
+        // Before the row of the new ID goes.
+        if let Some(refusal) = self.volume_refusal(old_id)? {
+            return Err(change_refusal(refusal.reason));
+        }
         if let Some(replaced) = self.index.get(model_id)? {
             let files = metadata_to_record(model_id, model_dir, metadata).hashes;
             if same_files(&replaced.hashes, &files) == Some(false) {

@@ -71,6 +71,8 @@ pub struct ProviderRefusal {
     pub retry_at: Option<DateTime<Utc>>,
     /// The provider says that it did not run the request.
     pub not_run: bool,
+    /// The HTTP status it refused with. None for an error inside an answer.
+    pub status: Option<u16>,
 }
 
 /// An answer whose body is still to be read.
@@ -251,6 +253,7 @@ impl ProviderAnswer {
             detail,
             retry_at: None,
             not_run: false,
+            status: None,
         }
     }
 }
@@ -317,13 +320,17 @@ impl Provider {
 
     /// Takes over what a request showed. `false` when that is nothing new, or
     /// the settings have changed since it was sent.
-    fn observe(&self, generation: u64, status: ProviderStatus) -> bool {
+    pub(super) fn observe(&self, generation: u64, status: ProviderStatus) -> bool {
         let mut state = self.lock();
         let same = |last: &ProviderStatus| {
             (last.state, &last.reason, &last.retry_at)
                 == (status.state, &status.reason, &status.retry_at)
         };
         if state.generation() != generation || state.catalog.status.as_ref().is_some_and(same) {
+            return false;
+        }
+        // Another request's answer does not end the wait the provider asked for.
+        if state.catalog.waits_until() > super::service::still_ahead(status.retry_at.as_deref()) {
             return false;
         }
         state.catalog.status = Some(status);
@@ -393,6 +400,7 @@ fn refusal_of(
         // 408 can come after the model began. 503 and 529 say that the
         // provider did not take the request.
         not_run: (400..500).contains(&status) && status != 408 || matches!(status, 503 | 529),
+        status: Some(status),
     }
 }
 

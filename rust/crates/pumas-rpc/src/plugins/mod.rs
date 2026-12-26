@@ -13,6 +13,13 @@
 //! x86_64 build), so other builds list no Basalt plugin. The launcher root's
 //! copy of these files is not read.
 
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod anthropic_messages;
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod gemini;
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod remote;
+
 use pumas_library::plugins::{ManifestSource, PluginRegistry};
 
 macro_rules! manifest {

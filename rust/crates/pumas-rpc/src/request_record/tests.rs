@@ -574,3 +574,34 @@ async fn the_desktop_reads_the_report_and_sets_how_long_records_are_kept() {
     assert_eq!(answer["report"]["totals"]["requests"], 0);
     assert_eq!(answer["settings"]["retention_days"], 30);
 }
+
+#[tokio::test]
+async fn the_desktop_sets_changes_and_removes_budgets() {
+    let pumas = Pumas::start().await;
+    let monthly = json!({"provider": "openai", "period": {"kind": "month"},
+        "limit": {"unit": "usd", "amount": "12.50"}});
+    let made = pumas.rpc("set_budget", monthly).await;
+    assert_eq!(made["success"], true, "{made}");
+    let first = &made["budgets"][0];
+    assert_eq!(first["left"], "12.50");
+    assert_eq!(first["spent"], "0.00");
+    assert!(first["resets_at"].is_string());
+    let id = first["budget"]["id"].as_str().unwrap();
+
+    let daily = json!({"id": id, "period": {"kind": "none"},
+        "limit": {"unit": "requests", "amount": 3}});
+    let changed = pumas.rpc("set_budget", daily).await;
+    assert_eq!(changed["budgets"].as_array().unwrap().len(), 1, "{changed}");
+    assert_eq!(changed["budgets"][0]["left"], "3");
+    assert_eq!(changed["budgets"][0].get("resets_at"), None);
+    assert_eq!(pumas.rpc("get_budgets", json!({})).await, changed);
+
+    let wrong = json!({"period": {"kind": "day"}, "limit": {"unit": "usd", "amount": "-1"}});
+    let refused = pumas.rpc("set_budget", wrong).await;
+    assert_eq!(refused["success"], false);
+    assert!(refused["reason"].is_string(), "{refused}");
+    let gone = pumas.rpc("remove_budget", json!({"id": id})).await;
+    assert_eq!(gone["budgets"], json!([]), "{gone}");
+    let again = pumas.rpc("remove_budget", json!({"id": id})).await;
+    assert_eq!(again["success"], false);
+}

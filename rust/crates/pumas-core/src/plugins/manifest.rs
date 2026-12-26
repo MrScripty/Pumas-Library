@@ -1047,6 +1047,20 @@ pub enum GatewayEndpointKey {
 }
 
 impl GatewayEndpointKey {
+    /// The key of a gateway endpoint that takes requests for models.
+    pub fn of(endpoint: OpenAiGatewayEndpoint) -> Option<Self> {
+        [
+            Self::Chat,
+            Self::Completion,
+            Self::Embedding,
+            Self::ImageGeneration,
+            Self::Systemone,
+            Self::Rerank,
+        ]
+        .into_iter()
+        .find(|key| key.gateway_endpoint() == endpoint)
+    }
+
     pub fn gateway_endpoint(self) -> OpenAiGatewayEndpoint {
         match self {
             Self::Chat => OpenAiGatewayEndpoint::ChatCompletions,

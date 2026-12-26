@@ -12,11 +12,11 @@ use std::rc::Rc;
 
 use super::document::{flat, parse, plain, Block, Table};
 use super::pricing::{
-    clipped, consistent, note, ungrouped, Amount, Price, PriceCondition, Slot, Unread,
+    clipped, consistent, note, ungrouped, Amount, Missing, Price, PriceCondition, Slot, Unread,
 };
 use crate::plugins::remote_provider::{
-    DocumentFormat, JoinField, PriceCells, PriceColumn, PriceRows, PriceTable, RowJoin,
-    RowQualifier,
+    ConditionRule, DocumentFormat, JoinField, PriceCells, PriceColumn, PriceRows, PriceTable,
+    RowJoin, RowQualifier,
 };
 
 /// The prices one page gives one model, by the name the page uses.
@@ -35,10 +35,26 @@ pub(super) struct PriceListReading {
     pub problems: Vec<String>,
     /// What the tables that were not found or not read have prices for, with
     /// why.
-    pub missing: BTreeMap<Slot, String>,
+    pub missing: BTreeMap<Slot, Missing>,
 }
 
 impl PriceListReading {
+    /// `table`, or a row of it, could not be read.
+    fn lacks(&mut self, table: &PriceTable, reason: &str) {
+        let has_modalities = |rule: &ConditionRule| !rule.modalities.is_empty();
+        for column in &table.columns {
+            let missing = self
+                .missing
+                .entry(slot(table, column))
+                .or_insert_with(|| Missing {
+                    reason: reason.to_owned(),
+                    by_modality: false,
+                });
+            missing.by_modality |= table.modality_column.is_some()
+                || column.condition.as_ref().is_some_and(has_modalities);
+        }
+    }
+
     /// Drops repeats and disputed amounts once every table is read.
     pub(super) fn settled(mut self) -> Self {
         for row in self.rows.values_mut() {
@@ -118,12 +134,7 @@ pub(super) fn read_rows(text: &str, format: DocumentFormat, map: &PriceRows) -> 
                 }),
             table.columns[0].header
         );
-        for slot in table.columns.iter().map(|column| slot(table, column)) {
-            reading
-                .missing
-                .entry(slot)
-                .or_insert_with(|| reason.clone());
-        }
+        reading.lacks(table, &reason);
         note(&mut reading.problems, &reason);
     }
     reading.settled()
@@ -351,12 +362,7 @@ impl Reader<'_> {
                     table.header.len()
                 );
                 note(&mut reading.problems, &reason);
-                for column in &map.columns {
-                    reading
-                        .missing
-                        .entry(slot(map, column))
-                        .or_insert_with(|| clipped(&reason));
-                }
+                reading.lacks(map, &clipped(&reason));
                 continue;
             }
             let (name, qualifiers) = named(&plain(&cells[model_at]));
@@ -418,7 +424,7 @@ impl Reader<'_> {
                 let cell = at(column).map(|at| plain(&cells[at])).unwrap_or_default();
                 if cell.contains('$') {
                     row.unread
-                        .add(&format!("{column}: {cell} (not a unit Pumas reads)"), []);
+                        .add_media(&format!("{column}: {cell} (not a unit Pumas reads)"));
                 }
             }
         }

@@ -13,7 +13,7 @@ use super::pricing::{
 };
 use crate::access::OperationName;
 use crate::plugins::remote_provider::{
-    CatalogFields, CatalogPriceField, CatalogPricing, ModalityField, RemoteModality,
+    CatalogFields, CatalogPriceField, CatalogPricing, ModalityField, PriceUnit, RemoteModality,
 };
 
 /// One model of a provider, as its list describes it.
@@ -129,7 +129,8 @@ pub(super) fn read_entry(
             .filter_map(Value::as_str)
             .filter_map(|name| field.map.get(name).cloned())
             .collect();
-        (!named.is_empty()).then(|| named.into_iter().collect())
+        // Work Pumas does not know is still stated: nothing else is guessed.
+        (!stated.is_empty()).then(|| named.into_iter().collect())
     });
     let mut model = RemoteModel {
         id: remote_model_id(provider_id, id),
@@ -308,13 +309,17 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
         prices.extend(read(object, field, None, &mut unread, &mut dynamic));
     }
     let overrides = map.overrides.as_ref();
-    let why_unread = |name: &str, value: &Value| {
-        let reason = covered
-            .get(name)
-            .copied()
-            .or(map.unclear.get(name).map(String::as_str))
-            .unwrap_or("not a price Pumas knows");
-        format!("{name}: {} ({reason})", shown(value))
+    let note_other = |name: &str, value: &Value, unread: &mut Unread| {
+        let text = |reason: &str| format!("{name}: {} ({reason})", shown(value));
+        if let Some(reason) = covered.get(name) {
+            unread.add_unknown(&text(reason));
+        } else if let Some(reason) = map.unclear.get(name) {
+            unread.add_media(&text(reason));
+        } else if let Some(reason) = map.reductions.get(name) {
+            unread.add(&text(reason), []);
+        } else {
+            unread.add_unknown(&text("not a price Pumas knows"));
+        }
     };
     for (name, value) in object {
         let known = units().any(|field| field.field == *name)
@@ -322,26 +327,33 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
         if known || is_nothing(value) {
             continue;
         }
-        unread.add(&why_unread(name, value), []);
+        note_other(name, value, &mut unread);
     }
     if let Some(stated) = overrides.and_then(|overrides| object.get(&overrides.field)) {
         const UNKNOWN: &str = "the conditional prices are not in a form Pumas knows";
+        // Any of the token prices may be another one under some condition.
+        let tokens = || {
+            [
+                (PriceUnit::InputToken, None),
+                (PriceUnit::OutputToken, None),
+            ]
+        };
         let listed = match stated {
             Value::Array(listed) => listed.as_slice(),
             Value::Null => &[],
             _ => {
-                unread.add(UNKNOWN, []);
+                unread.add(UNKNOWN, tokens());
                 &[]
             }
         };
         for change in listed {
             let Some(change) = change.as_object() else {
-                unread.add(UNKNOWN, []);
+                unread.add(UNKNOWN, tokens());
                 continue;
             };
             for (name, value) in change {
                 if map.unclear.contains_key(name) && !is_nothing(value) {
-                    unread.add(&why_unread(name, value), []);
+                    note_other(name, value, &mut unread);
                 }
             }
             match override_condition(change, map) {
@@ -356,7 +368,7 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
                         ));
                     }
                 }
-                Err(reason) => unread.add(&reason, []),
+                Err(reason) => unread.add(&reason, tokens()),
             }
         }
     }

@@ -3,6 +3,7 @@ import { ChevronRight, Search } from 'lucide-react';
 import type { ModelPricing, OwnerPriceMode, RemoteCatalogEntry, RemoteProviderView } from '@pumas/desktop-contract';
 import { useRemoteCatalog, type ProviderChange } from '../../../hooks/useRemoteProviders';
 import { ExternalLink } from '../../ui/ExternalLink';
+import { TryPanel } from '../TryPanel';
 import { RemoteBadge } from './RemoteBadge';
 import { FormResult, useAction } from './FormResult';
 import { ageText, headlineText, priceNotes, priceText, sentence, sourceText } from './cloudText';
@@ -154,6 +155,7 @@ function ModelDetails({ entry, provider, busy, setOwnerPrice }: RowProps) {
       {provider.price_source !== 'free' && (
         <OwnerPriceForm entry={entry} currency={provider.currency} busy={busy} setOwnerPrice={setOwnerPrice} />
       )}
+      <TryPanel model={entry.id} profile={provider.id} />
     </div>
   );
 }

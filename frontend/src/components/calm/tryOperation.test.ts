@@ -13,7 +13,7 @@ function descriptor(patch: Partial<CapabilityDescriptor>): CapabilityDescriptor 
   };
 }
 
-function draft(base: CapabilityDescriptor, patch: Partial<TryDraft>): TryDraft {
+function draft(base: CapabilityDescriptor, patch: Partial<TryDraft> = {}): TryDraft {
   return { ...emptyDraft(base), ...patch };
 }
 
@@ -97,6 +97,24 @@ describe('buildRequest', () => {
     expect(emptyOptionText({ option: 'steps', minimum: 1, maximum: 9, default: 4 })).toBe('Saved setting, else 4');
     expect(emptyOptionText({ option: 'seed', minimum: 0, maximum: 9 })).toBe('Saved setting, else runtime default');
     expect(emptyOptionText({ option: 'strength', minimum: 0, maximum: 1, default: 0.75 })).toBe('Model default 0.75');
+    expect(emptyOptionText({ option: 'max_tokens', minimum: 1, maximum: 9 }, true)).toBe('Provider default');
+  });
+
+  it('asks a chat model, with an image only where the model takes one', () => {
+    const chat = descriptor({ capability: 'chat_generation', input_formats: ['messages'], input_modalities: ['text', 'image'],
+      option_bounds: [{ option: 'max_tokens', minimum: 1, maximum: 4096 }] });
+    expect(buildRequest(chat, draft(chat), target)).toEqual({ ok: false, missing: 'Message' });
+    const plain = buildRequest(chat, draft(chat, { text: ' hello ', numbers: { max_tokens: '50' } }), target);
+    expect(plain.ok && plain.request).toMatchObject({
+      capability: 'chat_generation', output: 'text', stream: false, options: { kind: 'text_generation', max_tokens: 50 },
+      input: { kind: 'messages', messages: [{ role: 'user', content: 'hello' }] },
+    });
+    const seen = buildRequest(chat, draft(chat, { text: 'what is this', image: png }), target);
+    expect(seen.ok && seen.request['input']).toEqual({ kind: 'messages', messages: [{ role: 'user', content: [
+      { kind: 'text', text: 'what is this' }, { kind: 'image', encoding: 'png', data_base64: 'iVBORw==' }] }] });
+    const blind = descriptor({ ...chat, input_modalities: ['text'] });
+    const text = buildRequest(blind, draft(blind, { text: 'hello', image: png }), target);
+    expect(text.ok && text.request['input']).toEqual({ kind: 'messages', messages: [{ role: 'user', content: 'hello' }] });
   });
 
   it('reranks one document per line with a declared top_n', () => {

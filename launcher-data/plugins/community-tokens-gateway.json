@@ -100,6 +100,16 @@
         "state": "rate_limited",
         "reason": "the gateway's rate limit was reached"
       }
-    ]
+    ],
+    "requestErrors": [
+      {
+        "status": 403,
+        "code": "provider_failure",
+        "reason": "the provider refused this request"
+      }
+    ],
+    "requestId": {
+      "pointer": "/id"
+    }
   }
 }

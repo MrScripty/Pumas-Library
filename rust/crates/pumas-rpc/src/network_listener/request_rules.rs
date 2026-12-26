@@ -385,6 +385,8 @@ fn message(message: &mut Value) -> Result<(), Refusal> {
             "reasoning_content",
             "tool_calls",
             "tool_call_id",
+            "images",
+            "extra_content",
         ],
     )?;
     for (key, value) in message.iter_mut() {
@@ -395,14 +397,35 @@ fn message(message: &mut Value) -> Result<(), Refusal> {
                     .as_array_mut()
                     .ok_or("\"tool_calls\" must be a list")?;
                 for call in calls {
-                    let call = only(call, "\"tool_calls\"", &["id", "type", "index", "function"])?;
+                    let call = only(
+                        call,
+                        "\"tool_calls\"",
+                        &["id", "type", "index", "function", "extra_content"],
+                    )?;
+                    if let Some(extra) = call.get_mut("extra_content") {
+                        extra_content(extra)?;
+                    }
                     if let Some(function) = call.get_mut("function") {
                         // Arguments are text, or the object some clients send.
                         only(function, "\"tool_calls\"", &["name", "arguments"])?;
                     }
-                    plain_except(call, "\"tool_calls\"", "function")?;
+                    for field in ["id", "type", "index"] {
+                        if !call.get(field).is_none_or(is_plain) {
+                            return Err(format!(
+                                "\"{field}\" in \"tool_calls\" must be text, a number, true or false"
+                            ));
+                        }
+                    }
                 }
             }
+            // Images an earlier answer made.
+            "images" => {
+                let images = value.as_array_mut().ok_or("\"images\" must be a list")?;
+                for image in images {
+                    image_part(image, &["type", "image_url", "index", "extra_content"])?;
+                }
+            }
+            "extra_content" => extra_content(value)?,
             _ if is_plain(value) => {}
             _ => {
                 return Err(format!(
@@ -436,22 +459,7 @@ fn content(content: &mut Value) -> Result<(), Refusal> {
                 let part = only(part, "a refusal part", &["type", "refusal"])?;
                 plain_except(part, "a refusal part", "")?;
             }
-            "image_url" => {
-                let part = only(part, "an image part", &["type", "image_url"])?;
-                let image = part
-                    .get_mut("image_url")
-                    .ok_or("an image part must have an \"image_url\"")?;
-                let url = if image.is_string() {
-                    &*image
-                } else {
-                    let image = only(image, "an image part", &["url", "detail"])?;
-                    plain_except(image, "an image part", "")?;
-                    image.get("url").unwrap_or(&Value::Null)
-                };
-                if !url.as_str().is_some_and(is_inline_image) {
-                    return Err("an image must be inside the request, as data:image/png;base64,… (or jpeg, webp, gif or bmp); one at an address or in a file is not accepted from the network".into());
-                }
-            }
+            "image_url" => image_part(part, &["type", "image_url"])?,
             "input_audio" => {
                 let part = only(part, "an audio part", &["type", "input_audio"])?;
                 let audio = part
@@ -468,6 +476,58 @@ fn content(content: &mut Value) -> Result<(), Refusal> {
                     "a message part of type {} is not accepted from the network; send text, image_url or input_audio",
                     shown(&kind)
                 ))
+            }
+        }
+    }
+    Ok(())
+}
+
+fn image_part(part: &mut Value, fields: &[&str]) -> Result<(), Refusal> {
+    const WITHIN: &str = "an image part";
+    let part = only(part, WITHIN, fields)?;
+    if let Some(extra) = part.get_mut("extra_content") {
+        extra_content(extra)?;
+    }
+    if !["type", "index"]
+        .iter()
+        .all(|field| part.get(*field).is_none_or(is_plain))
+    {
+        return Err(format!("{WITHIN} must have plain values"));
+    }
+    let image = part
+        .get_mut("image_url")
+        .ok_or("an image part must have an \"image_url\"")?;
+    let url = if image.is_string() {
+        &*image
+    } else {
+        let image = only(image, WITHIN, &["url", "detail"])?;
+        plain_except(image, WITHIN, "")?;
+        image.get("url").unwrap_or(&Value::Null)
+    };
+    if url.as_str().is_some_and(is_inline_image) {
+        Ok(())
+    } else {
+        Err("an image must be inside the request, as data:image/png;base64,… (or jpeg, webp, gif or bmp); one at an address or in a file is not accepted from the network".into())
+    }
+}
+
+/// What a cloud provider signed in an earlier answer, which it wants back.
+fn extra_content(value: &mut Value) -> Result<(), Refusal> {
+    const WITHIN: &str = "\"extra_content\"";
+    let of = only(value, WITHIN, &["google", "anthropic"])?;
+    if let Some(google) = of.get_mut("google") {
+        let google = only(google, WITHIN, &["thought_signature"])?;
+        plain_except(google, WITHIN, "")?;
+    }
+    if let Some(anthropic) = of.get_mut("anthropic") {
+        let anthropic = only(anthropic, WITHIN, &["thinking_blocks"])?;
+        if let Some(blocks) = anthropic.get_mut("thinking_blocks") {
+            let blocks = blocks
+                .as_array_mut()
+                .ok_or("\"thinking_blocks\" must be a list")?;
+            for block in blocks {
+                let fields = &["type", "thinking", "signature", "data", "index"];
+                plain_except(only(block, WITHIN, fields)?, WITHIN, "")?;
             }
         }
     }
@@ -536,6 +596,17 @@ mod tests {
             part(json!({"type": "image_url",
                 "image_url": {"url": "data:image/png;base64,AAAA", "detail": "low"}})),
             part(json!({"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}})),
+            // An earlier answer of a cloud model, sent back.
+            chat(json!({"messages": [{"role": "assistant", "content": "a",
+                "extra_content": {"anthropic": {"thinking_blocks": [
+                    {"type": "thinking", "thinking": "hm", "signature": "s", "index": 0},
+                    {"type": "redacted_thinking", "data": "d"}]}},
+                "images": [{"type": "image_url", "index": 0,
+                    "image_url": {"url": "data:image/png;base64,AAAA"},
+                    "extra_content": {"google": {"thought_signature": "s"}}}],
+                "tool_calls": [{"id": "1", "type": "function",
+                    "function": {"name": "f", "arguments": "{}"},
+                    "extra_content": {"google": {"thought_signature": "s"}}}]}]})),
         ] {
             let mut checked = body.clone();
             check(BodyRules::Chat, &mut checked).unwrap();
@@ -711,6 +782,13 @@ mod tests {
             json!({"messages": [{"role": "user", "content": {"image_url": "x"}}]}),
             json!({"messages": [{"role": "user", "content": "a", "tool_calls": [
                 {"function": {"name": "f", "url": "x"}}]}]}),
+            json!({"messages": [{"role": "assistant", "content": "a", "images": [
+                {"type": "image_url", "image_url": {"url": "http://127.0.0.1/a.png"}}]}]}),
+            json!({"messages": [{"role": "assistant", "content": "a", "images": "a.png"}]}),
+            json!({"messages": [{"role": "assistant", "content": "a",
+                "extra_content": {"google": {"file_uri": "x"}}}]}),
+            json!({"messages": [{"role": "assistant", "content": "a",
+                "extra_content": {"anthropic": {"thinking_blocks": [{"type": {"a": 1}}]}}}]}),
             json!({"messages": "hi"}),
             json!({"n": 2}),
         ] {

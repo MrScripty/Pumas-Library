@@ -65,6 +65,11 @@ impl Caller {
         }
     }
 
+    /// The request's record, which a cloud request cannot do without.
+    pub(crate) fn open_record(&self) -> Option<RequestRecord> {
+        self.record.clone()
+    }
+
     pub(crate) fn principal(&self) -> &Principal {
         &self.principal
     }

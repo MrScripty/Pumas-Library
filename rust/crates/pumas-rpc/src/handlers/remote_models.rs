@@ -1,19 +1,24 @@
 //! The models of cloud providers in the `/v1` discovery routes (ADR 0018
 //! section 4). A model is listed only to a caller the access policy grants
-//! it to. Pumas sends no request to a provider yet: a capability is
-//! `unsupported_adapter`, and a request is refused with the reason.
+//! it to, and that has a budget to pay for it. What it can be asked for is
+//! what its provider's adapter can send (`crate::plugins::remote`).
 
 use super::model_operations::{bound, protocol_modalities};
-use super::openai_gateway::{AccessTo, OpenAiServedModelLookup};
+use super::openai_gateway::{openai_work, AccessTo, OpenAiServedModelLookup};
 use crate::access::{capability_names, Caller};
 use crate::contract::model_operations::{
     Availability, AvailabilityReason, CapabilitiesResponse, Capability, CapabilityDescriptor,
-    Modality, ModalitySet, OptionName, RemoteModelStatus, SemanticTask, ServedModelEntry,
-    CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
+    InputFormat, Modality, ModalitySet, OptionBound, OptionName, OutputFormat, RemoteModelStatus,
+    SemanticTask, ServedModelEntry, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
 };
+use crate::plugins::remote::adapter;
+use crate::request_record::RequestRecord;
 use crate::server::AppState;
-use pumas_library::access::{AccessPolicy, Denial, ExecutionLocation, ModelRef, OperationName};
+use pumas_library::access::{
+    AccessPolicy, Denial, DenialCode, ExecutionLocation, ModelRef, OperationName, Principal,
+};
 use pumas_library::models::ServedModelStatus;
+use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::RemoteModality;
 use pumas_library::remote_providers::catalog::RemoteModel;
 use pumas_library::remote_providers::pricing::ModelPricing;
@@ -38,6 +43,7 @@ fn model_ref(model: &DiscoveredRemoteModel) -> ModelRef {
 
 /// Why `caller` may not use the model for the operation, if so.
 pub(super) fn denied(
+    state: &AppState,
     model: &DiscoveredRemoteModel,
     policy: &AccessPolicy,
     caller: &Caller,
@@ -46,15 +52,31 @@ pub(super) fn denied(
     caller
         .decide_model(policy, &model_ref(model), true, operation)
         .denied()
+        .or_else(|| cannot_pay(state, caller, &model.provider_id))
 }
 
-fn is_granted(
-    model: &DiscoveredRemoteModel,
-    policy: &AccessPolicy,
-    caller: &Caller,
-    operation: &[OperationName],
-) -> bool {
-    denied(model, policy, caller, operation).is_none()
+/// Why `caller` may use no model of the provider, whatever it was granted:
+/// only the owner spends without a budget.
+fn cannot_pay(state: &AppState, caller: &Caller, provider: &str) -> Option<Denial> {
+    let principal = caller.principal();
+    let reason = match principal {
+        Principal::Owner => return None,
+        Principal::Plugin(_) => Some(
+            "this version of Pumas does not let a connector use the models of cloud providers"
+                .to_owned(),
+        ),
+        _ => match state.api.usage_ledger() {
+            Ok(ledger) => {
+                let user = crate::request_record::user_of(state, caller);
+                ledger.budget_missing(principal, user.as_deref(), provider)
+            }
+            Err(_) => Some("cloud requests cannot be recorded now, so none is sent".to_owned()),
+        },
+    };
+    reason.map(|reason| Denial {
+        code: DenialCode::ModelNotGranted,
+        reason,
+    })
 }
 
 /// The cloud models `caller` may use, by id.
@@ -64,7 +86,7 @@ pub(super) fn granted(
     caller: &Caller,
 ) -> Vec<DiscoveredRemoteModel> {
     let mut models = state.remote_providers.models();
-    models.retain(|model| is_granted(model, policy, caller, &[]));
+    models.retain(|model| denied(state, model, policy, caller, &[]).is_none());
     models.sort_by(|left, right| left.entry.model.id.cmp(&right.entry.model.id));
     models
 }
@@ -98,7 +120,14 @@ pub(super) fn find(
     Some(match (found, decision.denied()) {
         (None, _) if access.caller.is_owner() => OpenAiServedModelLookup::NotFound,
         (_, Some(denial)) => OpenAiServedModelLookup::Denied(access.caller.told(denial)),
-        (Some(model), None) => OpenAiServedModelLookup::Remote(Box::new(model)),
+        (Some(model), None) => match cannot_pay(state, access.caller, &provider.id) {
+            // It was granted, so it may know what else it needs.
+            Some(denial) => OpenAiServedModelLookup::Denied(denial),
+            None => {
+                access.caller.record(RequestRecord::started);
+                OpenAiServedModelLookup::Remote(Box::new(model))
+            }
+        },
         (None, None) => OpenAiServedModelLookup::NotFound,
     })
 }
@@ -106,7 +135,10 @@ pub(super) fn find(
 /// Why the model cannot be used now, as its code and what `caller` is told.
 /// The owner's own reason can name the variable, address or keychain trouble
 /// of their API key, so anyone else is told only the state.
-fn unavailable(model: &DiscoveredRemoteModel, caller: &Caller) -> Option<(&'static str, String)> {
+pub(super) fn unavailable(
+    model: &DiscoveredRemoteModel,
+    caller: &Caller,
+) -> Option<(&'static str, String)> {
     let (code, reason) = model.unavailable()?;
     let name = &model.provider_name;
     let mut reason = match code {
@@ -127,17 +159,6 @@ fn why(code: &str) -> AvailabilityReason {
         "rate_limited" => AvailabilityReason::RateLimited,
         "retired" => AvailabilityReason::Retired,
         _ => AvailabilityReason::UnsupportedAdapter,
-    }
-}
-
-/// Why a request for the model is not sent.
-pub(super) fn refusal(model: &DiscoveredRemoteModel, caller: &Caller) -> String {
-    match unavailable(model, caller) {
-        Some((_, reason)) => reason,
-        None => format!(
-            "this version of Pumas lists the models of {} and does not send requests to them",
-            model.provider_name
-        ),
     }
 }
 
@@ -243,50 +264,155 @@ fn stated_work(name: &OperationName) -> Option<(Capability, SemanticTask)> {
     Some((capability, task))
 }
 
-fn availability(model: &DiscoveredRemoteModel) -> Availability {
-    Availability::unavailable(why(model.unavailable().map_or("", |(code, _)| code)))
+/// How a capability is asked of a cloud model: the endpoint, and the typed
+/// formats Pumas can send and read. `None`: no family has an adapter for it.
+fn form(
+    capability: Capability,
+) -> Option<(GatewayEndpointKey, Vec<InputFormat>, Vec<OutputFormat>)> {
+    use InputFormat as Input;
+    Some(match capability {
+        Capability::ChatGeneration => (
+            GatewayEndpointKey::Chat,
+            vec![Input::MessagesText, Input::MessagesMultimodal],
+            vec![OutputFormat::Text],
+        ),
+        Capability::ImageToText => (
+            GatewayEndpointKey::Chat,
+            vec![Input::PngBase64, Input::JpegBase64, Input::MessagesImage],
+            vec![OutputFormat::Text],
+        ),
+        Capability::TextEmbedding => (
+            GatewayEndpointKey::Embedding,
+            vec![Input::Text, Input::TextBatch],
+            vec![OutputFormat::EmbeddingsFloat32],
+        ),
+        Capability::ImageGeneration => (
+            GatewayEndpointKey::ImageGeneration,
+            vec![Input::Text],
+            vec![OutputFormat::PngBase64],
+        ),
+        _ => return None,
+    })
 }
 
-/// The capabilities the caller may use. No format is listed, since none can
-/// be sent yet.
-fn descriptors(
+/// Whether the provider's list says what its models do.
+fn states_work(model: &RemoteModel) -> bool {
+    model.capabilities.is_some()
+        || model.category.is_some()
+        || model.input_modalities.is_some()
+        || model.output_modalities.is_some()
+}
+
+/// Every capability of the model, whatever its provider's state is now. A
+/// provider that does not say what its models do is taken to do what its
+/// endpoints do; `remote.capabilities_stated` tells the two apart.
+pub(super) fn capabilities_of(
+    state: &AppState,
     model: &DiscoveredRemoteModel,
-    modalities: &ModalitySet,
-    policy: &AccessPolicy,
-    caller: &Caller,
 ) -> Vec<CapabilityDescriptor> {
     let facts = &model.entry.model;
-    work(facts, modalities)
+    let modalities = modalities(facts);
+    let manifest = state.remote_providers.split_model_id(&facts.id);
+    let serves = |capability| {
+        let (manifest, _) = manifest?;
+        let (endpoint, inputs, outputs) = form(capability)?;
+        adapter(manifest)?
+            .serves(manifest, endpoint)
+            .then_some((inputs, outputs))
+    };
+    let stated = states_work(facts);
+    let work = if stated {
+        work(facts, &modalities)
+    } else {
+        [
+            (Capability::ChatGeneration, SemanticTask::ChatGeneration),
+            (Capability::TextEmbedding, SemanticTask::TextEmbedding),
+            (Capability::ImageGeneration, SemanticTask::TextToImage),
+        ]
         .into_iter()
-        .filter(|(capability, _)| is_granted(model, policy, caller, &capability_names(*capability)))
+        .filter(|(capability, _)| serves(*capability).is_some())
+        .collect()
+    };
+    work.into_iter()
         .map(|(capability, semantic_task)| {
             let (accepts, produces) = protocol_modalities(capability);
-            let writes = produces.contains(&Modality::Text);
+            let takes = |kind: &Modality| match stated && !modalities.input.is_empty() {
+                true => modalities.input.contains(kind),
+                // Every family has a place for these two in a chat.
+                false => matches!(kind, Modality::Text | Modality::Image),
+            };
+            let form = serves(capability);
+            let availability = match form {
+                Some(_) => Availability::Available,
+                None => Availability::unavailable(AvailabilityReason::UnsupportedAdapter),
+            };
+            let streaming = capability == Capability::ChatGeneration && form.is_some();
+            let (input_formats, output_formats) = form.unwrap_or_default();
             CapabilityDescriptor {
                 capability,
                 semantic_task,
-                input_formats: Vec::new(),
-                output_formats: Vec::new(),
+                input_formats,
+                output_formats,
                 input_modalities: accepts
                     .iter()
-                    .filter(|accepted| modalities.input.contains(accepted))
+                    // An image to edit has no place in the request yet.
+                    .filter(|kind| match capability {
+                        Capability::ImageGeneration => **kind == Modality::Text,
+                        _ => takes(kind),
+                    })
                     .copied()
                     .collect(),
                 output_modalities: produces.to_vec(),
-                streaming: false,
-                availability: availability(model),
-                option_bounds: facts
-                    .max_output_tokens
-                    .filter(|_| writes)
-                    .map(|most| bound(OptionName::MaxTokens, 1., most as f64))
-                    .into_iter()
-                    .collect(),
+                streaming,
+                availability,
+                option_bounds: option_bounds(capability, facts),
                 voices: Vec::new(),
                 option_choices: Vec::new(),
                 image_roles: Vec::new(),
             }
         })
         .collect()
+}
+
+/// The limits the provider states, and the least of what Pumas asks for.
+fn option_bounds(capability: Capability, model: &RemoteModel) -> Vec<OptionBound> {
+    let any = f64::from(u32::MAX);
+    match capability {
+        Capability::ChatGeneration | Capability::ImageToText => {
+            let most = model.max_output_tokens.or(model.context_length);
+            let most = most.map_or(any, |most| most as f64);
+            vec![bound(OptionName::MaxTokens, 1., most)]
+        }
+        Capability::TextEmbedding => vec![bound(OptionName::Dimensions, 1., any)],
+        Capability::ImageGeneration => vec![
+            bound(OptionName::Width, 1., any),
+            bound(OptionName::Height, 1., any),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// The capabilities the caller may use, as they are now.
+fn descriptors(
+    state: &AppState,
+    model: &DiscoveredRemoteModel,
+    policy: &AccessPolicy,
+    caller: &Caller,
+) -> Vec<CapabilityDescriptor> {
+    let mut capabilities = capabilities_of(state, model);
+    capabilities.retain(|descriptor| {
+        let names = capability_names(descriptor.capability);
+        denied(state, model, policy, caller, &names).is_none()
+    });
+    if let Some((code, _)) = model.unavailable() {
+        for descriptor in &mut capabilities {
+            if descriptor.availability.available() {
+                descriptor.availability = Availability::unavailable(why(code));
+                descriptor.streaming = false;
+            }
+        }
+    }
+    capabilities
 }
 
 /// The provider's price for the caller. Why a price is old can name the
@@ -327,6 +453,7 @@ fn status(model: &DiscoveredRemoteModel, caller: &Caller) -> RemoteModelStatus {
         lifecycle: facts.lifecycle.clone(),
         model_family: facts.model_family.clone(),
         weights_repo: facts.weights_repo.clone(),
+        capabilities_stated: states_work(facts),
         observed_at: model.observed_at.clone(),
         source: model.source.clone(),
     }
@@ -340,12 +467,12 @@ fn context_tokens(model: &RemoteModel) -> Option<u32> {
 
 /// The model's `/v1/served-models` entry.
 pub(super) fn served_entry(
+    state: &AppState,
     model: &DiscoveredRemoteModel,
     policy: &AccessPolicy,
     caller: &Caller,
 ) -> ServedModelEntry {
     let facts = &model.entry.model;
-    let modalities = modalities(facts);
     ServedModelEntry {
         model: facts.id.clone(),
         profile: model.provider_id.clone(),
@@ -355,8 +482,8 @@ pub(super) fn served_entry(
         context_tokens: context_tokens(facts),
         profile_required: false,
         license: None,
-        capabilities: descriptors(model, &modalities, policy, caller),
-        modalities,
+        capabilities: descriptors(state, model, policy, caller),
+        modalities: modalities(facts),
         tool_calls: None,
         reasoning: None,
         execution_location: ExecutionLocation::Remote,
@@ -373,11 +500,12 @@ pub(super) fn served_entry(
 
 /// The model's `/v1/capabilities` answer.
 pub(super) fn capabilities(
+    state: &AppState,
     model: &DiscoveredRemoteModel,
     policy: &AccessPolicy,
     caller: &Caller,
 ) -> CapabilitiesResponse {
-    let entry = served_entry(model, policy, caller);
+    let entry = served_entry(state, model, policy, caller);
     CapabilitiesResponse {
         supported_contract_versions: vec![CONTRACT_VERSION],
         model: entry.model,
@@ -400,9 +528,14 @@ pub(super) fn capabilities(
 }
 
 /// The model in `/v1/models`: `Ok` for `data`, `Err` for `unavailable`.
-/// `capabilities` and `operations` name what can be used now, so they are
-/// absent while no request can be sent.
-pub(super) fn openai_entry(model: &DiscoveredRemoteModel, caller: &Caller) -> Result<Value, Value> {
+/// `capabilities` and `operations` name what the caller can use now, as for a
+/// local model.
+pub(super) fn openai_entry(
+    state: &AppState,
+    model: &DiscoveredRemoteModel,
+    policy: &AccessPolicy,
+    caller: &Caller,
+) -> Result<Value, Value> {
     let facts = &model.entry.model;
     if let Some((code, reason)) = unavailable(model, caller) {
         return Err(json!({
@@ -426,9 +559,21 @@ pub(super) fn openai_entry(model: &DiscoveredRemoteModel, caller: &Caller) -> Re
     if let Some(context) = facts.context_length {
         entry["context_length"] = json!(context);
     }
+    let usable: Vec<_> = descriptors(state, model, policy, caller)
+        .into_iter()
+        .filter(|descriptor| descriptor.availability.available())
+        .map(|descriptor| descriptor.capability)
+        .collect();
+    let (endpoints, operations) = openai_work(&usable);
+    if !endpoints.is_empty() {
+        entry["capabilities"] = json!(endpoints);
+    }
+    if !operations.is_empty() {
+        entry["operations"] = json!(operations);
+    }
     Ok(entry)
 }
 
 #[cfg(test)]
 #[path = "remote_models_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -798,6 +798,28 @@ async fn openai_proxy_forwards_redacted_provider_reason_and_preserves_status() {
     assert!(!encoded.contains("provider_error"));
 }
 
+/// FFmpeg, which llama.cpp runs for what it cannot read as a picture, opens
+/// what a DASH manifest names.
+#[tokio::test]
+async fn media_that_is_not_what_it_says_reaches_no_runtime() {
+    let answer = r#"{"choices":[{"message":{"content":"hi"}}]}"#;
+    let endpoint = spawn_gateway_response_server(StatusCode::OK, answer).await;
+    let (_temp_dir, state) = gateway_test_state().await;
+    record_llama_served_model(&state, endpoint.as_str()).await;
+    let picture = |url: &str| {
+        json!({"model": "llama", "messages": [{"role": "user", "content":
+            [{"type": "image_url", "image_url": {"url": url}}]}]})
+    };
+    let manifest = picture("data:image/png;base64,PE1QRD48UGVyaW9kLz48L01QRD4gICAg");
+    let (status, body) = openai_proxy_json(state.clone(), "/v1/chat/completions", manifest).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_request", "{body}");
+    // The one answer of the server is left for a picture.
+    let real = picture("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==");
+    let (status, body) = openai_proxy_json(state, "/v1/chat/completions", real).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 #[tokio::test(start_paused = true)]
 async fn openai_proxy_maps_provider_timeout_to_bounded_gateway_error() {
     let endpoint = spawn_hanging_gateway_server().await;

@@ -3,6 +3,7 @@
 use super::usage::{shared_answer, CallOutcome, CallRecord, InFlight, Tokens};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared};
 use crate::http_transport::RequestDisconnect;
+use crate::request_rules::{self, BodyRules, Sender};
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -20,6 +21,16 @@ const MAX_BODY_BYTES: usize = crate::server::MAX_REQUEST_BODY_BYTES;
 const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
 /// Server-side integrations, always refused.
 const INTEGRATION_FIELDS: [&str; 2] = ["integrations", "mcp_servers"];
+
+/// What a call to a local model may hold.
+fn body_rules(endpoint: ConnectorEndpoint) -> BodyRules {
+    match endpoint {
+        ConnectorEndpoint::Chat => BodyRules::Chat,
+        ConnectorEndpoint::Images => BodyRules::Image,
+        ConnectorEndpoint::Speech => BodyRules::Speech,
+        ConnectorEndpoint::Transcriptions => BodyRules::Upload,
+    }
+}
 
 const BUSY: &str = "This box is busy; retry later.";
 /// A shared model no profile serves now.
@@ -464,6 +475,12 @@ async fn shared_call(
             "That model is not offered on this box; see /v1/models.",
         );
     };
+    if let Decoded::Json(object) = &mut decoded {
+        let rules = body_rules(endpoint);
+        if let Err(reason) = request_rules::check_fields(rules, Sender::Connector, object) {
+            return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+        }
+    }
     let served = shared
         .deps
         .serving

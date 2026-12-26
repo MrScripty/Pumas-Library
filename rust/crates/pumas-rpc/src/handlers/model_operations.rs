@@ -755,9 +755,9 @@ async fn prepare_provider_request(
 }
 
 /// Decode every audio file in the request (`encoding: "file"`) into the PCM
-/// primitive with the host's FFmpeg, before validation and before any runtime
-/// sees it; WAV needs no FFmpeg. Without FFmpeg other formats are refused with
-/// the reason naming it.
+/// primitive with the host's FFmpeg, before any runtime sees it; WAV needs no
+/// FFmpeg. Without FFmpeg other formats are refused with the reason naming it.
+/// Nothing opens a file of a request that would be refused whatever it holds.
 async fn decode_audio_files(
     request: &mut modality::ModalityRequest,
     state: &AppState,
@@ -765,6 +765,9 @@ async fn decode_audio_files(
 ) -> Result<(), Rejection> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let files = request.audio_files();
+    if files.is_empty() {
+        return Ok(());
+    }
     if files.len() > parts::MAX_AUDIO_CLIPS {
         return Err(Rejection::new(
             ErrorCode::RequestLimit,
@@ -775,12 +778,25 @@ async fn decode_audio_files(
             ),
         ));
     }
-    for fields in files {
-        let file = STANDARD
-            .decode(fields.data_base64.as_bytes())
-            .map_err(|_| {
-                Rejection::invalid("an audio file's data_base64 is not standard padded base64")
-            })?;
+    let silence = audio::Pcm {
+        encoding: audio::SampleFormat::S16le,
+        sample_rate_hz: 16_000,
+        channels: 1,
+        data: vec![0; 3_200],
+    };
+    let encoded: Vec<String> = files
+        .into_iter()
+        .map(|fields| std::mem::take(fields.data_base64))
+        .collect();
+    let mut silent = request.clone();
+    for fields in silent.audio_files() {
+        fields.hold(&silence);
+    }
+    may_run(state, disconnect, silent).await?;
+    for (fields, encoded) in request.audio_files().into_iter().zip(encoded) {
+        let file = STANDARD.decode(encoded).map_err(|_| {
+            Rejection::invalid("an audio file's data_base64 is not standard padded base64")
+        })?;
         let decoded = tokio::select! {
             biased;
             () = state.shutdown_request.clone().requested() => return Err(ErrorCode::TransportLost.into()),
@@ -793,12 +809,21 @@ async fn decode_audio_files(
             }
             ffmpeg::ConversionError::Invalid(reason) => Rejection::invalid(reason),
         })?;
-        *fields.encoding = pcm.encoding.encoding();
-        *fields.sample_rate_hz = pcm.sample_rate_hz;
-        *fields.channels = pcm.channels;
-        *fields.sample_count = pcm.frames();
-        *fields.data_base64 = STANDARD.encode(&pcm.data);
+        fields.hold(&pcm);
     }
+    Ok(())
+}
+
+/// Whether the served model can do what `request` asks for.
+async fn may_run(
+    state: &AppState,
+    disconnect: Option<&Extension<RequestDisconnect>>,
+    request: modality::ModalityRequest,
+) -> Result<(), Rejection> {
+    request.validate()?;
+    let served = selected(state, &request.model, request.profile.as_deref()).await?;
+    let (modalities, declarations) = operation_descriptors(state, &served, disconnect).await?;
+    request.resolve_with(&declarations, &modalities.unavailable)?;
     Ok(())
 }
 

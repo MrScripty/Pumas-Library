@@ -401,10 +401,12 @@ are accepted in user messages only.
 
 Any audio input, part or clip may instead be an audio file:
 `{"kind":"audio","encoding":"file","data_base64":"..."}` with no
-`sample_rate_hz`, `channels` or `sample_count`. The file may be in any
-format the host's FFmpeg decodes (WAV, MP3, Ogg Vorbis and Opus, FLAC, AAC,
-...). Pumas decodes it to `pcm_s16le` at its own sample rate before
-validation, so every runtime receives PCM; more than two channels are
+`sample_rate_hz`, `channels` or `sample_count`. The file is a WAV,
+MP3, AAC, FLAC, Ogg, M4A or MP4, WebM or Matroska, AIFF, CAF, AMR or WMA file,
+known by its first bytes. Playlists, manifests and anything else are refused:
+they can name other files and addresses. Once the model is found to take the
+request and the caller may use it, Pumas decodes the file to `pcm_s16le` at its
+own sample rate, so every runtime receives PCM; more than two channels are
 averaged to one, and the decoded audio must meet the bounds above. 16-bit
 or float WAV needs no FFmpeg. FFmpeg is host-owned, as for video (ADR 0010):
 Pumas looks for `ffmpeg` on the `PATH` it passes to runtimes and never
@@ -677,8 +679,7 @@ errors keep the typed `code`, `outcome` and reason in
 HTTP status.
 
 - `POST /v1/audio/transcriptions` takes `multipart/form-data` with `file`
-  (an audio file in any format the host's FFmpeg decodes, as above; WAV
-  needs none), `model` (a served alias) and optional `language` and
+  (an audio file in one of the formats above; WAV needs no FFmpeg), `model` (a served alias) and optional `language` and
   `response_format` (`json`, the default, answering `{"text":"..."}`, or
   `text`). Other or repeated fields and other formats are refused with the
   supported ones named.

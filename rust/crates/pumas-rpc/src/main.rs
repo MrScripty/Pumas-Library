@@ -22,6 +22,8 @@ mod handlers;
 mod http_admission;
 mod http_rejection;
 mod http_transport;
+#[cfg(feature = "inference-plugins")]
+mod inline_media;
 mod launch;
 mod local_enumeration;
 #[cfg(feature = "inference-plugins")]
@@ -32,6 +34,10 @@ mod plugins;
 #[cfg(feature = "inference-plugins")]
 mod provider_clients;
 mod public_text;
+// Later versions use the rest of it for a second listener.
+#[cfg(feature = "inference-plugins")]
+#[allow(dead_code)]
+mod request_rules;
 #[cfg(feature = "s3")]
 mod s3_imports;
 #[cfg(feature = "s3")]

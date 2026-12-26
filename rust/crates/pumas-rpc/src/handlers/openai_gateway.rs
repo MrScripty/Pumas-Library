@@ -979,6 +979,14 @@ pub(super) async fn dispatch_openai(
         );
     }
 
+    if let Err(reason) = crate::inline_media::check(&body) {
+        return openai_error_response_with_code(
+            StatusCode::BAD_REQUEST,
+            ModelServeErrorCode::InvalidRequest,
+            reason,
+        );
+    }
+
     if served.provider == RuntimeProviderId::Torch
         && matches!(
             policy.endpoint,

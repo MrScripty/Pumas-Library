@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Nunchaku, and installs current packages. Nunchaku has not been tried with
   those.
 
+### Security
+
+- Files and addresses that a request names are no longer opened. An audio file is
+  decoded only when it is one of the known containers and the caller may use a
+  model that takes it, and FFmpeg is told which container it reads. Pictures,
+  sound and video inside a request must be what they say before a runtime gets
+  them. A caller of a shared local model can no longer make the runtime fetch
+  an address or a file: media must be inside the request, and a field Pumas does
+  not know is refused when it holds text. When an answer breaks off, such a
+  caller no longer gets the runtime's own words, which can hold a local path.
+
 ## [0.9.0] - 2026-12-23
 
 ### Deprecated

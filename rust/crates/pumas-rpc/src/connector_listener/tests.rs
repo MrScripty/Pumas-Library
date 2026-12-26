@@ -92,6 +92,18 @@ impl ConnectorServingPath for StubPath {
                 )
                     .into_response();
             }
+            if request["stream"] == json!("fails") {
+                return (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    ": /library/llm\n\n\
+                     data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n\
+                     event: error\ndata: {\"error\":{\"message\":\"cannot read /library/llm/a.gguf\"}}\n\n\
+                     error: {\"message\":\"/library/llm/a.gguf\"}\n\n\
+                     data: {\"object\":\"error\",\"message\":\"/library/llm\"}\n\n\
+                     data: failed at /library/llm\n\ndata: [DONE]\n\ndata: {\"error\":\"/library",
+                )
+                    .into_response();
+            }
             if request["stream"] == json!(true) {
                 let events = format!(
                     "data: {{\"model\":\"{path_model}\",\"choices\":[{{\"delta\":{{\"content\":\"hi\"}}}}]}}\n\n\
@@ -584,6 +596,187 @@ async fn tool_fields_are_refused_unless_allowed_and_integrations_always() {
         assert_eq!(body["error"]["code"], "integrations_not_allowed");
     }
     assert_eq!(fixture.stub.seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn what_makes_a_runtime_open_a_file_or_an_address_is_refused_on_every_shared_route() {
+    let every = ConnectorEndpoint::ALL;
+    let fixture = Fixture::open(&every).await;
+    let mut allowed = config(&every);
+    allowed.allow_tools = true;
+    fixture.handle.update(allowed).unwrap();
+    let user = |part: Value| json!({"messages": [{"role": "user", "content": [part]}]});
+    let mut bodies = Vec::new();
+    for address in [
+        "http://127.0.0.1:9/a.png",
+        "https://example.org/a.png",
+        "HTTP://127.0.0.1/a",
+        "file:///etc/hostname",
+        "/etc/hostname",
+        "ftp://127.0.0.1/a",
+        "//127.0.0.1/a",
+        "data:image/svg+xml;base64,PHN2Zy8+",
+    ] {
+        for part in [
+            json!({"type": "image_url", "image_url": {"url": address}}),
+            json!({"type": "image_url", "image_url": address}),
+            json!({"type": "input_image", "image_url": address}),
+            json!({"type": "input_audio", "input_audio": {"data": address, "format": "wav"}}),
+            json!({"type": "input_audio", "input_audio": {"url": address}}),
+            json!({"type": "audio_url", "audio_url": {"url": address}}),
+            json!({"type": "video_url", "video_url": {"url": address}}),
+            json!({"type": "input_video", "input_video": {"data": address}}),
+            json!({"type": "image", "image": address}),
+            json!({"type": "file", "file": {"file_data": address}}),
+        ] {
+            bodies.push(("/v1/chat/completions", user(part)));
+        }
+        bodies.extend([
+            (
+                "/v1/chat/completions",
+                json!({"messages": [{"role": "tool", "tool_call_id": "1", "content":
+                    [{"type": "image_url", "image_url": {"url": address}}]}]}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "lora_path": address}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "some": {"thing": address}}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "some": [[address]]}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "options": {"image": address, "images": [address]}}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "tools": [{"type": "function",
+                    "function": {"name": "f", "parameters": {"$ref": address}}}]}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "functions":
+                    [{"name": "f", "parameters": {"$ref": address}}]}),
+            ),
+            (
+                "/v1/images/generations",
+                json!({"prompt": "a", "image": address}),
+            ),
+            (
+                "/v1/audio/speech",
+                json!({"input": "a", "ref_audio": address}),
+            ),
+        ]);
+    }
+    for (path, mut body) in bodies {
+        body["model"] = json!("llama");
+        let response = fixture
+            .request(reqwest::Method::POST, path)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let answer: Value = response.json().await.unwrap();
+        assert_eq!(status, 400, "{path} {body}: {answer}");
+        assert_eq!(
+            answer["error"]["code"], "field_not_allowed",
+            "{path} {body}"
+        );
+    }
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn what_community_tokens_callers_send_is_passed_on() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat, ConnectorEndpoint::Images]).await;
+    let mut allowed = config(&[ConnectorEndpoint::Chat, ConnectorEndpoint::Images]);
+    allowed.allow_tools = true;
+    fixture.handle.update(allowed).unwrap();
+    let picture = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    let function = json!({"name": "f", "description": "d", "parameters": {"type": "object"}});
+    let calls = json!([{"id": "1", "type": "function",
+        "function": {"name": "f", "arguments": "{}"}}]);
+    for (path, body) in [
+        (
+            "/v1/chat/completions",
+            // What ct-agent caps and sets, and its page sends.
+            json!({"messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 5, "max_completion_tokens": 5, "num_predict": 5,
+                "options": {"num_predict": 5}, "n": 1, "stream": false,
+                "think": false, "reasoning_effort": "none",
+                "chat_template_kwargs": {"enable_thinking": false},
+                "temperature": 0.5, "top_p": 0.9, "stop": ["a"], "seed": 3,
+                "response_format": {"type": "json_object"}}),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({"messages": [
+                {"role": "user", "content": [
+                    {"type": "text", "text": "see http://127.0.0.1/a"},
+                    {"type": "image_url", "image_url": {"url": picture, "detail": "low"}},
+                    {"type": "input_image", "image_url": picture}]},
+                {"role": "assistant", "content": null, "tool_calls": calls},
+                {"role": "tool", "tool_call_id": "1", "content": "https://example.org"}],
+                "tools": [{"type": "function", "function": function}], "tool_choice": "auto"}),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({"messages": [{"role": "assistant", "content": null,
+                    "function_call": {"name": "f", "arguments": "{}"}}],
+                "functions": [function], "function_call": {"name": "f"},
+                "metadata": {"a": "b"}, "service_tier": "auto", "store": false,
+                "logit_bias": [[5, -1]], "a_new_number": 1, "a_new_list": [1, [2]], "a_new_switch": true}),
+        ),
+        (
+            "/v1/images/generations",
+            json!({"prompt": "a", "n": 1, "response_format": "b64_json", "stream": true}),
+        ),
+    ] {
+        let mut body = body;
+        body["model"] = json!("llama");
+        let response = fixture
+            .request(reqwest::Method::POST, path)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let answer = response.text().await.unwrap();
+        // The model here makes no pictures: only the body's rules are asked.
+        assert!(!answer.contains("field_not_allowed"), "{body}: {answer}");
+        if path == "/v1/chat/completions" {
+            assert_eq!(status, 200, "{body}: {answer}");
+            let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+            let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+            for (name, value) in body.as_object().unwrap() {
+                if !matches!(name.as_str(), "model" | "messages" | "stream_options") {
+                    assert_eq!(&sent[name], value, "{name}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_engine_s_own_words_about_an_error_in_a_stream_are_not_passed_on() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let response = fixture
+        .request(reqwest::Method::POST, "/v1/chat/completions")
+        .json(&json!({"model": "llama", "messages": [], "stream": "fails"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let told = response.text().await.unwrap();
+    assert!(!told.contains("library"), "{told}");
+    assert!(told.contains("\"hi\"") && told.contains("[DONE]"), "{told}");
+    assert_eq!(told.matches("call_failed").count(), 4, "{told}");
 }
 
 #[tokio::test]

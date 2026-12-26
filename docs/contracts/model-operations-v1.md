@@ -388,7 +388,9 @@ add fields of their own, so for a local model:
 - Of Ollama's `options`, those that shape the answer are kept. Those that say how
   a model is loaded, such as `num_ctx`, are left out.
 - `repeat_last_n` and `dry_penalty_last_n` are lowered to the model's context, or
-  to 131,072 tokens when that is not known; -1 stands for the whole context.
+  to 131,072 tokens when that is not known. -1 stands for the whole context: it
+  is passed on as the length of the context, or left out when that is not known,
+  and stays as it is in Ollama's `options`.
   `top_logprobs` may be up to 20. `samplers` and `dry_sequence_breakers` may hold
   up to 32 names.
 - Media must be in the request, never a URL or a path. Pumas decodes each picture

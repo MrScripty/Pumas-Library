@@ -978,15 +978,15 @@ async fn a_chat_looks_back_no_further_than_the_context_of_its_model() {
     let (status, answer) = fixture
         .chat(
             json!({"model": "llama", "messages": [], "repeat_last_n": 2_000_000_000,
-            "dry_penalty_last_n": -1, "options": {"repeat_last_n": 64}}),
+            "dry_penalty_last_n": -1, "options": {"repeat_last_n": -1}}),
         )
         .await;
     assert_eq!(status, 200, "{answer}");
     let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
     let sent: Value = serde_json::from_slice(&sent.body).unwrap();
     assert_eq!(sent["repeat_last_n"], 8192);
-    assert_eq!(sent["dry_penalty_last_n"], -1);
-    assert_eq!(sent["options"]["repeat_last_n"], 64);
+    assert_eq!(sent["dry_penalty_last_n"], 8192);
+    assert_eq!(sent["options"]["repeat_last_n"], -1);
 
     let (status, answer) = fixture
         .chat(json!({"model": "llama", "messages": [], "top_logprobs": 5000}))

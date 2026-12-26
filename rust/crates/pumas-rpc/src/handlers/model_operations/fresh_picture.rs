@@ -458,6 +458,52 @@ mod tests {
     }
 
     #[test]
+    fn the_tables_of_the_picture_that_the_decoder_reads_are_counted() {
+        const SIZE: Size = (64, 48);
+        const ANIMATED: u8 = 2;
+        // One block, without what a file has before it.
+        let data = |parts| webp_codes::tests::with_tables(SIZE, parts)[20..].to_vec();
+        let (few, many) = (data(2), data(300));
+        let framed = |data: &[u8]| {
+            let mut frame = [0; 16].to_vec();
+            frame[6] = SIZE.0 as u8 - 1;
+            frame[9] = SIZE.1 as u8 - 1;
+            // The block as it is in a file, after the header.
+            frame.extend_from_slice(&webp(0, SIZE, &[(b"VP8L", data)])[30..]);
+            frame
+        };
+        let (few_framed, many_framed) = (framed(&few), framed(&many));
+        let count = |flags, blocks: &[(&[u8; 4], &[u8])]| {
+            let file = webp(flags, SIZE, blocks);
+            let tables = webp_codes::memory(&file, SIZE, u64::MAX);
+            assert!(tables.is_none() || image::load_from_memory(&file).is_ok());
+            tables
+        };
+        let of_few = count(0, &[(b"VP8L", &few)]).unwrap();
+        let of_many = count(0, &[(b"VP8L", &many)]).unwrap();
+        assert!(of_many > 100 * of_few);
+
+        // The first frame counts, not the next or a still picture beside it.
+        let anim: (&[u8; 4], &[u8]) = (b"ANIM", &[0; 6]);
+        let first_many = [anim, (b"ANMF", &many_framed), (b"ANMF", &few_framed)];
+        assert_eq!(count(ANIMATED, &first_many), Some(of_many));
+        let beside = [(b"VP8L", &few[..]), anim, (b"ANMF", &many_framed)];
+        assert_eq!(count(ANIMATED, &beside), Some(of_many));
+        let beside = [anim, (b"ANMF", &few_framed), (b"VP8L", &many)];
+        assert_eq!(count(ANIMATED, &beside), Some(of_few));
+
+        // Frames that the header does not tell of, and the other way round.
+        for blocks in [
+            [(b"ANMF", &few_framed[..]), (b"VP8L", &many)],
+            [(b"VP8L", &many), (b"ANMF", &few_framed)],
+        ] {
+            assert_eq!(count(0, &blocks), None);
+            assert_eq!(reason(&webp(0, SIZE, &blocks)), UNREADABLE);
+        }
+        assert_eq!(count(ANIMATED, &[anim, (b"VP8L", &few)]), None);
+    }
+
+    #[test]
     fn a_frame_larger_than_its_picture_is_refused_before_it_is_read() {
         let mut gif = encoded(&picture(), ImageFormat::Gif);
         assert_eq!(gif_frame(&gif), Some((24, 16)));

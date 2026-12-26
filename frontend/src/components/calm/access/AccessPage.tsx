@@ -9,6 +9,7 @@ import { Tooltip } from '../../ui';
 import { RowAct } from '../RowAct';
 import { formatDay, operationsText, selectorText } from './accessText';
 import { AddGrant } from './AddGrant';
+import { NetworkAccess } from './NetworkAccess';
 
 interface AccessPageProps {
   libraryModels: readonly ModelInfo[];
@@ -58,6 +59,7 @@ export function AccessPage({ libraryModels, onCopy, onShowSharing }: AccessPageP
       ) : (
         !loadError && <p className="note" role="status">Loading…</p>
       )}
+      <NetworkAccess onCopy={onCopy} />
     </div>
   );
 }

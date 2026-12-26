@@ -13,4 +13,10 @@ export type {
   ModelSelector,
   SetAccessGrantParams as SetAccessGrantRequest,
   SetAccessSettingsParams as SetAccessSettingsRequest,
+  NetworkAddress,
+  NetworkEndpointOutcome as NetworkEndpointResponse,
+  NetworkEndpointSettingsInput,
+  NetworkEndpointStatus,
+  SetNetworkEndpointParams as SetNetworkEndpointRequest,
+  UseNetworkCertificateParams as UseNetworkCertificateRequest,
 } from '@pumas/desktop-contract';

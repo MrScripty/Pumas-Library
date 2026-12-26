@@ -582,6 +582,7 @@
 .calm .access-form label:not(.chip) { display: grid; gap: 4px; flex: 0 1 220px; }
 .calm .access-form .filters { flex: 1 0 100%; margin: 4px 0; }
 .calm .copyline.access-value { width: 100%; height: auto; min-height: 36px; margin-top: 4px; }
+.calm .copyline.access-value .mono.access-command { white-space: pre-wrap; padding: 8px 0; }
 .calm .copyline.access-value .mono { white-space: normal; overflow-wrap: anywhere; user-select: all; }
 
 /* Usage: figures in a table, one row per group. */

@@ -24,8 +24,13 @@ struct ImageRequest {
     prompt: String,
     #[serde(default = "one")]
     n: u8,
-    width: u32,
-    height: u32,
+    #[serde(default)]
+    width: Option<u32>,
+    #[serde(default)]
+    height: Option<u32>,
+    /// OpenAI's `<width>x<height>`, or `auto` for none stated.
+    #[serde(default)]
+    size: Option<String>,
     #[serde(default = "default_format")]
     response_format: String,
     #[serde(default)]
@@ -64,18 +69,54 @@ pub(super) fn parse(body: &Value) -> Result<PublicImageGenerationRequest, Cow<'s
     if request.n != 1 || request.response_format != "b64_json" {
         return Err("Only one base64 PNG per request is supported".into());
     }
-    if request.width == 0 || request.height == 0 {
-        return Err("width and height must be positive integers".into());
-    }
+    let (width, height) = dimensions(&request)?;
     Ok(PublicImageGenerationRequest {
         model: request.model,
         prompt: request.prompt,
-        width: request.width,
-        height: request.height,
+        width,
+        height,
         seed: request.seed,
         n: request.n,
         response_format: request.response_format,
     })
+}
+
+/// The picture's width and height, from their own fields or OpenAI's `size`.
+fn dimensions(request: &ImageRequest) -> Result<(u32, u32), Cow<'static, str>> {
+    let size = match request.size.as_deref() {
+        None | Some("auto") => None,
+        Some(size) => Some(
+            size.split_once('x')
+                .and_then(|(width, height)| Some((side(width)?, side(height)?)))
+                .ok_or("size must be auto or <width>x<height>, such as 1024x1024")?,
+        ),
+    };
+    if let Some((width, height)) = size {
+        if request.width.is_some_and(|stated| stated != width)
+            || request.height.is_some_and(|stated| stated != height)
+        {
+            return Err(format!(
+                "size {width}x{height} contradicts width or height; send only one of them"
+            )
+            .into());
+        }
+    }
+    let (width, height) = size
+        .or_else(|| request.width.zip(request.height))
+        .ok_or("width and height are required, or size as <width>x<height>")?;
+    if width == 0 || height == 0 {
+        return Err("width and height must be positive integers".into());
+    }
+    Ok((width, height))
+}
+
+/// One side of a `size`: digits only, as `u32` would also take a sign.
+fn side(value: &str) -> Option<u32> {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then(|| value.parse().ok())
+        .flatten()
 }
 
 /// The seed, steps and guidance to generate with: what the request states,
@@ -265,7 +306,10 @@ mod tests {
             json!({"n": 2}),
             json!({"seed": -1}),
             json!({"seed": true}),
-            json!({"size": "512x512"}),
+            json!({"size": "1024x1024"}),
+            json!({"size": "512x1024"}),
+            json!({"size": 512}),
+            json!({"size": ""}),
             json!({"width": 0}),
             json!({"height": -1}),
             json!({"width": "512"}),
@@ -298,6 +342,53 @@ mod tests {
         assert_eq!(request.seed, Some(0));
         assert_eq!(request.n, 1);
         assert_eq!(request.response_format, "b64_json");
+    }
+
+    #[test]
+    fn openai_size_states_the_dimensions_that_are_missing() {
+        let parsed = |extra: Value| {
+            let mut body = json!({"model":"image", "prompt":"a watercolor bird", "n": 1});
+            body.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            parse(&body).map(|request| (request.width, request.height))
+        };
+        // Open WebUI sends only size.
+        for (extra, expected) in [
+            (json!({"size": "512x768"}), (512, 768)),
+            (json!({"size": "512x768", "width": 512}), (512, 768)),
+            (
+                json!({"size": "512x768", "width": 512, "height": 768}),
+                (512, 768),
+            ),
+            (
+                json!({"size": "auto", "width": 640, "height": 480}),
+                (640, 480),
+            ),
+            (
+                json!({"size": null, "width": 640, "height": 480}),
+                (640, 480),
+            ),
+        ] {
+            assert_eq!(parsed(extra.clone()), Ok(expected), "{extra}");
+        }
+        for (extra, reason) in [
+            (json!({"size": "512x768", "width": 768}), "contradicts"),
+            (json!({"size": "512x768", "height": 512}), "contradicts"),
+            (json!({"size": "auto"}), "are required"),
+            (json!({"size": "auto", "width": 640}), "are required"),
+            (json!({}), "are required"),
+            (json!({"size": "0x512"}), "positive"),
+            (json!({"size": "512"}), "size must be"),
+            (json!({"size": "512x"}), "size must be"),
+            (json!({"size": "512x512x512"}), "size must be"),
+            (json!({"size": "+512x512"}), "size must be"),
+            (json!({"size": "-512x512"}), "size must be"),
+            (json!({"size": "99999999999x512"}), "size must be"),
+        ] {
+            let refused = parsed(extra.clone()).unwrap_err();
+            assert!(refused.contains(reason), "{extra}: {refused}");
+        }
     }
 
     #[tokio::test]

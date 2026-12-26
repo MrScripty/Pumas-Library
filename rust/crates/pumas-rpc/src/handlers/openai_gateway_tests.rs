@@ -2691,7 +2691,7 @@ async fn an_image_request_with_an_unknown_field_names_it() {
     let (status, body) = openai_proxy_json(
         state,
         "/v1/images/generations",
-        json!({"model": "image", "prompt": "a bird", "size": "1024x1024"}),
+        json!({"model": "image", "prompt": "a bird", "size": "1024x1024", "style": "vivid"}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2700,7 +2700,7 @@ async fn an_image_request_with_an_unknown_field_names_it() {
         body["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("unknown field `size`"),
+            .contains("unknown field `style`"),
         "{body}"
     );
 }

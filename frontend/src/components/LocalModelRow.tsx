@@ -252,6 +252,16 @@ function RowStatus({
       />
     );
   }
+  if (model.filesMissing) {
+    return (
+      <Tooltip content={model.filesMissing}>
+        <span className="warn">
+          <TriangleAlert className="i sm" aria-hidden="true" />
+          <span className="txt">Files missing</span>
+        </span>
+      </Tooltip>
+    );
+  }
   if (model.hasIntegrityIssue) {
     return (
       <Tooltip content={model.integrityIssueMessage ?? 'A file does not match its record.'}>
@@ -364,6 +374,7 @@ export function LocalModelRow({
   const canConvert =
     Boolean(onConvertModel) &&
     !rowState.isPartialDownload &&
+    !model.filesMissing &&
     !model.hasIntegrityIssue &&
     (model.primaryFormat === 'gguf' || model.primaryFormat === 'safetensors');
   const format = model.format
@@ -548,7 +559,7 @@ export function LocalModelRow({
                   }
                   go
                   onClick={() => onServeModel(model)}
-                  disabled={rowState.isPartialDownload}
+                  disabled={rowState.isPartialDownload || Boolean(model.filesMissing)}
                 >
                   <Play className="i sm" aria-hidden="true" />
                 </Act>

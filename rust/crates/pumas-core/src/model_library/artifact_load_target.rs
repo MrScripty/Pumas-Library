@@ -82,6 +82,15 @@ pub(crate) fn resolve_artifact_load_target_from_index(
             "model record is not present in the Pumas index",
         ));
     }
+    if record.as_ref().is_some_and(ModelRecord::files_missing) {
+        return Ok(non_ready_response(
+            ModelArtifactState::Missing,
+            ModelEntryPathState::Missing,
+            PumasArtifactLoadTargetDiagnosticCode::MissingModel,
+            Some("model_ref.model_id"),
+            "the files of the model are missing",
+        ));
+    }
 
     if record.as_ref().is_some_and(|record| {
         !super::importer::publication::indexed_publication_ready(

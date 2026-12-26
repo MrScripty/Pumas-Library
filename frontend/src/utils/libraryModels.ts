@@ -24,6 +24,7 @@ export function projectCatalogModel(model: CatalogModel): ModelInfo {
     size: model.sizeBytes,
     date: model.displayDate,
     relatedAvailable: model.relatedAvailable,
+    filesMissing: model.filesMissing,
     isPartialDownload: Boolean(partial),
     downloadProgress: partial?.downloadProgressFraction,
     downloadedBytes: partial?.downloadedBytes,

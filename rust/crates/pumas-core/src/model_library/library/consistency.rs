@@ -51,7 +51,8 @@ pub struct LibraryConsistencyReport {
     /// Library-relative directories whose whole tree holds no file. Storage
     /// bucket directories (`llm/`, `video/`, ...) are layout and not listed.
     pub empty_directories: Vec<String>,
-    /// Index rows whose model directory does not exist.
+    /// Index rows whose model directory does not exist and that do not say so
+    /// yet. A refresh marks them as missing; marked rows are not listed.
     pub stale_index_rows: Vec<String>,
     /// Model directories with metadata but no index row.
     pub unindexed_models: Vec<String>,
@@ -205,7 +206,13 @@ impl ModelLibrary {
             on_disk.insert(model_id);
         }
         for model_id in self.index.get_all_ids()? {
-            if !on_disk.contains(&model_id) && !self.library_root.join(&model_id).exists() {
+            if !on_disk.contains(&model_id)
+                && !self.library_root.join(&model_id).exists()
+                && !self
+                    .index
+                    .get(&model_id)?
+                    .is_some_and(|record| record.files_missing())
+            {
                 report.stale_index_rows.push(model_id);
             }
         }
@@ -418,12 +425,9 @@ impl ModelLibrary {
             ),
         };
         let weak_evidence = is_weak_category_source(source.as_deref());
-        let target_row_is_stale = target.as_deref().is_some_and(|target| {
-            self.index
-                .get(target)
-                .map(|row| row.is_some())
-                .unwrap_or(true)
-        });
+        let target_row_is_stale = target
+            .as_deref()
+            .is_some_and(|target| !self.identity_is_free(target).unwrap_or(false));
         // Application links (`ModelMapper`) point at files inside the model's
         // directory. A move would leave them dangling, so it waits until a
         // person removes or re-maps them.
@@ -456,8 +460,8 @@ impl ModelLibrary {
             ReclassificationAction::Relocate { .. } if target_row_is_stale => Some((
                 ConsistencyBlockCode::StaleTargetRow,
                 format!(
-                    "an index row already holds {} without its directory; refresh the model \
-                     index first",
+                    "an index row already holds {} without its files; refresh the model index, \
+                     or delete that missing model, first",
                     target.as_deref().unwrap_or_default()
                 ),
             )),

@@ -19,15 +19,15 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 use serde_json::Value;
 use tokio::fs;
-use walkdir::WalkDir;
 
 use crate::config::NetworkConfig;
 use crate::error::{PumasError, Result};
 use crate::index::ModelIndex;
 use crate::model_library::download_store::PersistedDownload;
 use crate::model_library::{
-    resolve_model_type_with_rules, CustodyRefusal, InPlaceImportSpec, ModelLibraryWatcher,
-    ModelMetadata, ModelType, MutationTargets, ReclassifyPlacement, RepoFileTree,
+    has_download_leftovers, has_importable_model_files, resolve_model_type_with_rules,
+    CustodyRefusal, InPlaceImportSpec, ModelLibraryWatcher, ModelMetadata, ModelType,
+    MutationTargets, ReclassifyPlacement, RepoFileTree, ANOTHER_MODELS_FOLDER,
 };
 
 use super::runtime_tasks::{RuntimeTaskContext, RuntimeTasks};
@@ -1280,21 +1280,6 @@ fn infer_in_place_spec(model_dir: PathBuf, model_id: &str) -> InPlaceImportSpec 
     }
 }
 
-fn has_pending_download_artifacts(model_dir: &Path) -> bool {
-    WalkDir::new(model_dir)
-        .min_depth(1)
-        .max_depth(2)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .any(|entry| {
-            if !entry.file_type().is_file() {
-                return false;
-            }
-            let name = entry.file_name().to_string_lossy();
-            name.ends_with(".part") || name == ".pumas_download"
-        })
-}
-
 #[derive(Debug, Clone)]
 struct PartialDownloadCandidate {
     model_id: String,
@@ -1663,10 +1648,10 @@ async fn stage_partial_candidate(
     if path_exists(&metadata_path).await? {
         return Ok(());
     }
-    if !path_exists(&candidate.model_dir).await?
-        || !has_pending_download_artifacts(&candidate.model_dir)
-    {
-        let _ = primary.model_library.index().delete(&candidate.model_id);
+    if !path_exists(&candidate.model_dir).await? || !has_download_leftovers(&candidate.model_dir) {
+        primary
+            .model_library
+            .settle_unusable_model(&candidate.model_id, "its download left no unfinished files")?;
         return Ok(());
     }
 
@@ -1919,30 +1904,6 @@ async fn stage_partial_download_row_for_model(
     stage_partial_candidate(primary, context, candidate).await
 }
 
-fn has_importable_model_files(model_dir: &Path) -> bool {
-    WalkDir::new(model_dir)
-        .min_depth(1)
-        .max_depth(2)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .any(|entry| {
-            if !entry.file_type().is_file() {
-                return false;
-            }
-            let path = entry.path();
-            let filename = entry.file_name().to_string_lossy();
-            if filename == "metadata.json" || filename == "overrides.json" {
-                return false;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            crate::model_library::MODEL_FILE_EXTENSIONS.contains(&ext.as_str())
-        })
-}
-
 fn is_non_fatal_adoption_error(message: &str) -> bool {
     message.contains("No model files found in directory")
         || message.contains("Incomplete shard set")
@@ -1969,12 +1930,32 @@ async fn reconcile_model_scope(
     let model_dir = primary.model_library.library_root().join(model_id);
 
     if !path_exists(&model_dir).await? {
-        // Remove stale DB row if the model path no longer exists.
-        let _ = primary.model_library.index().delete(model_id)?;
+        primary
+            .model_library
+            .settle_unfound_model_id(model_id)
+            .await?;
         return Ok(Vec::new());
     }
 
     if path_exists(&model_dir.join("metadata.json")).await? {
+        let library = primary.model_library.clone();
+        let (scope_id, scope_dir) = (model_id.to_string(), model_dir.clone());
+        match context
+            .run_blocking("check whose folder a model has", move || {
+                library.refuse_another_models_folder(&scope_id, &scope_dir)
+            })
+            .await?
+        {
+            Err(PumasError::Validation { field, message }) if field == ANOTHER_MODELS_FOLDER => {
+                tracing::warn!(model_id, message, "Reconcile(model): left as it is");
+                primary.model_library.settle_unusable_model(
+                    model_id,
+                    "the folder of another model took its place",
+                )?;
+                return Ok(Vec::new());
+            }
+            outcome => outcome?,
+        }
         if primary
             .model_library
             .model_scope_is_current(&model_dir)
@@ -2043,15 +2024,18 @@ async fn reconcile_model_scope(
             .collect());
     }
 
-    if has_pending_download_artifacts(&model_dir) {
+    if has_download_leftovers(&model_dir) {
         // Partial downloads are indexed directly in SQLite as source-of-truth rows,
         // even when metadata.json is absent.
         stage_partial_download_row_for_model(primary, context, model_id, &model_dir).await?;
         return Ok(Vec::new());
     }
     if !has_importable_model_files(&model_dir) {
-        // Empty/non-model directory under library layout; remove any stale index row.
-        let _ = primary.model_library.index().delete(model_id);
+        // Empty/non-model directory under library layout.
+        primary
+            .model_library
+            .settle_unfound_model_id(model_id)
+            .await?;
         return Ok(Vec::new());
     }
 
@@ -2084,7 +2068,9 @@ async fn reconcile_model_scope(
             .error
             .unwrap_or_else(|| "model reconcile adoption failed".to_string());
         if is_non_fatal_adoption_error(&message) {
-            let _ = primary.model_library.index().delete(model_id);
+            primary
+                .model_library
+                .settle_unusable_model(model_id, &message)?;
             return Ok(Vec::new());
         }
         return Err(PumasError::Other(message));
@@ -2314,7 +2300,10 @@ async fn run_scope(
                         .await? =>
                 {
                     tracing::debug!("Reconcile(model): {model_id} moved during reconciliation");
-                    let _ = primary.model_library.index().delete(model_id)?;
+                    primary
+                        .model_library
+                        .settle_unfound_model_id(model_id)
+                        .await?;
                     Ok(Vec::new())
                 }
                 result => result,
@@ -3644,7 +3633,7 @@ mod tests {
         std::fs::create_dir_all(&model_dir).unwrap();
         std::fs::write(model_dir.join("model.gguf.part"), b"partial").unwrap();
 
-        assert!(has_pending_download_artifacts(&model_dir));
+        assert!(has_download_leftovers(&model_dir));
         assert!(!has_importable_model_files(&model_dir));
     }
 
@@ -3655,7 +3644,7 @@ mod tests {
         std::fs::create_dir_all(&model_dir).unwrap();
         std::fs::write(model_dir.join("model.gguf"), b"ok").unwrap();
 
-        assert!(!has_pending_download_artifacts(&model_dir));
+        assert!(!has_download_leftovers(&model_dir));
         assert!(has_importable_model_files(&model_dir));
     }
 
@@ -3737,6 +3726,92 @@ mod tests {
             .contains_key(".tmp_import_discovery-regression/config/tokenizer_config.json"));
         assert!(primary.model_library.index().list_all().unwrap().is_empty());
         assert_eq!(std::fs::read(config).unwrap(), b"{}");
+    }
+
+    /// A person's records survive every way a reconciliation finds a model's
+    /// files gone; a row nobody edited is kept too, unless it only stood for
+    /// a download that never finished.
+    #[tokio::test]
+    async fn reconciliation_never_drops_the_records_of_a_model_without_files() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let inputs = ReconciliationInputs::from(primary.as_ref());
+        let library = &primary.model_library;
+        let context = primary.runtime_tasks.clone();
+        let index_row = |id: &str, match_source: &str| {
+            let metadata = ModelMetadata {
+                model_id: Some(id.into()),
+                model_type: Some("llm".into()),
+                match_source: Some(match_source.into()),
+                ..Default::default()
+            };
+            library
+                .upsert_index_from_metadata(&library.library_root().join(id), &metadata)
+                .unwrap();
+        };
+        // No folder, an emptied folder, and a folder left with one shard.
+        let cases = [
+            ("llm/family/gone", None),
+            ("llm/family/emptied", Some("notes.txt")),
+            (
+                "llm/family/one-shard",
+                Some("model-00001-of-00002.safetensors"),
+            ),
+        ];
+        for (id, file) in cases {
+            index_row(id, "manual");
+            library.index().give_person_records(id);
+            if let Some(file) = file {
+                let dir = library.library_root().join(id);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(file), b"x").unwrap();
+            }
+            let before = library.index().record_rows(id);
+            let scope = id.to_string();
+            let run = inputs.clone();
+            context
+                .run_owned("reconcile without files", move |context| async move {
+                    reconcile_model_scope(&run, &context, &scope, true).await
+                })
+                .await
+                .unwrap();
+            assert_eq!(library.index().record_rows(id), before, "{id}");
+        }
+
+        // An unfinished download that is gone: a row with a person's records
+        // stays, and one without them leaves the list.
+        for (id, edited) in [
+            ("llm/family/partial-edited", true),
+            ("llm/family/partial", false),
+        ] {
+            index_row(id, "download_partial");
+            if edited {
+                library.index().give_person_records(id);
+            }
+            let before = library.index().record_rows(id);
+            let candidate = PartialDownloadCandidate {
+                model_id: id.into(),
+                model_dir: library.library_root().join(id),
+                repo_id: None,
+                model_type_hint: None,
+                pipeline_tag_hint: None,
+                family: None,
+                official_name: None,
+                expected_files: Vec::new(),
+                created_at: None,
+            };
+            let run = inputs.clone();
+            context
+                .run_owned("stage a partial that is gone", move |context| async move {
+                    stage_partial_candidate(&run, &context, candidate).await
+                })
+                .await
+                .unwrap();
+            assert_eq!(library.index().record_rows(id), before, "{id}");
+            assert_eq!(library.index().get(id).unwrap().is_some(), edited, "{id}");
+        }
+        primary.runtime_tasks.shutdown_owned().await.unwrap();
     }
 
     #[tokio::test]

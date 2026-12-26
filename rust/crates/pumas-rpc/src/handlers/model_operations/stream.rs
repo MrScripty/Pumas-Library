@@ -329,12 +329,13 @@ pub fn response(
             Ok(None) => return None,
             Err(code) => {
                 state.terminal = true;
+                let mut rejection = state.reported.take().unwrap_or_else(|| code.into());
+                if let Some(engine) = state.cancellation.as_ref().and_then(|c| c.engine.as_ref()) {
+                    rejection = engine.explain(rejection).await;
+                }
                 StreamEvent::Failed {
                     request_id: state.request_id.clone(),
-                    error: OperationError::new(
-                        state.reported.take().unwrap_or_else(|| code.into()),
-                        true,
-                    ),
+                    error: OperationError::new(rejection, true),
                 }
             }
         };

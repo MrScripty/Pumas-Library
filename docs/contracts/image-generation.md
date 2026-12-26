@@ -68,8 +68,10 @@ The response contains one PNG:
 }
 ```
 
-The example duration is illustrative, not a performance measurement. PNG output
-is limited to 8 MiB and the gateway JSON response to 12 MiB. Torch serves any
+The example duration is illustrative, not a performance measurement. The PNG
+and the gateway JSON response are bounded by what an uncompressed picture of the
+requested size needs, so no picture of that size is refused for its bytes. Torch
+serves any
 Diffusers image package through one generic adapter: `steps` and `guidance` are
 the pipeline call's own defaults (`guidance` is 0.0 for a pipeline that takes no
 guidance scale), and `memory_policy` is `model_cpu_offload` on a GPU preset and
@@ -95,7 +97,10 @@ Image errors use `error.code` and a safe `error.message`; known codes include
 generate images is refused `400` `unsupported_model` with what that model
 serves (its `/v1/models` endpoint names and operations), before its fields
 are checked; an `invalid_request` for a field the contract does not take
-names that field. There is no deadline outcome. A
+names that field. `invalid_backend_response` says when the model made a picture
+of another size, or one with more bytes than its size can take. When the Torch
+runtime stopped by itself, the message says so, and that it ran out of GPU memory
+if its own output did. There is no deadline outcome. A
 connection-establishment failure surfaces as `backend_failure` without claiming
 that admitted generation was cancelled or completed. Existing gateway
 model-lookup errors retain their existing shape. Backend paths and tracebacks

@@ -22,6 +22,7 @@ mod stages;
 use super::{error, reject, stream, types::*};
 use crate::artifacts::{retention::Limit, ArtifactStore, PublishError};
 use crate::handlers::artifacts::store;
+use crate::handlers::engine_exit::EngineWatch;
 use crate::handlers::serving_trellis;
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
@@ -557,6 +558,8 @@ impl Generation {
             }
             Err(Failure::Report(rejection, admitted)) => {
                 self.store.discard(&self.artifact_id).await;
+                let engine = EngineWatch::new(&self.state, &self.served);
+                let rejection = engine.explain(rejection).await;
                 let _ = self.events.send(StreamEvent::Failed {
                     request_id,
                     error: OperationError::new(rejection, admitted),

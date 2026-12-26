@@ -8,6 +8,8 @@ pub(crate) mod cloud_sharing;
 pub(crate) mod connectors;
 mod conversion;
 #[cfg(feature = "inference-plugins")]
+mod engine_exit;
+#[cfg(feature = "inference-plugins")]
 mod gateway_stream;
 mod intent;
 pub(crate) mod links;

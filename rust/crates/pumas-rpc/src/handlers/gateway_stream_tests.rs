@@ -228,6 +228,7 @@ async fn controlled_stream_body(
         disconnect: None,
         shutdown: crate::server::ShutdownRequest::default(),
         session_stop,
+        engine: None,
         _permit: permits.clone().try_acquire_owned().unwrap(),
     };
     let body = gateway_stream::progressive_response(response, lifetime, max_bytes, None, caller)

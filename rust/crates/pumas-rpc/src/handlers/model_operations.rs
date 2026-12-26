@@ -16,7 +16,7 @@ mod speech;
 mod speech_tests;
 mod stream;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 pub(super) mod torch_image;
 pub(super) mod types;
 #[cfg(test)]
@@ -27,6 +27,7 @@ mod vision_tests;
 
 pub(super) use self::stream::Decoder as SseDecoder;
 use self::types::*;
+use super::engine_exit::EngineWatch;
 use super::openai_gateway::{self, AccessTo, OpenAiServedModelLookup};
 use super::remote_models;
 use crate::access::{self, Caller};
@@ -666,7 +667,10 @@ async fn operate(
     }
     // Artifact generation has its own adapter projection (ADR 0010).
     if request.capability == Capability::VideoGeneration {
-        return generation::dispatch_video(state, caller, disconnect, request, &served).await;
+        let engine = EngineWatch::new(&state, &served);
+        let response =
+            generation::dispatch_video(state, caller, disconnect, request, &served).await;
+        return engine.explain_response(response).await;
     }
     if request.capability == Capability::MeshGeneration {
         return mesh::dispatch_mesh(state, caller, disconnect, request, &served).await;
@@ -737,10 +741,12 @@ async fn operate(
             .find(|descriptor| descriptor.capability == request.capability)
             .map(|descriptor| descriptor.voices.clone())
             .unwrap_or_default();
-        return speech::dispatch(
+        let engine = EngineWatch::new(&state, &served);
+        let response = speech::dispatch(
             state, access_to, disconnect, &request, &served, body, &voices,
         )
         .await;
+        return engine.explain_response(response).await;
     }
     let admitted = AtomicBool::new(false);
     let cancellation = Mutex::new(None);

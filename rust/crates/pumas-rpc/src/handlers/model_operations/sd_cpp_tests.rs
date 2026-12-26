@@ -806,9 +806,33 @@ async fn image_generation(
             bytes: max_job_bytes,
             from_store: true,
         },
+        engine: EngineWatch::of_profile(&state, "sd-cpp-default"),
         events,
     };
     (generation, state, received)
+}
+
+/// The engine aborts while it computes: the caller learns that it is gone and
+/// why, not only that the connection was lost.
+#[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+#[tokio::test]
+async fn an_engine_that_runs_out_of_gpu_memory_is_named_as_the_reason() {
+    use crate::handlers::engine_exit::tests::{assert_out_of_gpu_memory, FakeEngine};
+    let engine = FakeEngine::start().await;
+    let endpoint = engine.served.endpoint_url.clone().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (mut generation, _state, mut received) =
+        image_generation(root.path(), endpoint.as_str(), 1 << 20).await;
+    generation.engine = EngineWatch::new(&engine.state, &engine.served);
+    tokio::time::timeout(Duration::from_secs(20), generation.run())
+        .await
+        .unwrap();
+    let StreamEvent::Failed { error, .. } = received.recv().await.unwrap() else {
+        panic!("a dead engine is reported");
+    };
+    assert_eq!(error.code, ErrorCode::TransportLost);
+    assert_eq!(error.outcome, Outcome::Unknown);
+    assert_out_of_gpu_memory(&error.message);
 }
 
 #[test]

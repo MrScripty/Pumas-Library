@@ -1,5 +1,6 @@
 //! OpenAI-compatible gateway handlers backed by Pumas serving state.
 
+use super::engine_exit::EngineWatch;
 use super::gateway_stream::{self, GenerationCancellation, GenerationTransport};
 use super::openai_gateway_onnx::handle_onnx_request;
 use super::remote_requests;
@@ -1006,7 +1007,7 @@ pub(super) async fn dispatch_openai(
     caller: &Caller,
     path: axum::extract::OriginalUri,
     disconnect: Option<Extension<RequestDisconnect>>,
-    mut body: Value,
+    body: Value,
     profile: Option<&str>,
     admission: Option<&OperationAdmission<'_>>,
 ) -> Response {
@@ -1128,6 +1129,38 @@ pub(super) async fn dispatch_openai(
         );
     }
 
+    let engine = EngineWatch::new(&state, &served);
+    let response = dispatch_served(
+        state,
+        access,
+        served,
+        requested_model,
+        policy,
+        path,
+        disconnect,
+        body,
+        profile,
+        admission,
+    )
+    .await;
+    engine.explain_response(response).await
+}
+
+/// Run a request on the served model it selected.
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_served(
+    state: Arc<AppState>,
+    access: AccessTo<'_>,
+    served: Box<ServedModelStatus>,
+    requested_model: String,
+    policy: OpenAiGatewayEndpointPolicy,
+    path: axum::extract::OriginalUri,
+    disconnect: Option<Extension<RequestDisconnect>>,
+    mut body: Value,
+    profile: Option<&str>,
+    admission: Option<&OperationAdmission<'_>>,
+) -> Response {
+    let caller = access.caller;
     if served.provider == RuntimeProviderId::Torch
         && matches!(
             policy.endpoint,
@@ -1207,6 +1240,7 @@ pub(super) async fn dispatch_openai(
             disconnect: disconnect.map(|Extension(signal)| signal),
             shutdown: state.shutdown_request.clone(),
             session_stop,
+            engine: Some(EngineWatch::new(&state, &served)),
             _permit: permit,
         })
     } else {
@@ -1632,7 +1666,10 @@ async fn handle_image_generation(
             if matches!(error, TorchImageError::Transport) {
                 access.caller.record(RequestRecord::result_unknown);
             }
-            super::openai_gateway_images::provider_error(&error)
+            let response = super::openai_gateway_images::provider_error(&error);
+            EngineWatch::new(state, &served)
+                .explain_response(response)
+                .await
         }
     }
 }

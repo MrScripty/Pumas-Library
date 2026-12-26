@@ -171,7 +171,10 @@ Every error response has the same shape:
 - `message` is a human-readable reason for the caller or operator. It names
   the field, limit, model, unavailable capability reason, or the provider's own
   reported reason. Credential-shaped text is redacted. Its wording may change;
-  do not parse it.
+  do not parse it. When the engine that ran the request stopped by itself, the
+  message says so, and that it ran out of GPU memory if its own output did. It
+  holds no local path and none of that output. The model must be loaded again
+  before the next request.
 - `request_id` is the caller's ID whenever the body was JSON with a valid
   `request_id`, including schema rejections; otherwise it is `null`.
 

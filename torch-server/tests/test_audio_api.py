@@ -146,6 +146,22 @@ class AudioRouteTests(unittest.TestCase):
             self.assertEqual(failed.exception.detail["code"], code)
             self.assertTrue(failed.exception.detail["message"])
 
+    def test_a_call_the_model_does_not_take_is_answered_with_its_reason(self):
+        from loaders.speech_loader import SpeechCallRefused
+
+        def refused(*_):
+            raise SpeechCallRefused("Processor did not take the recording")
+
+        payload = TranscriptionRequest(model_id="asr", audio=pcm())
+        with patch("loaders.speech_loader.transcribe", refused):
+            with self.assertRaises(HTTPException) as failed:
+                asyncio.run(transcribe_audio(payload, request(ready_lease)))
+        self.assertEqual(failed.exception.status_code, 503)
+        self.assertEqual(
+            failed.exception.detail,
+            {"code": "package_unavailable", "message": "Processor did not take the recording"},
+        )
+
     def test_disconnect_cancels_and_discards_the_late_result(self):
         def slow(model, data, language, cancel):
             cancel.wait(5)

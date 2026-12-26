@@ -242,6 +242,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Speech recognition on Torch works with models that take a recording inside a
+  prompt, such as Qwen3-ASR. Pumas now reads from the model's own processor how
+  it takes a recording. Every transcription with these models used to fail with
+  a 502 that gave no reason. A model that needs something Pumas does not have is
+  refused when it loads, and a recording a model does not take is answered with
+  the reason.
 - A llama.cpp router you run yourself, used as an external preset, no longer
   needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one

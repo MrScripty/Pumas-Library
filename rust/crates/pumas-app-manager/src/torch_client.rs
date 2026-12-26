@@ -3033,6 +3033,21 @@ mod tests {
     }
 
     #[test]
+    fn a_speech_package_that_refuses_its_call_answers_with_the_reason() {
+        let body = serde_json::json!({"detail": {
+            "code": "package_unavailable",
+            "message": "SomeProcessor did not take the recording"
+        }});
+        assert_eq!(
+            decode_operation_error(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+                body.to_string().as_bytes(),
+            ),
+            TorchOperationError::Unavailable("SomeProcessor did not take the recording".into())
+        );
+    }
+
+    #[test]
     fn sidecar_request_validation_is_a_caller_error_with_its_reasons() {
         // FastAPI's 422 body for an empty document list and a blank query.
         let body = serde_json::json!({"detail": [

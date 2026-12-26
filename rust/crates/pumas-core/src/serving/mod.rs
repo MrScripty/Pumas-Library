@@ -30,8 +30,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
 pub use engine_match::{
-    task_tag_serving_tasks, ModelServingTask, ModelTaskState,
-    RuntimeProviderMatch,
+    task_tag_serving_tasks, ModelServingTask, ModelTaskState, RuntimeProviderMatch,
 };
 use engine_match::{ModelArtifacts, ProviderRefusal};
 pub use gateway_alias::{effective_gateway_model_alias, MAX_GATEWAY_ALIAS_BYTES};

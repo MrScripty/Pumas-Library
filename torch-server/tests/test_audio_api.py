@@ -19,6 +19,7 @@ from test_validation_and_app import (  # noqa: E402
 
 _install_dependency_stubs()
 
+import audio_api  # noqa: E402
 import serve  # noqa: E402
 from audio_api import (  # noqa: E402
     SpeechRequest,
@@ -157,6 +158,7 @@ class AudioRouteTests(unittest.TestCase):
             with (
                 self.subTest(code=code),
                 patch("loaders.speech_loader.transcribe", side_effect=error),
+                patch.object(audio_api.torch.cuda, "OutOfMemoryError", MemoryError, create=True),
                 self.assertRaises(HTTPException) as failed,
             ):
                 asyncio.run(transcribe_audio(payload, request(ready_lease)))

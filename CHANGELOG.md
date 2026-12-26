@@ -199,6 +199,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   without copying or changing a weight file. It continues after a stop, and
   says why a model has to wait. Drives formatted with FAT or exFAT are left as
   they are. See [Library drives of 0.9.0](docs/library-upgrade.md#library-drives-of-090).
+- **Library volumes** shows how far the models of a drive are completed, why
+  some wait, why a drive's models cannot be changed, and lets you choose
+  between two sets of records of a returned drive.
 
 ### Changed
 

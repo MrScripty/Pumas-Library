@@ -29,7 +29,7 @@ def load_safetensors(
         path_str,
         trust_remote_code=False,
         local_files_only=True,
-        **tokenizer_options(model_path),
+        **tokenizer_options(),
     )
 
     model = AutoModelForCausalLM.from_pretrained(

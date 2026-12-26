@@ -415,7 +415,7 @@ def load_text_encoder(path: Path, device, model_type: str, declarations: Optiona
         raise _refuse("Torch text encoders must provide .safetensors weights")
     check_quantization(path, AutoQuantizationConfig.from_dict)
     common = {"local_files_only": True, "trust_remote_code": False}
-    tokenizer = AutoTokenizer.from_pretrained(path, **common, **tokenizer_options(path))
+    tokenizer = AutoTokenizer.from_pretrained(path, **common, **tokenizer_options())
     if plan.kind == TEXT_RERANK and plan.scoring is not None:
         # Causal scoring reads the last position; left padding keeps it real.
         tokenizer.padding_side = "left"

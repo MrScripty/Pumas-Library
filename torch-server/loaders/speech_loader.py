@@ -227,8 +227,9 @@ def _missing_package(name: str | None) -> str:
         )
 
     def spelled(value: str) -> str:
+        value = value.lower().replace("-", "_")
         # The distribution protobuf is the module google.protobuf.
-        return value.lower().replace("-", "_").rpartition(".")[2]
+        return value.removeprefix("google.").partition(".")[0]
 
     module = spelled(name)
     needs = f"This speech model needs {name}, which this Torch runtime does not include"
@@ -240,7 +241,10 @@ def _missing_package(name: str | None) -> str:
         for modality, modules in MODALITY_IMPORTS.items()
         if module in map(spelled, modules)
     ]
+    # One modality that was installed is enough for the package to be expected.
     reasons = [omitted.get(modality) for modality in owners]
+    if not all(reasons):
+        reasons = []
     for package, (_, _, owner) in COMPONENT_CAPABILITIES.items():
         if module == spelled(package):
             owners.append(owner)

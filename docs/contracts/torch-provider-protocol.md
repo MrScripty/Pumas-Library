@@ -238,9 +238,9 @@ records why; the probe reports them as `torchaudio_backend` and
 and advises a reinstall only for a package Pumas asks for that the installation
 does not record as left out.
 
-mistral-common changes no text model: a package with `tokenizer.json` or
-`tokenizer.model` is read from those, although Transformers would prefer a
-`tekken.json` beside them once mistral-common is installed.
+mistral-common changes no text model: the text loaders have Transformers read
+the tokenizer itself, although it would hand a package with a `tekken.json` to
+mistral-common once that is installed.
 
 How a recognition model takes a recording is read from its processor's own
 signature, never from a list of models. A processor with Transformers'
@@ -288,8 +288,9 @@ when the model's decoder declares fewer positions (less 32 for its prompt).
 CTC models decode in one pass and report `stop`. Refusals use the codes
 below; `invalid_request` carries a reason naming the field, or the language
 when the model refuses the recording with it. `package_unavailable` (503) means
-the processor did not take the recording, so no inference ran; `model_failure`
-(502) means the model failed on it afterwards. Both messages name the class and
+the processor did not take the recording, so no inference ran, or that the
+runtime lacks a package; `model_failure` (502) means the model failed on it
+afterwards. Both messages name the class and
 the kind of error, and the library's own text stays in the runtime log.
 
 ## Private speech endpoint

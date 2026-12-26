@@ -52,29 +52,52 @@ class TextLoaderTrustTests(unittest.TestCase):
                 self.assertEqual(model_factory.call_count, 1)
                 model.eval.assert_called_once_with()
 
-    def test_a_package_keeps_its_ordinary_tokenizer_beside_mistral_common(self):
-        # Transformers would read tekken.json first once mistral-common is there.
-        for ordinary, installed, expected in (
-            ("tokenizer.json", True, {"mistral_format": False}),
-            ("tokenizer.model", True, {"mistral_format": False}),
-            ("tokenizer.json", False, {}),
-            (None, True, {}),
-        ):
+    def test_mistral_common_does_not_take_over_the_tokenizer(self):
+        for installed, expected in ((True, {"mistral_format": False}), (False, {})):
             for module_name, function_name, _ in LOADERS:
+                found = object() if installed else None
                 with (
-                    self.subTest(loader=module_name, ordinary=ordinary, installed=installed),
-                    tempfile.TemporaryDirectory() as folder,
-                    patch("importlib.util.find_spec", return_value=object() if installed else None),
+                    self.subTest(loader=module_name, installed=installed),
+                    patch("importlib.util.find_spec", return_value=found),
                 ):
-                    path = Path(folder)
-                    (path / "tekken.json").touch()
-                    if ordinary:
-                        (path / ordinary).touch()
                     module, tokenizer_factory, _ = self.load_fixture(module_name)
-                    getattr(module, function_name)(path, "cpu")
+                    getattr(module, function_name)(Path("model"), "cpu")
                     tokenizer_factory.assert_called_once_with(
-                        folder, trust_remote_code=False, local_files_only=True, **expected
+                        "model", trust_remote_code=False, local_files_only=True, **expected
                     )
+
+    def test_mistral_common_does_not_take_over_a_text_encoder_tokenizer(self):
+        class Asked(Exception):
+            pass
+
+        transformers = types.ModuleType("transformers")
+        auto = types.ModuleType("transformers.quantizers.auto")
+        auto.AutoQuantizationConfig = types.SimpleNamespace(from_dict=Mock())
+        for name in ("AutoModel", "AutoModelForCausalLM", "AutoModelForSequenceClassification"):
+            setattr(transformers, name, Mock())
+        tokenizer_factory = Mock(side_effect=Asked)
+        transformers.AutoTokenizer = types.SimpleNamespace(from_pretrained=tokenizer_factory)
+        torch = types.ModuleType("torch")
+        torch.device = object
+        modules = {
+            "torch": torch,
+            "transformers": transformers,
+            "transformers.quantizers": types.ModuleType("transformers.quantizers"),
+            "transformers.quantizers.auto": auto,
+        }
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.dict(sys.modules, modules),
+            patch("importlib.util.find_spec", return_value=object()),
+        ):
+            from loaders.text_encoder_loader import load_text_encoder
+
+            path = Path(folder)
+            (path / "model.safetensors").touch()
+            (path / "config.json").write_text("{}", encoding="utf-8")
+            with self.assertRaises(Asked):
+                load_text_encoder(path, "cpu", "text-embedding", {"pooling": "mean"})
+        self.assertIs(tokenizer_factory.call_args.kwargs["mistral_format"], False)
 
     def test_custom_code_refusal_is_preserved_without_retry_or_trust_escalation(self):
         for module_name, function_name, _ in LOADERS:

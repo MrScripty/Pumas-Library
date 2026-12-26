@@ -2333,6 +2333,23 @@ class ResolverTests(unittest.TestCase):
         self.assertEqual(resolution["modalities"], ["text", "image", "audio"])
         self.assertIn("official index", resolution["omitted_packages"]["torchaudio"])
 
+    def test_an_unofficial_torchaudio_another_package_brings_ends_the_install(self):
+        # Leaving it out does not remove it, so repeating that would not end.
+        def fake_run(command, **_kwargs):
+            fixture = report()
+            (audio,) = (
+                item for item in fixture["install"] if item["metadata"]["name"] == "torchaudio"
+            )
+            audio["download_info"]["url"] = (
+                "https://files.pythonhosted.org/packages/ta/torchaudio-2.9-py3-none-any.whl"
+            )
+            pathlib.Path(command[command.index("--report") + 1]).write_text(
+                json.dumps(fixture), encoding="utf-8"
+            )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.assertEqual(self.run_resolution(fake_run), (3, None))
+
     def test_only_a_component_can_be_left_out_and_never_silently(self):
         fixture = report()
         fixture["install"] = [

@@ -302,8 +302,12 @@ class ArchitectureTests(unittest.TestCase):
         without_image = {"omitted_modalities": {"image": "No wheel for diffusers"}}
         for package in ("Torchvision", "sdnq"):
             self.assertIn("No wheel for diffusers", refused(package, without_image))
-        for package in ("protobuf", "torchvision"):
+        for package in ("protobuf", "google.protobuf", "torchvision"):
             self.assertIn("reinstall the runtime", refused(package, older))
+        # Speech brings these too, whatever happened to image support.
+        for package in ("accelerate", "protobuf"):
+            self.assertIn("reinstall the runtime", refused(package, without_image))
+        self.assertIn(reason, refused("torchaudio.transforms", left_out))
         self.assertIn("may not bring", refused("phonemizer", older))
         self.assertIn("details are in the Torch runtime log", refused(None, older))
         with patch.object(sys, "prefix", str(self.root / "elsewhere" / "venv")):

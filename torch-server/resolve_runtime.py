@@ -2009,7 +2009,11 @@ def resolve_lock(
             break
         name, unofficial_version = unofficial
         passed_over = sum(excluded == name for excluded, _ in unofficial_exclusions)
-        if passed_over >= MAX_UNOFFICIAL_EXCLUSIONS and name in COMPONENTS:
+        if (
+            passed_over >= MAX_UNOFFICIAL_EXCLUSIONS
+            and name in COMPONENTS
+            and name not in omitted_packages
+        ):
             leave_out_component(name, f"{name} kept resolving outside the official index")
             completed = resolve(modalities)
             if completed.returncode:

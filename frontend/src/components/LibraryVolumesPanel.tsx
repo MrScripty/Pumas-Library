@@ -1,7 +1,7 @@
 /**
- * Library volumes (ADR 0013), a storage setting: the primary volume, which
- * holds the library's records, and folders on other drives registered to
- * hold model files. The backend finds each by its filesystem, reports it
+ * Library volumes (ADR 0013 and 0019), a storage setting: the primary volume,
+ * which lists every model, and folders on other drives registered to hold
+ * whole models. The backend finds each by its filesystem, reports it
  * offline with a reason when it is away, and refuses registrations and
  * removals with reasons. Drives it found and does not use follow below.
  */
@@ -16,6 +16,7 @@ import {
   type LibraryVolumeIssue,
 } from '../hooks/useLibraryVolumes';
 import { FoundLibraryVolumes } from './FoundLibraryVolumes';
+import { VolumeRecords } from './VolumeRecords';
 import { formatGb } from './calm/format';
 
 const INPUT_CLASS =
@@ -93,9 +94,9 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
         Library volumes
       </h3>
       <p className="text-xs text-[hsl(var(--text-muted))]">
-        Where the library keeps model files. Add a folder on another drive to give the library more room; every
-        model stays in the library wherever its files are. Open a model&apos;s details to move its files to
-        another volume.
+        Where the library keeps its models. Add a folder on another drive to give the library more room. A model
+        moved there takes everything with it, and stays listed when the drive is away. Open a model&apos;s
+        details to move it to another volume.
       </p>
       {error && (
         <p className="text-xs text-[hsl(var(--text-muted))]">
@@ -109,7 +110,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
               <span className="font-medium text-[hsl(var(--text-primary))]">{volume.label}</span>
               <span className="text-[hsl(var(--text-muted))]">{volume.root}</span>
               {volume.kind === 'primary' && (
-                <span className="text-[hsl(var(--text-muted))]">holds the library&apos;s records</span>
+                <span className="text-[hsl(var(--text-muted))]">lists every model of the library</span>
               )}
               {volume.state === 'online' ? (
                 <span>{spaceText(volume)}</span>
@@ -135,6 +136,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
                   >
                     Remove
                   </button>
+                  <VolumeRecords volume={volume} />
                 </>
               )}
             </li>

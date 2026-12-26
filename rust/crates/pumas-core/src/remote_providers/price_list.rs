@@ -418,7 +418,7 @@ impl Reader<'_> {
                 let cell = at(column).map(|at| plain(&cells[at])).unwrap_or_default();
                 if cell.contains('$') {
                     row.unread
-                        .add(&format!("{column}: {cell} (not a unit Pumas reads)"), []);
+                        .add_media(&format!("{column}: {cell} (not a unit Pumas reads)"));
                 }
             }
         }

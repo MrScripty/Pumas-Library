@@ -405,7 +405,7 @@ pub(super) fn report(
          FROM requests r WHERE {selected} AND r.details <> '{{}}'
               AND json_extract(r.details, '$.charged') IS NOT NULL
          GROUP BY {}",
-        wide_sum("json_extract(r.details, '$.charged.cost')"),
+        wide_sum("json_extract(r.details, '$.cost.amount')"),
         wide_sum("json_extract(r.details, '$.reserved.cost')"),
         grouped(8)
     ))?;
@@ -422,7 +422,7 @@ pub(super) fn report(
             overrun: row.get(width + 6)?,
             has_cost: row.get(width + 7)?,
             requests: row.get(width + 8)?,
-            charged: wide(row, width + 9)?,
+            cost: wide(row, width + 9)?,
             reserved: wide(row, width + 11)?,
         };
         costs.entry(group).or_default().add(&part);
@@ -544,7 +544,7 @@ struct CostPart {
     overrun: bool,
     has_cost: bool,
     requests: u64,
-    charged: u128,
+    cost: u128,
     reserved: u128,
 }
 
@@ -603,7 +603,7 @@ impl Costs {
                 Some(source) if source != CostSource::Unknown && part.has_cost => {
                     let key = (unit(&part.unit), source, part.prices.map(origin_name));
                     let known = self.known.entry(key).or_insert((part.prices, 0, 0));
-                    known.1 += part.charged;
+                    known.1 += part.cost;
                     known.2 += part.requests;
                     if part.overrun {
                         self.overruns.0 += part.requests;
@@ -612,7 +612,7 @@ impl Costs {
                             .1
                             .entry(unit(&part.reserved_unit))
                             .or_default() += part.reserved;
-                        *self.overruns.2.entry(unit(&part.unit)).or_default() += part.charged;
+                        *self.overruns.2.entry(unit(&part.unit)).or_default() += part.cost;
                     }
                 }
                 _ => self.unknown += part.requests,

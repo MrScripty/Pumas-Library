@@ -399,6 +399,8 @@ pub(super) struct Unread {
     pub slots: BTreeMap<Slot, String>,
     /// A charge that Pumas does not know, so it can be for anything.
     pub unknown: Option<String>,
+    /// One that only input or output besides text can meet.
+    pub media: Option<String>,
 }
 
 impl Unread {
@@ -418,25 +420,73 @@ impl Unread {
         self.unknown.get_or_insert_with(|| clipped(text));
     }
 
-    /// What there is no bound without: `missing` is what the whole source
-    /// lacks.
-    pub fn prices(&self, missing: &BTreeMap<Slot, String>) -> Vec<UnreadPrice> {
-        let unknown = self.unknown.iter().map(|reason| UnreadPrice {
-            unit: None,
-            tier: None,
-            reason: reason.clone(),
+    pub fn add_media(&mut self, text: &str) {
+        note(&mut self.notes, text);
+        self.media.get_or_insert_with(|| clipped(text));
+    }
+
+    /// What there is no bound without, for a model with the prices `read`.
+    /// `missing` is what a part of the source lacks.
+    pub fn prices(&self, missing: &BTreeMap<Slot, String>, read: &[Price]) -> Vec<UnreadPrice> {
+        let unknown = [(&self.unknown, false), (&self.media, true)];
+        let unknown = unknown.into_iter().filter_map(|(reason, only_media)| {
+            Some(UnreadPrice {
+                unit: None,
+                tier: None,
+                only_media,
+                reason: reason.clone()?,
+            })
         });
-        let missing = missing
+        let own = self
+            .slots
             .iter()
-            .filter(|(slot, _)| !self.slots.contains_key(slot));
-        let known = self.slots.iter().chain(missing);
+            .map(|(slot, reason)| (slot, reason, false));
+        let missing = (missing.iter())
+            .filter(|(slot, _)| !self.slots.contains_key(slot))
+            .filter_map(|(slot, reason)| {
+                let only_media = match place_in_missing(slot, read) {
+                    InMissing::No => return None,
+                    InMissing::Media => true,
+                    InMissing::All => false,
+                };
+                Some((slot, reason, only_media))
+            });
+        let known = own.chain(missing);
         unknown
-            .chain(known.map(|((unit, tier), reason)| UnreadPrice {
+            .chain(known.map(|((unit, tier), reason, only_media)| UnreadPrice {
                 unit: Some(*unit),
                 tier: tier.clone(),
+                only_media,
                 reason: reason.clone(),
             }))
             .collect()
+    }
+}
+
+/// What of a model can be in a part of the source that could not be read.
+enum InMissing {
+    No,
+    /// Its prices for more than text.
+    Media,
+    All,
+}
+
+/// A row states all prices of a model in one tier, so a model whose row was
+/// read is in no other table. One with a row for each modality can be.
+fn place_in_missing(slot: &Slot, read: &[Price]) -> InMissing {
+    let mut own = read
+        .iter()
+        .filter(|price| price.old.is_none() && price.slot().1 == slot.1)
+        .peekable();
+    let has_modalities = |price: &Price| {
+        (price.condition.as_ref()).is_some_and(|condition| !condition.modalities.is_empty())
+    };
+    if own.peek().is_none() {
+        InMissing::All
+    } else if own.any(has_modalities) {
+        InMissing::Media
+    } else {
+        InMissing::No
     }
 }
 
@@ -459,7 +509,10 @@ pub(super) fn with_unreadable(
         .filter(|price| !price.condition.as_ref().is_some_and(|c| c.is_over(today)))
         .filter_map(|price| {
             let slot = price.slot();
-            let reason = unread.slots.get(&slot).or_else(|| missing.get(&slot))?;
+            let missing = missing
+                .get(&slot)
+                .filter(|_| !matches!(place_in_missing(&slot, &read), InMissing::No));
+            let reason = unread.slots.get(&slot).or(missing)?;
             let observed_at = price
                 .old
                 .as_ref()
@@ -503,6 +556,9 @@ pub struct UnreadPrice {
     /// The provider's service tier it belongs to; absent for the standard one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    /// Only input or output that holds more than text can meet it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_media: bool,
     pub reason: String,
 }
 

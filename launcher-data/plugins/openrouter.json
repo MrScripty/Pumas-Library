@@ -153,6 +153,9 @@
         "image_output": "documented as a price per image, but stated in amounts that match a price per token",
         "image_token": "documented as a price per image token, without saying whether input or output"
       },
+      "reductions": {
+        "discount": "a share taken off the price; the model list does not say whether its prices already have it"
+      },
       "exceptions": [
         {
           "list": "/architecture/output_modalities",

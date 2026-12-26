@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 
-use super::pricing::{unit_name, Amount, ModelPricing, Price, PriceOrigin};
+use super::pricing::{unit_name, Amount, ModelPricing, Price, PriceOrigin, UnreadPrice};
 use crate::plugins::remote_provider::{PriceUnit, RemoteModality};
 use crate::usage::{CostSource, Nanos, Parts, PriceBasis, RequestCost, UpperBound};
 
@@ -123,14 +123,21 @@ impl Quote {
         shape: &RequestShape,
         at: DateTime<Utc>,
     ) -> Option<Self> {
+        // Images are images, also when the shape only counts them.
+        let (mut media, mut output) = (shape.media.clone(), shape.output.clone());
+        if shape.input_images > 0 {
+            media.insert(RemoteModality::Image);
+        }
+        if shape.images > 0 {
+            output.insert(RemoteModality::Image);
+        }
+        if output.is_empty() {
+            output.insert(RemoteModality::Text);
+        }
         pricing.map(|pricing| Self {
             pricing: pricing.clone(),
-            media: shape.media.clone(),
-            output: if shape.output.is_empty() {
-                [RemoteModality::Text].into()
-            } else {
-                shape.output.clone()
-            },
+            media,
+            output,
             input_images: shape.input_images,
             tier: shape.tier.clone(),
             cache_writes: shape.cache_writes,
@@ -231,9 +238,6 @@ impl Quote {
     /// The units an input token can be charged as.
     fn input_prices(&self, tier: Option<&str>, prompt: Prompt) -> Vec<&Price> {
         let mut prices = self.prices(PriceUnit::InputToken, tier, prompt);
-        if prices.is_empty() {
-            return prices;
-        }
         prices.extend(self.prices(PriceUnit::CachedInputToken, tier, prompt));
         if self.cache_writes != CacheWrites::None {
             let long = self.cache_writes == CacheWrites::Asked;
@@ -269,32 +273,28 @@ impl Quote {
             .chain([most])
     }
 
-    /// A charge that Pumas knows of and cannot read, and that a request of
+    /// The charges that Pumas knows of and cannot read, and that a request of
     /// this kind can meet.
-    fn unreadable(&self) -> Option<String> {
-        let unknown = self.pricing.unread_prices.iter();
-        if let Some(unknown) = unknown.clone().find(|price| price.unit.is_none()) {
-            return Some(format!(
-                "not all of its prices can be read: {}",
-                unknown.reason
-            ));
-        }
-        // It is not known which kind of data an unread price is for.
+    fn unread_prices(&self) -> impl Iterator<Item = &UnreadPrice> {
         let has_media = self.media.iter().chain(&self.output).any(|kind| {
             matches!(
                 kind,
                 RemoteModality::Image | RemoteModality::Audio | RemoteModality::Video
             )
         });
-        (self.pricing.unread.first())
-            .filter(|_| has_media)
-            .map(|unread| format!("not all of its prices can be read: {unread}"))
+        (self.pricing.unread_prices.iter()).filter(move |price| has_media || !price.only_media)
+    }
+
+    /// Why nothing is known of a price that can be for anything.
+    fn unreadable(&self) -> Option<String> {
+        self.unread_prices()
+            .find(|price| price.unit.is_none())
+            .map(|price| format!("not all of its prices can be read: {}", price.reason))
     }
 
     /// Why nothing is known of the price of `unit` in this tier.
     fn unread(&self, unit: PriceUnit, tier: Option<&str>) -> Option<String> {
-        let mut unread = self.pricing.unread_prices.iter();
-        unread
+        self.unread_prices()
             .find(|price| price.unit == Some(unit) && same_tier(price.tier.as_deref(), tier))
             .map(|price| {
                 let name = unit_name(unit);
@@ -351,9 +351,7 @@ impl Quote {
 
     fn output_prices(&self, tier: Option<&str>, prompt: Prompt) -> Vec<&Price> {
         let mut prices = self.prices(PriceUnit::OutputToken, tier, prompt);
-        if !prices.is_empty() {
-            prices.extend(self.prices(PriceUnit::ReasoningToken, tier, prompt));
-        }
+        prices.extend(self.prices(PriceUnit::ReasoningToken, tier, prompt));
         prices
     }
 
@@ -395,17 +393,14 @@ impl Quote {
                 if let Some(reason) = self.unsure(each, tier, input) {
                     return Err(reason);
                 }
-                let is_silent = each != unit && self.has_own_price(each);
-                if is_silent && self.prices(each, tier, prompt).is_empty() {
+                let is_priced = !self.prices(each, tier, prompt).is_empty();
+                // What the model has a price for elsewhere is not free here.
+                if !is_priced && (each == unit && needed || self.has_own_price(each)) {
                     return Err(self.unpriced(each, tier));
                 }
             }
-            match Self::highest(prices, count)? {
-                Some((cost, _)) => {
-                    total = total.checked_add(cost).ok_or(TOO_LARGE)?;
-                }
-                None if needed => return Err(self.unpriced(unit, tier)),
-                None => {}
+            if let Some((cost, _)) = Self::highest(prices, count)? {
+                total = total.checked_add(cost).ok_or(TOO_LARGE)?;
             }
             Ok(())
         };
@@ -508,9 +503,10 @@ impl Quote {
                 if let Some(reason) = earlier(&prices) {
                     return Err(reason);
                 }
-                if prices.is_empty() && *unit != units[units.len() - 1] && self.has_own_price(*unit)
-                {
-                    // What else it would be charged as is a guess.
+                // What else it would be charged as is a guess, except that
+                // cached input costs no more than other input.
+                let is_cached = *unit == PriceUnit::CachedInputToken;
+                if prices.is_empty() && !is_cached && self.has_own_price(*unit) {
                     return Err(self.unpriced(*unit, tier));
                 }
                 if differs_by_kind(&prices) {
@@ -536,7 +532,7 @@ impl Quote {
         let written = used.cache_write_tokens.min(input - cached);
         let long = used.long_cache_write_tokens.min(written);
         let reasoning = used.reasoning_tokens.min(used.output_tokens);
-        let has_image_price = !self.prices(Unit::OutputImage, tier, prompt).is_empty();
+        let has_image_price = self.has_own_price(Unit::OutputImage);
         let needed = used.images == 0 || !has_image_price;
         if used.images > 0 && needed && used.output_tokens == 0 {
             return Err("the answer does not say how many tokens its images took".to_owned());

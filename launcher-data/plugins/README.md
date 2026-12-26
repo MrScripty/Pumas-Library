@@ -215,7 +215,10 @@ them. It never holds a model name, a fact about a model or a price.
   `rows.perTokens` tokens, and a condition's `statedIn` is the page text that
   states it; when the page no longer says so, those prices are not read.
   `unclear` lists price fields whose unit the provider does not state
-  clearly; they are left unread with that reason.
+  clearly; they are left unread with that reason, and input or output that
+  holds more than text has no upper bound with them. `reductions` lists fields
+  that can only make a request cheaper. A price field that is in none of these
+  lists leaves every request for the model without an upper bound.
   `exceptions` names kinds of models (a `value` in one of the entry's lists)
   whose prices, or some `fields` of them, are in another unit, such as speech
   models priced per character; those are left unread too.

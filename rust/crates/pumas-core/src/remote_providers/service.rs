@@ -2032,8 +2032,8 @@ fn priced(
         source_url: Some(source_url.to_string()),
         currency: manifest.remote.currency.clone(),
         observed_at: observed_at.to_string(),
+        unread_prices: unread.prices(missing, &prices),
         prices,
-        unread_prices: unread.prices(missing),
         unread: unread.notes,
         stale_reason: None,
     };

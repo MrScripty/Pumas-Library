@@ -631,6 +631,12 @@ async fn a_cost_in_another_unit_is_charged_as_reserved() {
     record.finish(Outcome::Completed, None);
     assert_eq!(ledger.budgets().await.unwrap()[0].spent, "0.90");
     assert!(send(&ledger, Principal::Owner, "0.90").await.is_err());
+    // The report says what it did cost.
+    let costs = totals(&ledger).await.known_cost;
+    assert_eq!(
+        costs.into_iter().collect::<Vec<_>>(),
+        [("EUR".to_owned(), "0.01".to_owned())]
+    );
     // Without a bound in dollars, a budget says that it cannot count it.
     let record = request(&ledger, from(Principal::Owner));
     ledger

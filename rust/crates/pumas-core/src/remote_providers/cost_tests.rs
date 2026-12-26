@@ -1,4 +1,4 @@
-use super::super::pricing::{OldPrice, PriceCondition, UnreadPrice, UtcWindow};
+use super::super::pricing::{OldPrice, PriceCondition, Unread, UnreadPrice, UtcWindow};
 use super::*;
 
 fn price(unit: PriceUnit, amount: &str, condition: Option<PriceCondition>) -> Price {
@@ -131,8 +131,9 @@ fn the_highest_price_the_request_can_reach_is_reserved() {
         price(PriceUnit::CacheWriteToken, "7", kept(3600)),
         price(PriceUnit::InputToken, "50", audio),
         price(PriceUnit::InputToken, "30", fast.clone()),
-        price(PriceUnit::OutputToken, "150", fast),
+        price(PriceUnit::OutputToken, "150", fast.clone()),
         price(PriceUnit::Request, "0.01", None),
+        price(PriceUnit::Request, "0.02", fast),
     ]);
     let prices = pricing(prices);
     let million = shape(100_000, 0);
@@ -158,7 +159,7 @@ fn the_highest_price_the_request_can_reach_is_reserved() {
         tier: Some(tier.into()),
         ..shape(100_000, 1_000)
     };
-    assert!(bound(&prices, &tier("fast")).is_ok());
+    assert_eq!(cost(tier("fast")), "3.17");
     let refused = bound(&prices, &tier("priority")).unwrap_err();
     assert!(refused.contains("\"priority\" tier"), "{refused}");
 
@@ -283,6 +284,7 @@ fn a_prompt_longer_than_the_prices_reach_has_no_bound() {
         unread_prices: vec![UnreadPrice {
             unit: Some(PriceUnit::InputToken),
             tier: None,
+            only_media: false,
             reason: "long prompts: ask".into(),
         }],
         ..pricing(text())
@@ -467,6 +469,7 @@ fn what_a_tier_does_not_state_is_not_guessed() {
     prices.unread_prices.push(UnreadPrice {
         unit: Some(PriceUnit::OutputToken),
         tier: Some("Fast mode".into()),
+        only_media: false,
         reason: "the cell says ask".into(),
     });
     let refused = bound(
@@ -486,6 +489,7 @@ fn a_charge_of_an_unknown_kind_leaves_no_bound() {
         unread_prices: vec![UnreadPrice {
             unit: None,
             tier: None,
+            only_media: false,
             reason: "per_message: 0.05 (not a price Pumas knows)".into(),
         }],
         ..pricing(text())
@@ -496,7 +500,12 @@ fn a_charge_of_an_unknown_kind_leaves_no_bound() {
     assert!(quote.cost(&Used::default()).is_err());
     // What a price for media could be bears on any answer that can hold some.
     let prices = ModelPricing {
-        unread: vec!["image_output: 0.03 (unclear)".into()],
+        unread_prices: vec![UnreadPrice {
+            unit: None,
+            tier: None,
+            only_media: true,
+            reason: "image_output: 0.03 (unclear)".into(),
+        }],
         ..pricing(text())
     };
     let picture = RequestShape {
@@ -505,6 +514,15 @@ fn a_charge_of_an_unknown_kind_leaves_no_bound() {
     };
     assert!(bound(&prices, &shape(1, 1)).is_ok());
     assert!(bound(&prices, &picture).is_err());
+    // Also when the shape only counts the images.
+    for (images, input_images) in [(1, 0), (0, 1)] {
+        let counted = RequestShape {
+            images,
+            input_images,
+            ..shape(1, 1)
+        };
+        assert!(bound(&prices, &counted).is_err());
+    }
 }
 
 #[test]
@@ -595,4 +613,81 @@ fn images_can_be_charged_as_output_tokens() {
     assert!(quote.cost(&used).is_err());
     used.output_tokens = 1_000;
     assert!(quote.cost(&used).is_ok());
+}
+
+#[test]
+fn an_image_price_that_a_tier_lacks_is_not_left_out() {
+    let prices = pricing(vec![
+        price(PriceUnit::OutputImage, "0.04", None),
+        price(PriceUnit::OutputToken, "2", None),
+        price(PriceUnit::OutputToken, "4", tiered("Fast mode")),
+        price(PriceUnit::CacheWriteToken, "2", None),
+    ]);
+    let picture = |tier: Option<&str>| RequestShape {
+        images: 1,
+        tier: tier.map(str::to_owned),
+        ..shape(0, 1_000)
+    };
+    assert_eq!(bound(&prices, &picture(None)).unwrap(), "0.042");
+    let fast = picture(Some("fast"));
+    assert!(bound(&prices, &fast).unwrap_err().contains("image"));
+    let quote = Quote::new(Some(&prices), &fast, Utc::now()).unwrap();
+    let used = Used {
+        images: 1,
+        output_tokens: 1_000,
+        ..Default::default()
+    };
+    assert!(quote.cost(&used).is_err());
+    // A price for writing counts also where input has none.
+    let written = RequestShape {
+        cache_writes: CacheWrites::Short,
+        input_tokens: Ok(1_000_000),
+        ..picture(None)
+    };
+    assert_eq!(bound(&prices, &written).unwrap(), "2.042");
+}
+
+#[test]
+fn a_part_of_the_page_that_is_missing_counts_for_models_that_can_be_in_it() {
+    let missing = [
+        ((PriceUnit::InputToken, None), "no table".to_owned()),
+        ((PriceUnit::CacheWriteToken, None), "no table".to_owned()),
+        (
+            (PriceUnit::InputToken, Some("Fast mode".to_owned())),
+            "no fast table".to_owned(),
+        ),
+    ]
+    .into();
+    let with = |prices: Vec<Price>| ModelPricing {
+        unread_prices: Unread::default().prices(&missing, &prices),
+        ..pricing(prices)
+    };
+    let request = |tier: Option<&str>, media: &[RemoteModality]| RequestShape {
+        cache_writes: CacheWrites::Short,
+        tier: tier.map(str::to_owned),
+        media: media.iter().copied().collect(),
+        ..shape(1_000, 0)
+    };
+    // The row of this one was read, so it is in no other table of the tier.
+    let own = with(vec![
+        price(PriceUnit::InputToken, "3", None),
+        price(PriceUnit::OutputToken, "15", None),
+    ]);
+    assert!(bound(&own, &request(None, &[])).is_ok());
+    assert!(bound(&own, &request(None, &[RemoteModality::Image])).is_ok());
+    let fast = bound(&own, &request(Some("fast"), &[])).unwrap_err();
+    assert!(fast.contains("no fast table"), "{fast}");
+    // This one has a row for each kind of input, and one may be missing.
+    let text = PriceCondition {
+        description: "text".into(),
+        modalities: vec![RemoteModality::Text],
+        ..Default::default()
+    };
+    let by_kind = with(vec![
+        price(PriceUnit::InputToken, "3", Some(text.clone())),
+        price(PriceUnit::OutputToken, "15", Some(text)),
+    ]);
+    assert!(bound(&by_kind, &request(None, &[])).is_ok());
+    let audio = bound(&by_kind, &request(None, &[RemoteModality::Audio])).unwrap_err();
+    assert!(audio.contains("no table"), "{audio}");
 }

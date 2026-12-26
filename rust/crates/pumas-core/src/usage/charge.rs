@@ -36,7 +36,7 @@ pub(super) const MOST_COUNTED: u64 = i64::MAX as u64;
 
 /// `stated`, unless no request can have used that many.
 fn count(stated: Option<u64>) -> Option<u64> {
-    stated.filter(|count| *count <= MOST_COUNTED)
+    stated.filter(|count| *count < MOST_COUNTED)
 }
 
 /// Where a request's cost comes from.

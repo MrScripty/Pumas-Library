@@ -363,6 +363,10 @@ pub struct CatalogPricing {
     /// They are left unread, with that reason, and never guessed.
     #[serde(default)]
     pub unclear: BTreeMap<String, String>,
+    /// Fields that can only make a request cheaper, with what they are. They
+    /// are shown, and the prices above stay the most it can cost.
+    #[serde(default)]
+    pub reductions: BTreeMap<String, String>,
     /// Entries whose prices, or some of them, are not in the units above.
     #[serde(default)]
     pub exceptions: Vec<PriceException>,

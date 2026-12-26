@@ -308,12 +308,17 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
         prices.extend(read(object, field, None, &mut unread, &mut dynamic));
     }
     let overrides = map.overrides.as_ref();
-    let why_unread = |name: &str, value: &Value| {
-        covered
-            .get(name)
-            .copied()
-            .or(map.unclear.get(name).map(String::as_str))
-            .map(|reason| format!("{name}: {} ({reason})", shown(value)))
+    let note_other = |name: &str, value: &Value, unread: &mut Unread| {
+        let text = |reason: &str| format!("{name}: {} ({reason})", shown(value));
+        if let Some(reason) = covered.get(name) {
+            unread.add_unknown(&text(reason));
+        } else if let Some(reason) = map.unclear.get(name) {
+            unread.add_media(&text(reason));
+        } else if let Some(reason) = map.reductions.get(name) {
+            unread.add(&text(reason), []);
+        } else {
+            unread.add_unknown(&text("not a price Pumas knows"));
+        }
     };
     for (name, value) in object {
         let known = units().any(|field| field.field == *name)
@@ -321,13 +326,7 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
         if known || is_nothing(value) {
             continue;
         }
-        match why_unread(name, value) {
-            Some(text) => unread.add(&text, []),
-            None => unread.add_unknown(&format!(
-                "{name}: {} (not a price Pumas knows)",
-                shown(value)
-            )),
-        }
+        note_other(name, value, &mut unread);
     }
     if let Some(stated) = overrides.and_then(|overrides| object.get(&overrides.field)) {
         const UNKNOWN: &str = "the conditional prices are not in a form Pumas knows";
@@ -352,9 +351,8 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
                 continue;
             };
             for (name, value) in change {
-                let text = why_unread(name, value).filter(|_| map.unclear.contains_key(name));
-                if let Some(text) = text.filter(|_| !is_nothing(value)) {
-                    unread.add(&text, []);
+                if map.unclear.contains_key(name) && !is_nothing(value) {
+                    note_other(name, value, &mut unread);
                 }
             }
             match override_condition(change, map) {

@@ -805,6 +805,8 @@ impl Streaming {
     }
 
     fn end(&mut self, refusal: Refusal) {
+        // Figures that came before it broke do not say what it cost.
+        self.meter.record.leave_unsettled();
         self.meter.record.result_unknown();
         self.push(&json!({"error": refusal.error()}));
         self.over = true;

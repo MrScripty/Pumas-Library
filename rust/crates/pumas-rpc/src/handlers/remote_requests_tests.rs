@@ -998,6 +998,28 @@ async fn what_a_request_cost_on_the_owners_own_account_counts() {
 }
 
 #[tokio::test]
+async fn a_stream_that_breaks_after_its_figures_stays_unsettled() {
+    let error = json!({"error": {"code": 502, "message": "gone"}});
+    for (last, end) in [
+        (Some(format!("data: {error}\n\n")), End::Closes),
+        (None, End::Breaks),
+    ] {
+        let pumas = Pumas::granted(&case("openrouter")).await;
+        let mut answer = streamed("openrouter");
+        assert!(answer.pieces.pop().unwrap().contains("[DONE]"));
+        answer.pieces.extend(last);
+        answer.end = end;
+        pumas.api.answers_with(answer);
+        let request = with(chat(&pumas.id), "stream", json!(true));
+        let text = pumas.stream(CHAT, request).await;
+        assert!(text.contains("pumas_error"), "{text}");
+        let totals = pumas.report().await.totals;
+        assert_eq!(totals.unsettled.unwrap().requests, 1);
+        assert!(totals.cost.is_empty(), "{:?}", totals.cost);
+    }
+}
+
+#[tokio::test]
 async fn figures_that_turn_false_leave_a_stream_unsettled() {
     let pumas = Pumas::granted(&case("openrouter")).await;
     let mut answer = streamed("openrouter");

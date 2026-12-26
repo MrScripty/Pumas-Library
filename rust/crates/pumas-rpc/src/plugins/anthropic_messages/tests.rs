@@ -114,6 +114,10 @@ fn a_streamed_tool_call_and_thinking_come_in_openai_chunks() {
                 "delta": {"type": "thinking_delta", "thinking": "hm"}}),
             json!({"type": "content_block_delta", "index": 0,
                 "delta": {"type": "signature_delta", "signature": "s"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_start", "index": 1,
+                "content_block": {"type": "redacted_thinking", "data": "d"}}),
+            json!({"type": "content_block_stop", "index": 1}),
             json!({"type": "content_block_start", "index": 1,
                 "content_block": {"type": "tool_use", "id": "t1", "name": "f", "input": {}}}),
             json!({"type": "content_block_delta", "index": 1,
@@ -127,15 +131,24 @@ fn a_streamed_tool_call_and_thinking_come_in_openai_chunks() {
     );
     let delta = |index: usize| &chunks[index]["choices"][0]["delta"];
     assert_eq!(delta(1)["reasoning_content"], "hm");
-    assert_eq!(delta(2)["tool_calls"][0]["id"], "t1");
-    assert_eq!(delta(2)["tool_calls"][0]["function"]["name"], "f");
+    let block = |index: usize| &delta(index)["extra_content"]["anthropic"]["thinking_blocks"][0];
     assert_eq!(
-        delta(3)["tool_calls"][0]["function"]["arguments"],
+        block(2),
+        &json!({"type": "thinking", "thinking": "hm", "signature": "s", "index": 0})
+    );
+    assert_eq!(
+        block(3),
+        &json!({"type": "redacted_thinking", "data": "d", "index": 1})
+    );
+    assert_eq!(delta(4)["tool_calls"][0]["id"], "t1");
+    assert_eq!(delta(4)["tool_calls"][0]["function"]["name"], "f");
+    assert_eq!(
+        delta(5)["tool_calls"][0]["function"]["arguments"],
         "{\"a\":1}"
     );
-    assert_eq!(chunks[4]["choices"][0]["finish_reason"], "tool_calls");
-    assert_eq!(chunks[5]["usage"]["completion_tokens"], 8);
-    assert_eq!(chunks.len(), 6);
+    assert_eq!(chunks[6]["choices"][0]["finish_reason"], "tool_calls");
+    assert_eq!(chunks[7]["usage"]["completion_tokens"], 8);
+    assert_eq!(chunks.len(), 8);
     let used = stream.usage().unwrap().used;
     assert_eq!((used.input_tokens, used.cache_write_tokens), (5, 2));
     assert_eq!(
@@ -143,6 +156,45 @@ fn a_streamed_tool_call_and_thinking_come_in_openai_chunks() {
         (Some(2), 2)
     );
     assert!(stream.finished() && stream.ended());
+}
+
+#[test]
+fn signed_thinking_goes_back_with_the_tool_call_it_led_to() {
+    let content = json!([
+        {"type": "thinking", "thinking": "hm", "signature": "s"},
+        {"type": "redacted_thinking", "data": "d"},
+        {"type": "text", "text": "Let me look."},
+        {"type": "tool_use", "id": "t1", "name": "f", "input": {"a": 1}},
+    ]);
+    let answer = json!({"id": "m", "content": content, "stop_reason": "tool_use",
+        "usage": {"input_tokens": 3, "output_tokens": 4}});
+    let answer = AnthropicMessages
+        .answer(
+            &manifest("anthropic"),
+            GatewayEndpointKey::Chat,
+            answer.as_object().unwrap().clone(),
+        )
+        .unwrap();
+    let mut message = answer.body["choices"][0]["message"].clone();
+    let result = json!({"role": "tool", "tool_call_id": "t1", "content": "one"});
+    let ask = |message: &Value| {
+        let hello = json!({"role": "user", "content": "Hello"});
+        chat("anthropic", json!({"messages": [hello, message, result]}))
+    };
+    let back = body(ask(&message).unwrap());
+    assert_eq!(back["messages"][1]["content"], content);
+
+    // A stream's blocks have an index, which the API does not know.
+    message["extra_content"]["anthropic"]["thinking_blocks"][0]["index"] = json!(0);
+    assert_eq!(body(ask(&message).unwrap()), back);
+
+    let blocks = &mut message["extra_content"]["anthropic"]["thinking_blocks"];
+    blocks[0]["signature"] = Value::Null;
+    let refusal = ask(&message).err().unwrap();
+    assert!(
+        refusal.contains("messages[1]: a thinking block"),
+        "{refusal}"
+    );
 }
 
 #[test]

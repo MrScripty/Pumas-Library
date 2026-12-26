@@ -1,10 +1,12 @@
 //! The Anthropic Messages family (ADR 0018 section 3): chat over
 //! `POST /v1/messages`, from and to OpenAI's chat form.
 //!
-//! What the API has no place for is refused by name, never dropped, except
-//! the reasoning of an earlier answer, which the API takes back only signed. Prompt
+//! What the API has no place for is refused by name, never dropped. Prompt
 //! caching (`cache_control` on a message part), `top_k` and `thinking` are
-//! the API's own and are passed on.
+//! the API's own and are passed on. The API wants the thinking that led to a
+//! tool call back as it was signed: a message has those blocks in
+//! `extra_content.anthropic.thinking_blocks`. Reasoning sent back without them
+//! is left out.
 
 use super::remote::{
     asks_for_cache, chooses_other_model, count, data_url, envelope, is_neutral, refusal_words,
@@ -146,6 +148,7 @@ impl Adapter for AnthropicMessages {
             .ok_or(Unusable::Invalid("it holds no result"))?;
         let mut message = Map::from_iter([("role".to_owned(), json!("assistant"))]);
         let (mut text, mut thinking, mut calls) = (String::new(), String::new(), Vec::new());
+        let signed: Vec<_> = blocks.iter().filter_map(thinking_block).collect();
         for block in blocks {
             match block["type"].as_str() {
                 Some("text") => text.push_str(block["text"].as_str().unwrap_or_default()),
@@ -173,6 +176,9 @@ impl Adapter for AnthropicMessages {
         );
         if !thinking.is_empty() {
             message.insert("reasoning_content".into(), thinking.into());
+        }
+        if !signed.is_empty() {
+            message.insert("extra_content".into(), thinking_blocks(signed));
         }
         if !calls.is_empty() {
             message.insert("tool_calls".into(), calls.into());
@@ -213,12 +219,32 @@ impl Adapter for AnthropicMessages {
             created: chrono::Utc::now().timestamp(),
             calls: 0,
             bare_call: false,
+            thinking: Value::Null,
+            thoughts: 0,
             wrote: false,
             figures: Figures::default(),
             finished: false,
             done: false,
         })
     }
+}
+
+/// What the API needs back of a thinking block. `None`: it is no whole one.
+fn thinking_block(block: &Value) -> Option<Value> {
+    let text = |name: &str| block[name].as_str().filter(|text| !text.is_empty());
+    match block["type"].as_str()? {
+        "thinking" => Some(json!({
+            "type": "thinking",
+            "thinking": block["thinking"].as_str().unwrap_or_default(),
+            "signature": text("signature")?,
+        })),
+        "redacted_thinking" => Some(json!({"type": "redacted_thinking", "data": text("data")?})),
+        _ => None,
+    }
+}
+
+fn thinking_blocks(blocks: Vec<Value>) -> Value {
+    json!({"anthropic": {"thinking_blocks": blocks}})
 }
 
 fn output_config(body: &mut Map<String, Value>) -> &mut Value {
@@ -246,6 +272,13 @@ fn messages(messages: &Value, most: &mut Most) -> Result<(Vec<Value>, Vec<Value>
                 ) {
                     return Err(wrong("this provider does not take a message's \"images\""));
                 }
+                // They come first in an answer, in this order.
+                let signed = &message["extra_content"]["anthropic"]["thinking_blocks"];
+                let signed = signed.as_array().into_iter().flatten().map(|block| {
+                    thinking_block(block)
+                        .ok_or_else(|| wrong("a thinking block is not as the provider sent it"))
+                });
+                blocks.splice(0..0, signed.collect::<Result<Vec<_>, _>>()?);
                 blocks.extend(refusal.map(|words| json!({"type": "text", "text": words})));
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
                     let function = &call["function"];
@@ -460,6 +493,10 @@ struct Stream {
     calls: u64,
     /// The last one has no arguments yet.
     bare_call: bool,
+    /// The thinking block that is under way.
+    thinking: Value,
+    /// Thinking blocks completed so far.
+    thoughts: u64,
     wrote: bool,
     figures: Figures,
     finished: bool,
@@ -512,9 +549,22 @@ impl Events for Stream {
                     None,
                 ))
             }
+            Some("content_block_start") => {
+                self.thinking = event["content_block"].clone();
+                Ok(Vec::new())
+            }
             Some("content_block_delta") => {
                 let delta = &event["delta"];
                 self.wrote = true;
+                for name in ["thinking", "signature"] {
+                    if let Some(part) = delta[name].as_str().filter(|part| !part.is_empty()) {
+                        if let Value::String(text) = &mut self.thinking[name] {
+                            text.push_str(part);
+                        } else {
+                            self.thinking[name] = part.into();
+                        }
+                    }
+                }
                 match delta["type"].as_str() {
                     Some("text_delta") => one(self.chunk(json!({"content": delta["text"]}), None)),
                     Some("thinking_delta") => {
@@ -532,6 +582,15 @@ impl Events for Stream {
             // takes none.
             Some("content_block_stop") if std::mem::take(&mut self.bare_call) => {
                 one(self.arguments("{}"))
+            }
+            Some("content_block_stop") => {
+                let Some(mut block) = thinking_block(&std::mem::take(&mut self.thinking)) else {
+                    return Ok(Vec::new());
+                };
+                // OpenAI's clients put a list together by its indexes.
+                block["index"] = self.thoughts.into();
+                self.thoughts += 1;
+                one(self.chunk(json!({"extra_content": thinking_blocks(vec![block])}), None))
             }
             Some("message_delta") => {
                 self.figures.take(&event["usage"]);

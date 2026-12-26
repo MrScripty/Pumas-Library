@@ -43,25 +43,18 @@ pub(super) enum FilesArrived {
 
 impl FilesArrived {
     /// What a write of `record` over a stored row says about the files.
-    pub(super) fn between(
-        stored_hashes: &str,
-        stored_metadata: &str,
-        record: &ModelRecord,
-    ) -> Option<Self> {
+    pub(super) fn between(stored: &ModelRecord, record: &ModelRecord) -> Option<Self> {
         // An unfinished download is not the model yet.
         if record.files_missing() || is_unfinished_download(&record.metadata) {
             return None;
         }
-        let stored: Value = serde_json::from_str(stored_metadata).ok()?;
-        if is_unfinished_download(&stored) {
+        if is_unfinished_download(&stored.metadata) {
             return Some(Self::New);
         }
-        if !marked_missing(&stored) {
+        if !stored.files_missing() {
             return None;
         }
-        let hashes: HashMap<String, String> =
-            serde_json::from_str(stored_hashes).unwrap_or_default();
-        Some(match same_files(&hashes, &record.hashes) {
+        Some(match same_files(&stored.hashes, &record.hashes) {
             Some(false) => Self::New,
             _ => Self::Returned,
         })

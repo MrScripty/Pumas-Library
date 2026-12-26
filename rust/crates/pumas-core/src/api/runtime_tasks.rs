@@ -447,6 +447,14 @@ where
 }
 
 impl RuntimeTaskContext {
+    /// The owner no longer admits work; long work that can go on at the next
+    /// start should end.
+    pub(crate) fn owner_is_closing(&self) -> bool {
+        self.owner
+            .upgrade()
+            .is_none_or(|inner| inner.lock().expect("runtime task owner poisoned").closed)
+    }
+
     /// Stop further nested admission and wait for registered blocking effects.
     pub(crate) async fn drain_nested(&self) -> Result<()> {
         let inner = self.owner.upgrade().ok_or_else(stale_context)?;

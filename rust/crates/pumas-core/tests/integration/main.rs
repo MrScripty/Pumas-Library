@@ -15,6 +15,7 @@ mod artifact_load_target_contract_fixtures;
 mod catalog_owner_recovery;
 mod copied_publication_freshness;
 mod dependency_requirements_contract_fixtures;
+mod index_upkeep;
 mod intent_desired_crash_tests;
 mod intent_ipc_tests;
 mod link_health;

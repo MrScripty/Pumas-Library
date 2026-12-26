@@ -90,6 +90,13 @@ fn invalid_enum<T>(column_index: usize, label: &str, value: &str) -> rusqlite::R
     ))
 }
 
+/// The feed holds, for every model, the latest event of each kind.
+///
+/// A consumer that asks for everything after its cursor gets each change it
+/// still has to apply, however far behind it is. When the cursor cannot be
+/// answered (it is unreadable, older than the retained range, or newer than the
+/// feed) the answer is `stale_cursor` with `snapshot_required`, and the consumer
+/// reads the library again.
 impl ModelIndex {
     pub(super) fn ensure_model_library_updates_schema(conn: &Connection) -> Result<()> {
         conn.execute_batch(
@@ -160,8 +167,26 @@ impl ModelIndex {
                 producer_revision,
             ],
         )?;
-
-        Ok(conn.last_insert_rowid())
+        let event_id = conn.last_insert_rowid();
+        // The new event asks for the same refresh as every earlier one like it,
+        // so those are not needed: a consumer at any older cursor still
+        // receives this one. The oldest row stays, because it marks where the
+        // retained range begins.
+        conn.execute(
+            "DELETE FROM model_library_update_events
+             WHERE model_id = ?1 AND event_id < ?2 AND change_kind = ?3 AND fact_family = ?4
+               AND refresh_scope = ?5 AND selected_artifact_id IS ?6
+               AND event_id > (SELECT MIN(event_id) FROM model_library_update_events)",
+            params![
+                model_id,
+                event_id,
+                change_kind.as_str(),
+                fact_family.as_str(),
+                refresh_scope.as_str(),
+                selected_artifact_id,
+            ],
+        )?;
+        Ok(event_id)
     }
 
     pub fn append_model_library_update_event(
@@ -206,8 +231,10 @@ impl ModelIndex {
         conn: &Connection,
         event_id: i64,
     ) -> Result<()> {
-        let event = Self::get_model_library_update_event_with_conn(conn, event_id)?;
-        let _ = self.update_tx.send(event);
+        // A later event of the same transaction may have replaced this one.
+        if let Some(event) = Self::get_model_library_update_event_with_conn(conn, event_id)? {
+            let _ = self.update_tx.send(event);
+        }
         Ok(())
     }
 
@@ -249,7 +276,10 @@ impl ModelIndex {
             });
         };
 
-        if Self::is_stale_model_library_update_cursor_with_conn(&conn, after_event_id)? {
+        // A cursor past the newest event comes from another copy of the library.
+        if after_event_id > current
+            || Self::is_stale_model_library_update_cursor_with_conn(&conn, after_event_id)?
+        {
             return Ok(ModelLibraryUpdateFeed {
                 cursor: model_library_update_cursor(current),
                 events: Vec::new(),
@@ -307,9 +337,10 @@ impl ModelIndex {
     fn get_model_library_update_event_with_conn(
         conn: &Connection,
         event_id: i64,
-    ) -> Result<ModelLibraryUpdateEvent> {
-        let record = conn.query_row(
-            "SELECT
+    ) -> Result<Option<ModelLibraryUpdateEvent>> {
+        let record = conn
+            .query_row(
+                "SELECT
                 event_id,
                 model_id,
                 change_kind,
@@ -320,10 +351,11 @@ impl ModelIndex {
                 created_at
              FROM model_library_update_events
              WHERE event_id = ?1",
-            params![event_id],
-            row_to_update_record,
-        )?;
-        Ok(ModelLibraryUpdateEvent::from(record))
+                params![event_id],
+                row_to_update_record,
+            )
+            .optional()?;
+        Ok(record.map(ModelLibraryUpdateEvent::from))
     }
 
     fn is_stale_model_library_update_cursor_with_conn(

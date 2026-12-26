@@ -116,6 +116,7 @@ fn start_primary_background_work(
     watch_model_library: bool,
 ) -> Option<model_library::ModelLibraryWatcher> {
     super::start_intent_reconciliation(primary_state.clone());
+    super::start_index_upkeep(&runtime_tasks, &primary_state.model_library);
     let model_watcher = if watch_model_library {
         match start_model_library_watcher(primary_state.clone()) {
             Ok(watcher) => Some(watcher),

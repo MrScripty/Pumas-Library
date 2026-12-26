@@ -46,7 +46,7 @@ import {
   validateExternalUrl,
 } from './ipc-validation';
 import { isIgnoredPackagedOverride, resolveBackendBinaryPath } from './backend-path';
-import { BACKEND_READINESS_TIMEOUT_MS, PythonBridge } from './python-bridge';
+import { PythonBridge, startupLimitMs } from './python-bridge';
 import { LibraryUpgradeCoordinator, runLibraryMetadataUpgrade } from './library-upgrade';
 import { StaleInstanceReleaseCoordinator, runStaleInstanceRelease } from './stale-instance-release';
 import { isS3ImportMethod, receiveS3ImportRpc } from './s3-import-rpc';
@@ -107,7 +107,7 @@ const DEV_SERVER_URL = 'http://127.0.0.1:3000';
 // typed startup failure, not as a reasonless bridge-unavailable screen.
 const PRESENTATION_COMMIT_GRACE_MS = 15_000;
 const WINDOW_PRESENTATION_DEADLINE_MS =
-  BACKEND_READINESS_TIMEOUT_MS + PRESENTATION_COMMIT_GRACE_MS;
+  startupLimitMs(requestedLibraryVolume(process.argv)) + PRESENTATION_COMMIT_GRACE_MS;
 const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;
 
 // Python sidecar bridge

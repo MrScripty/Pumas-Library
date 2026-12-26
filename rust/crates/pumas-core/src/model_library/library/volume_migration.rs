@@ -406,6 +406,7 @@ impl ModelLibrary {
         let model_id = journal.model_id.clone();
         let root = journal.volume_root.clone();
         let folder = PlacedCopy::Payload(journal.payload_id.clone()).dir(&root);
+        let _drive = volume_homes::hold_drive(&root)?;
         let library = self.open_volume_library(volume, &root)?;
         self.volumes.journals.write(journal)?;
         self.volumes.stop("migrate: started")?;
@@ -421,8 +422,12 @@ impl ModelLibrary {
         // From here on, edits of the model are refused.
         journal.phase = JournalPhase::Switching;
         self.volumes.journals.write(journal)?;
-        self.index
-            .copy_records_to(&model_id, &journal.volume_id, &library)?;
+        journal.records = Some(self.index.copy_records_to(
+            &model_id,
+            &journal.volume_id,
+            &library,
+        )?);
+        self.volumes.journals.write(journal)?;
         self.volumes.stop("migrate: records copied")?;
 
         make_parents(&root, &model_id)?;

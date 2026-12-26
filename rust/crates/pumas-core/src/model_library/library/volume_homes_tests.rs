@@ -991,6 +991,113 @@ async fn a_deletion_stopped_at_every_step_is_finished() {
     }
 }
 
+/// The drive is pulled out while a model is deleted, and another library lists
+/// that model again. It stays, whatever this library has read since.
+#[tokio::test]
+async fn a_deleted_model_that_is_used_elsewhere_since_is_kept() {
+    for reads_first in [false, true] {
+        let mut homed = Homed::new().await;
+        let database = |root: &Path| {
+            crate::index::ModelIndex::new(volume_library(root).join(INDEX_FILENAME)).unwrap()
+        };
+        let mut record = database(&homed.root()).get(MODEL).unwrap().unwrap();
+        let (drive, away) = (homed.fixture.drive.clone(), homed.away());
+        *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "edit: home committed" {
+                std::fs::rename(&drive, &away).unwrap();
+            }
+        }));
+        homed.library().delete_model(MODEL, false).await.unwrap();
+        *lock(&homed.library().volumes.at_step) = None;
+        assert!(homed.library().index().get(MODEL).unwrap().is_none());
+        assert_eq!(homed.library().volumes.journals.list().unwrap().len(), 1);
+
+        record.metadata["notes"] = "used elsewhere".into();
+        database(&homed.away())
+            .change_as_another_library(&record)
+            .unwrap();
+        homed.plug_in();
+        if reads_first {
+            homed
+                .library()
+                .index()
+                .take_home_records(
+                    &homed.volume,
+                    &volume_library(&homed.root()),
+                    &[],
+                    |_, _| Ok(()),
+                )
+                .unwrap();
+        }
+        restart(&mut homed.fixture).await;
+        homed.library().read_volumes(true).unwrap();
+        assert!(homed.library().volumes.journals.list().unwrap().is_empty());
+        reads_whole(&homed.home(), "at home");
+        reads_whole(&homed.dir, "in the library");
+        assert_eq!(homed.details().notes.as_deref(), Some("used elsewhere"));
+        homed.agree();
+    }
+}
+
+/// A move out stopped when the folder was at home, and the drive went to
+/// another computer. What was edited there is not replaced by older records.
+#[tokio::test]
+async fn an_edit_elsewhere_of_a_model_half_moved_out_is_kept() {
+    for forgets in [false, true] {
+        let mut fixture = fixture().await;
+        let volume = register(&fixture).await;
+        let dir = add_model(&fixture.library, MODEL, &FILES).await;
+        *lock(&fixture.library.volumes.stop_at) = Some("move out: folder renamed".into());
+        let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+        assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+        let root = fixture.drive.canonicalize().unwrap();
+        edit_elsewhere(&root, MODEL, "edited elsewhere");
+        let index = fixture.library.index();
+        if forgets {
+            index.forget_volume_changes(&volume).unwrap();
+        } else {
+            index
+                .take_home_records(&volume, &volume_library(&root), &[], |_, _| Ok(()))
+                .unwrap();
+        }
+        restart(&mut fixture).await;
+        fixture.library.read_volumes(true).unwrap();
+        let row = fixture.library.index().get(MODEL).unwrap().unwrap();
+        assert_eq!(row.metadata["notes"], "edited elsewhere");
+        reads_whole(&dir, "after the restart");
+        both_agree(&fixture.library, &root, MODEL);
+    }
+}
+
+/// The drive's copy was changed, in the same size, before the originals were
+/// replaced by links to it. They are the only ones of their version.
+#[tokio::test]
+async fn an_original_whose_copy_was_changed_stays() {
+    let mut fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &FILES).await;
+    *lock(&fixture.library.volumes.stop_at) = Some("move out: home entered".into());
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+    let copy = home_dir(&fixture.drive.canonicalize().unwrap(), MODEL).join(FILES[0]);
+    let retrained = vec![7; weights(FILES[0]).len()];
+    std::fs::write(&copy, &retrained).unwrap();
+    restart(&mut fixture).await;
+    assert_eq!(std::fs::read(&copy).unwrap(), retrained);
+    let original = std::fs::read(dir.join(FILES[0])).unwrap();
+    assert_eq!(original, weights(FILES[0]));
+    assert!(is_link(&dir.join(FILES[1])));
+    let report = fixture.library.list_library_volumes().await.unwrap();
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == LibraryVolumeIssueCode::FilesDiffer),
+        "{:?}",
+        report.issues
+    );
+}
+
 #[tokio::test]
 async fn an_unused_volume_can_be_removed_and_leaves_nothing_behind() {
     let homed = Homed::new().await;

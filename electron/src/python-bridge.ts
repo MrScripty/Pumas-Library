@@ -69,6 +69,23 @@ interface RPCResponse {
  * within this long, or startup fails with a typed reason.
  */
 export const BACKEND_READINESS_TIMEOUT_MS = 30_000;
+/**
+ * The same for a backend that opens a library volume by itself: it looks the
+ * whole drive through first, for up to 60 seconds, and waits up to 15 for
+ * another Pumas (`OPEN_LIMIT` and `PATIENCE` in the backend's `alone.rs`).
+ */
+export const LIBRARY_VOLUME_READINESS_TIMEOUT_MS = BACKEND_READINESS_TIMEOUT_MS + 90_000;
+export const SHUTDOWN_GRACE_MS = 30_000;
+export const SHUTDOWN_FORCE_WAIT_MS = 5_000;
+/**
+ * How long a start takes at most until it is ready or has failed. One with a
+ * library volume may stop, and start again with the selected library.
+ */
+export function startupLimitMs(libraryVolume: string | null): number {
+  return libraryVolume === null ? BACKEND_READINESS_TIMEOUT_MS
+    : LIBRARY_VOLUME_READINESS_TIMEOUT_MS + SHUTDOWN_GRACE_MS + SHUTDOWN_FORCE_WAIT_MS
+      + BACKEND_READINESS_TIMEOUT_MS;
+}
 /** Health checks run this long after the previous one settles. */
 export const HEALTH_CHECK_INTERVAL_MS = 30_000;
 /**
@@ -491,8 +508,8 @@ export class PythonBridge {
     this.options = {
       autoRestart: true,
       maxRestarts: 3,
-      shutdownGraceMs: 30_000,
-      shutdownForceWaitMs: 5_000,
+      shutdownGraceMs: SHUTDOWN_GRACE_MS,
+      shutdownForceWaitMs: SHUTDOWN_FORCE_WAIT_MS,
       ...runtimeOptions,
     };
     for (const duration of [this.options.shutdownGraceMs, this.options.shutdownForceWaitMs]) {
@@ -597,6 +614,12 @@ export class PythonBridge {
   /** From the next start on, open the launcher root's own library. */
   openOwnLibrary(): void {
     this.options.libraryVolume = undefined;
+    // A backend stuck on a drive that hangs was told to end, and does so once
+    // the drive answers. It never came to the launcher root's library.
+    if (this.stopOperation?.settled && this.process && this.process === this.stopOperation.child) {
+      log.warn('The backend that opened a library volume has not ended yet');
+      this.process = null;
+    }
   }
 
   /**
@@ -766,14 +789,17 @@ export class PythonBridge {
   private async waitForReady(
     closedBeforeReady: Promise<never>,
     announced: Promise<number>,
-    timeout: number = BACKEND_READINESS_TIMEOUT_MS,
   ): Promise<void> {
+    const volume = this.options.libraryVolume !== undefined;
+    const timeout = volume ? LIBRARY_VOLUME_READINESS_TIMEOUT_MS : BACKEND_READINESS_TIMEOUT_MS;
     const startTime = Date.now();
     // The user sees this reason on the recovery screen, so it says what
     // happened rather than guessing at a cause.
     const notReady = () => new BackendStartupError(
       'backend-unavailable',
-      `The library backend did not finish starting within ${Math.round(timeout / 1000)} seconds.`
+      volume
+        ? `The drive did not answer within ${Math.round(timeout / 1000)} seconds.`
+        : `The library backend did not finish starting within ${Math.round(timeout / 1000)} seconds.`
     );
     // One deadline bounds the whole startup, a hung health request included,
     // so main can order its presentation watchdog after it.

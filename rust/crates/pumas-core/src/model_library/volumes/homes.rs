@@ -351,6 +351,30 @@ fn set_aside(from: &Path, relative: &Path, aside: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Keep `records` of a model, which another version replaces, as a file in
+/// `aside`.
+pub(crate) fn keep_records(aside: &Path, records: &serde_json::Value) -> Result<()> {
+    std::fs::create_dir_all(aside).map_err(|error| PumasError::io_with_path(error, aside))?;
+    for count in 1_u64.. {
+        let name = match count {
+            1 => "records.json".to_string(),
+            _ => format!("records.json.{count}"),
+        };
+        let kept = aside.join(&name);
+        let same = || {
+            std::fs::read(&kept)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .as_ref()
+                == Some(records)
+        };
+        if !exists(&kept) || same() {
+            return write_json(aside, &name, records);
+        }
+    }
+    Ok(())
+}
+
 /// Sync `dir` and the folders above it up to `top`: any may be new.
 fn sync_up(dir: &Path, top: &Path) -> Result<()> {
     for folder in dir.ancestors().take_while(|folder| folder.starts_with(top)) {

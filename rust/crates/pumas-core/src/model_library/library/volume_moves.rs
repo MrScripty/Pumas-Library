@@ -14,7 +14,7 @@ use crate::model_library::volumes::filesystem::{
     write_failure_code, FilesystemProbe,
 };
 use crate::model_library::volumes::finder::{self, OwnVolumes, VolumeFinder};
-use crate::model_library::volumes::homes::{missing_bytes, ModelFiles, Settled};
+use crate::model_library::volumes::homes::{copy_problem, missing_bytes, ModelFiles, Settled};
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, hash_file, new_journal, remove_dir_if_present,
     remove_file_if_present, replace_with_symlink, sync_dir, sync_tree, CopyControl, CopyError,
@@ -729,7 +729,8 @@ impl ModelLibrary {
     }
 
     /// Whether the volume in `folder` can be opened by itself, which takes
-    /// another start of Pumas. Nothing on the drive is changed.
+    /// another start of Pumas. Nothing on the drive is changed, except that
+    /// Windows keeps an empty `volume.lock` beside the marker.
     pub async fn check_library_volume(&self, folder: &Path) -> Result<CheckVolumeOutcome> {
         let scratch = self.volumes.registry().state_dir();
         let folder = folder.to_path_buf();
@@ -1289,10 +1290,18 @@ impl ModelLibrary {
                     volume_id: Some(volume.volume_id.clone()),
                     model_id: None,
                     bytes: Some(tree_bytes(&staging)),
-                    reason: format!(
-                        "an unfinished copy on {} that no move owns; it can be removed",
-                        volume.label
-                    ),
+                    reason: if staging_name.starts_with(volume_homes::DELETED) {
+                        format!(
+                            "the files of a model on {}. Deleting it did not finish, with the \
+                             drive open by itself; they can be removed",
+                            volume.label
+                        )
+                    } else {
+                        format!(
+                            "an unfinished copy on {} that no move owns; it can be removed",
+                            volume.label
+                        )
+                    },
                     path: Some(staging.display().to_string()),
                 });
             }
@@ -2959,7 +2968,10 @@ impl ModelLibrary {
                 "the volume holding the copy is offline".into(),
             ));
         };
-        if journal.home && !journal.model_deleted {
+        let _drive = volume_homes::hold_drive(&root)?;
+        if journal.model_deleted && self.kept_for_use_elsewhere(journal, &root)? {
+            // Only the journal goes.
+        } else if journal.home && !journal.model_deleted {
             self.leave_volume(journal, &root)?;
         } else if library_references_copy(&self.library_root, &journal.copy()) {
             // Another model directory still links to these bytes: keep them
@@ -3061,8 +3073,10 @@ impl ModelLibrary {
         });
         // The volume may be mounted somewhere new since the journal was written.
         let mut journal = journal.clone();
+        let mut _drive = None;
         if let Some(root) = &root {
             journal.volume_root = root.clone();
+            _drive = volume_homes::hold_drive(root)?;
         }
         match (journal.kind, journal.phase) {
             (JournalKind::Complete, _) => {
@@ -3121,6 +3135,7 @@ impl ModelLibrary {
         }) else {
             return Ok(false);
         };
+        let _drive = volume_homes::hold_drive(&root)?;
         if journal.kind == JournalKind::DeletePayload {
             if library_references_copy(&self.library_root, &journal.copy()) {
                 tracing::warn!(
@@ -3128,14 +3143,8 @@ impl ModelLibrary {
                     model_id = journal.model_id,
                     "A placed copy is kept because a model links to it"
                 );
-            } else if journal.home && self.was_used_elsewhere(journal, &root)? {
-                tracing::warn!(
-                    model_id = journal.model_id,
-                    "A deleted model was not yet removed from its volume, and the volume was \
-                     changed elsewhere since. The model is kept there, and is in the library again"
-                );
-                lock(&self.volumes.readings).remove(&journal.volume_id);
-                self.volumes.changed.notify_one();
+            } else if self.kept_for_use_elsewhere(journal, &root)? {
+                // Only the journal goes.
             } else if journal.home {
                 self.remove_home(journal, &root)?;
             } else {
@@ -3149,21 +3158,29 @@ impl ModelLibrary {
         self.clean_moved_back(journal).map(|()| true)
     }
 
-    /// Whether the volume still lists the journal's model, whose folder is
-    /// there, and has changes this library does not know: another library, or
-    /// a person who opened it alone, may have worked on the model.
-    fn was_used_elsewhere(&self, journal: &MoveJournal, root: &Path) -> Result<bool> {
+    /// Whether the volume lists a model that was deleted here, whose folder is
+    /// still there. Deleting it had removed its records first, so another
+    /// library, or a person who opened the drive alone, has used the model
+    /// since. It stays, and comes back to this library.
+    fn kept_for_use_elsewhere(&self, journal: &MoveJournal, root: &Path) -> Result<bool> {
         let library = volume_library(root);
-        if !home_dir(root, &journal.model_id).is_dir()
+        if !journal.home
+            || !home_dir(root, &journal.model_id).is_dir()
             || !crate::index::VolumeIndex::exists(&library)
+            || !crate::index::VolumeIndex::open_to_read(&library)?
+                .records(&journal.model_id)?
+                .present()
         {
             return Ok(false);
         }
-        let there = crate::index::VolumeIndex::open_to_read(&library)?;
-        let seen = self.index.last_seen_change(&journal.volume_id)?;
-        Ok(seen.is_some()
-            && seen != there.last_change()?
-            && there.records(&journal.model_id)?.present())
+        tracing::warn!(
+            model_id = journal.model_id,
+            "A deleted model was not yet removed from its volume, and was used elsewhere since. \
+             The model is kept there, and is in the library again"
+        );
+        lock(&self.volumes.readings).remove(&journal.volume_id);
+        self.volumes.changed.notify_one();
+        Ok(true)
     }
 
     /// A file of a model that got its home was written since it was copied. It
@@ -3202,6 +3219,21 @@ impl ModelLibrary {
                 )));
             }
             let path = journal.model_dir.join(&file.relative);
+            // The original may be the last one of its version.
+            let original = std::fs::symlink_metadata(&path).is_ok_and(|now| now.is_file());
+            if original
+                && self.volumes.journals.touched_since(journal, &copy)
+                && hash_file(&copy, &self.volumes.closing).map_err(copy_problem)? != file.sha256
+            {
+                if journal.home {
+                    self.keep_newer_file(journal, &file.relative);
+                    continue;
+                }
+                return Err(PumasError::Other(format!(
+                    "{} was changed since it was copied; the original was kept",
+                    copy.display()
+                )));
+            }
             match std::fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
                     if !placed_payload(&path).is_some_and(|target| same_path(&target.path(), &copy))

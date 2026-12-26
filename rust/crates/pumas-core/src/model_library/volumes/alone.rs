@@ -8,9 +8,11 @@
 
 use super::drive_lock::{DriveLock, DriveLockError};
 use super::filesystem::FilesystemProbe;
-use super::look::{Deadline, Look};
+use super::homes::METADATA;
+use super::journal::PAYLOAD_RECORD;
+use super::look::{Deadline, Look, MAX_RECORD_BYTES};
 use super::mounts::{MountList, MountSource};
-use super::registry::volume_label;
+use super::registry::{marker_path, read_marker, volume_label};
 use super::types::{FoundVolumeCode, FoundVolumeKind, VolumeRefusal, VolumeRefusalCode};
 use super::{INDEX_FILENAME, VOLUME_LIBRARY_DIR, VOLUME_STATE_DIR};
 use crate::error::{PumasError, Result};
@@ -18,8 +20,12 @@ use crate::platform::platform_display_path;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// How long reading a drive may take before it is refused.
-const LOOK_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// How long reading a drive that is added may take before it is refused.
+pub(super) const LOOK_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// The same for one that is opened: the app shows no window before that. Its
+/// `LIBRARY_VOLUME_READINESS_TIMEOUT_MS` has to be longer than this and
+/// [`PATIENCE`] together.
+const OPEN_LIMIT: Duration = Duration::from_secs(60);
 /// How long another Pumas may take to finish what it writes to the drive.
 const PATIENCE: Duration = Duration::from_secs(15);
 
@@ -82,7 +88,7 @@ impl AloneVolume {
                 format!("{shown} is mounted read-only, and a library that is open needs to write"),
             );
         }
-        let volume_id = look_through(&root, &shown, scratch, mounts)?;
+        let volume_id = look_through(&root, &shown, scratch, mounts, OPEN_LIMIT)?;
         let state = root.join(VOLUME_STATE_DIR);
         let lock = DriveLock::alone(&state, PATIENCE).map_err(|error| match error {
             DriveLockError::Held => VolumeRefusal::new(
@@ -94,6 +100,14 @@ impl AloneVolume {
                 format!("{shown} cannot be opened: {error}"),
             ),
         })?;
+        // Another drive may be mounted there since it was looked at.
+        let now = read_marker(&marker_path(&root));
+        if !now.is_ok_and(|marker| marker.is_some_and(|marker| marker.volume_id == volume_id)) {
+            return refused(
+                VolumeRefusalCode::NotFound,
+                format!("the drive in {shown} changed while it was opened. Try again"),
+            );
+        }
         Ok(Self {
             volume_id,
             label: volume_label(None, &root),
@@ -155,13 +169,14 @@ pub(crate) fn look_through(
     shown: &str,
     scratch: &Path,
     mounts: &MountList,
+    limit: Duration,
 ) -> Checked<String> {
     let refused = |code, reason: String| Err(VolumeRefusal::new(code, reason));
     let look = Look {
         mounts,
         scratch,
         asked: true,
-        deadline: Deadline(Instant::now() + LOOK_LIMIT),
+        deadline: Deadline(Instant::now() + limit),
     };
     let Some(sighting) = look.at_folder(root) else {
         return refused(
@@ -210,8 +225,17 @@ pub(crate) fn look_through(
     Ok(marker.volume_id)
 }
 
+/// Files of a model that are read as a whole.
+const READ_WHOLE: [&str; 4] = [
+    METADATA,
+    "metadata.json.bak",
+    "overrides.json",
+    PAYLOAD_RECORD,
+];
+
 /// A volume's library holds folders and files. A link, or another drive
-/// mounted inside, is not Pumas's and would take its writes elsewhere.
+/// mounted inside, is not Pumas's and would take its writes elsewhere. Reading
+/// a pipe or a device never ends.
 fn require_nothing_leads_out(
     library: &Path,
     mounts: &MountList,
@@ -237,6 +261,23 @@ fn require_nothing_leads_out(
         }
         if mounts.is_mount_point(entry.path()) {
             return Err(format!("{path} is another drive"));
+        }
+        let kind = entry.file_type();
+        if !kind.is_file() && !kind.is_dir() {
+            return Err(format!("{path} is neither a file nor a folder"));
+        }
+        if kind.is_file() && READ_WHOLE.iter().any(|name| entry.file_name() == *name) {
+            let size = entry
+                .metadata()
+                .map_err(|error| format!("{path} cannot be read: {error}"))?
+                .len();
+            if size > MAX_RECORD_BYTES {
+                return Err(format!(
+                    "{path} takes {}, more than any Pumas writes ({})",
+                    super::bytes_text(size),
+                    super::bytes_text(MAX_RECORD_BYTES)
+                ));
+            }
         }
     }
     Ok(())

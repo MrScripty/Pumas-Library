@@ -248,13 +248,28 @@ async fn check(place: &Place, work: Work, before: &Everything, when: &str) {
     let row = library.index().get(MODEL).unwrap();
     let deleted_alone = work == Work::DeleteAlone && !home_dir(&place.drive, MODEL).exists();
     if deleted_alone {
-        // Its links lead nowhere now. A person removes the entry, after that
-        // nothing is left to say.
-        assert_eq!(copies_on(&place.drive), 0, "{when}");
+        // Its links lead nowhere now. A person removes the entry, and the
+        // files if they are still there. After that nothing is left to say.
         assert!(row.is_some(), "{when}");
         let report = library.list_library_volumes().await.unwrap();
-        let codes: Vec<_> = report.issues.iter().map(|issue| issue.code).collect();
-        assert_eq!(codes, [LibraryVolumeIssueCode::ModelGone], "{when}");
+        let (gone, left): (Vec<_>, Vec<_>) = report
+            .issues
+            .iter()
+            .partition(|issue| issue.code == LibraryVolumeIssueCode::ModelGone);
+        assert_eq!(gone.len(), 1, "{when}");
+        for issue in left {
+            assert_eq!(
+                issue.code,
+                LibraryVolumeIssueCode::UnreferencedStaging,
+                "{when}: {issue:?}"
+            );
+            assert!(
+                issue.reason.contains("Deleting it did not finish"),
+                "{when}: {issue:?}"
+            );
+            std::fs::remove_dir_all(issue.path.as_ref().unwrap()).unwrap();
+        }
+        assert_eq!(copies_on(&place.drive), 0, "{when}");
         library.delete_model(MODEL, false).await.unwrap();
         assert!(library.index().get(MODEL).unwrap().is_none(), "{when}");
     }
@@ -311,29 +326,6 @@ async fn check(place: &Place, work: Work, before: &Everything, when: &str) {
         }
         Work::DeleteAlone if deleted_alone => {
             assert!(now.files.is_empty(), "{when}: {:?}", now.files.keys());
-        }
-        Work::DeleteAlone if when.contains("alone: committed") => {
-            // The deletion a person asked for removed the records and not yet
-            // the files, so the model is listed again from its metadata.json.
-            // Only who reviewed it, and when, was in the records alone.
-            let reviewed_by_nobody = |all: &Everything| {
-                let mut files = all.files.clone();
-                for (path, content) in &mut files {
-                    if path.ends_with("metadata.json") {
-                        let mut details: serde_json::Value = serde_json::from_str(content).unwrap();
-                        details["reviewed_by"].take();
-                        details["reviewed_at"].take();
-                        *content = details.to_string();
-                    }
-                }
-                files
-            };
-            assert_eq!(row.unwrap().metadata["notes"], "before", "{when}");
-            assert_eq!(
-                reviewed_by_nobody(&now),
-                reviewed_by_nobody(before),
-                "{when}"
-            );
         }
         Work::DeleteAlone => now.expect(before, when),
         Work::Delete => {

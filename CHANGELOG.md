@@ -207,7 +207,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `PumasApi::builder(root).with_library_volume(folder)`. Its models can be run,
   edited, added and deleted, and its own library shows that when the drive is
   back. The drive is looked through first and refused with a reason when
-  something in it leads elsewhere; `check_library_volume` does only that. While
+  something in it leads elsewhere or is no file; `check_library_volume` does only that. While
   it is open, no other Pumas on the computer writes to it. Settings, runtimes,
   secrets and downloads stay with this computer.
 - `register_library_volume` adds a volume of another library with the details of

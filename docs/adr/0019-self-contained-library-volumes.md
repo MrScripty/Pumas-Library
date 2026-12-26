@@ -160,7 +160,7 @@ Some copies can still disagree:
 | The volume was restored from an older backup, or is a clone that went another way | The main drive's copy may be newer, so it is not replaced. The volume is read-only until a person chooses which records to keep |
 | Two drives with the same volume ID are connected | The second is refused, naming the first |
 | A volume was added to another library | Its marker names that library, so it is offline here (`library_mismatch`, ADR 0013). Registering it again takes the home's records |
-| A move or a deletion here was interrupted, and the volume was changed elsewhere before it went on | The move is finished or undone first, and then the volume is read. A deletion that had not reached the volume keeps the model |
+| A move or a deletion here was interrupted, and the volume was changed elsewhere before it went on | The move is finished or undone first, and then the volume is read. A deletion that had not removed the files yet keeps the model when the volume lists it again. Records that were changed there since they were copied stay; when the library changed them too, its own are kept in `.pumas-volumes/replaced/` |
 | Weight files differ in size from the records | Reported. That model is not used, and nothing is changed |
 
 To detect the first case, each volume database keeps a list of random change
@@ -181,14 +181,18 @@ in the database that decides, each with a change ID. When the main drive is back
 they are what this section describes.
 
 - The drive is looked through first and refused as a whole, with the reason, when
-  anything in its library is a link, another mount or a name that is no plain
-  path. A volume with only v0.9.0 weights, a network drive and a read-only drive
+  anything in its library is a link, a pipe or a device, another mount, a name
+  that is no plain path, or a record larger than any Pumas writes. A volume with only v0.9.0 weights, a network drive and a read-only drive
   are refused too.
 - Pumas holds the lock of the volume's folder until it closes. Every other Pumas
   takes that lock, shared, while it writes there, so both never write at once.
 - Paths in the records are kept relative to the volume. One that leads outside of
   the model's folder is left out.
-- Downloads, moves and adding drives wait until the own library is open again, and
+- A deleted model leaves the library in one step, by a rename into `staging/`,
+  before its records are removed. If that stops half way, the main library
+  reports the model as gone and the files as removable.
+- Unfinished work of the main library on that drive waits until it is closed.
+- Downloads, S3 imports, moves and adding drives wait until the own library is open again, and
   say so. App links are recorded on this computer
   (`launcher-data/library-volumes/<volume id>/`).
 - It lasts until the next start.
@@ -251,7 +255,8 @@ before that one.
   library is any more. An additional volume of another library cannot be
   registered in the same folder; a folder inside it works. Every Pumas on the
   computer locks the marker's folder from reading a marker to placing the new
-  one. On Windows that leaves an empty `volume.lock` beside the marker.
+  one. On Windows that, and opening a volume or asking whether it can be opened,
+  leaves an empty `volume.lock` beside the marker.
 
 ### 8. A drive from someone else
 
@@ -269,7 +274,9 @@ A found drive is untrusted and only read until the person adds it.
   SQLite would open, and could delete, that file on this computer.
 - **Records.** Model IDs must be plain relative paths, and stored absolute paths
   are ignored. Markers, JSON, and the number of models, files and marked folders
-  taken from one drive have limits. One bad model is left out with
+  taken from one drive have limits. A file name in a record that leads out of
+  the model's folder names no file. Before the small files of an added model are
+  copied, Pumas checks that they fit on the main drive. One bad model is left out with
   a reason; the rest still open.
 - **Files.** Symlinks are not followed, and cards use the same sanitised view as
   any other. Model code runs only under the existing rules, after the drive has

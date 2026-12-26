@@ -135,6 +135,10 @@ pub(crate) struct MoveJournal {
     /// The model was deleted since, so what the move left goes with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_deleted: bool,
+    /// The fingerprint of the records that were copied to the volume. What is
+    /// there under another one was changed elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records: Option<String>,
     pub phase: JournalPhase,
     /// Files and their verified hashes; empty until the copy is verified.
     #[serde(default)]
@@ -246,6 +250,25 @@ impl JournalStore {
         }
     }
 
+    /// [`Self::written_since`], also for a file that got an older time, as
+    /// from `cp -p`.
+    pub(crate) fn touched_since(&self, journal: &MoveJournal, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let journal = std::fs::metadata(self.journal_path(&journal.move_id));
+            let newer = std::fs::metadata(path).is_ok_and(|now| {
+                journal.is_ok_and(|then| {
+                    (now.ctime(), now.ctime_nsec()) > (then.mtime(), then.mtime_nsec())
+                })
+            });
+            if newer {
+                return true;
+            }
+        }
+        self.written_since(journal, path)
+    }
+
     pub(crate) fn remove(&self, move_id: &str) -> Result<()> {
         remove_file_if_present(&self.journal_path(move_id))?;
         sync_dir(&self.moves_dir())
@@ -343,6 +366,7 @@ pub(crate) fn new_journal(
         payload_id: payload_id.to_string(),
         home: false,
         model_deleted: false,
+        records: None,
         phase: JournalPhase::Copying,
         files: Vec::new(),
         bytes_total,

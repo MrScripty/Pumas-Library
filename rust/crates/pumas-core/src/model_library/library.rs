@@ -72,6 +72,7 @@ use crate::model_library::types::{
     HuggingFaceEvidence, ModelMetadata, ModelOverrides, ModelReviewFilter, ModelReviewItem,
     ModelType, SubmitModelReviewResult,
 };
+use crate::model_library::volumes::look::recorded_file;
 use crate::model_library::{
     normalize_architecture_family, normalize_artifact_path_slug, normalize_recommended_backend,
     normalize_review_reasons, normalize_task_signature, push_review_reason,
@@ -3444,17 +3445,32 @@ impl ModelLibrary {
         // Remove from index first
         let deletion_index = self.index.clone();
         let deletion_model_id = model_id.to_string();
-        mutation = context
+        let volume_library = self.clone();
+        let aside;
+        (mutation, aside) = context
             .run_blocking("remove model index entry", move || {
+                let aside = match has_folder
+                    .then(|| volume_library.set_deleted_model_aside(&deletion_model_id))
+                    .transpose()
+                {
+                    Ok(aside) => aside.flatten(),
+                    Err(error) => {
+                        mutation.finish_unstarted()?;
+                        return Err(error);
+                    }
+                };
                 match deletion_index.delete_with_records(&deletion_model_id) {
                     Ok(_) => {
                         mutation.mark_started();
-                        Ok(mutation)
+                        Ok((mutation, aside))
                     }
                     // Its volume could not take the change, for example. The
                     // model is as it was, and can be deleted later.
                     Err(error) => {
                         if deletion_index.get(&deletion_model_id)?.is_some() {
+                            if let Some(aside) = &aside {
+                                volume_library.put_deleted_model_back(&deletion_model_id, aside)?;
+                            }
                             mutation.finish_unstarted()?;
                         }
                         Err(error)
@@ -3487,9 +3503,12 @@ impl ModelLibrary {
         // Delete the library-owned registry artifact directory only. A model
         // whose files are missing has none.
         if has_folder {
+            let volume_library = self.clone();
+            let deleted = model_id.to_string();
             context
-                .run_blocking("remove model directory", move || {
-                    destination.remove_model_directory_all()
+                .run_blocking("remove model directory", move || match aside {
+                    Some(aside) => volume_library.remove_deleted_model(&deleted, &aside),
+                    None => destination.remove_model_directory_all(),
                 })
                 .await??;
             // A scan may have found the folder before it was gone.
@@ -9240,9 +9259,9 @@ fn download_projection_status(
             .iter()
             // A placed file whose volume is away is not missing.
             .filter(|relative_path| {
-                !crate::model_library::volumes::placement::exists_or_placed(
-                    &model_dir.join(relative_path),
-                )
+                !recorded_file(model_dir, relative_path).is_some_and(|path| {
+                    crate::model_library::volumes::placement::exists_or_placed(&path)
+                })
             })
             .count()
     };
@@ -9279,7 +9298,7 @@ fn downloaded_artifact_size_bytes(model_dir: &Path, expected_files: &[String]) -
     expected_files
         .iter()
         .filter_map(|relative_path| {
-            let complete_path = model_dir.join(relative_path);
+            let complete_path = recorded_file(model_dir, relative_path)?;
             if complete_path.is_file() {
                 return complete_path.metadata().ok().map(|metadata| metadata.len());
             }

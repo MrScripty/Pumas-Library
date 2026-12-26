@@ -74,6 +74,10 @@ fn added_staging(root: &Path, payload_id: &str) -> PathBuf {
 /// Starts the names of those folders.
 pub(super) const ADDED: &str = "added-";
 
+/// Starts the names of the folders in which a model waits to be removed that
+/// is deleted while its drive is open by itself.
+pub(super) const DELETED: &str = "deleted-";
+
 /// Whether `journal` is about a model that gets or leaves its home now. Before
 /// it switches, a move only has a copy in its own staging folder.
 pub(super) fn on_its_way(journal: &MoveJournal) -> bool {
@@ -222,6 +226,20 @@ impl VolumeService {
             return Err(PumasError::Other(format!("stopped at: {step}")));
         }
         Ok(())
+    }
+}
+
+/// Keep the drive from being opened alone while files on it are moved or
+/// removed. `None` on a drive that has no locks.
+pub(super) fn hold_drive(root: &Path) -> Result<Option<DriveLock>> {
+    // One that is open stays open for long, and recovery comes back to it.
+    let patience = Duration::from_secs(1);
+    match DriveLock::shared(&root.join(VOLUME_STATE_DIR), patience) {
+        Err(DriveLockError::Held) => Err(PumasError::Other(format!(
+            "another Pumas has the drive in {} open by itself. Pumas goes on when that one is closed",
+            root.display()
+        ))),
+        held => Ok(held.ok()),
     }
 }
 
@@ -1001,7 +1019,11 @@ impl ModelLibrary {
         let homed_here = home
             .as_ref()
             .is_some_and(|home| home.volume_id == volume.volume_id);
-        if !there && homed_here && listed {
+        let under_old_id = || {
+            home_of_links(&main, root)
+                .is_some_and(|old| old != model_id && home_dir(root, &old).is_dir())
+        };
+        if !there && homed_here && listed && under_old_id() {
             // Another ID was given to the model and its folder has yet to
             // follow.
             self.follow_renamed_home(model_id, root)?;
@@ -1195,6 +1217,7 @@ impl ModelLibrary {
         let made = ModelFiles::read(home)
             .map_err(|error| PumasError::io_with_path(error, home))
             .and_then(|files| {
+                self.require_space_for_small_files(model_id, home, &files)?;
                 for (relative, weight) in &files.regular {
                     if *weight {
                         let link = staging.join(relative);
@@ -1219,6 +1242,31 @@ impl ModelLibrary {
             let _ = std::fs::remove_dir_all(&staging);
         }
         made
+    }
+
+    /// Fail when what [`Self::add_folder`] copies does not fit. The drive may
+    /// come from anyone, and so may the size of what it calls a small file.
+    fn require_space_for_small_files(
+        &self,
+        model_id: &str,
+        home: &Path,
+        files: &ModelFiles,
+    ) -> Result<()> {
+        let needed = files
+            .regular
+            .iter()
+            .filter(|(_, weight)| !**weight)
+            .filter_map(|(file, _)| std::fs::symlink_metadata(home.join(file)).ok())
+            .fold(0_u64, |sum, file| sum.saturating_add(file.len()));
+        match fs2::available_space(&self.library_root) {
+            Ok(free) if free < needed => Err(PumasError::Other(format!(
+                "the files of {model_id} that the main drive keeps a copy of take {}, and it has \
+                 {} free",
+                bytes_text(needed),
+                bytes_text(free)
+            ))),
+            _ => Ok(()),
+        }
     }
 
     /// Write `metadata.json` of a model in the main drive's folder from the
@@ -2079,6 +2127,7 @@ impl ModelLibrary {
             )
             .into());
         }
+        let _drive = hold_drive(&root)?;
         let library = volume_library(&root);
         if keep == VolumeRecordsChoice::Library {
             if self.volumes.facts(&root).read_only {

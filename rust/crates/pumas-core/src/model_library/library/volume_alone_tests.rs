@@ -98,6 +98,8 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             let content = if entry.file_type().is_symlink() {
                 let target = std::fs::read_link(entry.path()).unwrap();
                 target.display().to_string().into_bytes()
+            } else if !entry.file_type().is_file() {
+                b"neither a file nor a folder".to_vec()
             } else {
                 std::fs::read(entry.path()).unwrap()
             };
@@ -201,7 +203,7 @@ async fn what_was_changed_on_a_volume_open_alone_reaches_its_library() {
 /// Reading it a second time finds nothing to do on either drive.
 #[tokio::test]
 async fn joining_again_changes_nothing() {
-    let Some((mut fixture, _)) = two_models().await else {
+    let Some((mut fixture, volume)) = two_models().await else {
         return;
     };
     let away = tempfile::tempdir().unwrap();
@@ -215,6 +217,8 @@ async fn joining_again_changes_nothing() {
         [MODEL, OTHER, ADDED]
             .iter()
             .map(|id| format!("{:?}", fixture.library.index().records(id).unwrap()))
+            .chain([format!("{:?}", fixture.library.index().homes().unwrap())])
+            .chain(fixture.library.index().last_seen_change(&volume).unwrap())
             .collect()
     };
     let changes = |fixture: &Fixture| {
@@ -392,6 +396,145 @@ async fn a_volume_open_alone_is_kept_from_its_library() {
     both_agree(&fixture.library, &root(&fixture), MODEL);
 }
 
+/// Work that stopped does not go on while someone else has the drive open.
+#[tokio::test]
+async fn unfinished_work_waits_for_a_volume_open_alone() {
+    let steps = [
+        ("move out: folder renamed", false),
+        ("move out: home entered", false),
+        ("home renamed out", true),
+        ("home removed", true),
+    ];
+    for (step, back) in steps {
+        let mut fixture = fixture().await;
+        if !host_links(&fixture.library_root) {
+            return;
+        }
+        let volume = register(&fixture).await;
+        add_model(&fixture.library, OTHER, &["other.gguf"]).await;
+        move_and_wait(&fixture.library, OTHER, &volume).await;
+        add_model(&fixture.library, MODEL, &FILES).await;
+        if back {
+            move_and_wait(&fixture.library, MODEL, &volume).await;
+        }
+        *super::lock(&fixture.library.volumes.stop_at) = Some(step.into());
+        let target = if back { PRIMARY_VOLUME_ID } else { &volume };
+        let status = move_and_wait(&fixture.library, MODEL, target).await;
+        assert_eq!(status.phase, ModelMovePhase::Interrupted, "{step}");
+        *super::lock(&fixture.library.volumes.stop_at) = None;
+
+        let away = tempfile::tempdir().unwrap();
+        let alone = open_alone(&fixture.drive, away.path()).await;
+        let before = snapshot(&fixture.drive);
+        restart(&mut fixture).await;
+        fixture.library.recover_volume_moves().await.unwrap();
+        same(&before, &snapshot(&fixture.drive));
+        assert_eq!(
+            fixture.library.volumes.journals.list().unwrap().len(),
+            1,
+            "{step}"
+        );
+        drop(alone);
+        restart(&mut fixture).await;
+        fixture.library.read_volumes(true).unwrap();
+        assert!(
+            fixture.library.volumes.journals.list().unwrap().is_empty(),
+            "{step}"
+        );
+        for name in FILES {
+            let file = fixture.library_root.join(MODEL).join(name);
+            assert_eq!(std::fs::read(file).unwrap(), weights(name), "{step}");
+        }
+    }
+}
+
+/// A deletion that the drive's database does not take changes nothing.
+#[tokio::test]
+async fn a_model_that_cannot_be_deleted_alone_stays_as_it_was() {
+    let Some((fixture, _)) = two_models().await else {
+        return;
+    };
+    let away = tempfile::tempdir().unwrap();
+    let alone = open_alone(&fixture.drive, away.path()).await;
+    note(&alone, MODEL, "kept").await;
+    let models = volume_library(&root(&fixture)).join("llm");
+    let before = snapshot(&models);
+    *super::lock(&alone.volumes.stop_at) = Some("alone: before the commit".into());
+    alone.delete_model(MODEL, false).await.unwrap_err();
+    *super::lock(&alone.volumes.stop_at) = None;
+    same(&before, &snapshot(&models));
+    assert_eq!(notes(&alone, MODEL), "kept");
+    alone.delete_model(MODEL, false).await.unwrap();
+    assert!(!models.join("acme").join("model").exists());
+    let staging = root(&fixture).join(VOLUME_STATE_DIR).join(STAGING_DIR);
+    assert_eq!(std::fs::read_dir(staging).unwrap().count(), 0);
+}
+
+/// Names in the records of a stranger's model do not lead out of its folder.
+#[test]
+fn recorded_names_stay_in_the_folder() {
+    use crate::model_library::volumes::look::recorded_file;
+    let folder = Path::new("models");
+    assert_eq!(
+        recorded_file(folder, "sub/model.gguf"),
+        Some(folder.join("sub").join("model.gguf"))
+    );
+    assert_eq!(
+        recorded_file(folder, "sub\\model.gguf"),
+        Some(folder.join("sub").join("model.gguf"))
+    );
+    for name in [
+        "",
+        "..",
+        "../secret",
+        "sub/../../secret",
+        "..\\secret",
+        "/etc/secret",
+        "\\\\server\\share\\secret",
+        "//server/share/secret",
+    ] {
+        assert_eq!(recorded_file(folder, name), None, "{name}");
+    }
+    if cfg!(windows) {
+        for name in ["C:\\secret", "C:secret", "C:/secret", "model.gguf:stream"] {
+            assert_eq!(recorded_file(folder, name), None, "{name}");
+        }
+    }
+}
+
+/// A drive does not fill the main drive with what it calls small files.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn small_files_that_do_not_fit_are_not_copied() {
+    let Some((fixture, _)) = two_models().await else {
+        return;
+    };
+    let huge = volume_library(&root(&fixture))
+        .join(MODEL)
+        .join("notes.txt");
+    let free = fs2::available_space(&fixture.library_root).unwrap();
+    std::fs::File::create(&huge)
+        .unwrap()
+        .set_len(free * 2)
+        .unwrap();
+    std::fs::remove_dir_all(&fixture.library_root).unwrap();
+    let second = super::volume_test_fixture::fixture().await;
+    second
+        .library
+        .register_library_volume(&fixture.drive, None, true)
+        .await
+        .unwrap();
+    second.library.read_volumes(true).unwrap();
+    assert!(!second.library_root.join(MODEL).exists());
+    assert!(second.library_root.join(OTHER).is_dir());
+    let report = second.library.list_library_volumes().await.unwrap();
+    let told = report
+        .issues
+        .iter()
+        .any(|issue| issue.reason.contains("main drive keeps a copy of"));
+    assert!(told, "{:?}", report.issues);
+}
+
 /// Nothing of this computer is on the drive afterwards, and nothing of the
 /// drive's own settings is used.
 #[tokio::test]
@@ -435,7 +578,7 @@ async fn an_open_volume_brings_no_settings_and_takes_none() {
 #[tokio::test]
 async fn a_strangers_drive_that_leads_elsewhere_is_refused() {
     type Plant = fn(&Path, &Path);
-    let plants: [(&str, Plant); 5] = [
+    let plants: &[(&str, Plant)] = &[
         ("a link to a file", |library, outside| {
             create_file_symlink(outside, &library.join(MODEL).join("notes.txt")).unwrap();
         }),
@@ -443,6 +586,21 @@ async fn a_strangers_drive_that_leads_elsewhere_is_refused() {
             let details = library.join(MODEL).join(METADATA);
             std::fs::remove_file(&details).unwrap();
             create_file_symlink(outside, &details).unwrap();
+        }),
+        #[cfg(unix)]
+        ("a pipe", |library, _| {
+            let pipe = library.join(MODEL).join("README.md");
+            let _ = std::fs::remove_file(&pipe);
+            let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+            assert!(made.unwrap().success());
+        }),
+        ("details without an end", |library, _| {
+            std::fs::File::options()
+                .write(true)
+                .open(library.join(MODEL).join(METADATA))
+                .unwrap()
+                .set_len(crate::model_library::volumes::look::MAX_RECORD_BYTES + 1)
+                .unwrap();
         }),
         ("an ID that leads out", |library, _| {
             let conn = rusqlite::Connection::open(library.join(INDEX_FILENAME)).unwrap();

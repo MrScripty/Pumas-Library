@@ -183,6 +183,43 @@ impl ModelRecords {
         self.same_row(other) && self.same_tables(other)
     }
 
+    /// Everything here, as a person can read it.
+    fn as_json(&self) -> Result<serde_json::Value> {
+        let row = serde_json::to_value(&self.row)?;
+        let mut all = serde_json::json!({ "model": row });
+        for (table, rows) in RECORD_TABLES.iter().zip(&self.tables) {
+            let rows = rows
+                .iter()
+                .map(|row| {
+                    table
+                        .columns
+                        .split(',')
+                        .map(|name| name.trim().to_string())
+                        .zip(row.iter().map(readable))
+                        .collect::<serde_json::Map<_, _>>()
+                })
+                .collect::<Vec<_>>();
+            all[table.name] = serde_json::to_value(rows)?;
+        }
+        Ok(all)
+    }
+
+    /// The same for the same content ([`Self::same`]), and only then.
+    fn fingerprint(&self) -> Result<String> {
+        use sha2::Digest;
+        let mut all = self.as_json()?;
+        if let Some(model) = all["model"].as_object_mut() {
+            model.remove("updated_at");
+            if let Some(metadata) = model
+                .get_mut("metadata")
+                .and_then(|all| all.as_object_mut())
+            {
+                metadata.remove(content_change::METADATA_TIME);
+            }
+        }
+        Ok(hex::encode(sha2::Sha256::digest(serde_json::to_vec(&all)?)))
+    }
+
     /// Whether nothing of `other`, a home, is missing here. What describes the
     /// model's past may be longer here: the library adds to it at its start,
     /// before it has read the volume. Every choice must be the same.
@@ -247,6 +284,16 @@ impl ModelRecords {
             }
         }
         Ok(true)
+    }
+}
+
+fn readable(value: &SqlValue) -> serde_json::Value {
+    match value {
+        SqlValue::Null => serde_json::Value::Null,
+        SqlValue::Integer(number) => (*number).into(),
+        SqlValue::Real(number) => (*number).into(),
+        SqlValue::Text(text) => text.as_str().into(),
+        SqlValue::Blob(bytes) => hex::encode(bytes).into(),
     }
 }
 
@@ -940,6 +987,9 @@ impl ModelIndex {
         let conn = self.lock_conn()?;
         for table in [
             "intent_declarations",
+            // Of a deletion by a Pumas that has ended: this one has the
+            // volume alone.
+            "intent_deletion_claims",
             "model_package_facts_cache",
             "model_homes",
             "volume_sync",
@@ -969,8 +1019,8 @@ impl ModelIndex {
     }
 
     /// Copy the records of `id` to the volume whose folder is `library`, and
-    /// read them back. The home stays where it is. Returns the volume's last
-    /// change then.
+    /// read them back. The home stays where it is. Returns the fingerprint of
+    /// what was copied, for [`Self::enter_home`].
     pub(crate) fn copy_records_to(
         &self,
         id: &str,
@@ -1014,17 +1064,22 @@ impl ModelIndex {
             Self::see_change(&tx, volume_id, &change)?;
         }
         tx.commit()?;
-        Ok(change)
+        records.fingerprint()
     }
 
     /// The folder of the model has become its home. Up to now the records
-    /// here decided, so what changed since they were copied goes along,
-    /// unless the volume was changed elsewhere after that. `before_commit`
-    /// is as in [`Self::take_home_records`].
+    /// here decided, so what changed since they were copied goes along. But
+    /// the drive may have been elsewhere since, and what was changed about the
+    /// model there stays: its records are not the `copied` ones then, whatever
+    /// this library has seen of the volume. When both sides changed, `keep`
+    /// gets the ones of this library first. `before_commit` is as in
+    /// [`Self::take_home_records`].
     pub(crate) fn enter_home(
         &self,
         home: &ModelHome,
         library: &Path,
+        copied: Option<&str>,
+        keep: impl FnOnce(&serde_json::Value) -> Result<()>,
         before_commit: impl FnOnce(&ModelRecord, Option<String>) -> Result<()>,
     ) -> Result<()> {
         let mut conn = self.lock_conn()?;
@@ -1034,17 +1089,26 @@ impl ModelIndex {
         let mut there = VolumeIndex::open(library)?;
         let last = there.last_change()?.ok_or_else(no_changes)?;
         let seen = Self::last_seen_on(&tx, &home.volume_id)?;
-        if seen.as_deref() == Some(&last) && mine.present() {
+        let records = there.records(id)?;
+        if !records.present() && !mine.present() {
+            return Err(PumasError::ModelNotFound {
+                model_id: id.clone(),
+            });
+        }
+        let changed = |records: &ModelRecords| -> Result<bool> {
+            Ok(copied != Some(records.fingerprint()?.as_str()))
+        };
+        if !records.present() || (mine.present() && !changed(&records)?) {
             let change = there.commit(&[(id.clone(), mine)], &last)?;
-            Self::see_change(&tx, &home.volume_id, &change)?;
-        } else {
-            let records = there.records(id)?;
-            if !records.present() && !mine.present() {
-                return Err(PumasError::ModelNotFound {
-                    model_id: id.clone(),
-                });
+            // Others' changes stay unread.
+            if seen.as_deref() == Some(&last) {
+                Self::see_change(&tx, &home.volume_id, &change)?;
             }
-            if records.present() && records.write(&tx, id, Some(&self.library_folder()))? {
+        } else {
+            if mine.present() && !mine.same(&records) && changed(&mine)? {
+                keep(&mine.as_json()?)?;
+            }
+            if records.write(&tx, id, Some(&self.library_folder()))? {
                 if let Some(row) = Self::projection_row(&tx, id)? {
                     let stored = self.stored_details_on(&tx, id)?;
                     before_commit(&row, stored)?;

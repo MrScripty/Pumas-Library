@@ -9,6 +9,7 @@
 
 use super::drive_lock::{DriveLock, DriveLockError};
 use super::filesystem::{admit_volume, FilesystemProbe};
+use super::look::{read_small_file, MAX_MARKER_BYTES};
 use super::main_drive::MARKER_PATIENCE;
 use super::mounts::MountSource;
 use super::types::{
@@ -668,7 +669,8 @@ impl VolumeRegistry {
         })?;
         let shown = platform_display_path(root);
         let scratch = self.state_dir();
-        let volume_id = super::alone::look_through(root, &shown, &scratch, &mounts)?;
+        let volume_id =
+            super::alone::look_through(root, &shown, &scratch, &mounts, super::alone::LOOK_LIMIT)?;
         let payloads = root.join(VOLUME_STATE_DIR).join(super::PAYLOADS_DIR);
         // A folder without a record is a download that is not finished. It
         // stays there, and no model of that library needs it.
@@ -1025,14 +1027,11 @@ pub(super) fn marker_path(root: &Path) -> PathBuf {
     root.join(VOLUME_STATE_DIR).join(MARKER_FILENAME)
 }
 
-fn read_marker(path: &Path) -> std::io::Result<Option<VolumeMarker>> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(std::io::Error::other),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+pub(super) fn read_marker(path: &Path) -> std::io::Result<Option<VolumeMarker>> {
+    read_small_file(path, MAX_MARKER_BYTES)
+        .map_err(|refusal| std::io::Error::other(refusal.reason))?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(std::io::Error::other))
+        .transpose()
 }
 
 fn write_marker(root: &Path, volume_id: &str, owner: &VolumeRegistry) -> Result<()> {

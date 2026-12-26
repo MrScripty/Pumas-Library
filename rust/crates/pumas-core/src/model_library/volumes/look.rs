@@ -945,6 +945,16 @@ fn leads_to_another_volume(target: &Path) -> bool {
             })
 }
 
+/// Where a file is that the records of the model in `model_dir` name. `None`
+/// when the name leads out of the folder: the records may come with a drive
+/// from anyone.
+pub(crate) fn recorded_file(model_dir: &Path, name: &str) -> Option<PathBuf> {
+    // Windows writes `\` between names.
+    let steps = name.replace('\\', "/");
+    let steps = plain_path(&steps).ok()?;
+    Some(model_dir.join(steps.iter().collect::<PathBuf>()))
+}
+
 /// The steps of a plain relative path with `/` between names, or why it is
 /// not one. The rule is the same on every platform, because a drive moves
 /// between them.

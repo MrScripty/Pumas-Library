@@ -5,15 +5,68 @@
 //! folder into, or out of, the volume's `library/`. Before it the main drive
 //! has everything; after it the volume has. Each step can be repeated, and
 //! where the folder is tells recovery which way to go.
-use super::volume_homes::is_volume_refusal;
+use super::volume_homes::{hold_drive, is_volume_refusal, DELETED};
 use super::*;
 use crate::index::{ModelHome, ModelRecords, VolumeIndex};
 use crate::model_library::volumes::homes::{
-    complete, copy_file, make_parents, rename_folder, replaced_dir, same_content, settle,
-    InPlaceOf, Use,
+    self, complete, copy_file, keep_records, make_parents, rename_folder, replaced_dir,
+    same_content, settle, InPlaceOf, Use,
 };
 
 impl ModelLibrary {
+    /// With a drive open by itself, a model that is deleted leaves its folder
+    /// in one step, before its records are removed. The files would otherwise
+    /// bring the model back, without what only the records had, when the drive
+    /// is pulled out in between. `None` when the main library is open.
+    pub(in crate::model_library::library) fn set_deleted_model_aside(
+        &self,
+        model_id: &str,
+    ) -> Result<Option<PathBuf>> {
+        let Some(alone) = &self.volumes.alone else {
+            return Ok(None);
+        };
+        alone.require_in_place()?;
+        let staging = alone.root().join(VOLUME_STATE_DIR).join(STAGING_DIR);
+        std::fs::create_dir_all(&staging)
+            .map_err(|error| PumasError::io_with_path(error, &staging))?;
+        let aside = staging.join(format!("{DELETED}{}", uuid::Uuid::new_v4()));
+        let folder = self.library_root.join(model_id);
+        self.notify_owned_model_write(&folder);
+        rename_folder(&folder, &aside)?;
+        self.volumes.stop("delete alone: set aside")?;
+        Ok(Some(aside))
+    }
+
+    /// The records of the model stay, so its folder comes back.
+    pub(in crate::model_library::library) fn put_deleted_model_back(
+        &self,
+        model_id: &str,
+        aside: &Path,
+    ) -> Result<()> {
+        let folder = self.library_root.join(model_id);
+        self.notify_owned_model_write(&folder);
+        rename_folder(aside, &folder).map_err(|error| {
+            PumasError::Other(format!(
+                "{model_id} was not deleted, and its files are in {}: {error}",
+                aside.display()
+            ))
+        })
+    }
+
+    /// Remove what [`Self::set_deleted_model_aside`] put aside.
+    pub(in crate::model_library::library) fn remove_deleted_model(
+        &self,
+        model_id: &str,
+        aside: &Path,
+    ) -> Result<()> {
+        self.volumes.stop("delete alone: records removed")?;
+        std::fs::remove_dir_all(aside).map_err(|error| PumasError::io_with_path(error, aside))?;
+        if let Some(alone) = &self.volumes.alone {
+            homes::remove_empty_parents(alone.root(), model_id);
+        }
+        Ok(())
+    }
+
     /// Complete the verified copies in `staging` with the small files and
     /// records, and make the folder the model's home. The caller holds the
     /// library's switch and `homes_lock`.
@@ -67,6 +120,7 @@ impl ModelLibrary {
             .registry()
             .find(&journal.volume_id)?
             .ok_or_else(|| PumasError::Other("the volume is no longer registered".into()))?;
+        let _drive = hold_drive(&root)?;
         let library = self.open_volume_library(&volume, &root)?;
         if let Some(refusal) = self.home_is_taken(&model_id, &volume.label, &root)? {
             return Err(PumasError::Validation {
@@ -84,8 +138,12 @@ impl ModelLibrary {
         journal.phase = JournalPhase::Switching;
         self.volumes.journals.write(journal)?;
         self.volumes.stop("move out: switch recorded")?;
-        self.index
-            .copy_records_to(&model_id, &journal.volume_id, &library)?;
+        journal.records = Some(self.index.copy_records_to(
+            &model_id,
+            &journal.volume_id,
+            &library,
+        )?);
+        self.volumes.journals.write(journal)?;
         self.volumes.stop("move out: records copied")?;
         make_parents(&root, &model_id)?;
         rename_folder(staging, &journal.copy_dir())?;
@@ -119,6 +177,11 @@ impl ModelLibrary {
                 payload_id: Some(journal.payload_id.clone()),
             },
             library,
+            journal.records.as_deref(),
+            |mine| {
+                let aside = replaced_dir(&self.library_root, &journal.model_id);
+                keep_records(&aside, mine)
+            },
             |record, stored| self.write_details(record, stored),
         )?;
         if let Err(error) =
@@ -239,8 +302,16 @@ impl ModelLibrary {
             };
             self.read_changed_home(&here, ModelRecords::holds)
                 .map_err(|error| {
+                    let only_there: String = ModelFiles::read(&folder)
+                        .map(|files| files.regular)
+                        .unwrap_or_default()
+                        .into_keys()
+                        .filter(|file| std::fs::symlink_metadata(main.join(file)).is_err())
+                        .map(|file| format!(" {} is only there.", file.display()))
+                        .collect();
                     PumasError::Other(format!(
-                        "{error}. Delete {} to keep the ones of the library",
+                        "{error}.{only_there} Copy what you still need from {}, then delete that \
+                         folder to keep the records of the library",
                         folder.display()
                     ))
                 })?;

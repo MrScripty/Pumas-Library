@@ -32,7 +32,7 @@ vi.mock('../api/adapter', () => ({
 
 describe('LinkHealthStatus', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     isApiAvailableMock.mockReturnValue(true);
   });
 

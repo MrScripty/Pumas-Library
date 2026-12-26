@@ -11,11 +11,14 @@ use axum::{
 };
 use futures::{Stream, StreamExt};
 use pumas_library::models::RuntimeProviderId;
+use serde::Deserialize;
 use serde_json::Value;
 use std::{convert::Infallible, pin::Pin};
 
 type ProviderBody = Pin<Box<dyn Stream<Item = Result<Bytes, axum::Error>> + Send>>;
-pub(super) struct Decoder {
+pub(in crate::handlers) struct Decoder {
+    /// The largest event.
+    limit: usize,
     buffer: Vec<u8>,
     start: usize,
     scan: usize,
@@ -26,7 +29,11 @@ pub(super) struct Decoder {
 }
 impl Decoder {
     pub fn new() -> Self {
+        Self::within(MAX_EVENT_BYTES)
+    }
+    pub fn within(limit: usize) -> Self {
         Self {
+            limit,
             buffer: Vec::new(),
             start: 0,
             scan: 0,
@@ -56,7 +63,7 @@ impl Decoder {
                     .len()
                     .saturating_sub(self.start)
                     .saturating_add(self.event_bytes)
-                    > MAX_EVENT_BYTES
+                    > self.limit
                 {
                     return Err(ErrorCode::ResponseLimit);
                 }
@@ -73,7 +80,7 @@ impl Decoder {
             if index
                 .saturating_sub(self.start)
                 .saturating_add(self.event_bytes)
-                > MAX_EVENT_BYTES
+                > self.limit
             {
                 return Err(ErrorCode::ResponseLimit);
             }
@@ -109,7 +116,7 @@ impl Decoder {
                 .event_bytes
                 .checked_add(line_bytes)
                 .ok_or(ErrorCode::ResponseLimit)?;
-            if self.event_bytes > MAX_EVENT_BYTES {
+            if self.event_bytes > self.limit {
                 return Err(ErrorCode::ResponseLimit);
             }
             if line.starts_with(':') {
@@ -134,7 +141,10 @@ struct Projection {
     output_bytes: usize,
     request_id: String,
     capability: Capability,
-    provider: RuntimeProviderId,
+    /// The local runtime. A cloud model has none.
+    provider: Option<RuntimeProviderId>,
+    /// What Pumas itself says went wrong in the answer of a cloud model.
+    reported: Option<Rejection>,
     first: Option<StreamEvent>,
     finish: Option<FinishReason>,
     done: bool,
@@ -156,7 +166,14 @@ impl Projection {
         }
         let value: Value =
             serde_json::from_str(&data).map_err(|_| ErrorCode::InvalidProviderResult)?;
-        if value.get("error").is_some() {
+        if let Some(error) = value.get("error") {
+            if self.provider.is_none() {
+                let code = ErrorCode::deserialize(&error["code"]);
+                self.reported = code
+                    .ok()
+                    .zip(error["message"].as_str())
+                    .map(|(code, message)| Rejection::new(code, message));
+            }
             return Err(ErrorCode::ProviderFailure);
         }
         self.caller.record(|record| record.report_answer(&value));
@@ -179,7 +196,7 @@ impl Projection {
                 .ok_or(ErrorCode::InvalidProviderResult)?;
             if delta.iter().any(|(key, value)| match key.as_str() {
                 "role" | "content" => false,
-                "reasoning_content" if self.provider == RuntimeProviderId::Basalt => {
+                "reasoning_content" if self.provider == Some(RuntimeProviderId::Basalt) => {
                     !(value.is_string() || value.is_null())
                 }
                 _ => true,
@@ -270,7 +287,7 @@ pub fn response(
     response: Response,
     request: &OperationRequest,
     profile: &str,
-    provider: RuntimeProviderId,
+    provider: impl Into<Option<RuntimeProviderId>>,
     cancellation: Option<GenerationCancellation>,
     caller: Caller,
 ) -> Response {
@@ -282,7 +299,8 @@ pub fn response(
         output_bytes: 0,
         request_id: request.request_id.clone(),
         capability: request.capability,
-        provider,
+        provider: provider.into(),
+        reported: None,
         first: Some(StreamEvent::Started {
             contract_version: CONTRACT_VERSION,
             request_id: request.request_id.clone(),
@@ -313,7 +331,10 @@ pub fn response(
                 state.terminal = true;
                 StreamEvent::Failed {
                     request_id: state.request_id.clone(),
-                    error: OperationError::new(code.into(), true),
+                    error: OperationError::new(
+                        state.reported.take().unwrap_or_else(|| code.into()),
+                        true,
+                    ),
                 }
             }
         };

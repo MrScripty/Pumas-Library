@@ -37,6 +37,12 @@ The evidence proves that Pumas propagates a client disconnect to its provider
 connection. It does not prove that a llama.cpp worker stops
 generating after that disconnect.
 
+A request to a cloud model
+([`remote_requests.rs`](../../rust/crates/pumas-rpc/src/handlers/remote_requests.rs))
+follows the same rules through a client of its own, which also never follows a
+redirect. An answer that breaks off is an unknown outcome there too, and the
+provider may have charged for it, so its whole reservation stays charged.
+
 ## Cancellation, custody, and uncertainty
 
 - Bounded admission, busy rejection, retained resource ownership, explicit

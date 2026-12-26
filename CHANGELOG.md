@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Requests to cloud models, through `/v1/chat/completions`, `/v1/completions`,
+  `/v1/embeddings`, `/v1/images/generations` and `/v1/model-operations`, whole
+  and streamed, for each provider as far as its API goes. A caller needs a grant
+  and, unless it is the owner, a budget. Pumas sends a request once and never
+  moves it to another model. It records the provider's id of the request, the
+  usage it reported, and the cost with its source. A request that does not fit a
+  budget is refused with `budget_exceeded` before anything is sent, and the
+  headers `X-Pumas-Max-Cost`, `X-Pumas-Group-Max-Cost` and
+  `X-Pumas-App-Max-Cost` let a caller limit its own spending.
+- Budgets for cloud models, in US dollars, tokens, images or requests, for a
+  day, a week, a month, a number of days or in total. A budget covers a
+  provider, a caller, a user label or everything. What a request can cost at
+  most is reserved on the disk before it is sent and settled after it, so
+  concurrent requests cannot pass a limit together, nor can a crash lose what
+  was spent. `get_budgets`, `set_budget` and `remove_budget` over JSON-RPC. Usage
+  reports now hold the cost of cloud requests with its source; a cost that is
+  not known is counted, and never shown as zero.
 - Cloud providers as a new kind of plugin, `remote_provider`, with manifests
   for OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and Community
   Tokens' gateway. A manifest says where a provider's model list and prices
@@ -37,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   state, the price with its source and age, and when the facts were read. Every
   entry now says where the work runs in `execution_location` (`local` or
   `remote`); a model on an external server on another machine is `remote` too.
-  A request to a cloud model is still refused with the reason. A served alias
+  A served alias
   that begins with a cloud provider's id and `:` is refused.
 - The desktop app can set up cloud providers: `get_remote_providers`,
   `set_remote_provider`, `get_remote_catalog` and `refresh_remote_catalog` over

@@ -7,6 +7,7 @@ mod mesh;
 mod modality;
 mod parts;
 mod projection;
+mod remote;
 mod runtime_modalities;
 mod sd_cpp;
 mod speech;
@@ -23,6 +24,7 @@ pub(super) mod vision;
 #[cfg(test)]
 mod vision_tests;
 
+pub(super) use self::stream::Decoder as SseDecoder;
 use self::types::*;
 use super::openai_gateway::{self, AccessTo, OpenAiServedModelLookup};
 use super::remote_models;
@@ -71,33 +73,6 @@ fn reject(id: Option<String>, rejection: impl Into<Rejection>) -> Response {
 enum Selected {
     Local(Box<ServedModelStatus>),
     Remote(Box<DiscoveredRemoteModel>),
-}
-
-/// The served model an operation runs on. `capability` is the one the request
-/// names, if any.
-async fn selected(
-    state: &AppState,
-    caller: &Caller,
-    model: &str,
-    profile: Option<&str>,
-    capability: Option<Capability>,
-) -> Result<Box<ServedModelStatus>, Rejection> {
-    let model = match named(state, caller, model, profile).await? {
-        Selected::Local(model) => return Ok(model),
-        Selected::Remote(model) => model,
-    };
-    // "You may not" comes before "it cannot now".
-    if let Some(capability) = capability {
-        let operation = access::capability_names(capability);
-        let denial = remote_models::denied(&model, &access_policy(state)?, caller, &operation);
-        if let Some(denial) = denial {
-            return Err(Rejection::new(ErrorCode::AccessDenied, denial.reason));
-        }
-    }
-    Err(Rejection::new(
-        ErrorCode::CapabilityUnavailable,
-        remote_models::refusal(&model, caller),
-    ))
 }
 
 async fn named(
@@ -163,7 +138,7 @@ pub async fn handle_capabilities(
     let served = match named(&state, &caller, &query.model, query.profile.as_deref()).await {
         Ok(Selected::Local(model)) => model,
         Ok(Selected::Remote(model)) => {
-            let described = remote_models::capabilities(&model, &policy, &caller);
+            let described = remote_models::capabilities(&state, &model, &policy, &caller);
             return Json(ModelCapabilitiesReply::Described(Box::new(described))).into_response();
         }
         Err(rejection) => return reject(None, rejection),
@@ -337,7 +312,7 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>, caller: Ca
         .chain(
             remote
                 .iter()
-                .map(|model| remote_models::served_entry(model, &policy, &caller)),
+                .map(|model| remote_models::served_entry(&state, model, &policy, &caller)),
         )
         .collect();
     models.sort_by(|left, right| (&left.model, &left.profile).cmp(&(&right.model, &right.profile)));
@@ -496,6 +471,8 @@ fn status_for(code: ErrorCode) -> StatusCode {
         ErrorCode::CapabilityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         ErrorCode::RequestLimit => StatusCode::PAYLOAD_TOO_LARGE,
         ErrorCode::TransportLost => StatusCode::BAD_GATEWAY,
+        ErrorCode::BudgetExceeded => StatusCode::PAYMENT_REQUIRED,
+        ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
         ErrorCode::AccessDenied => StatusCode::FORBIDDEN,
         ErrorCode::Unauthenticated => StatusCode::UNAUTHORIZED,
         _ => StatusCode::BAD_REQUEST,
@@ -627,8 +604,11 @@ async fn operate(
         Err(rejection) => return reject(id, rejection),
     };
     let (model, profile) = (request.model.as_str(), request.profile.as_deref());
-    let served = match selected(&state, caller, model, profile, request.capability).await {
-        Ok(model) => model,
+    let served = match named(&state, caller, model, profile).await {
+        Ok(Selected::Local(model)) => model,
+        Ok(Selected::Remote(model)) => {
+            return remote::run(&state, caller, disconnect, request, image_body, &model).await
+        }
         Err(rejection) => return reject(id, rejection),
     };
     let (modalities, declarations) =

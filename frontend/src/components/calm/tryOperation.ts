@@ -10,6 +10,7 @@ import type { CapabilityDescriptor, OptionBound, OptionChoices } from '../../api
 
 /** Capabilities this panel has a form and a result view for. */
 export const TRY_CAPABILITIES = [
+  'chat_generation',
   'image_generation',
   'audio_transcription',
   'speech_generation',
@@ -52,7 +53,7 @@ export interface TryDraft {
  * Options a model's saved inference settings fill when a request omits them,
  * so the panel leaves them empty instead of sending the runtime's default.
  */
-const SAVED_SETTING_OPTIONS: readonly string[] = ['steps', 'guidance', 'seed', 'fps'];
+const SAVED_SETTING_OPTIONS: readonly string[] = ['max_tokens', 'steps', 'guidance', 'seed', 'fps'];
 
 /** Options only some requests can carry, so the panel sends them only when typed. */
 const TYPED_ONLY_OPTIONS: readonly string[] = ['strength'];
@@ -79,6 +80,7 @@ export function emptyDraft(descriptor: CapabilityDescriptor): TryDraft {
 
 /** Names the panel shows for capabilities and options (backend identifiers otherwise). */
 export const CAPABILITY_LABELS: Record<TryCapability, string> = {
+  chat_generation: 'Chat',
   image_generation: 'Image',
   audio_transcription: 'Speech to text',
   speech_generation: 'Text to speech',
@@ -95,6 +97,7 @@ export function optionLabel(option: string): string {
 
 /** Options each request's grammar can carry; the descriptor declares their bounds. */
 const REQUEST_OPTIONS: Partial<Record<TryCapability, readonly string[]>> = {
+  chat_generation: ['max_tokens'],
   image_generation: ['width', 'height', 'steps', 'guidance', 'seed', 'strength'],
   video_generation: ['width', 'height', 'frames', 'fps', 'seed', 'steps', 'guidance'],
   mesh_generation: ['seed', 'resolution'],
@@ -149,8 +152,9 @@ export function boundHint(bound: OptionBound): string {
   return parts.join(', ');
 }
 
-/** What an optional number does when it is left empty. */
-export function emptyOptionText(bound: OptionBound): string {
+/** What an optional number does when it is left empty. Only local models have saved settings. */
+export function emptyOptionText(bound: OptionBound, remote = false): string {
+  if (remote) return 'Provider default';
   const fallback = bound.default !== undefined ? String(bound.default) : null;
   if (TYPED_ONLY_OPTIONS.includes(bound.option)) return fallback ? `Model default ${fallback}` : 'Model default';
   return fallback ? `Saved setting, else ${fallback}` : 'Saved setting, else runtime default';
@@ -223,6 +227,16 @@ export function buildRequest(
   const numbers = numbersFor(descriptor, draft);
   if (typeof numbers === 'string') return { ok: false, missing: numbers };
   switch (descriptor.capability as TryCapability) {
+    case 'chat_generation': {
+      const text = draft.text.trim();
+      if (!text) return { ok: false, missing: 'Message' };
+      const image = draft.image && acceptsModality(descriptor, 'image') ? draft.image : null;
+      const content = image ? [{ kind: 'text', text }, imagePart(image)] : text;
+      return {
+        ok: true,
+        request: { ...base, input: { kind: 'messages', messages: [{ role: 'user', content }] }, output: 'text', options: { kind: 'text_generation', ...numbers } },
+      };
+    }
     case 'audio_transcription':
       if (!draft.audio) return { ok: false, missing: 'Audio file' };
       return { ok: true, request: { ...base, input: { kind: 'audio', encoding: 'file', data_base64: draft.audio.base64 }, output: 'text', options: { kind: 'audio' } } };

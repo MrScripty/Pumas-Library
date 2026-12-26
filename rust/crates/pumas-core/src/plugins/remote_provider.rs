@@ -91,6 +91,31 @@ pub struct Remote {
     /// settings.
     #[serde(default)]
     pub data_controls: Vec<DataControl>,
+    /// A request field that makes the provider refuse a request whose prices
+    /// are above given ones.
+    #[serde(default)]
+    pub price_cap: Option<PriceCap>,
+}
+
+/// Where the prices a reservation used are written in a request.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PriceCap {
+    /// JSON pointer to the object that holds them.
+    pub field: String,
+    pub units: Vec<PriceCapUnit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PriceCapUnit {
+    /// The key in that object.
+    pub field: String,
+    pub unit: PriceUnit,
+    /// How many of the unit the price is for: a power of ten.
+    pub per: u64,
 }
 
 /// How the provider takes its key.
@@ -363,6 +388,10 @@ pub struct CatalogPricing {
     /// They are left unread, with that reason, and never guessed.
     #[serde(default)]
     pub unclear: BTreeMap<String, String>,
+    /// Fields that can only make a request cheaper, with what they are. They
+    /// are shown, and the prices above stay the most it can cost.
+    #[serde(default)]
+    pub reductions: BTreeMap<String, String>,
     /// Entries whose prices, or some of them, are not in the units above.
     #[serde(default)]
     pub exceptions: Vec<PriceException>,
@@ -643,11 +672,103 @@ pub enum RemoteAdapterPart {
 pub struct RemotePipeline {
     /// What the provider's statuses mean for a read of its model list or a
     /// check of the key. The first match wins; a status no rule names is a
-    /// provider error that states the status. What a status means for one
-    /// request to a model (an unknown model, a refused prompt) is not
-    /// declared here: that comes with requests (ADR 0018, phase R4).
+    /// provider error that states the status. They hold for a model request
+    /// too, unless `requestErrors` says otherwise.
     #[serde(default)]
     pub errors: Vec<ErrorRule>,
+    /// What a status means for one request to a model, where that is not
+    /// what it means for the provider (a refused prompt). The first match
+    /// wins, and comes before `errors`.
+    #[serde(default)]
+    pub request_errors: Vec<RequestErrorRule>,
+    #[serde(default)]
+    pub usage: RemoteUsageFields,
+    /// Where the provider's own id of a request is. The header counts first.
+    #[serde(default)]
+    pub request_id: RequestIdField,
+    /// How this provider's requests differ from its family's, by endpoint.
+    #[serde(default)]
+    pub request: BTreeMap<GatewayEndpointKey, RequestRules>,
+}
+
+/// What the provider reports about a request beyond its family's usage.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RemoteUsageFields {
+    /// JSON pointer, in the answer's `usage`, to what the request cost in
+    /// `remote.currency`.
+    #[serde(default)]
+    pub cost: Option<String>,
+    /// What a request that ran on the owner's own account with the model's
+    /// host cost there, which `cost` leaves out.
+    #[serde(default)]
+    pub own_account: Option<OwnAccountCost>,
+}
+
+/// JSON pointers in the answer's `usage`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct OwnAccountCost {
+    /// `true` there says that the request ran on such an account.
+    pub flag: String,
+    pub cost: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RequestIdField {
+    #[serde(default)]
+    pub header: Option<String>,
+    /// JSON pointer in the answer, or in an event of a stream.
+    #[serde(default)]
+    pub pointer: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RequestRules {
+    /// Fields sent when the caller gives none.
+    #[serde(default)]
+    pub defaults: BTreeMap<String, serde_json::Value>,
+    /// Fields this provider takes under another name.
+    #[serde(default)]
+    pub rename: BTreeMap<String, String>,
+    /// Fields this provider takes beyond its family's that cost nothing by
+    /// themselves and select no other model. Any other makes the most a
+    /// request can cost unknown.
+    #[serde(default)]
+    pub fields: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RequestErrorRule {
+    pub status: u16,
+    #[serde(default)]
+    pub body_contains: Option<String>,
+    pub code: RequestErrorCode,
+    pub reason: String,
+}
+
+/// Why a provider did not answer one request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum RequestErrorCode {
+    /// The request is not valid for the model.
+    InvalidRequest,
+    MissingCredential,
+    /// The provider's rules or this account do not allow it.
+    ProviderFailure,
+    UnknownModel,
+    Retired,
+    RateLimited,
+    ProviderError,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -696,6 +817,20 @@ const REFUSED_HEADERS: &[&str] = &[
     "x-openrouter-categories",
     "x-openrouter-title",
     "x-title",
+];
+
+/// Request fields a manifest may not set: Pumas chooses the model and the
+/// kind of answer, and tells no provider who its caller is.
+const REFUSED_FIELDS: &[&str] = &[
+    "messages",
+    "metadata",
+    "model",
+    "models",
+    "prompt",
+    "route",
+    "safety_identifier",
+    "stream",
+    "user",
 ];
 
 /// Variables that hold other secrets, which must never go to a provider.
@@ -752,21 +887,80 @@ impl RemoteProviderManifest {
         self.remote_violations(&mut fail);
         self.adapter_violations(&mut fail);
         self.pricing_violations(&mut fail);
-        for rule in &self.pipeline.errors {
-            if !(400..600).contains(&rule.status) {
+        self.pipeline_violations(&mut fail);
+        reasons
+    }
+
+    fn pipeline_violations(&self, fail: &mut impl FnMut(String)) {
+        let pipeline = &self.pipeline;
+        let errors = pipeline
+            .errors
+            .iter()
+            .map(|rule| ("errors", rule.status, &rule.reason));
+        let request_errors = pipeline
+            .request_errors
+            .iter()
+            .map(|rule| ("requestErrors", rule.status, &rule.reason));
+        for (field, status, reason) in errors.chain(request_errors) {
+            if !(400..600).contains(&status) {
                 fail(format!(
-                    "pipeline.errors status {} is not an error status",
-                    rule.status
+                    "pipeline.{field} status {status} is not an error status"
                 ));
             }
-            if !is_one_line_text(&rule.reason) {
+            if !is_one_line_text(reason) {
                 fail(format!(
-                    "pipeline.errors for {} needs a one-line reason",
-                    rule.status
+                    "pipeline.{field} for {status} needs a one-line reason"
                 ));
             }
         }
-        reasons
+        let own = pipeline.usage.own_account.as_ref();
+        let pointers = [&pipeline.usage.cost, &pipeline.request_id.pointer];
+        let mut pointers = (pointers.into_iter().flatten())
+            .chain(own.into_iter().flat_map(|own| [&own.flag, &own.cost]));
+        if pointers.any(|text| !is_pointer(text)) {
+            fail("pipeline.usage and pipeline.requestId.pointer must be JSON pointers".into());
+        }
+        if let Some(header) = &pipeline.request_id.header {
+            if !is_header_name(header) {
+                fail(format!(
+                    "pipeline.requestId.header {header:?} is not a header name"
+                ));
+            }
+        }
+        for (endpoint, rules) in &pipeline.request {
+            let named = |name: &String| {
+                rules.defaults.contains_key(name)
+                    || rules.rename.contains_key(name)
+                    || rules.rename.values().any(|to| to == name)
+                    || rules.fields.contains(name)
+            };
+            if REFUSED_FIELDS
+                .iter()
+                .any(|refused| named(&(*refused).to_string()))
+            {
+                fail(format!(
+                    "pipeline.request for {endpoint:?} may not set {}: Pumas does, or they name \
+                     the user to the provider",
+                    REFUSED_FIELDS.join(", ")
+                ));
+            }
+        }
+        if let Some(cap) = &self.remote.price_cap {
+            let power_of_ten = |per: u64| per > 0 && 10u64.pow(per.ilog10()) == per;
+            if !is_pointer(&cap.field)
+                || cap.units.is_empty()
+                || !cap
+                    .units
+                    .iter()
+                    .all(|unit| !unit.field.is_empty() && power_of_ten(unit.per))
+            {
+                fail(
+                    "remote.priceCap needs a request field pointer, and units with a field and a \
+                     power of ten"
+                        .to_string(),
+                );
+            }
+        }
     }
 
     fn remote_violations(&self, fail: &mut impl FnMut(String)) {

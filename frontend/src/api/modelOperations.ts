@@ -72,7 +72,7 @@ export type OperationResult =
   | { kind: 'audio'; encoding: 'pcm_s16le' | 'pcm_f32le'; sample_rate_hz: number; channels: number; sample_count: number; data_base64: string }
   | { kind: 'video'; artifact: ArtifactRef; width: number; height: number; frames: number; fps: number; seed: number }
   | { kind: 'mesh'; artifact: ArtifactRef; vertices: number; faces: number; seed: number }
-  | { kind: 'image'; png_base64: string; seed: number };
+  | { kind: 'image'; png_base64: string; /** Null for a cloud model. */ seed: number | null };
 
 export interface ArtifactRecord {
   id: string;
@@ -313,7 +313,7 @@ function result(value: unknown): OperationResult {
       const png = str(raw.png_base64, 'result.png_base64');
       // A PNG starts with 0x89 'P' 'N' 'G', which base64 encodes as "iVBORw0KGgo".
       if (!png.startsWith('iVBORw0KGgo')) return fail('result.png_base64 is not a PNG');
-      return { kind: 'image', png_base64: png, seed: num(raw.seed, 'result.seed') };
+      return { kind: 'image', png_base64: png, seed: raw.seed === undefined ? null : num(raw.seed, 'result.seed') };
     }
     case 'mesh':
       return {

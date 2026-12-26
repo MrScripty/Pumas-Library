@@ -21,6 +21,8 @@ import type {
 } from './api-access';
 import type {
   ClearUsageResponse,
+  BudgetInput,
+  BudgetsResponse,
   UsageReportQuery,
   UsageReportResponse,
   UsageSettings,
@@ -157,6 +159,11 @@ export interface DesktopBridgeUtilityAPI {
   set_usage_settings(settings: UsageSettings): Promise<UsageSettingsResponse>;
   /** Delete every record of a finished request */
   clear_usage_records(): Promise<ClearUsageResponse>;
+  /** The budgets for cloud models, and what is left of each */
+  get_budgets(): Promise<BudgetsResponse>;
+  /** Make a budget, or change the one it names */
+  set_budget(budget: BudgetInput): Promise<BudgetsResponse>;
+  remove_budget(id: string): Promise<BudgetsResponse>;
 
 
 

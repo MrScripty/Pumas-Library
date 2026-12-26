@@ -153,6 +153,9 @@
         "image_output": "documented as a price per image, but stated in amounts that match a price per token",
         "image_token": "documented as a price per image token, without saying whether input or output"
       },
+      "reductions": {
+        "discount": "a share taken off the price; the model list does not say whether its prices already have it"
+      },
       "exceptions": [
         {
           "list": "/architecture/output_modalities",
@@ -172,7 +175,9 @@
         {
           "list": "/architecture/output_modalities",
           "value": "rerank",
-          "fields": ["request"],
+          "fields": [
+            "request"
+          ],
           "reason": "a price per search unit, and one request can hold several"
         }
       ],
@@ -222,7 +227,27 @@
           }
         ]
       }
-    ]
+    ],
+    "priceCap": {
+      "field": "/provider/max_price",
+      "units": [
+        {
+          "field": "prompt",
+          "unit": "input_token",
+          "per": 1000000
+        },
+        {
+          "field": "completion",
+          "unit": "output_token",
+          "per": 1000000
+        },
+        {
+          "field": "request",
+          "unit": "request",
+          "per": 1
+        }
+      ]
+    }
   },
   "adapter": {
     "tier": "openai_compatible",
@@ -260,6 +285,59 @@
         "state": "rate_limited",
         "reason": "the provider's rate limit was reached"
       }
-    ]
+    ],
+    "requestErrors": [
+      {
+        "status": 403,
+        "code": "provider_failure",
+        "reason": "the provider refused this request"
+      }
+    ],
+    "usage": {
+      "cost": "/cost",
+      "ownAccount": {
+        "flag": "/is_byok",
+        "cost": "/cost_details/upstream_inference_cost"
+      }
+    },
+    "requestId": {
+      "pointer": "/id"
+    },
+    "request": {
+      "chat": {
+        "fields": [
+          "provider",
+          "reasoning",
+          "include_reasoning",
+          "usage",
+          "top_k",
+          "top_a",
+          "min_p",
+          "repetition_penalty",
+          "transforms",
+          "structured_outputs",
+          "cache_control"
+        ]
+      },
+      "completion": {
+        "fields": [
+          "provider",
+          "reasoning",
+          "include_reasoning",
+          "usage",
+          "top_k",
+          "top_a",
+          "min_p",
+          "repetition_penalty",
+          "transforms",
+          "structured_outputs"
+        ]
+      },
+      "embedding": {
+        "fields": [
+          "provider"
+        ]
+      }
+    }
   }
 }

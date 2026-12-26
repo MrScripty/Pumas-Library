@@ -9,7 +9,7 @@ use chrono::NaiveDate;
 
 use super::document::{flat, parse, plain, Block, Table};
 use super::price_list::{label, PriceListReading, PricedRow};
-use super::pricing::{clipped, note, Amount, Price, PriceCondition, Slot, PER_MILLION};
+use super::pricing::{clipped, note, Amount, Price, PriceCondition, Slot, Unread, PER_MILLION};
 use crate::plugins::remote_provider::{DocumentFormat, PriceUnit, RemoteModality};
 
 /// The label of the table that holds the standard price.
@@ -74,6 +74,8 @@ pub(super) fn read_price_list(text: &str, format: DocumentFormat) -> PriceListRe
                     for text in &read.unread.notes {
                         note(&mut row.unread.notes, text);
                     }
+                    row.unread.unknown = row.unread.unknown.take().or(read.unread.unknown.clone());
+                    row.unread.media = row.unread.media.take().or(read.unread.media.clone());
                     for (slot, reason) in &read.unread.slots {
                         row.unread
                             .slots
@@ -113,6 +115,22 @@ fn slot(feature: &str, tier: &Option<PriceCondition>) -> Option<Slot> {
     feature_unit(feature).map(|(unit, _)| (unit, tier))
 }
 
+fn add_unread(unread: &mut Unread, text: &str, feature: &str, tier: &Option<PriceCondition>) {
+    match slot(feature, tier) {
+        Some(slot) => unread.add(text, [slot]),
+        // Only a request that uses Google's own search or maps meets it, and
+        // such a request has no bound anyway.
+        None if feature.to_lowercase().starts_with("grounding with ") => unread.add(text, []),
+        None if ["image", "audio", "video"]
+            .iter()
+            .any(|kind| feature.to_lowercase().contains(kind)) =>
+        {
+            unread.add_media(text)
+        }
+        None => unread.add_unknown(text),
+    }
+}
+
 fn unread_table(table: &Table, prices: &str, tier: &Option<PriceCondition>) -> PricedRow {
     let mut row = PricedRow::default();
     let prices = clipped(prices);
@@ -120,10 +138,8 @@ fn unread_table(table: &Table, prices: &str, tier: &Option<PriceCondition>) -> P
         if let (Some(feature), Some(cell)) = (cells.first(), cells.last()) {
             if cell.contains('$') {
                 let feature = clipped(&plain(feature));
-                row.unread.add(
-                    &format!("{feature}: {} ({prices})", plain(cell)),
-                    slot(&feature, tier),
-                );
+                let text = format!("{feature}: {} ({prices})", plain(cell));
+                add_unread(&mut row.unread, &text, &feature, tier);
             }
         }
     }
@@ -144,8 +160,8 @@ fn read_table(table: &Table, tier: &Option<PriceCondition>) -> PricedRow {
             .filter(|_| cells.len() == table.header.len())
             .and_then(|(unit, modality)| Some((unit, stated_modalities(&feature, modality)?)));
         let Some((unit, modalities)) = known else {
-            row.unread
-                .add(&format!("{feature}: {}", plain(cell)), slot(&feature, tier));
+            let text = format!("{feature}: {}", plain(cell));
+            add_unread(&mut row.unread, &text, &feature, tier);
             continue;
         };
         for line in price_lines(cell) {
@@ -159,9 +175,10 @@ fn read_table(table: &Table, tier: &Option<PriceCondition>) -> PricedRow {
             });
             match read {
                 Some(price) => row.prices.push(price),
-                None => row
-                    .unread
-                    .add(&format!("{feature}: {line}"), slot(&feature, tier)),
+                None => {
+                    let text = format!("{feature}: {line}");
+                    add_unread(&mut row.unread, &text, &feature, tier);
+                }
             }
         }
     }

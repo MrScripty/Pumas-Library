@@ -708,8 +708,9 @@ fn truncate_embedding(mut vector: Vec<f32>, dimensions: usize) -> Option<Vec<f32
 pub fn result(
     request: &OperationRequest,
     value: Value,
-    provider: RuntimeProviderId,
+    provider: impl Into<Option<RuntimeProviderId>>,
 ) -> Result<OperationResult, ErrorCode> {
+    let provider = provider.into();
     let invalid = ErrorCode::InvalidProviderResult;
     if value.get("error").is_some() {
         return Err(ErrorCode::ProviderFailure);
@@ -745,7 +746,7 @@ pub fn result(
                     Some(Value::String(text)) => text.as_str(),
                     // Basalt uses null when generation ends without answer text.
                     Some(Value::Null)
-                        if provider == RuntimeProviderId::Basalt
+                        if provider == Some(RuntimeProviderId::Basalt)
                             && matches!(
                                 finish_reason,
                                 FinishReason::Stop | FinishReason::Length
@@ -827,7 +828,10 @@ pub fn result(
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .ok_or(invalid)?;
-            Ok(OperationResult::Image { png_base64, seed })
+            Ok(OperationResult::Image {
+                png_base64,
+                seed: Some(seed),
+            })
         }
         _ => Err(invalid),
     }

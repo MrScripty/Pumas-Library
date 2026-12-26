@@ -6,6 +6,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+use super::super::cost::{upper_bound, CacheWrites, Quote, RequestShape};
 use super::*;
 use crate::plugins::manifest::PluginManifest;
 use crate::secret_store::MemorySecrets;
@@ -256,6 +257,26 @@ impl Bench {
             .entry
     }
 
+    /// The most that a short text request with `input_images` can cost.
+    fn bound(&self, id: &str, input_images: u64) -> Result<String, String> {
+        let pricing = self.entry(id).model.pricing;
+        let shape = RequestShape {
+            input_tokens: Ok(1_000),
+            output_tokens: Ok(1_000),
+            input_images,
+            images: 0,
+            media: Default::default(),
+            output: Default::default(),
+            cache_writes: CacheWrites::Short,
+            tier: None,
+            uncounted: None,
+        };
+        let quote = Quote::new(pricing.as_ref(), &shape, chrono::Utc::now());
+        upper_bound(quote.as_ref(), &shape, "USD", None)
+            .cost
+            .map(|cost| cost.to_string())
+    }
+
     fn headline(&self, id: &str) -> (Option<String>, Option<String>) {
         let headline = self.entry(id).headline_price.unwrap_or_else(|| {
             panic!(
@@ -361,6 +382,7 @@ async fn anthropic_is_read_with_its_headers_and_its_page_without_the_key() {
     assert!(!page[0].headers.contains_key("anthropic-version"));
 
     assert_eq!(bench.headline("example-large-1"), amounts("7", "35"));
+    assert!(bench.bound("example-large-1", 1).is_ok());
     let entry = bench.entry("example-large-1");
     let pricing = entry.model.pricing.unwrap();
     assert_eq!(pricing.source, PriceOrigin::PriceList);
@@ -408,6 +430,11 @@ async fn openai_pages_through_its_list_and_prices_by_id() {
     assert_eq!(bench.headline("example-base"), amounts("3", "12"));
     assert!(bench.entry("example-base").headline_price.unwrap().varies);
     assert_eq!(bench.headline("example-mini"), amounts("0.5", "2"));
+    // The page lacks a table that the manifest names, which says nothing of
+    // these models: their own prices were read.
+    for id in ["example-base", "example-mini"] {
+        assert!(bench.bound(id, 0).is_ok(), "{:?}", bench.bound(id, 0));
+    }
 }
 
 #[tokio::test]
@@ -451,6 +478,11 @@ async fn gemini_is_read_with_its_family_reader_and_its_invalid_key_status() {
         .iter()
         .all(|seen| seen.headers["x-goog-api-key"] == KEY && !seen.target.contains(KEY)));
     assert_eq!(bench.headline("example-flash"), amounts("2", "8"));
+    // What Google's own search costs says nothing of a request without it.
+    for images in [0, 1] {
+        let bound = bench.bound("example-flash", images);
+        assert!(bound.is_ok(), "{bound:?}");
+    }
     let song = bench.entry("example-song").model;
     assert!(song.pricing_reason.unwrap().contains("per song"));
 
@@ -531,6 +563,38 @@ async fn openrouter_reads_its_public_list_without_the_key_and_checks_the_key_apa
     assert!(!format!("{view:?}").contains(KEY));
     let model = bench.service.model("openrouter:example/one").unwrap();
     assert_eq!(model.unavailable().unwrap().0, "missing_credential");
+}
+
+#[tokio::test]
+async fn only_a_charge_that_a_request_can_meet_leaves_it_without_a_bound() {
+    let bench = Bench::new(shipped!("openrouter")).await;
+    let model = |id: &str, output: &str, extra: serde_json::Value| {
+        let mut pricing = json!({"prompt": "0.000002", "completion": "0.000004"});
+        let extra = extra.as_object().unwrap().clone();
+        pricing.as_object_mut().unwrap().extend(extra);
+        json!({"id": id, "pricing": pricing, "architecture": {"output_modalities": [output]}})
+    };
+    let list = json!({"data": [
+        model("a/reduced", "text", json!({"discount": 0.2})),
+        model("a/unclear", "text", json!({"image": "0.001"})),
+        model("a/unknown", "text", json!({"per_message": "0.05"})),
+        model("a/searches", "rerank", json!({"request": "0.002"})),
+    ]});
+    bench
+        .api
+        .on("/api/v1/models", ok(list))
+        .on("/api/v1/key", ok(json!({"data": {}})));
+    bench.turned_on().await;
+    assert_eq!(bench.bound("a/reduced", 1).unwrap(), "0.006");
+    assert_eq!(bench.bound("a/unclear", 0).unwrap(), "0.006");
+    for (id, images, why) in [
+        ("a/unclear", 1, "image: 0.001"),
+        ("a/unknown", 0, "per_message: 0.05"),
+        ("a/searches", 0, "search unit"),
+    ] {
+        let refused = bench.bound(id, images).unwrap_err();
+        assert!(refused.contains(why), "{refused}");
+    }
 }
 
 #[tokio::test]

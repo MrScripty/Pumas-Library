@@ -5,10 +5,12 @@
 //! it: no library row, volume or file operation sees a remote model.
 
 pub mod catalog;
+pub mod cost;
 mod document;
 mod gemini;
 mod price_list;
 pub mod pricing;
+pub mod requests;
 mod service;
 mod settings;
 mod transport;

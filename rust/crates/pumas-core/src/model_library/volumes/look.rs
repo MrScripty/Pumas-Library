@@ -1100,9 +1100,15 @@ pub(super) fn read_small_file(path: &Path, limit: u64) -> Looked<Option<Vec<u8>>
         Some(length) if length > limit => return Err(too_large()),
         Some(_) => {}
     }
+    let file = match open_real_file(path) {
+        Ok(file) => file,
+        // Another program moved it since.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(LookRefusal::unreadable(path, &error)),
+    };
     let mut bytes = Vec::new();
-    open_real_file(path)
-        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
         .map_err(|error| LookRefusal::unreadable(path, &error))?;
     if bytes.len() as u64 > limit {
         return Err(too_large());

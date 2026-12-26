@@ -769,6 +769,12 @@ pub(super) async fn torch_audio_state(
         .unwrap();
         std::fs::write(model_root.join("model.safetensors"), b"weights").unwrap();
     }
+    // The library reads types from files again soon after it has opened. Without
+    // this file it takes the image model for audio, from its directory.
+    if model_type == "diffusion" {
+        let index = r#"{"_class_name":"ZImagePipeline"}"#;
+        std::fs::write(model_root.join("model_index.json"), index).unwrap();
+    }
     let library = state.api.model_library();
     library
         .save_metadata(
@@ -784,6 +790,11 @@ pub(super) async fn torch_audio_state(
         .await
         .unwrap();
     library.index_model_dir(&model_root).await.unwrap();
+    if model_type == "diffusion" {
+        library.reclassify_model(SPEECH_MODEL).await.unwrap();
+        let record = library.get_model(SPEECH_MODEL).await.unwrap().unwrap();
+        assert_eq!(record.model_type, model_type);
+    }
     state
         .api
         .record_served_model(ServedModelStatus {

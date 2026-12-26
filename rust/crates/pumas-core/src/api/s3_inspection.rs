@@ -220,20 +220,24 @@ mod tests {
             matches!(api.inspect_persisted_s3_imports().await, S3PersistedImports::Complete { imports } if imports.is_empty())
         );
         // An equal empty document under a replacement root is not a stable owned observation.
-        let saved = root.path().join("saved-data");
-        let result = persisted_s3_observation_observed(
-            api.acquisition(),
-            api.model_library(),
-            &data,
-            || {
-                std::fs::rename(&data, &saved).unwrap();
-                std::fs::create_dir(&data).unwrap();
-                std::fs::write(&document, bytes).unwrap();
-            },
-        );
-        assert!(result.is_err());
-        std::fs::remove_dir_all(&data).unwrap();
-        std::fs::rename(&saved, &data).unwrap();
+        // Windows moves no folder with an open file, and the usage ledger is one here.
+        #[cfg(not(windows))]
+        {
+            let saved = root.path().join("saved-data");
+            let result = persisted_s3_observation_observed(
+                api.acquisition(),
+                api.model_library(),
+                &data,
+                || {
+                    std::fs::rename(&data, &saved).unwrap();
+                    std::fs::create_dir(&data).unwrap();
+                    std::fs::write(&document, bytes).unwrap();
+                },
+            );
+            assert!(result.is_err());
+            std::fs::remove_dir_all(&data).unwrap();
+            std::fs::rename(&saved, &data).unwrap();
+        }
         api.shutdown_intent().await.unwrap();
         api.shutdown_downloads().await.unwrap();
         api.shutdown_acquisition().await.unwrap();

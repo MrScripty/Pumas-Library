@@ -300,6 +300,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- The two verified combinations of Torch 2.9.1 in the install dialog. Their
+  recorded packages are outdated. Torch 2.9.1 is still offered, also with
+  Nunchaku, and installs current packages. Nunchaku has not been tried with
+  those.
 - **Local Ollama.** Pumas no longer installs, starts, stops, imports into or
   serves through a local Ollama. llama.cpp runs the GGUF models in your
   library, and Ollama's own models are available through Ollama Cloud under

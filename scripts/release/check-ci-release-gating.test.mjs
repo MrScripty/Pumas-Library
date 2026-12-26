@@ -96,7 +96,7 @@ test('manual candidate dispatch is opt-in, source-pinned and cannot publish', ()
 
 test('Linux and macOS release tests run beside the release build and gate the candidate', () => {
   const tests = job('rust-release-tests');
-  const test = 'cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test';
+  const test = 'cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test --no-fail-fast';
   assert.ok(tests.includes(test));
   assert.match(tests, /^          - os: ubuntu-24.04\n          - os: macos-15$/m);
   assert.match(tests, /^    needs: lint-workflows$/m);
@@ -282,13 +282,13 @@ test('every native shard runs on Windows and macOS, and its cargo tests on Linux
   }
   // The Linux side: whole suites with no filter, so no native test is left out.
   const check = fs.readFileSync(path.join(root, 'scripts/rust/check.sh'), 'utf8');
-  assert.match(check, /^  cargo test "\$\{workspace_args\[@\]\}" --features pumas-rpc\/test-support$/m);
+  assert.match(check, /^  cargo test "\$\{workspace_args\[@\]\}" --features pumas-rpc\/test-support --no-fail-fast$/m);
   assert.match(check, /run_all\(\) \{[^}]*^  run_test$/m);
   assert.match(job('rust-quality'), /^      - run: \.\/scripts\/rust\/check\.sh$/m);
   for (const command of [
-    'cargo test --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --tests',
-    'cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features',
-    'cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features',
+    'cargo test --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --tests --no-fail-fast',
+    'cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --no-fail-fast',
+    'cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features --no-fail-fast',
   ]) {
     assert.ok(job('headless').includes(`run: ${command}\n`), command);
   }
@@ -550,17 +550,23 @@ test('pull requests skip the macOS native legs; every other trigger runs them', 
   }
 });
 
-test('only pull request runs are stopped; waiting main builds collapse; tags and dispatches stand alone', () => {
+test('only pull request runs are stopped; waiting builds of one branch collapse; tags and dispatches stand alone', () => {
   const block = workflow.match(/^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ (.*) \}\}\n  cancel-in-progress: \$\{\{ (.*) \}\}$/m);
   assert.ok(block);
   // These expressions mean the same in JavaScript as in GitHub's language.
   const evaluate = (expression, github) => Function('github', `return ${expression.replaceAll('pull_request.number', 'pull_request?.number')}`)(github);
   const run = (event_name, ref, number) => ({
-    event_name, ref, run_id: 7, event: number ? { pull_request: { number } } : {},
+    event_name,
+    ref,
+    ref_name: ref.replace(/^refs\/(heads|tags|pull)\//, ''),
+    ref_type: ref.startsWith('refs/tags/') ? 'tag' : 'branch',
+    run_id: 7,
+    event: number ? { pull_request: { number } } : {},
   });
   for (const [github, group, stops] of [
     [run('pull_request', 'refs/pull/12/merge', 12), 12, true],
     [run('push', 'refs/heads/main'), 'main', false],
+    [run('push', 'refs/heads/dev/v0.10.0'), 'dev/v0.10.0', false],
     [run('push', 'refs/tags/v1.0.0'), 7, false],
     [run('workflow_dispatch', 'refs/heads/main'), 7, false],
   ]) {

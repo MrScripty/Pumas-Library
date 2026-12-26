@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'dev/**']
     tags: ['v*']
   # Qualify every review branch, including stacked acquisition repairs.
   pull_request: {}
@@ -20,12 +20,13 @@ on:
 permissions:
   contents: read
 
-# A new push to a pull request cancels its stale run. Pushes to main share one
-# group: the running build always finishes, and of the builds waiting behind it
-# GitHub keeps only the newest, which has every merge before it. Tags and
+# A new push to a pull request cancels its stale run. Pushes to one branch
+# (main or a dev/ integration branch) share a group: the running build always
+# finishes, and of the builds waiting behind it GitHub keeps only the newest,
+# which has every merge before it. Tags and
 # dispatches each get their own group (the run ID), so they are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -280,15 +281,18 @@ jobs:
       # Face (test-support includes hf-client), and no features at all.
       # Local-protocol S3 checks need no cloud credentials.
       - name: Test the library with S3 and Hugging Face, without inference
-        run: cargo test --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --tests
+        run: cargo test --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --tests --no-fail-fast
       # S3 alone, without hf-client or the test-only features: no other gate
       # compiles the library this way.
       - name: Lint the library with only S3 enabled
         run: cargo clippy --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3 --lib -- -D warnings
       # Separate package invocations prevent workspace feature unification from
       # silently enabling the features this gate is supposed to exclude.
-      - run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features
-      - run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features
+      # Both run after a failure above, so one run reports them all.
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features --no-fail-fast
       - name: Build inference-disabled release backend
         if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc --release --no-default-features --features s3
@@ -717,10 +721,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          failed=0
           for filter in basalt_distribution::tests native_links::tests; do
-            cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --lib -- "$filter" | tee "$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
-            grep -Eq "test result: ok\. [1-9][0-9]* passed" "$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
+            log="$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
+            cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --lib -- "$filter" | tee "$log" || failed=1
+            grep -Eq "test result: ok\. [1-9][0-9]* passed" "$log" || failed=1
           done
+          exit "$failed"
 
   torch-native-e2e:
     name: Torch native RPC E2E (${{ matrix.os }})
@@ -970,7 +977,7 @@ jobs:
           key: release-tests
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test release workspace
-        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
+        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test --no-fail-fast
 
   build-electron:
     name: Desktop package (${{ matrix.platform }})
@@ -1291,7 +1298,7 @@ jobs:
       - name: Verify installed and portable Windows applications
         run: python scripts/release/smoke-windows-packages.py electron/release
       - name: Run Windows release tests
-        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
+        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test --no-fail-fast
       - name: Verify and assemble Windows release
         run: node scripts/release/check-artifacts.mjs electron/release win windows-release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

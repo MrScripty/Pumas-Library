@@ -54,6 +54,13 @@ pub struct RequestShape {
 }
 
 impl RequestShape {
+    /// Whether images can come that were not asked for by number.
+    fn may_hold_images(&self) -> bool {
+        self.images == 0
+            && self.output_tokens != Ok(0)
+            && self.output.contains(&RemoteModality::Image)
+    }
+
     /// Tokens in and out together.
     pub fn tokens(&self) -> Result<u64, String> {
         if let Some(reason) = &self.uncounted {
@@ -476,6 +483,15 @@ impl Quote {
         if self.is_free() {
             return Ok(cost(Nanos::ZERO, CostSource::Free, None));
         }
+        // Nobody knows what it costs today.
+        if self.pricing.stale_reason.is_some() {
+            return Ok(RequestCost {
+                amount: None,
+                unit: self.currency().to_owned(),
+                source: CostSource::Unknown,
+                prices: None,
+            });
+        }
         if let Some(reason) = &used.uncounted {
             return Err(reason.clone());
         }
@@ -706,6 +722,9 @@ pub fn upper_bound(
         tokens: shape.tokens(),
         images: match &shape.uncounted {
             Some(reason) if shape.images > 0 => Err(reason.clone()),
+            _ if shape.may_hold_images() => {
+                Err("the model can put any number of images in its answer".to_owned())
+            }
             _ => Ok(shape.images),
         },
     }

@@ -170,7 +170,9 @@ async fn a_request_that_ends_without_usage_stays_charged() {
     drop(send(&ledger, Principal::Owner, "0.25").await.unwrap());
     // Refused by the provider, and never sent.
     let refused = send(&ledger, Principal::Owner, "0.25").await.unwrap();
-    refused.settle(Settlement::Released);
+    refused.settle(Settlement::Released {
+        refused_with: Some(400),
+    });
     refused.finish(Outcome::Failed, Some("provider_failure"));
     let unsent = request(&ledger, from(Principal::Owner));
     unsent
@@ -312,6 +314,31 @@ async fn what_has_no_bound_fits_no_budget_in_money() {
     ledger.remove_budget(&id).await.unwrap();
     assert!(ledger.remove_budget(&id).await.unwrap_err().is_invalid());
     reserve(unbounded("no price")).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_group_that_is_forgotten_no_longer_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let caps = SpendCaps::read(|name| (name == GROUP_MAX_COST_HEADER).then_some(b"1")).unwrap();
+    let send = || async {
+        let start = RequestStart {
+            group: Label::parse("night"),
+            ..from(Principal::Owner)
+        };
+        let record = request(&ledger, start);
+        record.reserve(bound("0.90"), caps.clone(), false).await?;
+        record.may_be_charged();
+        record.finish(Outcome::Unknown, None);
+        Ok::<_, SpendRefusal>(())
+    };
+    send().await.unwrap();
+    assert!(send().await.is_err());
+    let days = |days| chrono::Local::now() + chrono::TimeDelta::days(days);
+    ledger.tidy_as_at(days(399)).await;
+    assert!(send().await.is_err());
+    ledger.tidy_as_at(days(402)).await;
+    send().await.unwrap();
 }
 
 #[tokio::test]

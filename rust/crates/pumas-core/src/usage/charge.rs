@@ -94,8 +94,9 @@ pub(super) enum SettlementKind {
 /// What is known when a request that had a reservation is over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Settlement {
-    /// The provider was not reached, or refused to run the request.
-    Released,
+    /// The provider was not reached, or refused to run the request, with this
+    /// HTTP status.
+    Released { refused_with: Option<u16> },
     /// The answer ended with what was used.
     Used {
         cost: RequestCost,
@@ -119,6 +120,11 @@ pub(super) struct Details {
     pub charged: Option<Charge>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settlement: Option<SettlementKind>,
+    /// The HTTP status the provider refused with, when the reservation was
+    /// given back for that. A proxy on the way can send 503 after the model
+    /// began, so the owner can look for these on the provider's bill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused_with: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<RequestCost>,
     /// It cost more than was reserved.
@@ -149,7 +155,8 @@ impl Details {
         let held = Self::held(reserved);
         match settlement {
             None => held,
-            Some(Settlement::Released) => Self {
+            Some(Settlement::Released { refused_with }) => Self {
+                refused_with,
                 charged: Some(Charge::default()),
                 settlement: Some(SettlementKind::Released),
                 ..held

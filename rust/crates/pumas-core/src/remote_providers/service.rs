@@ -140,7 +140,7 @@ impl StoredCatalog {
 
     /// Until when the provider asked not to be contacted. `None` when that is
     /// over.
-    fn waits_until(&self) -> Option<DateTime<Utc>> {
+    pub(super) fn waits_until(&self) -> Option<DateTime<Utc>> {
         still_ahead(self.status.as_ref()?.retry_at.as_deref())
     }
 
@@ -511,7 +511,7 @@ pub(super) fn now_text() -> String {
     time_text(Utc::now())
 }
 
-fn still_ahead(time: Option<&str>) -> Option<DateTime<Utc>> {
+pub(super) fn still_ahead(time: Option<&str>) -> Option<DateTime<Utc>> {
     time.and_then(parsed).filter(|time| *time > Utc::now())
 }
 
@@ -695,6 +695,7 @@ impl RemoteProviders {
                     .await?;
             }
         }
+        let mut without_wait = None;
         let read_again = {
             let mut state = provider.lock();
             let moved = base_url(&manifest, &before) != base_url(&manifest, &settings);
@@ -706,9 +707,13 @@ impl RemoteProviders {
             }
             if moved || new_key {
                 state.credential = None;
+                // Another key or gateway has no such wait.
+                let status = state.catalog.status.as_mut();
+                if status.is_some_and(|status| status.retry_at.take().is_some()) {
+                    without_wait = Some(state.catalog.clone());
+                }
             }
-            // Turning a provider on does not cut a wait it asked for short;
-            // another key or gateway has no such wait.
+            // Turning a provider on does not cut a wait it asked for short.
             let read_again =
                 on && (moved || new_key || (!was_on && state.catalog.waits_until().is_none()));
             if moved || new_key || on != was_on {
@@ -718,6 +723,10 @@ impl RemoteProviders {
             state.settings = Ok(settings);
             read_again
         };
+        // A provider that is off is not read again, which would save this.
+        if let Some(catalog) = without_wait {
+            provider.save_catalog(catalog).await;
+        }
         self.start(provider, read_again);
         // Showing the key's state can wait for the keychain.
         drop(turn);
@@ -1101,28 +1110,36 @@ impl RemoteProviders {
     }
 
     /// Takes over what was read, unless a setting has changed since.
-    async fn keep(&self, provider: &Provider, catalog: StoredCatalog, generation: u64) -> bool {
+    async fn keep(&self, provider: &Provider, mut catalog: StoredCatalog, generation: u64) -> bool {
         {
             let mut state = provider.lock();
             if state.generation() != generation {
                 return false;
             }
             state.read_generation = Some(generation);
+            // A request was told to wait while this was read.
+            if state.catalog.waits_until() > catalog.waits_until() {
+                catalog.status = state.catalog.status.clone();
+            }
             state.catalog = catalog.clone();
         }
-        let path = provider.dir.join("catalog.json");
-        let saved = blocking(move || {
-            atomic_write_json(&path, &catalog, false).map_err(|error| error.to_string())
-        })
-        .await;
-        if let Err(error) = saved {
-            tracing::warn!(provider = %provider.manifest.id, %error, "Remote catalog not saved");
-        }
+        provider.save_catalog(catalog).await;
         true
     }
 }
 
 impl Provider {
+    async fn save_catalog(&self, catalog: StoredCatalog) {
+        let path = self.dir.join("catalog.json");
+        let saved = blocking(move || {
+            atomic_write_json(&path, &catalog, false).map_err(|error| error.to_string())
+        })
+        .await;
+        if let Err(error) = saved {
+            tracing::warn!(provider = %self.manifest.id, %error, "Remote catalog not saved");
+        }
+    }
+
     fn open(manifest: Arc<RemoteProviderManifest>, dir: PathBuf) -> Self {
         let settings = load(&dir).and_then(|mut settings| {
             // The file may have been edited by hand.

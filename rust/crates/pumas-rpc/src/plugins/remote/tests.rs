@@ -301,6 +301,10 @@ fn a_model_that_may_make_images_is_reserved_at_their_price() {
     assert_eq!((shape.output, shape.uncounted), (both.into(), None));
     // A price for each image bounds nothing when nobody says how many.
     let mut model = priced("output_image");
+    // It makes images also when only that price says so: "$0.039 per image*".
+    model.pricing.as_mut().unwrap().prices[1].condition = None;
+    let shape = most.shape(&model, 30);
+    assert!(shape.output.contains(&RemoteModality::Image) && shape.uncounted.is_some());
     model.output_modalities = Some(both.to_vec());
     assert!(most.shape(&model, 30).uncounted.is_some());
 }

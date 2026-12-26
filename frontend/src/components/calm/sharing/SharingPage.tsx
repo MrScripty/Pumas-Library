@@ -247,7 +247,7 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
         <>
           {!policy.notice_current && <ConnectorNotice descriptor={descriptor} busy={busy} run={run} />}
           <ConnectorEnrolment descriptor={descriptor} status={status} busy={busy} run={run} />
-          <ConnectorPolicy descriptor={descriptor} policy={policy} libraryModels={libraryModels} busy={busy} refusal={refusal} run={run} />
+          <ConnectorPolicy descriptor={descriptor} policy={policy} libraryModels={libraryModels} busy={busy} run={run} />
         </>
       )}
     </article>

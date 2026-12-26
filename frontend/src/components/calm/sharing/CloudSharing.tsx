@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Check, ChevronRight, Search } from 'lucide-react';
 import type {
   ConnectorCloudModel,
@@ -24,8 +24,6 @@ interface CloudSharingProps {
   descriptor: ConnectorDescriptor;
   policy: ConnectorPolicy;
   busy: boolean;
-  /** Why the backend refused the last change of the connector. */
-  refusal: string | null;
   run: (command: ConnectorCommand) => Promise<boolean>;
 }
 
@@ -34,7 +32,7 @@ interface CloudSharingProps {
  * 6): what is shared, the budget it needs, and each provider's notice and
  * models. The backend decides what can be shared and gives every reason.
  */
-export function CloudSharing({ descriptor, policy, busy, refusal, run }: CloudSharingProps) {
+export function CloudSharing({ descriptor, policy, busy, run }: CloudSharingProps) {
   const id = descriptor.id;
   const network = descriptor.network.display_name;
   const picked = useMemo(() => policy.picked_cloud_models ?? [], [policy.picked_cloud_models]);
@@ -45,11 +43,18 @@ export function CloudSharing({ descriptor, policy, busy, refusal, run }: CloudSh
     () => new Map((cloud?.providers ?? []).map((provider) => [provider.provider_id, provider.name])),
     [cloud],
   );
-  /** Where a change was refused: a provider, or the shared models. The reason shows there too. */
-  const [refusedAt, setRefusedAt] = useState<string | null>(null);
-  const setPicks = (next: { model_id: string; alias?: string }[], at = SHARED) =>
-    void run((api) => api.set_connector_policy({ connector_id: id, picked_cloud_models: next }))
-      .then((done) => setRefusedAt(done ? null : at));
+  /** Why the last change here was refused, and where it was made: a provider, or the shared models. */
+  const [refused, setRefused] = useState<{ at: string; reason: string } | null>(null);
+  const settings = JSON.stringify([picked, policy.allowed_endpoints]);
+  useEffect(() => setRefused(null), [settings]);
+  const setPicks = (next: { model_id: string; alias?: string }[], at = SHARED) => {
+    let reason = 'The request did not reach the backend.';
+    void run(async (api) => {
+      const outcome = await api.set_connector_policy({ connector_id: id, picked_cloud_models: next });
+      reason = outcome.reason ?? 'The backend refused without giving a reason.';
+      return outcome;
+    }).then((done) => setRefused(done ? null : { at, reason }));
+  };
   const picks = picked.map(({ model_id, alias }) => ({ model_id, alias }));
   // A budget that was set or removed changes what can be shared.
   const onEditing = useCallback((editing: boolean) => {
@@ -64,7 +69,7 @@ export function CloudSharing({ descriptor, policy, busy, refusal, run }: CloudSh
         <p>Strangers use them and you pay</p>
       </div>
       {error && <p className="message error" role="alert">{error}</p>}
-      {refusedAt === SHARED && refusal && <p className="message error" role="alert">{refusal}</p>}
+      {refused?.at === SHARED && <p className="message error" role="alert">{refused.reason}</p>}
       {picked.length > 0 && (
         <ul className="list" data-testid="connector-cloud-picked">
           {picked.map((pick) => (
@@ -112,7 +117,7 @@ export function CloudSharing({ descriptor, policy, busy, refusal, run }: CloudSh
           picked={picked}
           busy={busy}
           accept={accept}
-          refusal={refusedAt === provider.provider_id ? refusal : null}
+          refusal={refused?.at === provider.provider_id ? refused.reason : null}
           onShare={(modelId) => setPicks([...picks, { model_id: modelId }], provider.provider_id)}
         />
       ))}

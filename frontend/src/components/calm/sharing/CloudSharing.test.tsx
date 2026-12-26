@@ -14,6 +14,8 @@ const descriptor = { id: 'community-tokens', network: { display_name: 'Community
 const BUDGET_MISSING = 'Community Tokens needs a budget in US dollars of its own for OpenAI. Set one to share this model.';
 const LEADS_BACK = 'It comes from the network it would be shared with, so it is never offered there.';
 
+type Run = Parameters<typeof CloudSharing>[0]['run'];
+
 function provider(overrides: Partial<ConnectorCloudProvider> = {}): ConnectorCloudProvider {
   return {
     provider_id: 'openai',
@@ -29,11 +31,10 @@ function provider(overrides: Partial<ConnectorCloudProvider> = {}): ConnectorClo
   };
 }
 
-function setup({ providers = [provider()], picked = [], refusal = null, run = vi.fn(() => Promise.resolve(true)) }: {
+function setup({ providers = [provider()], picked = [], run = vi.fn(() => Promise.resolve(true)) }: {
   providers?: ConnectorCloudProvider[];
   picked?: ConnectorPickedCloudModel[];
-  refusal?: string | null;
-  run?: ReturnType<typeof vi.fn<() => Promise<boolean>>>;
+  run?: ReturnType<typeof vi.fn<Run>>;
 } = {}) {
   const outcome: ConnectorCloudModelsOutcome = {
     success: true,
@@ -58,7 +59,7 @@ function setup({ providers = [provider()], picked = [], refusal = null, run = vi
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
   const policy = { picked_cloud_models: picked } as unknown as ConnectorPolicy;
-  render(<CloudSharing descriptor={descriptor} policy={policy} busy={false} refusal={refusal} run={run} />);
+  render(<CloudSharing descriptor={descriptor} policy={policy} busy={false} run={run} />);
   const sent = async () => {
     const command = (run.mock.calls as unknown as [(client: typeof api) => Promise<unknown>][]).at(-1)?.[0];
     await command?.(api);
@@ -132,10 +133,11 @@ describe('CloudSharing', () => {
     const user = userEvent.setup();
     const reason = 'cloud models are shared for chat only, so allow chat requests first';
     const accepted = { ...provider().notice, accepted: true };
-    setup({ providers: [provider({ notice: accepted })], refusal: reason, run: vi.fn(() => Promise.resolve(false)) });
+    const run = vi.fn(async (command: Parameters<Run>[0]) => (
+      (await command({ set_connector_policy: () => Promise.resolve({ success: false, reason }) } as never)).success
+    ));
+    setup({ providers: [provider({ notice: accepted })], run });
     await user.click(await screen.findByText('Choose a model'));
-    // A refusal of something else is not repeated here.
-    expect(screen.queryByRole('alert')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Share Small' }));
     expect(await within(screen.getByTestId('connector-cloud-provider-openai')).findByRole('alert')).toHaveTextContent(reason);
   });

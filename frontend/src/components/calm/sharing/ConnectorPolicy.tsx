@@ -13,7 +13,6 @@ interface PolicyProps {
   policy: Policy;
   libraryModels: readonly ModelInfo[];
   busy: boolean;
-  refusal: string | null;
   run: Run;
 }
 
@@ -54,7 +53,7 @@ function SwitchField({ id, label, hint, checked, disabled, onToggle }: {
 }
 
 /** Model picks, then the network options. Eligibility and every reason are the backend's. */
-export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, refusal, run }: PolicyProps) {
+export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }: PolicyProps) {
   const id = descriptor.id;
   const setPolicy = (change: PolicyChange) =>
     run((api) => api.set_connector_policy({ connector_id: id, ...change }));
@@ -135,7 +134,7 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, refus
         )}
       </section>
 
-      <CloudSharing descriptor={descriptor} policy={policy} busy={busy} refusal={refusal} run={run} />
+      <CloudSharing descriptor={descriptor} policy={policy} busy={busy} run={run} />
 
       <section className="section" aria-labelledby="connector-options-h" data-testid="connector-controls">
         <div className="sec-h">

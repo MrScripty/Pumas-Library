@@ -47,8 +47,8 @@ for blocking work nobody waits for, such as hashing a large file. Two writes can
 wait on something outside Pumas, so shutdown waits five seconds at most for each:
 a change to a cloud provider's settings, which can stand at a keychain prompt,
 and the marker of the library's own drive. The records of the last requests are
-written before the receipt. Threads that look for library drives only read, and
-nothing waits for them. The external process owner may escalate under its
+written before the receipt. Threads that look for library drives change nothing on
+them, and nothing waits for them. The external process owner may escalate under its
 separate policy, but must report forced or unconfirmed cleanup.
 
 ## Availability and failure receipts

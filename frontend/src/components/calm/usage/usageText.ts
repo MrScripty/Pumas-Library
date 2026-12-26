@@ -106,16 +106,16 @@ export function costGaps(totals: UsageTotals): string[] {
   if (unknown) gaps.push(`${requestsText(unknown)} at a cost that is not known.`);
   if (unsettled) {
     const most = moneyList(unsettled.amounts);
-    gaps.push(`${requestsText(unsettled.requests)} ended without saying what they used. ${most
-      ? `The provider may bill up to ${most}, and budgets count all of it.`
-      : 'The provider may bill for them.'}`);
+    gaps.push(`${requestsText(unsettled.requests)} ended without saying what they used. The provider may bill for them.${most
+      ? ` Budgets count ${most}, the most that those with a known price can cost.`
+      : ''}`);
   }
   if (overruns) {
     gaps.push(`${requestsText(overruns.requests)} cost ${moneyList(overruns.charged)}, more than the ${moneyList(overruns.reserved)} Pumas had reserved.`);
   }
   if (held) {
     const most = moneyList(held.amounts);
-    gaps.push(`${requestsText(held.requests)} running now${most ? `, for at most ${most}` : ''}.`);
+    gaps.push(`${requestsText(held.requests)} running now.${most ? ` ${most} is held for those with a known price.` : ''}`);
   }
   return gaps;
 }

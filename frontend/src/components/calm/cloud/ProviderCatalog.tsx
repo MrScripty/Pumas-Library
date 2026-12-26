@@ -17,9 +17,11 @@ interface CatalogProps {
   change: (wanted: ProviderChange) => Promise<string | null>;
   /** What is granted. What can be tried is asked again when it changes. */
   access: string | undefined;
+  /** A model was tried, which can cost money. */
+  onTried: () => void;
 }
 
-export function ProviderCatalog({ provider, busy, change, access }: CatalogProps) {
+export function ProviderCatalog({ provider, busy, change, access, onTried }: CatalogProps) {
   const version = JSON.stringify([provider.catalog_observed_at, provider.status, provider.pricing_failure]);
   const { catalog, error, reload } = useRemoteCatalog(provider.id, version);
   const [query, setQuery] = useState('');
@@ -74,6 +76,7 @@ export function ProviderCatalog({ provider, busy, change, access }: CatalogProps
               provider={provider}
               busy={busy}
               access={access}
+              onTried={onTried}
               setOwnerPrice={async (price) => {
                 const refusal = await change({ owner_prices: { [entry.provider_model_id]: price } });
                 if (refusal === null) reload();
@@ -99,10 +102,11 @@ interface RowProps {
   provider: RemoteProviderView;
   busy: boolean;
   access: string | undefined;
+  onTried: () => void;
   setOwnerPrice: (price: OwnerPriceInput | null) => Promise<string | null>;
 }
 
-function CatalogRow({ entry, provider, busy, access, setOwnerPrice }: RowProps) {
+function CatalogRow({ entry, provider, busy, access, onTried, setOwnerPrice }: RowProps) {
   const [open, setOpen] = useState(false);
   const price = headlineText(entry);
   const notes = priceNotes(entry);
@@ -132,13 +136,13 @@ function CatalogRow({ entry, provider, busy, access, setOwnerPrice }: RowProps) 
           </span>
           <RemoteBadge provider={provider.display_name} />
         </summary>
-        {open && <ModelDetails entry={entry} provider={provider} busy={busy} access={access} setOwnerPrice={setOwnerPrice} />}
+        {open && <ModelDetails entry={entry} provider={provider} busy={busy} access={access} onTried={onTried} setOwnerPrice={setOwnerPrice} />}
       </details>
     </li>
   );
 }
 
-function ModelDetails({ entry, provider, busy, access, setOwnerPrice }: RowProps) {
+function ModelDetails({ entry, provider, busy, access, onTried, setOwnerPrice }: RowProps) {
   const { pricing, provider_pricing: replaced } = entry;
   const isOwners = pricing?.source === 'owner';
   return (
@@ -159,7 +163,7 @@ function ModelDetails({ entry, provider, busy, access, setOwnerPrice }: RowProps
       {provider.price_source !== 'free' && (
         <OwnerPriceForm entry={entry} currency={provider.currency} busy={busy} setOwnerPrice={setOwnerPrice} />
       )}
-      <TryPanel key={access} model={entry.id} profile={provider.id} />
+      <TryPanel key={access} model={entry.id} profile={provider.id} onRun={onTried} />
     </div>
   );
 }
@@ -201,7 +205,7 @@ function PricingDetails({ pricing }: { pricing: ModelPricing }) {
 }
 
 /** The owner's own price: always, or only while the provider's cannot be read. */
-function OwnerPriceForm({ entry, currency, busy, setOwnerPrice }: Omit<RowProps, 'provider' | 'access'> & { currency: string }) {
+function OwnerPriceForm({ entry, currency, busy, setOwnerPrice }: Omit<RowProps, 'provider' | 'access' | 'onTried'> & { currency: string }) {
   const saved = entry.owner_price;
   const savedAmount = (unit: 'input_token' | 'output_token') =>
     saved?.prices.find((price) => price.unit === unit)?.amount ?? '';

@@ -9,6 +9,7 @@ const callers: Callers = {
   names: new Map([['owner', 'Owner'], ['endpoint_key:k1', 'Laptop']]),
   budgeted: [{ principal: 'owner', name: 'Owner' }, { principal: 'endpoint_key:k1', name: 'Laptop' }],
   users: ['Sam'],
+  userOf: new Map([['endpoint_key:k1', 'Sam']]),
 };
 const providers = new Map([['openai', 'OpenAI'], ['gemini', 'Gemini']]);
 
@@ -34,8 +35,9 @@ function open(budgets: BudgetStatus[], props: Partial<Parameters<typeof Budgets>
     remove_budget: vi.fn((): Promise<BudgetsResponse> => Promise.resolve({ success: true, reason: null, budgets: [] })),
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
-  render(<Budgets providers={providers} callers={callers} {...props} />);
-  return { api, user: userEvent.setup() };
+  const budgetsOf = (version: number) => <Budgets providers={providers} callers={callers} version={version} {...props} />;
+  const view = render(budgetsOf(0));
+  return { api, user: userEvent.setup(), readAgain: () => view.rerender(budgetsOf(1)) };
 }
 
 afterEach(() => {
@@ -84,7 +86,7 @@ describe('Budgets', () => {
 
   it('changes a budget from what it is, and asks before one is removed', async () => {
     const { api, user } = open([status({ provider: 'openai', principal: 'endpoint_key:gone' })]);
-    await user.click(await screen.findByRole('button', { name: 'Change $5 each month' }));
+    await user.click(await screen.findByRole('button', { name: 'Change $5 each month for OpenAI, endpoint_key:gone' }));
     expect(screen.getByLabelText('Used by')).toHaveValue('endpoint_key:gone');
     await user.clear(screen.getByLabelText('At most'));
     await user.type(screen.getByLabelText('At most'), '7.50');
@@ -92,11 +94,69 @@ describe('Budgets', () => {
     expect(api.set_budget).toHaveBeenCalledWith({
       id: 'b1', provider: 'openai', principal: 'endpoint_key:gone', period: { kind: 'month' }, limit: { unit: 'usd', amount: '7.50' },
     });
-    await user.click(await screen.findByRole('button', { name: 'Remove $5 each month' }));
+    await user.click(await screen.findByRole('button', { name: 'Remove $5 each month for OpenAI, endpoint_key:gone' }));
     expect(api.remove_budget).not.toHaveBeenCalled();
     await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
     expect(api.remove_budget).toHaveBeenCalledWith('b1');
     expect(await screen.findByText('No limit set.')).toBeInTheDocument();
+    // The row that had the focus is gone.
+    await waitFor(() => expect(screen.getByTestId('budgets')).toHaveFocus());
+  });
+
+  it('shows a caller every budget that covers it, and lets only its own be changed there', async () => {
+    open([
+      status({ principal: 'endpoint_key:k1' }),
+      status({ id: 'b2', user: 'Sam' }),
+      status({ id: 'b3', provider: 'openai' }),
+      status({ id: 'b4', user: 'Alex' }),
+      status({ id: 'b5', principal: 'owner' }),
+    ], { principal: 'endpoint_key:k1' });
+    const shown = await screen.findAllByTestId('budget');
+    expect(shown.map((row) => row.querySelector('.n2')?.textContent)).toEqual([
+      'All cloud models, Laptop', 'All cloud models, keys of Sam', 'OpenAI, everyone',
+    ]);
+    expect(screen.getAllByRole('button', { name: /^Change/ })).toHaveLength(1);
+    expect(shown[1]).toHaveTextContent('Shared. Change it on the Usage page');
+  });
+
+  it('keeps the user of a budget whose keys are gone', async () => {
+    const { user } = open([status({ user: 'Alex' })]);
+    await user.click(await screen.findByRole('button', { name: /^Change/ }));
+    expect(screen.getByLabelText('Used by')).toHaveDisplayValue('All keys of Alex');
+  });
+
+  it('speaks of unknown costs only where money is the limit', async () => {
+    open([status({ limit: { unit: 'requests', amount: 10 } }, { spent: '3', reserved: '0', left: '7', unknown_cost: 3 })]);
+    expect(await screen.findByTestId('budget')).toHaveTextContent('3 requests used');
+    expect(screen.queryByTestId('budget-unknown')).toBeNull();
+  });
+
+  it('gives the focus back when the form closes', async () => {
+    const { user } = open([]);
+    const add = await screen.findByRole('button', { name: 'Set a budget' });
+    await user.click(add);
+    expect(add).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(add).toHaveFocus());
+  });
+
+  it('keeps a saved budget when a read from before it answers later', async () => {
+    const { api, user, readAgain } = open([]);
+    await user.click(await screen.findByRole('button', { name: 'Set a budget' }));
+    let late: (answer: BudgetsResponse) => void = () => undefined;
+    api.get_budgets.mockImplementationOnce(() => new Promise((resolve) => { late = resolve; }));
+    let saved: (answer: BudgetsResponse) => void = () => undefined;
+    api.set_budget.mockImplementationOnce(() => new Promise((resolve) => { saved = resolve; }));
+    await user.type(screen.getByLabelText('At most'), '5');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    readAgain();
+    expect(api.get_budgets).toHaveBeenCalledTimes(2);
+    saved({ success: true, reason: null, budgets: [status({})] });
+    expect(await screen.findByTestId('budget')).toHaveTextContent('$5 each month');
+    late({ success: false, reason: 'Too late.' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByTestId('budget')).toBeInTheDocument();
   });
 
   it('on a provider’s page holds that provider’s budgets and those of all', async () => {

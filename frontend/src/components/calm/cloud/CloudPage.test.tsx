@@ -363,6 +363,7 @@ describe('CloudPage', () => {
     const toggle = await screen.findByRole('switch', { name: /^Use its models here/ });
     await waitFor(() => expect(toggle).toBeEnabled());
     expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(toggle).toHaveAccessibleName(/apps on this machine that send no key\. OpenRouter bills your account/);
     fireEvent.click(toggle);
     await waitFor(() => expect(api.set_access_grant).toHaveBeenCalledWith({
       principal: 'owner', selector: { kind: 'provider', provider: 'openrouter' }, operations: null,

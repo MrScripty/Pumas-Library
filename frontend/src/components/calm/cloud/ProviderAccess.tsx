@@ -15,18 +15,20 @@ export function ProviderAccess({ provider, access }: {
   const grant = grants.find(({ selector }) => selector.kind === 'provider' && selector.provider === provider.id);
   const all = grants.some(({ selector }) => selector.kind === 'all_remote');
   const single = grants.filter(({ selector }) => selector.kind === 'model' && selector.model.startsWith(`${provider.id}:`)).length;
+  const reason = refusal ?? loadError ?? policy?.unavailable_reason;
   const id = `cloud-${provider.id}-access`;
-  const note = all
+  const costs = provider.price_source === 'free' ? '' : ` ${provider.display_name} bills your account for what they use.`;
+  const granted = all
     ? 'You allowed every cloud model on the Access page.'
     : !grant && single > 0
       ? `You allowed ${single === 1 ? 'one of them' : `${single} of them`} on the Access page. This allows all.`
-      : 'Also for apps on this machine that send no key. Keys get their models on the Access page.';
+      : 'Keys get their models on the Access page.';
   return (
     <section className="section" aria-label="Access">
       <div className="field">
         <span id={id}>
           Use its models here
-          <small>{note}</small>
+          <small>For you, and for apps on this machine that send no key.{costs} {granted}</small>
         </span>
         <button
           type="button"
@@ -45,7 +47,7 @@ export function ProviderAccess({ provider, access }: {
           }}
         />
       </div>
-      {(refusal ?? loadError) && <p className="message error" role="alert">{refusal ?? loadError}</p>}
+      {reason && <p className="message error" role="alert">{reason}</p>}
     </section>
   );
 }

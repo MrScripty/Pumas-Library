@@ -171,8 +171,8 @@ describe('AccessPage', () => {
       grant('g2', 'owner', { kind: 'provider', provider: 'openai' }),
     ] }));
     const budgets = await screen.findByRole('group', { name: 'Budgets of Laptop' });
-    // The owner needs none.
-    expect(screen.queryByRole('group', { name: 'Budgets of Owner' })).toBeNull();
+    // The owner needs none, and sees that.
+    expect(await screen.findByRole('group', { name: 'Budgets of Owner' })).toHaveTextContent('may use them without one');
     expect(await row('Owner')).toHaveTextContent('All OpenAI models');
     await user.click(await within(budgets).findByRole('button', { name: 'Set a budget' }));
     expect(within(budgets).queryByLabelText('Used by')).toBeNull();
@@ -181,6 +181,49 @@ describe('AccessPage', () => {
     expect(api.set_budget).toHaveBeenCalledWith({
       principal: LAPTOP, period: { kind: 'month' }, limit: { unit: 'usd', amount: '5' },
     });
+  });
+
+  it('allows nothing while the budget beside it is not saved', async () => {
+    const { api, user } = open();
+    const owner = await row('Owner');
+    await user.click(await within(owner).findByRole('button', { name: 'Let Owner use a model' }));
+    await user.selectOptions(within(owner).getByLabelText('Model'), 'All cloud models');
+    await user.click(await within(owner).findByRole('button', { name: 'Set a budget' }));
+    await user.type(within(owner).getByLabelText('At most'), '5');
+    expect(within(owner).getByRole('button', { name: 'Allow' })).toBeDisabled();
+    expect(owner).toHaveTextContent('Save or cancel the budget first.');
+    // Leaving the grant does not throw away what was typed.
+    api.set_budget.mockResolvedValueOnce({ success: false, reason: 'The usage ledger is not writable.' });
+    await user.click(within(owner).getByRole('button', { name: 'Save' }));
+    expect(await within(owner).findByRole('alert')).toHaveTextContent('not writable');
+    expect(within(owner).getByRole('button', { name: 'Allow' })).toBeDisabled();
+    await user.click(within(owner).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(within(owner).getByRole('button', { name: 'Allow' })).toBeEnabled());
+    expect(api.set_access_grant).not.toHaveBeenCalled();
+  });
+
+  it('keeps the chosen uses while a model’s name is corrected', async () => {
+    const { api, user } = open();
+    const laptop = await row('Laptop');
+    await user.click(within(laptop).getByRole('button', { name: 'Let Laptop use a model' }));
+    await user.selectOptions(within(laptop).getByLabelText('Model'), 'One OpenAI model…');
+    await user.type(within(laptop).getByLabelText('OpenAI model'), 'smal');
+    await user.selectOptions(within(laptop).getByLabelText('For'), 'Only some uses');
+    await user.click(within(laptop).getByRole('checkbox', { name: 'Chat generation' }));
+    await user.type(within(laptop).getByLabelText('OpenAI model'), 'l{Enter}');
+    expect(api.set_access_grant).toHaveBeenLastCalledWith({
+      principal: LAPTOP, selector: { kind: 'model', model: 'openai:small' }, operations: ['chat_generation'],
+    });
+  });
+
+  it('says that nothing is billed for a provider that charges nothing', async () => {
+    const { user } = open(policy(), { get_remote_providers: vi.fn(() => Promise.resolve({ success: true,
+      providers: [{ id: 'shared', display_name: 'Shared', enabled: true, price_source: 'free' }] })) });
+    const laptop = await row('Laptop');
+    await user.click(within(laptop).getByRole('button', { name: 'Let Laptop use a model' }));
+    await user.selectOptions(await within(laptop).findByLabelText('Model'), 'All Shared models');
+    expect(within(laptop).queryByTestId('access-costs')).toBeNull();
+    expect(await row('Community Tokens')).toHaveTextContent('Cloud models cannot be shared yet');
   });
 
   it('changes a grant from the uses it has', async () => {

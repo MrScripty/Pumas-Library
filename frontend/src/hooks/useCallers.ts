@@ -9,6 +9,8 @@ export interface Callers {
   budgeted: readonly { principal: string; name: string }[];
   /** The user labels of the endpoint keys. */
   users: readonly string[];
+  /** The user label of each endpoint key that has one, by principal. */
+  userOf: ReadonlyMap<string, string>;
 }
 
 export function callersOf(policy: AccessPolicyResponse | null): Callers {
@@ -21,6 +23,7 @@ export function callersOf(policy: AccessPolicyResponse | null): Callers {
     ]),
     budgeted: principals.filter((principal) => !principal.shares_by_name),
     users: [...new Set(keys.flatMap((key) => (key.user && !key.revoked_at ? [key.user] : [])))],
+    userOf: new Map(keys.flatMap((key) => (key.user ? [[`endpoint_key:${key.id}`, key.user] as const] : []))),
   };
 }
 

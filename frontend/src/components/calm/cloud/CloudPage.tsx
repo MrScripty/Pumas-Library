@@ -89,6 +89,9 @@ function ringState(provider: RemoteProviderView): EngineState {
 function ProviderPage({ provider, busy, refreshing, change: changeProvider, refresh, theme }: PageProps) {
   const { id, status } = provider;
   const access = useAccessPolicy();
+  // How many answers the owner tried here: each can use up a budget.
+  const [tried, setTried] = useState(0);
+  const onTried = useCallback(() => setTried((count) => count + 1), []);
   const change = useCallback((wanted: ProviderChange) => changeProvider(id, wanted), [changeProvider, id]);
   // The buttons of the page head; every form shows its own result.
   const head = useAction(`${id}/head`, useCallback(
@@ -181,8 +184,8 @@ function ProviderPage({ provider, busy, refreshing, change: changeProvider, refr
           {status && <ProviderFacts provider={provider} />}
           <ProviderKey provider={provider} busy={busy} change={change} />
           {status && <ProviderAccess provider={provider} access={access} />}
-          {status && <ProviderBudgets provider={provider} />}
-          {status && <ProviderCatalog provider={provider} change={change} busy={busy} access={JSON.stringify(access.policy?.grants)} />}
+          {status && <ProviderBudgets provider={provider} tried={tried} />}
+          {status && <ProviderCatalog provider={provider} change={change} busy={busy} access={JSON.stringify(access.policy?.grants)} onTried={onTried} />}
           <ProviderSettings provider={provider} busy={busy} change={change} />
         </>
       )}
@@ -190,7 +193,7 @@ function ProviderPage({ provider, busy, refreshing, change: changeProvider, refr
   );
 }
 
-function ProviderBudgets({ provider }: { provider: RemoteProviderView }) {
+function ProviderBudgets({ provider, tried }: { provider: RemoteProviderView; tried: number }) {
   const callers = useCallers();
   const providers = useMemo(() => new Map([[provider.id, provider.display_name]]), [provider.id, provider.display_name]);
   return (
@@ -199,7 +202,7 @@ function ProviderBudgets({ provider }: { provider: RemoteProviderView }) {
         <h2 id="cloud-budgets-h">Budgets</h2>
         <p>A request that could pass one is refused before it is sent</p>
       </div>
-      <Budgets providers={providers} callers={callers} provider={provider.id} version={provider.status} />
+      <Budgets providers={providers} callers={callers} provider={provider.id} version={JSON.stringify([provider.status, tried])} />
     </section>
   );
 }

@@ -290,6 +290,7 @@ function PrincipalRow({
 }: PrincipalRowProps) {
   const [adding, setAdding] = useState(false);
   const [pickingCloud, setPickingCloud] = useState(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
   const stopAdding = () => {
     setAdding(false);
     setPickingCloud(false);
@@ -338,6 +339,7 @@ function PrincipalRow({
             cloud={cloud}
             onlyCloud={isOwner}
             busy={busy}
+            budgetOpen={budgetOpen}
             onPickCloud={setPickingCloud}
             onCancel={stopAdding}
             onAdd={async (selector, chosen) => {
@@ -348,14 +350,15 @@ function PrincipalRow({
             }}
           />
         )}
-        {!principal.shares_by_name && (pickingCloud || (!isOwner && grants.some((grant) => isCloud(grant.selector, cloudNames)))) && (
+        {!principal.shares_by_name && (pickingCloud || budgetOpen || grants.some((grant) => isCloud(grant.selector, cloudNames))) && (
           <div role="group" aria-label={`Budgets of ${principal.name}`}>
-            <span className="lbl">{isOwner ? 'Your own budgets for cloud models. You may use them without one.' : 'Budgets for cloud models. They are refused without one that covers this caller.'}</span>
-            <Budgets providers={cloudNames} callers={callers} principal={principal.principal} />
+            <span className="lbl">{isOwner ? 'Budgets for cloud models. You and apps that send no key may use them without one.' : 'Budgets for cloud models. They are refused without one that covers this caller.'}</span>
+            <Budgets providers={cloudNames} callers={callers} principal={principal.principal} onEditing={setBudgetOpen} />
           </div>
         )}
       </div>
       <div className="actions">
+        {principal.shares_by_name && cloud.length > 0 && <span className="note">Cloud models cannot be shared yet</span>}
         {principal.shares_by_name ? (
           <button type="button" className="btn quiet" onClick={onShowSharing}>Choose in Sharing</button>
         ) : (

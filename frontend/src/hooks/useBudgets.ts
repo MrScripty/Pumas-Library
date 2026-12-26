@@ -27,49 +27,61 @@ function message(error: unknown, fallback: string): string {
 /**
  * The owner's budgets for cloud models (ADR 0018 section 7). The backend sums
  * and decides; this holds its answers. `version` reads them again when it
- * changes.
+ * changes, so it must be a value that is the same while nothing changed.
  */
 export function useBudgets(version: unknown = null): BudgetsState {
   const [budgets, setBudgets] = useState<readonly BudgetStatus[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // The newest call: an older one that answers late is dropped.
+  // The newest call that may say what the budgets are: a read that began before
+  // or during a change can hold what was there before it.
   const latest = useRef(0);
 
-  const ask = useCallback(async (command: (api: Api) => Promise<BudgetsResponse>): Promise<string | null> => {
-    const call = ++latest.current;
+  const ask = useCallback(async (command: (api: Api) => Promise<BudgetsResponse>): Promise<string | BudgetsResponse> => {
     const api = getElectronAPI();
     if (!api?.get_budgets) return NO_BACKEND;
     try {
       const answer = await command(api);
-      if (!answer.success) return answer.reason ?? NO_REASON;
-      if (call === latest.current) {
-        setBudgets(answer.budgets ?? []);
-        setError(null);
-      }
-      return null;
+      return answer.success ? answer : answer.reason ?? NO_REASON;
     } catch (cause) {
       logger.warn('A budget call failed', { error: cause });
       return message(cause, 'The request did not reach the backend.');
     }
   }, []);
 
+  const show = useCallback((answer: BudgetsResponse) => {
+    setBudgets(answer.budgets ?? []);
+    setError(null);
+  }, []);
+
+  const read = useCallback(async () => {
+    const call = ++latest.current;
+    const answer = await ask((api) => api.get_budgets());
+    if (call !== latest.current) return;
+    if (typeof answer === 'string') setError(answer);
+    else show(answer);
+  }, [ask, show]);
+
   useEffect(() => {
-    let current = true;
-    void ask((api) => api.get_budgets()).then((refused) => {
-      if (current && refused) setError(refused);
-    });
+    void read();
     return () => {
-      current = false;
+      latest.current += 1;
     };
-  }, [ask, version]);
+  }, [read, version]);
 
   const change = useCallback(async (command: (api: Api) => Promise<BudgetsResponse>) => {
     setBusy(true);
-    const refused = await ask(command);
+    const answer = await ask(command);
+    latest.current += 1;
     setBusy(false);
-    return refused;
-  }, [ask]);
+    if (typeof answer !== 'string') {
+      show(answer);
+      return null;
+    }
+    // A read that this one overtook may have been the only one.
+    void read();
+    return answer;
+  }, [ask, read, show]);
 
   return {
     budgets,

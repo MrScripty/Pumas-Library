@@ -33,7 +33,7 @@ function selectorOf(choice: string): ModelSelector {
  * what it may be used for. The backend keeps one grant for each, so choosing what is
  * granted already changes that grant, and starts from its uses.
  */
-export function AddGrant({ name, operations, grants, libraryModels, cloud, onlyCloud, busy, onPickCloud, onAdd, onCancel }: {
+export function AddGrant({ name, operations, grants, libraryModels, cloud, onlyCloud, busy, budgetOpen, onPickCloud, onAdd, onCancel }: {
   name: string;
   operations: readonly string[];
   /** What `name` is granted already. */
@@ -44,17 +44,23 @@ export function AddGrant({ name, operations, grants, libraryModels, cloud, onlyC
   /** For the owner, who may use every local model. */
   onlyCloud: boolean;
   busy: boolean;
+  /** A budget beside this form is not saved yet. */
+  budgetOpen: boolean;
   /** Whether the model picked is a cloud one, each time one is picked. */
   onPickCloud: (isCloud: boolean) => void;
   onAdd: (selector: ModelSelector, operations: string[] | null) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [picked, setPicked] = useState('');
+  const [wanted, setPicked] = useState('');
   const [model, setModel] = useState('');
+  // A provider can be turned off while the form is open.
+  const provider = [PROVIDER, ONE_OF].find((kind) => wanted.startsWith(kind));
+  const picked = provider && !cloud.some(({ id }) => wanted === provider + id) ? '' : wanted;
   const oneOf = cloud.find(({ id }) => picked === ONE_OF + id);
   const choice = !oneOf ? picked : model.trim() && `${MODEL}${oneOf.id}:${model.trim()}`;
   const isCloud = picked === ALL_CLOUD || picked.startsWith(PROVIDER) || oneOf !== undefined;
   const biller = oneOf ?? cloud.find(({ id }) => picked === PROVIDER + id);
+  const paid = (biller ? [biller] : cloud).filter(({ price_source: source }) => source !== 'free');
   const [limited, setLimited] = useState(false);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const grantFor = (value: string) => grants.find((grant) => choiceOf(grant.selector) === value);
@@ -114,7 +120,9 @@ export function AddGrant({ name, operations, grants, libraryModels, cloud, onlyC
           value={model}
           onChange={(value) => {
             setModel(value);
-            choose(`${MODEL}${oneOf.id}:${value.trim()}`);
+            // Correcting a name keeps the uses that were chosen for it.
+            const named = `${MODEL}${oneOf.id}:${value.trim()}`;
+            if (grantFor(named) || grantFor(choice)) choose(named);
           }}
         />
       )}
@@ -135,12 +143,13 @@ export function AddGrant({ name, operations, grants, libraryModels, cloud, onlyC
           ))}
         </div>
       )}
-      {isCloud && (
+      {isCloud && paid.length > 0 && (
         <p className="warn-text" role="status" data-testid="access-costs">
           Cloud models cost money: {biller ? biller.display_name : 'each provider'} bills your account for what {onlyCloud ? 'you use' : `${name} uses`}.
         </p>
       )}
-      <button type="submit" className="btn primary" disabled={busy || !choice || (limited && chosen.size === 0)}>{grantFor(choice) ? 'Change' : 'Allow'}</button>
+      {isCloud && budgetOpen && <p className="note" role="status">Save or cancel the budget first.</p>}
+      <button type="submit" className="btn primary" disabled={busy || (isCloud && budgetOpen) || !choice || (limited && chosen.size === 0)}>{grantFor(choice) ? 'Change' : 'Allow'}</button>
       <button type="button" className="btn quiet" onClick={onCancel}>Cancel</button>
     </form>
   );

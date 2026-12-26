@@ -52,7 +52,7 @@ function open(overrides: Record<string, unknown> = {}) {
       })),
     set_usage_settings: vi.fn(() => Promise.resolve({ success: true })),
     clear_usage_records: vi.fn(() => Promise.resolve({ success: true, cleared: 1204 })),
-    get_remote_providers: vi.fn(() => Promise.resolve({ success: true, providers: [{ id: 'openai', display_name: 'OpenAI' }] })),
+    get_remote_providers: vi.fn(() => Promise.resolve({ success: true, providers: [{ id: 'openai', display_name: 'OpenAI', enabled: true }] })),
     onRemoteProviderUpdate: vi.fn(() => () => undefined),
     get_budgets: vi.fn(() => Promise.resolve({ success: true, budgets: [] })),
     ...overrides,
@@ -112,14 +112,23 @@ describe('UsagePage', () => {
       '$0.0125 computed with prices from its price page, 1 request',
       '2 requests to a provider that charges nothing',
       '1 request at a cost that is not known.',
-      '2 requests ended without saying what they used. The provider may bill up to $0.40, and budgets count all of it.',
+      '2 requests ended without saying what they used. The provider may bill for them. Budgets count $0.40, the most that those with a known price can cost.',
       '1 request cost $0.20, more than the $0.10 Pumas had reserved.',
-      '1 request running now, for at most $0.10.',
+      '1 request running now. $0.10 is held for those with a known price.',
     ]);
     // What is not known is never a zero, and a local model has no cost.
     expect(screen.getByRole('row', { name: /^openai:odd/ })).toHaveTextContent('Not known');
     expect(screen.getByRole('row', { name: /^Qwen/ })).not.toHaveTextContent('$');
     expect(await screen.findByRole('heading', { name: 'Budgets' })).toBeInTheDocument();
+  });
+
+  it('has no budgets while no provider is on and none is set', async () => {
+    const { api } = open({
+      get_remote_providers: vi.fn(() => Promise.resolve({ success: true, providers: [{ id: 'openai', display_name: 'OpenAI', enabled: false }] })),
+    });
+    await screen.findByTestId('usage-totals');
+    await waitFor(() => expect(api.get_budgets).toHaveBeenCalled());
+    expect(screen.queryByRole('heading', { name: 'Budgets' })).toBeNull();
   });
 
   it('asks the backend for each period and grouping', async () => {

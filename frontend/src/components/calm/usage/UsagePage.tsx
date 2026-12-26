@@ -99,13 +99,20 @@ export function UsagePage({ libraryModels, engineNames }: {
           )}
         </>
       )}
-      {cloud.size > 0 && (
-        <section className="section usage-budgets" aria-labelledby="usage-budgets-h">
-          <div className="sec-h">
-            <h2 id="usage-budgets-h">Budgets</h2>
-            <p>Limits for cloud models. A request that could pass one is refused before it is sent.</p>
-          </div>
-          <Budgets providers={cloud} callers={callers} version={answer} />
+      {providers && (
+        <section className="usage-budgets" aria-labelledby="usage-budgets-h">
+          <Budgets
+            providers={cloud}
+            callers={callers}
+            version={answer}
+            onlyWithBudgets={!providers.some((provider) => provider.enabled)}
+            heading={(
+              <div className="sec-h">
+                <h2 id="usage-budgets-h">Budgets</h2>
+                <p>Limits for cloud models. A request that could pass one is refused before it is sent.</p>
+              </div>
+            )}
+          />
         </section>
       )}
       {answer?.settings && (

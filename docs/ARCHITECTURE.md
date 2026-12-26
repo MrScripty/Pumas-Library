@@ -117,11 +117,11 @@ the records along, removes it (`index/model_index/model_records.rs`).
 Shutdown waits for a scan that still works. A scan that failed, or that ends
 early because Pumas closes, is only logged, since the next start scans again.
 This includes a model that cannot be registered because its files cannot be read
-or its record cannot be written, and a move that moved nothing: the model is
-still in its old folder and nothing is at the new place. Such a move gives back
-its claims on both model IDs, so that the next full scan can do it. A change
-that may be half done still fails shutdown and keeps the instance entry, also
-when a scan started it.
+or its record cannot be written, and a move that moved nothing: it was not
+begun, or the disk shows the model still in its old folder and nothing at the
+new place. Such a move gives back its claims on both model IDs, so that the next
+full scan can do it. A change that may be half done still fails shutdown and
+keeps the instance entry, also when a scan started it.
 
 The index grows only with its contents. `index/model_index/content_change.rs`
 decides whether something meaningful changed; without that, no history or feed

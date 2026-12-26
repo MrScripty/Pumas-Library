@@ -3395,7 +3395,9 @@ mod tests {
         let steps = Arc::new(StdMutex::new(Vec::new()));
         // Each scan panics one step later than the one before, until one of
         // them registers the model.
-        for scan in 0.. {
+        let mut scans = 0..20;
+        loop {
+            let scan = scans.next().expect("a scan without a panic registers it");
             let folder = library.library_root().join("llm/test/new");
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("model.onnx"), b"data").unwrap();
@@ -3413,7 +3415,20 @@ mod tests {
             let done = start_scan(&api, scope).await.await.unwrap();
             assert_eq!(done.is_ok(), folder.join("metadata.json").exists());
             if done.is_ok() {
-                assert!(scan > 3, "{:?}", steps.lock().unwrap());
+                // Every step before the first change is one that only reads.
+                assert_eq!(
+                    steps.lock().unwrap().as_slice(),
+                    [
+                        "observe in-place publication readiness",
+                        "read model to import",
+                        "read model to import",
+                        "read model to import",
+                        "resolve imported model type",
+                        "read model to import",
+                        "read model to import",
+                        "record stored companion files",
+                    ]
+                );
                 break;
             }
         }
@@ -3507,6 +3522,28 @@ mod tests {
             .list_intent_model_deletion_claims()
             .unwrap()
             .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_move_that_could_not_be_prepared_does_not_block_closing() {
+        let (temp, api, registry) = registered_instance().await;
+        let (old, new) = add_misplaced_model(&api);
+        // The folder that the model belongs in is a link to another place,
+        // which Pumas does not follow.
+        let elsewhere = temp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, new.parent().unwrap()).unwrap();
+        assert!(scan_misplaced_model(&api).await.is_err());
+        assert!(old.join("model.safetensors").exists());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        let index = api.primary().model_library.index();
+        assert!(index
+            .list_intent_model_deletion_claims()
+            .unwrap()
+            .is_empty());
+        api.shutdown_instance().await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
     }
 
     #[cfg(unix)]

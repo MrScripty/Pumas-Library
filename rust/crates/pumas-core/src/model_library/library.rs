@@ -654,8 +654,12 @@ impl ModelLibrary {
             }
         };
         let work = move || {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .map_err(|_| PumasError::Other(format!("Import step `{operation}` panicked")))
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|panic| {
+                PumasError::Other(format!(
+                    "Import step `{operation}` panicked: {}",
+                    crate::api::panic_message(panic)
+                ))
+            })
         };
         self.run_import_blocking(operation, work).await?
     }
@@ -5371,7 +5375,7 @@ impl ModelLibrary {
         let refusal = refusal.clone();
         tasks
             .run_owned("reclassify model relocation", move |context| async move {
-                let unchanged = AtomicBool::new(false);
+                let unchanged = AtomicBool::new(true);
                 let moving_id = model_id.clone();
                 let outcome = owned_mutation_outcome(
                     library
@@ -5544,7 +5548,7 @@ impl ModelLibrary {
         let relocation_root = authority.root().clone();
         let relocation_source_path = old_dir.clone();
         let relocation_target_path = new_dir.clone();
-        let (mut mutation, source_destination, target_destination, original) = context
+        let claimed = context
             .run_blocking("claim model reclassification", move || {
                 let source_destination = relocation_root.resolve(&relocation_source_path)?;
                 let target_destination = relocation_root.resolve(&relocation_target_path)?;
@@ -5583,7 +5587,24 @@ impl ModelLibrary {
                 }
                 Ok::<_, PumasError>((mutation, source_destination, target_destination, original))
             })
-            .await??;
+            .await?;
+        let (mut mutation, source_destination, target_destination, original) = match claimed {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                // Nothing is touched yet. Only a claim could stay behind.
+                let free = self
+                    .index
+                    .list_intent_model_deletion_claims()
+                    .is_ok_and(|claims| {
+                        !claims
+                            .iter()
+                            .any(|claim| [&old_model_id, &new_model_id].contains(&&claim.model_id))
+                    });
+                unchanged.store(free, Ordering::Release);
+                return Err(error);
+            }
+        };
+        unchanged.store(false, Ordering::Release);
         let rename_source = source_destination.clone();
         let rename_target = target_destination.clone();
         let moved = async {
@@ -5610,8 +5631,6 @@ impl ModelLibrary {
                 }
             }
             mutation.mark_started();
-            // Only a missing model that nobody recorded anything about is left here.
-            self.index.delete(&new_model_id)?;
             context
                 .run_blocking("move reclassified model", move || {
                     rename_source.rename_model_directory_noreplace(&rename_target)
@@ -5622,24 +5641,25 @@ impl ModelLibrary {
         if let Err(error) = moved {
             let settled = context
                 .run_blocking("settle failed model move", move || {
-                    if !source_destination.move_changed_nothing(&target_destination, &original) {
-                        if !mutation.started() {
-                            // Someone else changed the paths.
-                            mutation.finish_unstarted()?;
+                    if mutation.started() {
+                        if !source_destination.move_changed_nothing(&target_destination, &original)
+                        {
+                            return Ok(false);
                         }
-                        return Ok(false);
+                        // The move may have made the folder above the new place.
+                        if let Err(error) = target_destination.remove_empty_parents() {
+                            tracing::debug!("An empty folder of a failed move stays: {error}");
+                        }
                     }
                     mutation.finish_unchanged()?;
-                    // The move may have made the folder above the new place.
-                    if let Err(error) = target_destination.remove_empty_parents() {
-                        tracing::debug!("An empty folder of a failed move stays: {error}");
-                    }
                     Ok::<_, PumasError>(true)
                 })
                 .await??;
             unchanged.store(settled, Ordering::Release);
             return Err(error);
         }
+        // Only a missing model that nobody recorded anything about is left here.
+        self.index.delete(&new_model_id)?;
 
         metadata.model_id = Some(new_model_id.clone());
         metadata.model_type = Some(normalize_name(&new_type));

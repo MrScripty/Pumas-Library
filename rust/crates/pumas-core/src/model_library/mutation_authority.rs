@@ -983,8 +983,9 @@ impl LibraryMutationGuard {
         }
     }
 
-    /// Release the claims of a change that failed and, by what is on the disk,
-    /// changed nothing. Kept claims would refuse every later change.
+    /// Release the claims of a change that did not start, or that changed
+    /// nothing by what is on the disk. Kept claims would refuse every later
+    /// change.
     pub(crate) fn finish_unchanged(self) -> Result<()> {
         self.finish_success()
     }

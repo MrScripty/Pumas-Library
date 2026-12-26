@@ -70,11 +70,12 @@ pub(super) const ADDED: &str = "added-";
 /// Whether `journal` is about a model that gets or leaves its home now. Before
 /// it switches, a move only has a copy in its own staging folder.
 pub(super) fn on_its_way(journal: &MoveJournal) -> bool {
-    journal.home
-        && !matches!(
-            journal.phase,
-            JournalPhase::Copying | JournalPhase::Verified
-        )
+    journal.kind == JournalKind::Complete
+        || (journal.home
+            && !matches!(
+                journal.phase,
+                JournalPhase::Copying | JournalPhase::Verified
+            ))
 }
 
 type Checked<T> = std::result::Result<T, VolumeRefusal>;
@@ -192,6 +193,18 @@ impl VolumeService {
         #[cfg(not(test))]
         let _ = step;
         false
+    }
+
+    /// Hold new loads of models back until this is dropped.
+    pub(super) fn hold_loads(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
+        self.loads
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Wait while the links of a model change to its renamed folder.
+    pub(super) fn wait_for_links(&self) {
+        drop(self.loads.read());
     }
 
     pub(super) fn stop(&self, step: &str) -> Result<()> {
@@ -406,6 +419,7 @@ impl ModelLibrary {
     /// Why the files of `model_id` must not be used: one on its volume has
     /// another size than recorded.
     pub(crate) fn placed_files_problem(&self, model_id: &str) -> Option<String> {
+        self.volumes.wait_for_links();
         let home = self.index.home_of(model_id).ok().flatten()?;
         let main = self.library_root.join(model_id);
         self.different_size(&main, home.payload_id.as_deref()?)
@@ -467,24 +481,52 @@ impl ModelLibrary {
             ..CopyControl::default()
         });
         let _cancel = CancelOnDrop(Arc::clone(&control), Arc::clone(&self.volumes));
-        loop {
-            let looked = self.look_after_volumes_now(&control).await;
-            let waiting = looked.unwrap_or_else(|error| {
-                // It is in the report, and tried again.
-                tracing::warn!(%error, "The library volumes could not be looked after");
-                true
-            });
-            let changed = self.volumes.changed.notified();
-            if waiting {
-                let _ = tokio::time::timeout(TRY_AGAIN, changed).await;
-            } else {
-                changed.await;
+        let look_after = async {
+            loop {
+                let looked = self.look_after_volumes_now(&control).await;
+                let waiting = looked.unwrap_or_else(|error| {
+                    // It is in the report, and tried again.
+                    tracing::warn!(%error, "The library volumes could not be looked after");
+                    true
+                });
+                let changed = self.volumes.changed.notified();
+                if waiting {
+                    let _ = tokio::time::timeout(TRY_AGAIN, changed).await;
+                } else {
+                    changed.await;
+                }
             }
-        }
+        };
+        let hash = async {
+            let mut unread = HashSet::new();
+            loop {
+                let library = self.clone();
+                let cancel = Arc::clone(&control);
+                let mut passed_over = std::mem::take(&mut unread);
+                let hashed = self
+                    .store_lifetime
+                    .spawn_blocking(move || {
+                        let more = library.hash_next_file(&cancel, &mut passed_over);
+                        Ok::<_, PumasError>((more?, passed_over))
+                    })
+                    .await
+                    .map_err(join_error("hash the files on a library volume"))
+                    .and_then(|hashed| hashed);
+                match hashed {
+                    Ok((true, passed_over)) => unread = passed_over,
+                    Ok((false, _)) => self.volumes.unhashed.notified().await,
+                    Err(error) => {
+                        tracing::warn!(%error, "The hash of a model file could not be noted");
+                        self.volumes.unhashed.notified().await;
+                    }
+                }
+            }
+        };
+        tokio::join!(look_after, hash);
     }
 
     /// [`Self::look_after_volumes_unless_busy`], after waiting for the library.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn look_after_volumes(&self, control: &CopyControl) -> Result<bool> {
         loop {
             if let Some(waiting) = self.look_after_volumes_unless_busy(control)? {
@@ -512,11 +554,12 @@ impl ModelLibrary {
             .iter()
             .any(|journal| self.volumes.recently_failed(&journal.move_id));
         self.read_volumes(false)?;
+        let completing = self.complete_volumes(control)?;
         let added = self.take_in_added_weights(control)?;
         let read_again = lock(&self.volumes.readings)
             .values()
             .any(|reading| reading.again_at.is_some());
-        Ok(Some(added || unfinished || read_again))
+        Ok(Some(completing || added || unfinished || read_again))
     }
 
     /// Read every connected volume whose records were not read since it was

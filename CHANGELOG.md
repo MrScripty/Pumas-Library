@@ -194,6 +194,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   than this library knows, for example after an older copy of it was restored:
   nothing on it changes until you choose which to keep. `list_library_volumes`
   says in `changes_refused` why the models of a drive cannot be changed now.
+- Models that Pumas 0.9.0 moved to another drive are completed by themselves
+  the first time the drive is connected: in the background, one at a time,
+  without copying or changing a weight file. It continues after a stop, and
+  says why a model has to wait. Drives formatted with FAT or exFAT are left as
+  they are. See [Library drives of 0.9.0](docs/library-upgrade.md#library-drives-of-090).
 
 ### Changed
 

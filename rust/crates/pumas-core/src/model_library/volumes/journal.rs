@@ -48,6 +48,10 @@ pub(crate) enum JournalKind {
     ToPrimary,
     /// The model was deleted; its placed payload is removed.
     DeletePayload,
+    /// The small files and records of a model that v0.9.0 placed join its
+    /// weights, and `payloads/<payload id>` becomes `library/<model id>`
+    /// (ADR 0019 §9).
+    Complete,
 }
 
 impl JournalKind {
@@ -55,7 +59,7 @@ impl JournalKind {
         match self {
             Self::ToVolume => Some(ModelMoveDirection::ToVolume),
             Self::ToPrimary => Some(ModelMoveDirection::ToPrimary),
-            Self::DeletePayload => None,
+            Self::DeletePayload | Self::Complete => None,
         }
     }
 }

@@ -20,6 +20,7 @@ const HERE: &str = "model_library::library::volume_moves::volume_interruption_te
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
+    Complete,
     MoveOut,
     MoveBack,
     Edit,
@@ -29,7 +30,8 @@ enum Work {
 
 const ADDED: &str = "added.gguf";
 
-const ALL: [Work; 5] = [
+const ALL: [Work; 6] = [
+    Work::Complete,
     Work::MoveOut,
     Work::MoveBack,
     Work::Edit,
@@ -121,13 +123,18 @@ async fn prepare(place: &Place, work: Work) {
         .unwrap();
     match work {
         Work::MoveOut => {}
+        Work::Complete => {
+            place_as_v0_9(&fixture, MODEL, &volume);
+        }
         Work::MoveBack | Work::Edit | Work::AddWeight | Work::Delete => {
             let status = move_and_wait(&fixture.library, MODEL, &volume).await;
             assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
         }
     }
     drop(fixture);
-    place.start().await;
+    if work != Work::Complete {
+        place.start().await;
+    }
 }
 
 /// Do the work. It may fail: that is what the tests are about.
@@ -142,6 +149,9 @@ async fn run(fixture: &Fixture, work: Work) {
         }
     };
     match work {
+        Work::Complete => {
+            let _ = library.look_after_volumes(&CopyControl::default());
+        }
         Work::MoveOut => moved(volume_of(fixture)).await,
         Work::MoveBack => moved(PRIMARY_VOLUME_ID.into()).await,
         Work::Edit => {
@@ -169,7 +179,9 @@ async fn steps_of(work: Work) -> Vec<String> {
     let place = Place::below(top.path());
     prepare(&place, work).await;
     let fixture = place.open().await;
-    look(&fixture);
+    if work != Work::Complete {
+        look(&fixture);
+    }
     let steps = Arc::new(StdMutex::new(Vec::<String>::new()));
     let seen = steps.clone();
     *lock(&fixture.library.volumes.at_step) = Some(Arc::new(move |step: &str| {
@@ -192,7 +204,7 @@ async fn check(place: &Place, work: Work, before: &Everything, when: &str) {
     let now = everything(library);
     let row = library.index().get(MODEL).unwrap();
     match work {
-        Work::MoveOut | Work::MoveBack => now.expect(before, when),
+        Work::Complete | Work::MoveOut | Work::MoveBack => now.expect(before, when),
         Work::Edit => {
             let row = row.as_ref().unwrap();
             let notes = row.metadata["notes"].as_str().unwrap();
@@ -287,7 +299,9 @@ async fn work_until_killed() {
         .find(|name| format!("{name:?}") == work)
         .unwrap();
     let fixture = Place::below(Path::new(&top)).open().await;
-    look(&fixture);
+    if work != Work::Complete {
+        look(&fixture);
+    }
     run(&fixture, work).await;
 }
 
@@ -411,7 +425,9 @@ async fn work_in_trouble() {
             let before = everything(&place.open().await.library);
 
             let fixture = place.open().await;
-            look(&fixture);
+            if work != Work::Complete {
+                look(&fixture);
+            }
             let caused = Arc::new(AtomicBool::new(false));
             let (once, at, hit) = (caused.clone(), step.clone(), drive.clone());
             *lock(&fixture.library.volumes.at_step) = Some(Arc::new(move |now: &str| {

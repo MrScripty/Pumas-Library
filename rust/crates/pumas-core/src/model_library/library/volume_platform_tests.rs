@@ -406,7 +406,6 @@ async fn windows_originals_held_or_read_only_fail_the_move_whole() {
 }
 
 /// Every weight of the model reads as it was made.
-#[cfg(windows)]
 fn reads_whole(dir: &Path, files: &[&str], when: &str) {
     for name in files {
         let read = std::fs::read(dir.join(name)).unwrap_or_else(|error| panic!("{when}: {error}"));
@@ -519,4 +518,94 @@ async fn windows_a_home_with_an_open_file_is_never_left_half_moved() {
     }
     assert!(!dir.exists());
     assert_eq!(copies_on(&fixture.drive), 0, "the home is removed");
+}
+
+// Completing volumes of v0.9.0.
+
+fn as_ntfs(_path: &Path) -> FilesystemFacts {
+    FilesystemFacts {
+        name: Some("NTFS".into()),
+        ..FilesystemFacts::default()
+    }
+}
+
+/// A model as v0.9.0 leaves it on a drive, after a start of Pumas.
+async fn placed_by_v0_9(files: &[&str]) -> Option<(Fixture, PathBuf)> {
+    let mut fixture = fixture().await;
+    let dir = add_model(&fixture.library, MODEL, files).await;
+    if !host_links(&fixture.library_root) {
+        return None; // Covered by the registration refusal above.
+    }
+    let volume = register(&fixture).await;
+    place_as_v0_9(&fixture, MODEL, &volume);
+    restart(&mut fixture).await;
+    fixture.library.set_filesystem_probe(with_facts(as_ntfs));
+    Some((fixture, dir))
+}
+
+fn completed(fixture: &Fixture, dir: &Path, files: &[&str]) {
+    let home = home_dir(&fixture.drive.canonicalize().unwrap(), MODEL);
+    reads_whole(&home, files, "at home");
+    reads_whole(dir, files, "through the links");
+    for name in files {
+        assert!(is_link(&dir.join(name)), "{name}");
+        assert!(is_regular(&home.join(name)), "{name}");
+    }
+    assert!(home.join("config.json").is_file());
+    assert!(home.join("metadata.json").is_file());
+    assert!(fixture.library.index().home_of(MODEL).unwrap().is_some());
+    let left = std::fs::read_dir(payloads_root(&fixture.drive)).unwrap();
+    assert_eq!(left.count(), 0, "no payload of v0.9.0 is left");
+}
+
+#[tokio::test]
+async fn a_volume_of_v0_9_is_completed_on_this_platform() {
+    let files = ["model.gguf", "sub/mmproj-model.gguf"];
+    let Some((fixture, dir)) = placed_by_v0_9(&files).await else {
+        return;
+    };
+    let pass = || {
+        fixture
+            .library
+            .look_after_volumes(&CopyControl::default())
+            .unwrap()
+    };
+    assert!(!pass(), "nothing waits");
+    completed(&fixture, &dir, &files);
+    assert!(!pass(), "nothing to do");
+}
+
+/// Windows: a program that has a weight open holds the model back, whole and
+/// with the reason. It is completed after the file was closed.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_a_model_in_use_is_completed_after_it_was_closed() {
+    use windows_in_use::{open_at, release};
+
+    let files = ["a.gguf", "b.gguf"];
+    let (mut fixture, dir) = placed_by_v0_9(&files).await.unwrap();
+    let held = open_at(&fixture, "migrate: records copied", "b.gguf");
+    let waits = fixture
+        .library
+        .look_after_volumes(&CopyControl::default())
+        .unwrap();
+    assert!(waits, "tried again later");
+    let report = fixture.library.list_library_volumes().await.unwrap();
+    let completion = report.volumes[1].completing.as_ref().unwrap();
+    assert_eq!(completion.held_back.len(), 1, "{completion:?}");
+    assert_eq!(
+        completion.held_back[0].code,
+        VolumeRefusalCode::FileInUse,
+        "{completion:?}"
+    );
+    reads_whole(&dir, &files, "held back");
+    assert!(fixture.library.index().home_of(MODEL).unwrap().is_none());
+    release(&fixture, &held);
+    restart(&mut fixture).await;
+    fixture.library.set_filesystem_probe(with_facts(as_ntfs));
+    fixture
+        .library
+        .look_after_volumes(&CopyControl::default())
+        .unwrap();
+    completed(&fixture, &dir, &files);
 }

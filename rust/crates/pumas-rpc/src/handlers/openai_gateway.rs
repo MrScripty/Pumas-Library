@@ -2137,6 +2137,11 @@ pub(super) struct AccessTo<'a> {
     pub(super) operation: &'a [OperationName],
 }
 
+/// The names the gateway route at `path` can be granted by.
+pub(super) fn operation_names(path: &str) -> Option<Vec<OperationName>> {
+    openai_gateway_policy_for_path(path).map(|policy| endpoint_operation_names(policy.endpoint))
+}
+
 /// The names a gateway endpoint can be granted by.
 fn endpoint_operation_names(endpoint: OpenAiGatewayEndpoint) -> Vec<OperationName> {
     let capability = match endpoint {

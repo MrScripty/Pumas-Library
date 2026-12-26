@@ -166,8 +166,10 @@ nothing is relayed to them except a request Pumas built or checked. On this
 listener, a body may hold only the fields listed for its route, and media must
 be inside the request. A part that names a URL or a file is refused. A runtime
 never gets such media as it was sent: Pumas decodes each picture and recording
-and passes on a PNG or a WAV that it wrote. Video is refused, because Pumas
-cannot do that with it.
+and passes on a PNG or a WAV that it wrote. It does so only once the key may use
+the model. Large pictures are scaled down, and what reading them takes in memory
+is counted beforehand. Video is refused, because Pumas cannot decode it. Files
+for a cloud model go to the provider by the rules of its plugin.
 The same rules hold for calls to local models that a connector brings. Their
 clients add fields of their own, so there a field Pumas does not know passes
 when it holds no text, and is left out inside a message or another known object.

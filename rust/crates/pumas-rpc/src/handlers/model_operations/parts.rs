@@ -11,23 +11,19 @@ use super::types::{
     Rejection, Role, MAX_BYTES,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use image::{
-    codecs::{bmp::BmpDecoder, gif::GifDecoder, png, png::PngDecoder, webp::WebPDecoder},
-    metadata::Orientation,
-    DynamicImage, ImageDecoder, ImageEncoder as _, ImageFormat, Limits,
-};
+use image::{codecs::png::PngDecoder, DynamicImage, ImageDecoder, Limits};
 use serde_json::{json, Value};
 use std::io::Cursor;
 
-const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_TOTAL_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_TOTAL_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_IMAGES: usize = 4;
 const MAX_MESSAGES: usize = 128;
 const MAX_PARTS: usize = 128;
 const MAX_ENCODED_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 const MAX_TOTAL_ENCODED_BYTES: usize = MAX_TOTAL_IMAGE_BYTES.div_ceil(3) * 4 + MAX_IMAGES * 4;
-const MAX_DIMENSION: u32 = 4096;
-const MAX_PIXELS: u64 = 4_194_304;
+pub(super) const MAX_DIMENSION: u32 = 4096;
+pub(super) const MAX_PIXELS: u64 = 4_194_304;
 const MAX_ALLOC: u64 = 64 * 1024 * 1024;
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 pub(super) const MAX_AUDIO_CLIPS: usize = 4;
@@ -41,7 +37,7 @@ pub(super) const MAX_SAMPLE_RATE: u32 = 192_000;
 const MAX_TOTAL_VIDEO_BYTES: usize = MAX_BYTES / 4 * 3;
 
 #[derive(Default)]
-pub(super) struct Budget {
+struct Budget {
     images: usize,
     encoded: usize,
     source: usize,
@@ -734,94 +730,6 @@ fn decoded_image(
     encoded: &str,
     budget: &mut Budget,
 ) -> Result<(DynamicImage, &'static str), Rejection> {
-    let bytes = source_bytes(encoded, budget)?;
-    Ok(match encoding {
-        ImageEncoding::Png => {
-            png_container(&bytes)?;
-            let decoder = PngDecoder::with_limits(Cursor::new(&bytes), decode_limits())
-                .map_err(codec_error)?;
-            (decode(decoder)?, "image/png")
-        }
-        ImageEncoding::Jpeg => {
-            jpeg_container(&bytes)?;
-            (strict_jpeg(&bytes)?.into(), "image/jpeg")
-        }
-    })
-}
-
-/// The picture in `encoded`, in any format Pumas reads, as a PNG that Pumas
-/// wrote: upright, 8 bits per channel, one frame and no metadata.
-pub(super) fn fresh_png(encoded: &str, budget: &mut Budget) -> Result<Vec<u8>, Rejection> {
-    let bytes = source_bytes(encoded, budget)?;
-    let source = Cursor::new(bytes.as_slice());
-    let format = image::guess_format(&bytes).map_err(codec_error)?;
-    let image = match format {
-        ImageFormat::Jpeg => {
-            let mut image = DynamicImage::from(strict_jpeg(&bytes)?);
-            if let Some(orientation) = jpeg_orientation(&bytes) {
-                image.apply_orientation(orientation);
-            }
-            image
-        }
-        ImageFormat::Png => {
-            upright(PngDecoder::with_limits(source, decode_limits()).map_err(codec_error)?)?
-        }
-        ImageFormat::WebP => upright(WebPDecoder::new(source).map_err(codec_error)?)?,
-        ImageFormat::Gif => upright(GifDecoder::new(source).map_err(codec_error)?)?,
-        ImageFormat::Bmp => upright(BmpDecoder::new(source).map_err(codec_error)?)?,
-        _ => return Err(ErrorCode::InvalidRequest.into()),
-    };
-    let image = if image.color().has_alpha() {
-        DynamicImage::from(image.into_rgba8())
-    } else {
-        DynamicImage::from(image.into_rgb8())
-    };
-    let mut png = Vec::new();
-    png::PngEncoder::new(&mut png)
-        .write_image(
-            image.as_bytes(),
-            image.width(),
-            image.height(),
-            image.color().into(),
-        )
-        .map_err(codec_error)?;
-    Ok(png)
-}
-
-/// Decode within the bounds, turned as the file says it has to be.
-fn upright(mut decoder: impl ImageDecoder) -> Result<DynamicImage, Rejection> {
-    let (width, height) = decoder.dimensions();
-    dimensions(width, height)?;
-    decoder.set_limits(decode_limits()).map_err(codec_error)?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = decode(decoder)?;
-    image.apply_orientation(orientation);
-    Ok(image)
-}
-
-/// How a JPEG has to be turned, by the EXIF block before its picture.
-fn jpeg_orientation(bytes: &[u8]) -> Option<Orientation> {
-    let mut at = 2;
-    loop {
-        let marker = bytes.get(at..at + 4)?;
-        if marker[0] != 0xff || marker[1] == 0xda {
-            return None;
-        }
-        if marker[1] == 0xff {
-            at += 1;
-            continue;
-        }
-        let end = at + 2 + usize::from(u16::from_be_bytes([marker[2], marker[3]]));
-        let block = bytes.get(at + 4..end)?;
-        match block.strip_prefix(b"Exif\0\0") {
-            Some(exif) if marker[1] == 0xe1 => return Orientation::from_exif_chunk(exif),
-            _ => at = end,
-        }
-    }
-}
-
-/// The file in `encoded`, counted against the request's bounds.
-fn source_bytes(encoded: &str, budget: &mut Budget) -> Result<Vec<u8>, Rejection> {
     budget.image(encoded.len())?;
     let bytes = STANDARD
         .decode(encoded)
@@ -835,14 +743,22 @@ fn source_bytes(encoded: &str, budget: &mut Budget) -> Result<Vec<u8>, Rejection
     if STANDARD.encode(&bytes) != encoded {
         return Err(ErrorCode::InvalidRequest.into());
     }
-    Ok(bytes)
-}
-
-/// [`decode`] holds the size of the picture against its own limits.
-fn decode_limits() -> Limits {
     let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DIMENSION);
+    limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(MAX_ALLOC);
-    limits
+    Ok(match encoding {
+        ImageEncoding::Png => {
+            png_container(&bytes)?;
+            let decoder =
+                PngDecoder::with_limits(Cursor::new(&bytes), limits).map_err(codec_error)?;
+            (decode(decoder)?, "image/png")
+        }
+        ImageEncoding::Jpeg => {
+            jpeg_container(&bytes)?;
+            (strict_jpeg(&bytes)?.into(), "image/jpeg")
+        }
+    })
 }
 
 fn allocation_limit() -> Rejection {

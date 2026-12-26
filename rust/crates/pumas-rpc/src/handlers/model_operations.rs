@@ -3,6 +3,7 @@ pub(super) mod audio;
 mod decision;
 pub(super) mod ffmpeg;
 mod fresh_media;
+mod fresh_picture;
 mod generation;
 mod mesh;
 mod modality;
@@ -73,6 +74,55 @@ fn reject(id: Option<String>, rejection: impl Into<Rejection>) -> Response {
     let rejection = rejection.into();
     error(status_for(rejection.code), id, rejection, false)
 }
+/// Who reads the files of a request.
+pub(crate) enum FilesFor {
+    Runtime,
+    /// A cloud provider, by the rules for its requests.
+    Cloud,
+    /// Nobody: the request is refused.
+    Refused(Response),
+}
+
+/// Decide who reads the files in `body`, a request to `path`, before Pumas
+/// does. Whatever else is wrong with the request is for its handler to say.
+pub(crate) async fn files_for(
+    state: &AppState,
+    caller: &Caller,
+    path: &str,
+    body: &serde_json::Value,
+) -> FilesFor {
+    let text = |name| body.get(name).and_then(serde_json::Value::as_str);
+    let refused = |code, reason: String| {
+        FilesFor::Refused(match openai_gateway::operation_names(path) {
+            Some(_) => access::refusal(path, status_for(code), code, &reason),
+            None => reject(readable_request_id(body), Rejection::new(code, reason)),
+        })
+    };
+    let Some(model) = text("model") else {
+        let reason = "the request must name a model";
+        return refused(ErrorCode::InvalidRequest, reason.to_owned());
+    };
+    // The operation of a typed request is known once it is resolved.
+    let operation = openai_gateway::operation_names(path).unwrap_or_default();
+    let find = async |caller: &Caller| {
+        let operation = &operation;
+        let access = AccessTo { caller, operation };
+        openai_gateway::find_selected_served_model(state, access, model, text("profile")).await
+    };
+    // The request's record is told by whoever answers it.
+    let mut found = find(&caller.principal().clone().into()).await;
+    if matches!(found, Ok(OpenAiServedModelLookup::Denied(_))) {
+        found = find(caller).await;
+    }
+    match found {
+        Ok(OpenAiServedModelLookup::Denied(denial)) => {
+            refused(ErrorCode::AccessDenied, denial.reason)
+        }
+        Ok(OpenAiServedModelLookup::Remote(_)) => FilesFor::Cloud,
+        _ => FilesFor::Runtime,
+    }
+}
+
 /// The model a caller named.
 enum Selected {
     Local(Box<ServedModelStatus>),

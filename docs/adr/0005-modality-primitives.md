@@ -103,12 +103,13 @@ llama.cpp already reports what a loaded model accepts and produces:
   encoded to MP3, Opus, FLAC or AAC with it.
   FFmpeg is host-owned, with the discovery and reason of ADR 0010: without it
   WAV still works and other formats are refused with a reason naming FFmpeg.
-- No runtime reads a media file of another caller as it was sent
-  (amended 2026-12-26). For requests from the network or a connector, Pumas
-  decodes each inline picture and recording itself and passes on a PNG
-  or a WAV that it wrote (`handlers/model_operations/fresh_media.rs`). Video,
-  which Pumas cannot decode, and unreadable files are refused with a reason.
-  Requests of the owner's own apps are passed on as they are.
+- No runtime reads a media file of another caller as it was sent (amended
+  2026-12-26). For requests from the network or a connector, Pumas decodes each
+  inline picture and recording itself and passes on a PNG or a WAV that it
+  wrote (`handlers/model_operations/fresh_media.rs`). It scales a large picture
+  down rather than refuse it, since clients send photos as cameras write them.
+  Video, which Pumas cannot decode, and unreadable files are refused with a
+  reason. Requests of the owner's own apps are passed on as they are.
 - Voices are declarations, not Pumas lists: a runtime's own list (llama.cpp
   `/props` voices) or the model's files (`voice_aliases`, a `voices` list or
   voices file, a speaker-id map, a `voices/` directory), read by

@@ -29,7 +29,7 @@ pub(super) const MAX_DECODED_BYTES: usize = 30 * 192_000 * 2 * 2 + 4096;
 const MAX_ENCODED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 4096;
 /// Far longer than 30 seconds of audio take.
-const TIME_LIMIT: Duration = Duration::from_secs(60);
+pub(super) const TIME_LIMIT: Duration = Duration::from_secs(60);
 
 fn at(file: &[u8], offset: usize, magic: &[u8]) -> bool {
     file.get(offset..)

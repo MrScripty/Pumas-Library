@@ -561,8 +561,8 @@ async fn a_runtime_gets_files_that_pumas_wrote() {
     };
     let jpeg = file(image::ImageFormat::Jpeg);
     let mut sent = with(format!("data:image/jpeg;base64,{jpeg}"));
-    let (status, answer) = network.post("/v1/chat/completions", &sent).await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, said) = network.post("/v1/chat/completions", &sent).await;
+    assert_eq!(status, StatusCode::OK, "{said}");
     let own = crate::request_rules::files(
         crate::request_rules::BodyRules::Chat,
         sent.as_object_mut().unwrap(),
@@ -576,16 +576,25 @@ async fn a_runtime_gets_files_that_pumas_wrote() {
     assert!(!got[0].to_string().contains(&jpeg));
 
     let words = STANDARD.encode("words");
-    let (status, refused) = network
-        .post(
-            "/v1/chat/completions",
-            &with(format!("data:image/png;base64,{words}")),
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    assert!(reason(&refused).contains("could not be read"), "{refused}");
+    // A key without access to the model costs no reading.
+    let ungranted = network.pumas.key().await.0;
+    let mut picture = typed("writer");
+    picture["input"] = json!({"kind": "image", "encoding": "png", "data_base64": words});
+    let unreadable = with(format!("data:image/png;base64,{words}"));
+    for (path, body) in [
+        ("/v1/chat/completions", unreadable),
+        ("/v1/model-operations", picture),
+    ] {
+        let request = network.request(Method::POST, path).bearer_auth(&ungranted);
+        let (status, refused) = answer(request.json(&body)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {refused}");
+        assert!(reason(&refused).contains("not been granted"), "{refused}");
+        let (status, refused) = network.post(path, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
+        assert!(reason(&refused).contains("could not be read"), "{refused}");
+    }
     // Pumas has no way to write a clip anew.
-    let mut clip = crate::access::tests::typed("writer");
+    let mut clip = typed("writer");
     clip["input"] = json!({"kind": "image_messages", "messages": [{"role": "user", "content":
         [{"kind": "video", "encoding": "mp4", "data_base64": words}]}]});
     let (status, refused) = network.post("/v1/model-operations", &clip).await;

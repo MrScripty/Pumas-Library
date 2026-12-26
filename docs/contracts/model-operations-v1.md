@@ -225,9 +225,9 @@ The owner can open these routes to containers and other computers
   refused with its name (400). Media must be in the request, never a URL or a
   path.
 - Pumas decodes each picture and recording itself and gives the runtime a PNG or
-  a WAV that it wrote. At most 4 pictures of up to 4096 pixels a side and 4
-  recordings; a file it cannot read is refused with the reason (400), and so is
-  video.
+  a WAV that it wrote. A picture of more than 4096 pixels a side or 4,194,304 in
+  all is scaled down. A file it cannot read is refused with the reason (400), and
+  so is video. Requests for a cloud model follow the provider's rules instead.
 - The number of requests at once is lower, in total and for each key: 503 with
   `Retry-After`.
 

@@ -12,7 +12,7 @@ use super::settings::requested_host;
 use crate::access::{refusal, Caller};
 use crate::contract::model_operations::ErrorCode;
 use crate::gateway_admission::{held_until_delivered, GATEWAY_RETRY_AFTER_SECONDS};
-use crate::handlers;
+use crate::handlers::{self, FilesFor};
 use crate::http_rejection::{method_not_allowed, route_not_found, HttpRejection};
 use crate::http_transport::RequestDisconnect;
 use crate::request_record::{record_request, RequestRecord};
@@ -379,26 +379,33 @@ async fn check_body(
                 if let Err(reason) = request_rules::check(rules, Sender::Network, &mut body) {
                     return refuse(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, &reason);
                 }
-                // The model gets files that Pumas wrote. They wait for each
-                // other, not for the bodies that are still to be parsed.
-                let object = body.as_object_mut();
-                let files = object.map(|object| request_rules::files(rules, object));
-                if let Some(files) = files.filter(|files| !files.is_empty()) {
+                if holds_files(rules, &mut body) {
+                    // Files wait for each other, not for the bodies that are
+                    // still to be parsed.
                     drop(parsing.take());
-                    match handlers::rewrite_files(files, arrived).await {
-                        Ok(larger) if memory.grow(larger) => {}
-                        Ok(_) => {
-                            return at_capacity(
-                                super::admission::IN_FLIGHT,
-                                "requests from the network, some of them large",
-                            )
-                        }
-                        Err(reason) => {
-                            return refuse(
-                                StatusCode::BAD_REQUEST,
-                                ErrorCode::InvalidRequest,
-                                &reason,
-                            )
+                    match handlers::files_for(&shared.state, &caller, &path, &body).await {
+                        FilesFor::Refused(refused) => return refused,
+                        FilesFor::Cloud => {}
+                        // It gets files that Pumas wrote.
+                        FilesFor::Runtime => {
+                            let object = body.as_object_mut().expect("it holds files");
+                            let files = request_rules::files(rules, object);
+                            match handlers::rewrite_files(files, arrived).await {
+                                Ok(larger) if memory.grow(larger) => {}
+                                Ok(_) => {
+                                    return at_capacity(
+                                        super::admission::IN_FLIGHT,
+                                        "requests from the network, some of them large",
+                                    )
+                                }
+                                Err(reason) => {
+                                    return refuse(
+                                        StatusCode::BAD_REQUEST,
+                                        ErrorCode::InvalidRequest,
+                                        &reason,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -562,6 +569,11 @@ impl Wanted {
             profile: text("profile"),
         })
     }
+}
+
+fn holds_files(rules: BodyRules, body: &mut Value) -> bool {
+    body.as_object_mut()
+        .is_some_and(|object| !request_rules::files(rules, object).is_empty())
 }
 
 /// The `model` field of an upload. One that cannot be read is refused by the

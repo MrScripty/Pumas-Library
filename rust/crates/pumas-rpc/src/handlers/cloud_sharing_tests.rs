@@ -710,6 +710,14 @@ async fn what_a_model_can_do_by_itself_has_to_have_a_limit_too() {
     pumas.lists("/api/v1/models", list(free)).await;
     is(&model()).unwrap();
 
+    // The last price that could be read says nothing of today.
+    let mut old = model();
+    old.entry.model.pricing.as_mut().unwrap().stale_reason = Some("no answer".into());
+    assert!(is(&old)
+        .unwrap_err()
+        .1
+        .contains("could not be read: no answer"));
+
     // It may search with every request, and each search costs.
     let searching = json!({"prompt": "0.000002", "completion": "0.000004", "web_search": "0.01"});
     pumas.lists("/api/v1/models", list(searching)).await;

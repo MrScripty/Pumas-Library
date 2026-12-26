@@ -16,6 +16,17 @@ Do them for each provider you want to use. They should cost a few cents.
 6. **Try what you will use:** a tool call and its result, an image in a prompt, or a model that thinks before it answers.
 7. **Compare the sums after a day**, before you raise the budget. If the provider shows more than Pumas, turn the provider off and report it with both figures. Leave out the key.
 
+## Sharing a model with a network
+
+The **Sharing** page can offer single cloud models to the callers of a connector such as Community Tokens. **They are strangers, and you pay for what they ask.** Prompts go to the provider under your account, and to the provider you answer for them. Many providers forbid sharing or reselling access: read the provider's terms, which the page links, before you accept its notice. Accept it for each provider.
+
+- **Set a budget in US dollars for the network itself**, as much as you are ready to lose. A limit on the key at the provider holds even if Pumas counts wrongly.
+- **A model leaves the network** when the budget has no room for its longest request, and returns when the budget starts again. A caller who leaves early is charged at all the request could have cost, so a few of them can use up a small budget.
+- **Some models cannot be shared**, and the page says why: those without a known price or length, those that search the web at a price, and those that answer with more than text.
+- **OpenRouter:** if your account has the web plugin on with **Prevent overrides**, Pumas cannot turn it off for shared requests. Turn that off before you share.
+- **To stop at once**, turn off sharing, the model, the provider or the budget.
+- **Do not share what comes back to you.** Pumas never offers the models of the network itself. It compares addresses only, so it cannot tell when another gateway, or another Pumas, leads back behind an address of its own.
+
 ## What stays charged
 
 Before a request is sent, Pumas reserves the most it can cost. Afterwards:

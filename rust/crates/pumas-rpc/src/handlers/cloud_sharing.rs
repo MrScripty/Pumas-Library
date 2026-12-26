@@ -146,6 +146,12 @@ fn longest(
             model.provider_name
         )));
     }
+    let old = (facts.pricing.as_ref()).and_then(|pricing| pricing.stale_reason.as_deref());
+    if let Some(reason) = old {
+        return Err(unbounded(format!(
+            "its price of today could not be read: {reason}"
+        )));
+    }
     let searches = stated.is_some_and(|pricing| {
         let is_free = |price: &Price| {
             price

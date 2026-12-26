@@ -645,13 +645,13 @@ the owner money:
   or requests does not limit the cost. Every other budget that covers the
   connector still applies.
 - **A largest request.** A model is offered only when the longest prompt and
-  answer it takes have a known cost. A model without a price, or whose provider
-  states no context window, is not offered: today that is every model of OpenAI
-  and of Ollama's cloud. Nor is one that can do paid work by itself: a model
-  with a price for web searches, and one that OpenRouter lists without a fixed
-  price because it passes the request on to a model of its choice. A web search
-  that the owner's OpenRouter account adds to each request is turned off for
-  every caller but the owner, unless the account forbids that.
+  answer it takes have a known cost. A model without a price of today, or whose
+  provider states no context window, is not offered: today that is every model
+  of OpenAI and of Ollama's cloud. Nor is one that can do paid work by itself:
+  a model with a price for web searches, and one that OpenRouter lists without
+  a fixed price because it passes the request on to a model of its choice. A
+  web search that the owner's OpenRouter account adds to each request is turned
+  off for every caller but the owner, unless the account forbids that.
 - **Withdrawn before it refuses.** The model leaves the connector's list as
   soon as what is spent leaves no room for that largest request, and returns
   when the budget resets, is raised, or the price or provider comes back. What

@@ -432,7 +432,7 @@ pub(crate) fn in_use_hint(error: &std::io::Error) -> Option<&'static str> {
             error.raw_os_error(),
             Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_USER_MAPPED_FILE)
         ))
-    .then_some("it may be open in another program (an app or a runtime using the model); close it")
+    .then_some("it may be open in another program (an app or a runtime using the model), or Pumas has no right to change it; close that program")
 }
 
 /// Shared libraries are loaded as code, not read as data, so they never move:

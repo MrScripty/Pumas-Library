@@ -142,6 +142,7 @@ pub(crate) fn write_record(payload: &Path, volume_id: &str, model: &str, files: 
                 size: *size,
                 sha256: "0".repeat(64),
                 source: None,
+                copied_from: None,
             })
             .collect(),
         created_at: "2026-01-01T00:00:00Z".into(),

@@ -13,15 +13,17 @@ use crate::model_library::volumes::filesystem::{
     write_failure_code, FilesystemProbe,
 };
 use crate::model_library::volumes::finder::{self, OwnVolumes, VolumeFinder};
+use crate::model_library::volumes::homes::{missing_bytes, ModelFiles, Settled};
 use crate::model_library::volumes::journal::{
-    copy_verified, file_identity, new_journal, remove_dir_if_present, remove_file_if_present,
-    replace_with_symlink, sync_dir, sync_tree, CopyControl, CopyError, FileIdentity, JournalKind,
-    JournalPhase, JournalStore, MoveJournal, PayloadManifest, PAYLOAD_RECORD,
+    copy_verified, file_identity, hash_file, new_journal, remove_dir_if_present,
+    remove_file_if_present, replace_with_symlink, sync_dir, sync_tree, CopyControl, CopyError,
+    FileIdentity, JournalKind, JournalPhase, JournalStore, MoveJournal, PayloadManifest,
+    PAYLOAD_RECORD,
 };
 use crate::model_library::volumes::look::LookRefusal;
 use crate::model_library::volumes::placement::{
-    payload_dir, payloads_root, placed_payload, same_path, scan_model_payload, PayloadEntry,
-    PlacedTarget,
+    home_dir, payloads_root, placed_payload, same_path, scan_model_payload, volume_library,
+    PayloadEntry, PlacedCopy, PlacedTarget,
 };
 use crate::model_library::volumes::registry::{
     library_identity, lock_registry, space, LibraryIdentity, RegisteredVolume, VolumeRegistry,
@@ -35,7 +37,7 @@ use crate::model_library::volumes::{
     UnregisterVolumeOutcome, VolumeRefusal, VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION,
     PRIMARY_VOLUME_ID, PRIMARY_VOLUME_LABEL, STAGING_DIR, VOLUME_STATE_DIR,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -48,6 +50,9 @@ const RECOVERY_BACKOFF: Duration = Duration::from_secs(60);
 
 #[cfg(test)]
 type SwitchHook = Box<dyn FnOnce(&ModelLibrary) + Send>;
+/// Told each step of work on homes, with the name of the step.
+#[cfg(test)]
+type StepHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// In-memory owner of running and finished moves.
 pub(crate) struct VolumeService {
@@ -56,7 +61,7 @@ pub(crate) struct VolumeService {
     allow_same_filesystem: AtomicBool,
     moves: StdMutex<HashMap<String, MoveEntry>>,
     /// Journals whose last recovery failed, and when.
-    recovery_failures: StdMutex<HashMap<String, Instant>>,
+    recovery_failures: StdMutex<HashMap<String, (Instant, String)>>,
     /// The library root's identity, kept once known.
     library_identity: StdMutex<Option<LibraryIdentity>>,
     /// How volume checks read filesystem facts and make links; tests stand
@@ -64,8 +69,22 @@ pub(crate) struct VolumeService {
     probe: StdMutex<FilesystemProbe>,
     /// The search for library drives this library does not use.
     finder: Arc<VolumeFinder>,
+    /// Held while files or folders of homes on volumes are changed.
+    homes_lock: StdMutex<()>,
+    /// Cancelled when Pumas closes the library.
+    closing: CopyControl,
+    /// Told when the volumes need another look: a drive came or left, or a
+    /// volume was registered.
+    changed: Arc<tokio::sync::Notify>,
+    /// What reading each connected volume found (ADR 0019 §4).
+    readings: StdMutex<HashMap<String, volume_homes::VolumeReading>>,
     #[cfg(test)]
     crash_point: StdMutex<Option<(JournalPhase, usize)>>,
+    /// The step at which work on homes stops, as if the process ended.
+    #[cfg(test)]
+    stop_at: StdMutex<Option<String>>,
+    #[cfg(test)]
+    at_step: StdMutex<Option<StepHook>>,
     /// Runs once under the switch's lock, before the switch is checked.
     #[cfg(test)]
     before_switch: StdMutex<Option<SwitchHook>>,
@@ -110,6 +129,7 @@ fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl VolumeService {
     pub(crate) fn new(library_root: &Path) -> Self {
+        let changed = Arc::new(tokio::sync::Notify::new());
         Self {
             library_root: library_root.to_path_buf(),
             journals: JournalStore::new(library_root),
@@ -121,9 +141,18 @@ impl VolumeService {
             finder: Arc::new(VolumeFinder::new(
                 library_root,
                 VolumeRegistry::new(library_root, false).state_dir(),
+                Arc::clone(&changed),
             )),
+            changed,
+            homes_lock: StdMutex::new(()),
+            closing: CopyControl::default(),
+            readings: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             crash_point: StdMutex::new(None),
+            #[cfg(test)]
+            stop_at: StdMutex::new(None),
+            #[cfg(test)]
+            at_step: StdMutex::new(None),
             #[cfg(test)]
             before_switch: StdMutex::new(None),
         }
@@ -162,7 +191,14 @@ impl VolumeService {
     fn recently_failed(&self, move_id: &str) -> bool {
         lock(&self.recovery_failures)
             .get(move_id)
-            .is_some_and(|at| at.elapsed() < RECOVERY_BACKOFF)
+            .is_some_and(|(at, _)| at.elapsed() < RECOVERY_BACKOFF)
+    }
+
+    /// Why the last attempt to finish this move failed.
+    pub(super) fn recovery_failure(&self, move_id: &str) -> Option<String> {
+        lock(&self.recovery_failures)
+            .get(move_id)
+            .map(|(_, reason)| reason.clone())
     }
 
     fn running_move(&self, model_id: &str) -> Option<MoveEntry> {
@@ -207,6 +243,7 @@ impl VolumeService {
     #[cfg(test)]
     fn crashes_at(&self, phase: JournalPhase, files_done: usize) -> bool {
         *lock(&self.crash_point) == Some((phase, files_done))
+            || self.stops_at(&format!("{phase:?} {files_done}"))
     }
 
     #[cfg(not(test))]
@@ -248,18 +285,6 @@ impl MovePlan {
 
     fn model_dir(&self) -> &Path {
         &self.journal.model_dir
-    }
-
-    fn payload_dir(&self) -> PathBuf {
-        payload_dir(&self.journal.volume_root, &self.journal.payload_id)
-    }
-
-    fn volume_staging(&self) -> PathBuf {
-        self.journal
-            .volume_root
-            .join(VOLUME_STATE_DIR)
-            .join(STAGING_DIR)
-            .join(&self.journal.move_id)
     }
 }
 
@@ -314,17 +339,17 @@ fn placed_links(model_dir: &Path) -> Vec<(PathBuf, PlacedTarget)> {
         .collect()
 }
 
-fn references_payload(model_dir: &Path, payload_id: &str) -> bool {
+fn references_copy(model_dir: &Path, copy: &PlacedCopy) -> bool {
     placed_links(model_dir)
         .iter()
-        .any(|(_, target)| target.payload_id == payload_id)
+        .any(|(_, target)| copy.holds(target))
 }
 
-/// Whether any link anywhere in the library points into `payload_id`: two
+/// Whether any link anywhere in the library points into `copy`: two
 /// model directories can share one payload (a model directory copied with
 /// its links), so a payload is removed only when nothing links to it. When
 /// part of the library cannot be read, the payload counts as used.
-fn library_references_payload(library_root: &Path, payload_id: &str) -> bool {
+fn library_references_copy(library_root: &Path, copy: &PlacedCopy) -> bool {
     for entry in WalkDir::new(library_root)
         .min_depth(1)
         .into_iter()
@@ -333,12 +358,12 @@ fn library_references_payload(library_root: &Path, payload_id: &str) -> bool {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                tracing::warn!(%error, payload_id, "Part of the library could not be read; the placed copy is kept");
+                tracing::warn!(%error, ?copy, "Part of the library could not be read; the placed copy is kept");
                 return true;
             }
         };
         if entry.file_type().is_symlink()
-            && placed_payload(entry.path()).is_some_and(|target| target.payload_id == payload_id)
+            && placed_payload(entry.path()).is_some_and(|target| copy.holds(&target))
         {
             return true;
         }
@@ -364,8 +389,11 @@ fn library_payload_references(library_root: &Path) -> Option<HashSet<String>> {
             }
         };
         if entry.file_type().is_symlink() {
-            if let Some(target) = placed_payload(entry.path()) {
-                referenced.insert(target.payload_id);
+            if let Some(id) = placed_payload(entry.path())
+                .as_ref()
+                .and_then(PlacedTarget::payload_id)
+            {
+                referenced.insert(id.to_string());
             }
         }
     }
@@ -377,6 +405,19 @@ fn library_payload_references(library_root: &Path) -> Option<HashSet<String>> {
 /// of bytes no model uses, and waits without blocking anything.
 fn blocks_model(journal: &MoveJournal) -> bool {
     journal.kind != JournalKind::DeletePayload && journal.phase == JournalPhase::Switching
+}
+
+/// Files that Windows and macOS put into folders by themselves.
+fn of_the_system(relative: &Path) -> bool {
+    relative.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        name.starts_with("._") || [".DS_Store", "Thumbs.db", "desktop.ini"].contains(&&*name)
+    })
+}
+
+/// Whether `journal` waits only to remove the copy that a move back left.
+pub(super) fn leftover(journal: &MoveJournal) -> bool {
+    journal.kind == JournalKind::ToPrimary && journal.phase == JournalPhase::Cleaning
 }
 
 /// Whether recovering `journal` needs its volume online.
@@ -431,23 +472,25 @@ impl ModelLibrary {
     }
 
     /// Whether a library volume move holds `model_id` so that it must not be
-    /// relocated (reclassified or migrated) now: a move is running or stopped
-    /// while switching, or its placed files are unreadable (their volume
-    /// is offline), which would leave no evidence to classify it by.
+    /// relocated (reclassified or migrated) now: a move is running, stopped
+    /// while switching or has yet to remove the copy it left, its placed files are unreadable (their volume is
+    /// offline), which would leave no evidence to classify it by, or its
+    /// volume takes no change now.
     pub(crate) fn volume_move_holds(&self, model_id: &str, model_dir: &Path) -> bool {
         if self.volumes.running_move(model_id).is_some() {
             return true;
         }
         let journals = self.volumes.journals.list().unwrap_or_default();
-        if journals
-            .iter()
-            .any(|journal| journal.model_id == model_id && blocks_model(journal))
-        {
+        if journals.iter().any(|journal| {
+            // A leftover copy is known by the model's ID and folder.
+            journal.model_id == model_id && (blocks_model(journal) || leftover(journal))
+        }) {
             return true;
         }
         placed_links(model_dir)
             .iter()
             .any(|(relative, _)| !model_dir.join(relative).exists())
+            || self.require_changeable_sync(model_id).is_err()
     }
 
     /// The volumes of this library, where each model's payload is, and moves.
@@ -477,6 +520,9 @@ impl ModelLibrary {
     /// background; follow it with [`Self::list_library_volumes`].
     pub async fn find_library_volumes(&self) -> Result<LibraryVolumesReport> {
         self.volumes.finder.search_again();
+        // What was in the way of a volume may be solved.
+        lock(&self.volumes.readings).retain(|_, reading| reading.refused.is_none());
+        self.volumes.changed.notify_one();
         self.list_library_volumes().await
     }
 
@@ -609,7 +655,15 @@ impl ModelLibrary {
                 Ok(
                     match registry.register(&path, label.as_deref(), take_over)? {
                         Ok(volume) => {
+                            // Its records replace what is known of it here
+                            // (ADR 0019 §4).
+                            library.index.forget_volume_changes(&volume.volume_id)?;
+                            lock(&library.volumes.readings).remove(&volume.volume_id);
                             let resolution = registry.resolve(&volume);
+                            if library.mutation_authority.get().is_some() {
+                                library.read_volumes(false)?;
+                            }
+                            library.volumes.changed.notify_one();
                             RegisterVolumeOutcome::Registered {
                                 volume: registry.describe(&volume, &resolution, 0, 0),
                             }
@@ -698,18 +752,25 @@ impl ModelLibrary {
         self.store_lifetime
             .spawn_blocking(move || library.recover_volume_moves_sync(false))
             .await
-            .map_err(join_error("recover library volume moves"))?
+            .map_err(join_error("recover library volume moves"))??;
+        Ok(())
     }
 
-    /// Online payload roots of registered volumes: the directories a runtime
-    /// may follow placed payload links into.
+    /// The directories of connected volumes that hold model files: a runtime
+    /// may follow placed links into them.
     pub fn online_volume_payload_roots(&self) -> Vec<PathBuf> {
         let registry = self.volumes.registry();
         registry
             .load()
             .unwrap_or_default()
             .iter()
-            .filter_map(|volume| registry.resolve(volume).online_root().map(payloads_root))
+            .filter_map(|volume| {
+                registry
+                    .resolve(volume)
+                    .online_root()
+                    .map(Path::to_path_buf)
+            })
+            .flat_map(|root| [payloads_root(&root), volume_library(&root)])
             .collect()
     }
 
@@ -759,6 +820,12 @@ impl ModelLibrary {
                 tracing::warn!(%error, "Library volume recovery did not finish");
             }
         }
+        if self.mutation_authority.get().is_some() {
+            // Work on homes that is under way reads them itself.
+            if let Ok(_held) = self.volumes.homes_lock.try_lock() {
+                self.read_volumes_held(false)?;
+            }
+        }
         let registry = self.volumes.registry();
         let registered = registry.load()?;
         let resolutions: Vec<VolumeResolution> = registered
@@ -773,6 +840,13 @@ impl ModelLibrary {
         let (journals, unreadable) = self.volumes.journals.list_checked()?;
         let moves = lock(&self.volumes.moves).clone();
 
+        let refusals: HashMap<String, VolumeRefusal> = registered
+            .iter()
+            .filter_map(|volume| {
+                let refusal = self.volumes.changeable_root(&volume.volume_id).err()?;
+                Some((volume.volume_id.clone(), refusal))
+            })
+            .collect();
         let mut placements = Vec::new();
         let mut referenced = HashSet::new();
         let mut local_models = 0_u32;
@@ -783,15 +857,40 @@ impl ModelLibrary {
                 local_models += 1;
                 continue;
             }
-            referenced.extend(links.iter().map(|(_, target)| target.payload_id.clone()));
-            placements.push(self.describe_placement(
+            referenced.extend(
+                links
+                    .iter()
+                    .filter_map(|(_, target)| target.payload_id().map(str::to_string)),
+            );
+            let mut placement = self.describe_placement(
                 &record.id,
                 &links,
                 &registered,
                 &resolutions,
                 &journals,
                 &moves,
-            ));
+            );
+            let refusal = match placement.state {
+                ModelPlacementState::Moving => None,
+                ModelPlacementState::Interrupted => Some(volume_homes::being_switched(&record.id)),
+                ModelPlacementState::Online | ModelPlacementState::Offline => {
+                    refusals.get(&placement.volume_id).cloned()
+                }
+            };
+            if let Some(refusal) = refusal {
+                // What is there of a model that v0.9.0 moved is its weights.
+                // Its records are here, so it can be deleted while the volume
+                // is away.
+                let (link, target) = &links[0];
+                let homed = matches!(target.copy(link), PlacedCopy::Home(_));
+                if homed || refusal.code == VolumeRefusalCode::MoveInProgress {
+                    placement.deletion_refused = Some(refusal.clone());
+                    placement.changes_refused = Some(refusal);
+                } else if refusal.code == VolumeRefusalCode::VolumeOffline {
+                    placement.changes_refused = Some(refusal);
+                }
+            }
+            placements.push(placement);
         }
 
         let primary_space = space(&self.library_root);
@@ -808,6 +907,8 @@ impl ModelLibrary {
             available_bytes: primary_space.1,
             model_count: local_models,
             payload_bytes: 0,
+            changes_refused: None,
+            completing: None,
         }];
         for (volume, resolution) in registered.iter().zip(&resolutions) {
             let on_volume = placements
@@ -816,10 +917,24 @@ impl ModelLibrary {
             let (count, bytes) = on_volume.fold((0_u32, 0_u64), |(count, bytes), placement| {
                 (count + 1, bytes + placement.payload_bytes)
             });
-            volumes.push(registry.describe(volume, resolution, count, bytes));
+            let mut described = registry.describe(volume, resolution, count, bytes);
+            if resolution.online_root().is_some() {
+                described.changes_refused = refusals.get(&volume.volume_id).cloned();
+            }
+            volumes.push(described);
         }
 
         let mut issues = Vec::new();
+        for (volume, resolution) in registered.iter().zip(&resolutions) {
+            if resolution.online_root().is_some() {
+                issues.extend(
+                    self.volumes
+                        .reading(&volume.volume_id)
+                        .unwrap_or_default()
+                        .issues,
+                );
+            }
+        }
         for (path, reason) in unreadable {
             issues.push(LibraryVolumeIssue {
                 code: LibraryVolumeIssueCode::UnreadableJournal,
@@ -842,21 +957,27 @@ impl ModelLibrary {
                 let volume = registered
                     .iter()
                     .find(|volume| volume.volume_id == journal.volume_id);
-                let reason = match volume {
-                    _ if !needs_volume(journal) => format!(
-                        "an unfinished copy of {} in the library is removed by the next recovery",
-                        journal.model_id
-                    ),
-                    Some(volume) => format!(
-                        "leftover files of {} on {} are removed when that volume is connected",
-                        journal.model_id, volume.label
-                    ),
-                    None => format!(
-                        "leftover files of {} are on volume {}, which is not registered; \
+                let model_id = &journal.model_id;
+                let reason = if let Some(why) = self.volumes.recovery_failure(&journal.move_id) {
+                    format!("leftover files of {model_id} are kept: {why}")
+                } else if !needs_volume(journal) {
+                    format!(
+                        "an unfinished copy of {model_id} in the library is removed by the next \
+                         recovery"
+                    )
+                } else if let Some(volume) = volume {
+                    format!(
+                        "leftover files of {model_id} on {} are removed when that volume is \
+                         connected",
+                        volume.label
+                    )
+                } else {
+                    format!(
+                        "leftover files of {model_id} are on volume {}, which is not registered; \
                          the journal is kept, and the files are removed if that volume is added \
                          again",
-                        journal.model_id, journal.volume_id
-                    ),
+                        journal.volume_id
+                    )
                 };
                 issues.push(LibraryVolumeIssue {
                     code: LibraryVolumeIssueCode::CleanupPending,
@@ -942,6 +1063,14 @@ impl ModelLibrary {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
+        // Copies of these weights go on, or start again, by themselves.
+        let taking_in: HashSet<String> = self
+            .index
+            .homes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|home| home.payload_id)
+            .collect();
         let mut issues = Vec::new();
         // Walked once, and only when some payload is not in the index.
         let mut on_disk: Option<Option<HashSet<String>>> = None;
@@ -984,7 +1113,11 @@ impl ModelLibrary {
                 });
             }
             for staging in entries(root.join(VOLUME_STATE_DIR).join(STAGING_DIR)) {
-                if journaled(&name(&staging)) {
+                let staging_name = name(&staging);
+                let added = staging_name
+                    .strip_prefix(volume_homes::ADDED)
+                    .is_some_and(|payload| taking_in.contains(payload));
+                if added || journaled(&staging_name) {
                     continue;
                 }
                 issues.push(LibraryVolumeIssue {
@@ -1045,13 +1178,25 @@ impl ModelLibrary {
         }
     }
 
-    fn volume_of_payload(
+    /// The volume holding the file that `link`, relative to its model folder,
+    /// points to.
+    fn volume_of_copy(
         &self,
         target: &PlacedTarget,
+        link: &Path,
         registered: &[RegisteredVolume],
     ) -> Option<String> {
-        if let Ok(Some(manifest)) = self.volumes.journals.read_manifest(&target.payload_id) {
-            return Some(manifest.volume_id);
+        match target.copy(link) {
+            PlacedCopy::Payload(id) => {
+                if let Ok(Some(manifest)) = self.volumes.journals.read_manifest(&id) {
+                    return Some(manifest.volume_id);
+                }
+            }
+            PlacedCopy::Home(id) => {
+                if let Ok(Some(home)) = self.index.home_of(&id) {
+                    return Some(home.volume_id);
+                }
+            }
         }
         registered
             .iter()
@@ -1068,16 +1213,13 @@ impl ModelLibrary {
         journals: &[MoveJournal],
         moves: &HashMap<String, MoveEntry>,
     ) -> ModelPlacement {
-        let (_, first) = &links[0];
+        let (first_link, first) = &links[0];
         let volume_id = self
-            .volume_of_payload(first, registered)
+            .volume_of_copy(first, first_link, registered)
             .unwrap_or_else(|| "unregistered".to_string());
         let manifest = self
-            .volumes
-            .journals
-            .read_manifest(&first.payload_id)
-            .ok()
-            .flatten();
+            .payload_id_of(&first.copy(first_link))
+            .and_then(|id| self.volumes.journals.read_manifest(&id).ok().flatten());
         let payload_bytes = links
             .iter()
             .map(|(relative, target)| {
@@ -1125,7 +1267,12 @@ impl ModelLibrary {
                             !self.library_root.join(model_id).join(relative).exists()
                         })
                         .count();
-                    if missing == 0 {
+                    if let Some(problem) = (missing == 0)
+                        .then(|| self.placed_files_problem(model_id))
+                        .flatten()
+                    {
+                        (ModelPlacementState::Offline, Some(problem))
+                    } else if missing == 0 {
                         (ModelPlacementState::Online, None)
                     } else {
                         (
@@ -1145,6 +1292,16 @@ impl ModelLibrary {
             reason,
             placed_files: u32::try_from(links.len()).unwrap_or(u32::MAX),
             payload_bytes,
+            changes_refused: None,
+            deletion_refused: None,
+        }
+    }
+
+    /// The record of the files in `copy`, by its ID.
+    fn payload_id_of(&self, copy: &PlacedCopy) -> Option<String> {
+        match copy {
+            PlacedCopy::Payload(id) => Some(id.clone()),
+            PlacedCopy::Home(id) => self.index.home_of(id).ok().flatten()?.payload_id,
         }
     }
 
@@ -1185,20 +1342,31 @@ impl ModelLibrary {
         let registered = registry.load()?;
         let mut users = BTreeSet::new();
         for record in self.index.list_all()? {
-            for (_, target) in placed_links(&self.library_root.join(&record.id)) {
-                if self.volume_of_payload(&target, &registered).as_deref() == Some(volume_id) {
+            for (link, target) in placed_links(&self.library_root.join(&record.id)) {
+                if self.volume_of_copy(&target, &link, &registered).as_deref() == Some(volume_id) {
                     users.insert(record.id.clone());
                 }
             }
         }
-        let online = registry.resolve(&volume).online_root().is_some();
+        let resolution = registry.resolve(&volume);
+        users.extend(
+            self.index
+                .homes()?
+                .into_iter()
+                .filter(|home| home.volume_id == volume_id)
+                .map(|home| home.model_id),
+        );
+        let online = resolution.online_root().is_some();
         let mut forgotten = Vec::new();
+        let mut left_there = BTreeSet::new();
         for journal in self.volumes.journals.list()? {
             if journal.volume_id != volume_id {
                 continue;
             }
-            if blocks_model(&journal) || online {
+            if blocks_model(&journal) {
                 users.insert(journal.model_id);
+            } else if online {
+                left_there.insert(journal.model_id);
             } else {
                 forgotten.push(journal);
             }
@@ -1217,9 +1385,32 @@ impl ModelLibrary {
             )
             .into());
         }
+        if !left_there.is_empty() {
+            let shown: Vec<_> = left_there.iter().take(5).cloned().collect();
+            return Ok(VolumeRefusal::new(
+                VolumeRefusalCode::VolumeInUse,
+                format!(
+                    "{} still holds what an unfinished move left of {} model(s) ({}); the list of \
+                     volumes says why, and what to do",
+                    volume.label,
+                    left_there.len(),
+                    shown.join(", ")
+                ),
+            )
+            .into());
+        }
         // The volume is offline and only cleanup waited for it: that cleanup
         // is given up with the volume, and its leftover files stay on it.
         for journal in forgotten {
+            if journal.kind == JournalKind::ToPrimary {
+                let staging = self.volumes.journals.primary_staging(&journal.move_id);
+                if journal.phase == JournalPhase::Verified && staging.is_dir() {
+                    // A finished copy waits in the library, and the report
+                    // says so.
+                    continue;
+                }
+                remove_dir_if_present(&staging)?;
+            }
             tracing::warn!(
                 volume_id,
                 model_id = journal.model_id,
@@ -1228,7 +1419,12 @@ impl ModelLibrary {
             );
             self.volumes.journals.remove(&journal.move_id)?;
         }
+        if let Some(root) = resolution.online_root() {
+            self.remove_empty_volume_library(root);
+        }
         registry.unregister(&guard, volume_id)?;
+        self.index.forget_volume_changes(volume_id)?;
+        lock(&self.volumes.readings).remove(volume_id);
         Ok(UnregisterVolumeOutcome::Unregistered {
             volume_id: volume_id.to_string(),
         })
@@ -1259,6 +1455,29 @@ impl ModelLibrary {
                     "{model_id} is being moved, or a move of it stopped while switching files and \
                      waits for recovery"
                 ),
+            );
+        }
+        if let Some(journal) = self
+            .volumes
+            .journals
+            .list()?
+            .iter()
+            .find(|journal| journal.model_id == model_id && leftover(journal))
+            .filter(|_| volume_id != PRIMARY_VOLUME_ID)
+        {
+            return refusal(
+                VolumeRefusalCode::MoveInProgress,
+                match self.volumes.recovery_failure(&journal.move_id) {
+                    Some(reason) => format!("the former copy of {model_id} is kept: {reason}"),
+                    None if journal.home => format!(
+                        "the former copy of {model_id} on another volume is not removed yet. \
+                         Connect that volume first"
+                    ),
+                    None => format!(
+                        "the former copy of {model_id} on another volume is not removed yet. \
+                         Connect that volume first, or remove it from the library"
+                    ),
+                },
             );
         }
         let external = serde_json::to_value(StorageKind::ExternalReference)
@@ -1361,8 +1580,8 @@ impl ModelLibrary {
         };
         if scan.placed().next().is_some() {
             let registered = registry.load()?;
-            let all_here = scan.placed().all(|(_, target)| {
-                self.volume_of_payload(target, &registered).as_deref() == Some(volume_id)
+            let all_here = scan.placed().all(|(link, target)| {
+                self.volume_of_copy(target, link, &registered).as_deref() == Some(volume_id)
             });
             return if all_here && scan.regular_count() == 0 {
                 refusal(
@@ -1408,6 +1627,9 @@ impl ModelLibrary {
                 );
             }
         };
+        if let Some(refused) = self.home_is_taken(model_id, &volume.label, &volume_root)? {
+            return Ok(Err(refused));
+        }
         let mut files = Vec::new();
         for entry in &scan.entries {
             if let PayloadEntry::Regular { relative, size, .. } = entry {
@@ -1424,7 +1646,20 @@ impl ModelLibrary {
         }
         // Space first, so a full volume is refused with both numbers.
         let bytes_total: u64 = files.iter().map(|file| file.size).sum();
-        if let Some(refused) = insufficient_space(&volume_root, bytes_total, &volume.label) {
+        let small_files = ModelFiles::read(model_dir)
+            .map(|files| {
+                files
+                    .regular
+                    .iter()
+                    .filter(|(_, weight)| !**weight)
+                    .filter_map(|(file, _)| std::fs::metadata(model_dir.join(file)).ok())
+                    .map(|metadata| metadata.len())
+                    .sum()
+            })
+            .unwrap_or(0_u64);
+        if let Some(refused) =
+            insufficient_space(&volume_root, bytes_total + small_files, &volume.label)
+        {
             return Ok(Err(refused));
         }
         // Before anything is copied: the volume takes writes, and the model
@@ -1466,15 +1701,18 @@ impl ModelLibrary {
         }
         let payload_id = uuid::Uuid::new_v4().to_string();
         Ok(Ok(MovePlan {
-            journal: new_journal(
-                JournalKind::ToVolume,
-                model_id,
-                model_dir,
-                volume_id,
-                &volume_root,
-                &payload_id,
-                bytes_total,
-            ),
+            journal: MoveJournal {
+                home: true,
+                ..new_journal(
+                    JournalKind::ToVolume,
+                    model_id,
+                    model_dir,
+                    volume_id,
+                    &volume_root,
+                    &payload_id,
+                    bytes_total,
+                )
+            },
             files,
             model_dir_identity: Some(model_dir_identity),
             manifest: None,
@@ -1490,23 +1728,21 @@ impl ModelLibrary {
         registry: &VolumeRegistry,
     ) -> Result<std::result::Result<MovePlan, VolumeRefusal>> {
         let placed: Vec<(&Path, &PlacedTarget)> = scan.placed().collect();
-        let Some((_, first)) = placed.first() else {
+        let Some((first_link, first)) = placed.first() else {
             return refusal(
                 VolumeRefusalCode::AlreadyOnVolume,
                 format!("{model_id} is already on {PRIMARY_VOLUME_LABEL}"),
             );
         };
-        if placed
-            .iter()
-            .any(|(_, target)| target.payload_id != first.payload_id)
-        {
+        let copy = first.copy(first_link);
+        if placed.iter().any(|(_, target)| !copy.holds(target)) {
             return refusal(
                 VolumeRefusalCode::SplitPlacement,
                 format!("{model_id} has files in more than one copy on other volumes"),
             );
         }
         let registered = registry.load()?;
-        let Some(volume_id) = self.volume_of_payload(first, &registered) else {
+        let Some(volume_id) = self.volume_of_copy(first, first_link, &registered) else {
             return refusal(
                 VolumeRefusalCode::VolumeNotFound,
                 format!(
@@ -1533,7 +1769,30 @@ impl ModelLibrary {
                 );
             }
         };
-        let manifest = match self.volumes.journals.read_manifest(&first.payload_id) {
+        let home = copy == PlacedCopy::Home(model_id.to_string());
+        if home {
+            let users = self.users_of_home(model_id)?;
+            if !users.is_empty() {
+                return refusal(
+                    VolumeRefusalCode::NotMovable,
+                    format!(
+                        "{} use(s) files of {model_id} on {}; move or delete it first",
+                        users.join(", "),
+                        volume.label
+                    ),
+                );
+            }
+            // Its records are read from there once more, and removed there.
+            if let Err(error) = self.require_changeable_sync(model_id) {
+                return refusal(
+                    self.volume_refusal(model_id)?
+                        .map_or(VolumeRefusalCode::RecordsUnreadable, |refused| refused.code),
+                    error.to_string(),
+                );
+            }
+        }
+        let payload_id = self.payload_id_of(&copy).unwrap_or_default();
+        let manifest = match self.volumes.journals.read_manifest(&payload_id) {
             Ok(manifest) => manifest,
             Err(error) => {
                 return refusal(
@@ -1541,14 +1800,14 @@ impl ModelLibrary {
                     format!(
                         "the record of the copy of {model_id} on its volume ({}) cannot be read: {error}; \
                          the files there are left as they are",
-                        self.volumes.journals.manifest_path(&first.payload_id).display()
+                        self.volumes.journals.manifest_path(&payload_id).display()
                     ),
                 );
             }
         };
         let mut files = Vec::new();
         for (relative, target) in &placed {
-            let source = payload_dir(&volume_root, &target.payload_id).join(&target.relative);
+            let source = target.at(&volume_root);
             let size = match std::fs::metadata(&source) {
                 Ok(metadata) if metadata.is_file() => metadata.len(),
                 _ => {
@@ -1570,10 +1829,58 @@ impl ModelLibrary {
                 link_target: std::fs::read_link(model_dir.join(relative)).ok(),
             });
         }
+        if home {
+            // The one on the volume would go with its folder.
+            let folder = home_dir(&volume_root, model_id);
+            if let Some(relative) = crate::model_library::volumes::homes::two_versions(
+                model_dir,
+                &folder,
+                &self.volumes.closing,
+            )? {
+                return refusal(
+                    VolumeRefusalCode::FilesDiffer,
+                    volume_home_moves::two_versions(&relative, model_id),
+                );
+            }
+        }
+        let folder = copy.dir(&volume_root);
+        // The home of another model stays there.
+        // A copy that another model uses stays too.
+        if matches!(copy, PlacedCopy::Payload(_)) && self.users_of_copy(model_id, &copy)?.is_empty()
+        {
+            let moved = |file: &Path| placed.iter().any(|(_, target)| target.relative == file);
+            if let Some(only) = self.only_in_copy(&payload_id, &folder, model_dir, moved)? {
+                let another = std::fs::symlink_metadata(model_dir.join(&only)).is_ok();
+                return refusal(
+                    VolumeRefusalCode::FilesDiffer,
+                    format!(
+                        "{} in {} is {}, and moving {model_id} would lose it. Keep it under a new \
+                         name in {}, or take it out of that folder, first",
+                        only.display(),
+                        folder.display(),
+                        if another {
+                            "another version than the one in the library"
+                        } else {
+                            "not in the library"
+                        },
+                        model_dir.display()
+                    ),
+                );
+            }
+        }
         // The copies are staged under the library's state directory on the
         // primary volume: it must take writes now, and hold each file.
         let bytes_total: u64 = files.iter().map(|file| file.size).sum();
-        if let Some(refused) = insufficient_space(&self.library_root, bytes_total, "the library") {
+        let small_files = if home {
+            ModelFiles::read(&folder)
+                .map(|files| missing_bytes(&folder, &files, model_dir))
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        if let Some(refused) =
+            insufficient_space(&self.library_root, bytes_total + small_files, "the library")
+        {
             return Ok(Err(refused));
         }
         let state_dir = registry.state_dir();
@@ -1591,15 +1898,18 @@ impl ModelLibrary {
             return Ok(Err(refused));
         }
         Ok(Ok(MovePlan {
-            journal: new_journal(
-                JournalKind::ToPrimary,
-                model_id,
-                model_dir,
-                &volume_id,
-                &volume_root,
-                &first.payload_id,
-                bytes_total,
-            ),
+            journal: MoveJournal {
+                home,
+                ..new_journal(
+                    JournalKind::ToPrimary,
+                    model_id,
+                    model_dir,
+                    &volume_id,
+                    &volume_root,
+                    &payload_id,
+                    bytes_total,
+                )
+            },
             files,
             model_dir_identity: Some(model_dir_identity),
             manifest,
@@ -1700,11 +2010,10 @@ impl ModelLibrary {
         if let Err(error) = recorded {
             return self.abandon_copy(&journal, CopyError::Io(error));
         }
-        let published = journals
+        let recorded = journals
             .write_manifest(&PayloadManifest::new(&journal))
-            .and_then(|()| journals.write(&journal))
-            .and_then(|()| publish_staging(&staging, &plan.payload_dir()));
-        if let Err(error) = published {
+            .and_then(|()| journals.write(&journal));
+        if let Err(error) = recorded {
             return self.abandon_copy(&journal, CopyError::Io(error));
         }
         if self.volumes.crashes_at(JournalPhase::Verified, 0) {
@@ -1718,6 +2027,8 @@ impl ModelLibrary {
                 return end;
             }
         };
+        // Reading a volume may hold this for long, so before the last check.
+        let _homes = lock(&self.volumes.homes_lock);
         self.run_before_switch();
         if let Err(reason) = validate_unchanged(plan) {
             self.discard_unswitched(&journal);
@@ -1725,7 +2036,7 @@ impl ModelLibrary {
         }
         // The originals are replaced only while the volume is still the
         // registered one and holds every verified copy.
-        if let Err((code, reason)) = self.verify_payload_for_switch(&journal) {
+        if let Err((code, reason)) = self.verify_copies_for_switch(&journal, &staging) {
             self.discard_unswitched(&journal);
             return MoveEnd::Failed(code, reason);
         }
@@ -1741,22 +2052,41 @@ impl ModelLibrary {
             return MoveEnd::Failed(refused.code, refused.reason);
         }
         entry.set_phase(ModelMovePhase::Switching);
-        journal.phase = JournalPhase::Switching;
-        if let Err(error) = journals.write(&journal) {
-            let (code, reason) = self.copy_failure(&journal, &error);
-            self.discard_unswitched(&journal);
-            return MoveEnd::Failed(code, reason);
+        if let Err(end) = self.give_home(&mut journal, &staging) {
+            return end;
         }
-        let payload = plan.payload_dir();
-        for (index, file) in journal.files.iter().enumerate() {
+        // That took a while. Nothing on the main drive is replaced yet.
+        if let Err(reason) = validate_unchanged(plan) {
+            return match self.take_home_back(&mut journal, &staging) {
+                Ok(()) => {
+                    self.discard_unswitched(&journal);
+                    MoveEnd::Failed(VolumeRefusalCode::ChangedDuringMove, reason)
+                }
+                Err(undo) => MoveEnd::Interrupted(format!(
+                    "{reason}, and the move could not be stepped back ({undo}); recovery \
+                     finishes it"
+                )),
+            };
+        }
+        let payload = journal.copy_dir();
+        for (index, file) in journal.files.clone().iter().enumerate() {
             if self.volumes.crashes_at(JournalPhase::Switching, index) {
                 return MoveEnd::Interrupted("simulated crash".into());
             }
-            if let Err(error) = replace_with_symlink(
-                &plan.model_dir().join(&file.relative),
-                &payload.join(&file.relative),
-                &journal.move_id,
-            ) {
+            if !planned_file(plan, &file.relative).is_some_and(|file| is_unchanged(plan, file)) {
+                self.keep_newer_file(&journal, &file.relative);
+                continue;
+            }
+            let copy = payload.join(&file.relative);
+            let replaced = crate::model_library::volumes::homes::require_copy(&copy, file.size)
+                .and_then(|()| {
+                    replace_with_symlink(
+                        &plan.model_dir().join(&file.relative),
+                        &copy,
+                        &journal.move_id,
+                    )
+                });
+            if let Err(error) = replaced {
                 let source = match &error {
                     PumasError::Io {
                         source: Some(source),
@@ -1770,15 +2100,12 @@ impl ModelLibrary {
                 if index == 0 && untouched {
                     // Nothing is switched yet (a file mapped by a runtime
                     // passes the check above but cannot be renamed over on
-                    // Windows): the move ends with the model whole. The
-                    // journal steps back to Verified first, so whatever
-                    // the discard cannot finish now, recovery discards too
-                    // rather than rolling the move forward.
-                    journal.phase = JournalPhase::Verified;
-                    if let Err(write) = journals.write(&journal) {
+                    // Windows): the move ends with the model whole. Whatever
+                    // cannot be undone now, recovery finishes.
+                    if let Err(undo) = self.take_home_back(&mut journal, &staging) {
                         return MoveEnd::Interrupted(format!(
                             "switching {} failed ({error}) and the move could not be \
-                             stepped back ({write}); recovery finishes it",
+                             stepped back ({undo}); recovery finishes it",
                             file.relative.display()
                         ));
                     }
@@ -1833,24 +2160,28 @@ impl ModelLibrary {
                 CopyError::Io(PumasError::io_with_path(error, &staging)),
             );
         }
-        let payload = plan.payload_dir();
+        let payload = journal.copy_dir();
         let mut verified = Vec::new();
         for (index, file) in plan.files.iter().enumerate() {
             if self.volumes.crashes_at(JournalPhase::Copying, index) {
                 return MoveEnd::Interrupted("simulated crash".into());
             }
-            let placed = file
+            let source = file
                 .link_target
                 .as_deref()
                 .and_then(crate::model_library::volumes::placement::parse_placed_target)
-                .map(|target| target.relative)
-                .unwrap_or_else(|| file.relative.clone());
+                .map(|target| target.at(&journal.volume_root))
+                .unwrap_or_else(|| payload.join(&file.relative));
+            let placed = source
+                .strip_prefix(&payload)
+                .unwrap_or(&file.relative)
+                .to_path_buf();
             let expected = plan
                 .manifest
                 .as_ref()
                 .and_then(|manifest| manifest.file(&placed).or(manifest.file(&file.relative)));
             match copy_verified(
-                &payload.join(&placed),
+                &source,
                 &staging.join(&file.relative),
                 &staging,
                 expected,
@@ -1858,6 +2189,7 @@ impl ModelLibrary {
             ) {
                 Ok(mut copied) => {
                     copied.relative = file.relative.clone();
+                    copied.copied_from = (placed != file.relative).then_some(placed);
                     verified.push(copied);
                 }
                 Err(error) => return self.abandon_copy(&journal, error),
@@ -1883,10 +2215,20 @@ impl ModelLibrary {
                 return end;
             }
         };
+        // Reading a volume may hold this for long, so before the last check.
+        let _homes = lock(&self.volumes.homes_lock);
         self.run_before_switch();
         if let Err(reason) = validate_unchanged(plan) {
             self.discard_unswitched(&journal);
             return MoveEnd::Failed(VolumeRefusalCode::ChangedDuringMove, reason);
+        }
+        if journal.home {
+            // The records of the home are read once more, so nothing it holds
+            // is left behind.
+            if let Err(reason) = self.read_home_again(&journal) {
+                self.discard_unswitched(&journal);
+                return MoveEnd::Failed(VolumeRefusalCode::ChangedDuringMove, reason);
+            }
         }
         // Every staged copy must still be there before a link is replaced.
         if let Some(missing) = journal.files.iter().find(|file| {
@@ -1915,6 +2257,24 @@ impl ModelLibrary {
                 return MoveEnd::Interrupted("simulated crash".into());
             }
             let path = plan.model_dir().join(&file.relative);
+            if !planned_file(plan, &file.relative).is_some_and(|file| is_unchanged(plan, file)) {
+                let reason = format!("{} changed while it was moved", file.relative.display());
+                if index == 0 {
+                    // Nothing is switched. Recovery must not look for staged
+                    // files that are already discarded.
+                    journal.phase = JournalPhase::Verified;
+                    if let Err(error) = journals.write(&journal) {
+                        return MoveEnd::Interrupted(format!(
+                            "{reason}, and the move could not be stepped back ({error})"
+                        ));
+                    }
+                    self.discard_unswitched(&journal);
+                    return MoveEnd::Failed(VolumeRefusalCode::ChangedDuringMove, reason);
+                }
+                return MoveEnd::Interrupted(format!(
+                    "{reason}; it is kept, and so is the copy on the other volume"
+                ));
+            }
             let renamed = std::fs::rename(staging.join(&file.relative), &path)
                 .map_err(|error| PumasError::io_with_path(error, &path))
                 .and_then(|()| path.parent().map_or(Ok(()), sync_dir));
@@ -1933,7 +2293,9 @@ impl ModelLibrary {
                  volume could not be scheduled for removal: {error}"
             ));
         }
-        drop(guard);
+        if !journal.home {
+            drop(guard);
+        }
         self.after_switch(&journal.model_id);
         if self.volumes.crashes_at(JournalPhase::Cleaning, 0) {
             return MoveEnd::Interrupted("simulated crash".into());
@@ -2023,6 +2385,21 @@ impl ModelLibrary {
         }
     }
 
+    /// `folder` is really not on the journal's volume, rather than out of
+    /// sight because the drive was pulled out.
+    pub(super) fn require_gone(&self, journal: &MoveJournal, folder: &Path) -> Result<()> {
+        self.volume_still_online(journal)
+            .map_err(PumasError::Other)?;
+        match std::fs::symlink_metadata(folder) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(_) => Err(PumasError::Other(format!(
+                "{} is still there",
+                folder.display()
+            ))),
+            Err(error) => Err(PumasError::io_with_path(error, folder)),
+        }
+    }
+
     /// Create this move's private staging directory on the volume, only
     /// after proving the volume is the registered one. Nothing above the
     /// volume's own state directory is ever created, so an unmounted mount
@@ -2032,7 +2409,7 @@ impl ModelLibrary {
         let root = self.volume_still_online(&plan.journal).map_err(offline)?;
         let state = root.join(VOLUME_STATE_DIR);
         let staging_root = state.join(STAGING_DIR);
-        let staging = plan.volume_staging();
+        let staging = plan.journal.volume_staging();
         let created = create_dir_once(&staging_root)
             .and_then(|()| sync_dir(&state))
             .and_then(|()| {
@@ -2052,9 +2429,10 @@ impl ModelLibrary {
     /// Under the switch's lock: the volume is still the registered one at
     /// the planned root, and every verified copy is a complete regular file
     /// on it.
-    fn verify_payload_for_switch(
+    fn verify_copies_for_switch(
         &self,
         journal: &MoveJournal,
+        copies: &Path,
     ) -> std::result::Result<(), (VolumeRefusalCode, String)> {
         let root = self.volume_still_online(journal).map_err(|reason| {
             (
@@ -2063,9 +2441,8 @@ impl ModelLibrary {
             )
         })?;
         let volume_device = device_of(&root);
-        let payload = payload_dir(&root, &journal.payload_id);
         for file in &journal.files {
-            let copy = payload.join(&file.relative);
+            let copy = copies.join(&file.relative);
             let complete = std::fs::symlink_metadata(&copy).is_ok_and(|metadata| {
                 metadata.is_file()
                     && metadata.len() == file.size
@@ -2126,13 +2503,18 @@ impl ModelLibrary {
                 format!("{reason}; the copy stopped ({error}) and {unchanged}"),
             );
         }
-        let code = match error {
-            PumasError::Io {
-                source: Some(source),
-                ..
-            } => write_failure_code(source),
+        let source = match error {
+            PumasError::Io { source, .. } => source.as_ref(),
             _ => None,
         };
+        // Windows does not rename a folder with an open file in it.
+        if let Some(hint) = source.and_then(in_use_hint) {
+            return (
+                VolumeRefusalCode::FileInUse,
+                format!("a file or folder of the model could not be changed ({error}); {hint}. The model was not changed"),
+            );
+        }
+        let code = source.and_then(write_failure_code);
         // The drive the failing write was on: the move's records (journal,
         // manifest) and a move home are written to the primary volume.
         let on_primary = match error {
@@ -2173,7 +2555,17 @@ impl ModelLibrary {
     /// step fails, or the volume is not the registered one now, the journal
     /// stays and recovery retries (it holds no model).
     fn discard_unswitched(&self, journal: &MoveJournal) {
-        let result = match journal.kind {
+        if let Err(error) = self.try_discard_unswitched(journal) {
+            tracing::warn!(
+                move_id = journal.move_id,
+                %error,
+                "Could not discard an unfinished move; recovery retries"
+            );
+        }
+    }
+
+    fn try_discard_unswitched(&self, journal: &MoveJournal) -> Result<()> {
+        match journal.kind {
             JournalKind::ToVolume => {
                 let registry = self.volumes.registry();
                 let root = registry
@@ -2192,41 +2584,192 @@ impl ModelLibrary {
                             move_id = journal.move_id,
                             "An unfinished copy waits for its volume to be removed"
                         );
-                        return;
+                        return Ok(());
                     }
                     Some(root) => {
-                        let staging = root
-                            .join(VOLUME_STATE_DIR)
-                            .join(STAGING_DIR)
-                            .join(&journal.move_id);
-                        let payload = payload_dir(&root, &journal.payload_id);
-                        if library_references_payload(&self.library_root, &journal.payload_id) {
+                        let here = MoveJournal {
+                            volume_root: root,
+                            ..journal.clone()
+                        };
+                        if !journal.home
+                            && library_references_copy(&self.library_root, &journal.copy())
+                        {
                             // Never remove bytes a model links to.
                             Err(PumasError::Other(
                                 "a model links to the copied payload".into(),
                             ))
                         } else {
-                            remove_dir_if_present(&staging)
-                                .and_then(|()| remove_dir_if_present(&payload))
+                            // A folder in `library/` is a home: only its own
+                            // staging is this move's to remove.
+                            self.require_still_there(&here, &here.volume_staging())?;
+                            remove_dir_if_present(&here.volume_staging())
                                 .and_then(|()| {
-                                    self.volumes.journals.remove_manifest(&journal.payload_id)
+                                    let folder = here.copy_dir();
+                                    if journal.home || !folder.is_dir() {
+                                        return Ok(());
+                                    }
+                                    if !journal.model_deleted {
+                                        // The originals should all be there.
+                                        self.require_nothing_only_in_copy(
+                                            journal,
+                                            &folder,
+                                            |_| false,
+                                        )?;
+                                    }
+                                    remove_dir_if_present(&folder)
                                 })
+                                .and_then(|()| self.forget_payload(&journal.payload_id))
                         }
                     }
                 }
             }
             JournalKind::ToPrimary => {
-                remove_dir_if_present(&self.volumes.journals.primary_staging(&journal.move_id))
+                let staging = self.volumes.journals.primary_staging(&journal.move_id);
+                self.require_still_there(journal, &staging)?;
+                remove_dir_if_present(&staging)
             }
             JournalKind::DeletePayload => Ok(()),
+        }?;
+        self.volumes.journals.remove(&journal.move_id)
+    }
+
+    /// Fail when the finished copy in `staged` may be the only one of a file:
+    /// the one it was made from is gone, or its volume is away.
+    fn require_still_there(&self, journal: &MoveJournal, staged: &Path) -> Result<()> {
+        if journal.phase != JournalPhase::Verified || journal.model_deleted || !staged.is_dir() {
+            return Ok(());
+        }
+        // One of another size may be cut off, or another version. The copy is
+        // the last one of the old version then, so a person decides.
+        let is_file = |path: PathBuf, size: u64| {
+            std::fs::metadata(path).is_ok_and(|now| now.is_file() && now.len() == size)
         };
-        match result.and_then(|()| self.volumes.journals.remove(&journal.move_id)) {
-            Ok(()) => {}
-            Err(error) => tracing::warn!(
-                move_id = journal.move_id,
-                %error,
-                "Could not discard an unfinished move; recovery retries"
-            ),
+        let from_volume = journal.kind == JournalKind::ToPrimary;
+        let online = !from_volume || self.volume_still_online(journal).is_ok();
+        for file in &journal.files {
+            let there = online
+                && (is_file(journal.model_dir.join(&file.relative), file.size)
+                    || (from_volume && is_file(journal.copy_dir().join(file.there()), file.size)));
+            if !there {
+                return Err(PumasError::Other(format!(
+                    "{} of {} is missing, changed or away where it was copied from, so the copy in {} \
+                     may be the only one. {} what you still need and delete that folder",
+                    file.relative.display(),
+                    journal.model_id,
+                    staged.display(),
+                    if from_volume {
+                        "Connect its volume, or copy"
+                    } else {
+                        "Copy"
+                    },
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Fail unless every file of a move back is in the library, as the move
+    /// left it: the copy at `folder` may be the only whole one of a file that
+    /// is missing, shorter or written since. Pumas cannot tell an unfinished
+    /// copy from another version, so a person decides then. The same holds for
+    /// a file of the copy that was changed since, on another computer.
+    pub(super) fn require_moved_back(&self, journal: &MoveJournal, folder: &Path) -> Result<()> {
+        let copy = std::fs::canonicalize(folder)
+            .map_err(|error| PumasError::io_with_path(error, folder))?;
+        for file in &journal.files {
+            let path = journal.model_dir.join(&file.relative);
+            let as_moved = std::fs::symlink_metadata(&path)
+                .is_ok_and(|now| now.is_file() && now.len() == file.size)
+                && std::fs::canonicalize(&path).is_ok_and(|real| !real.starts_with(&copy))
+                && !self.volumes.journals.written_since(journal, &path);
+            let there = folder.join(file.there());
+            let changed = std::fs::symlink_metadata(&there).is_ok_and(|now| {
+                now.len() != file.size || self.volumes.journals.written_since(journal, &there)
+            });
+            if changed {
+                return Err(PumasError::Other(format!(
+                    "{} was changed since the model was moved back. Copy what you still need from \
+                     {}, then delete that folder",
+                    there.display(),
+                    folder.display()
+                )));
+            }
+            if !as_moved {
+                return Err(PumasError::Other(format!(
+                    "{} is missing, or was changed since the model was moved back. Copy what you \
+                     still need from {}, then delete that folder",
+                    path.display(),
+                    folder.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// A file in the v0.9.0 copy `folder` that a move back would lose: it is
+    /// not one of the files the move brings back, Pumas did not put it there,
+    /// and the library has no equal one. For example a weight whose link is
+    /// gone, or a file a person put there.
+    fn only_in_copy(
+        &self,
+        payload_id: &str,
+        folder: &Path,
+        model_dir: &Path,
+        moved: impl Fn(&Path) -> bool,
+    ) -> Result<Option<PathBuf>> {
+        let there =
+            ModelFiles::read(folder).map_err(|error| PumasError::io_with_path(error, folder))?;
+        if there.unfinished {
+            return Ok(Some(PathBuf::from("an unfinished download")));
+        }
+        if let Some(other) = there.foreign.iter().chain(there.placed.keys()).next() {
+            return Ok(Some(other.clone()));
+        }
+        let settled = Settled::read(&self.library_root, payload_id);
+        let mut to_compare = Vec::new();
+        for relative in there.regular.keys() {
+            if moved(relative) || of_the_system(relative) {
+                continue;
+            }
+            let (here, copy) = (model_dir.join(relative), folder.join(relative));
+            let size = |path: &Path| {
+                std::fs::symlink_metadata(path)
+                    .ok()
+                    .filter(|now| now.is_file())
+                    .map(|now| now.len())
+            };
+            match size(&here) {
+                Some(_) if settled.left_at_home(relative, folder) => {}
+                Some(here_size) if Some(here_size) == size(&copy) => to_compare.push((here, copy)),
+                _ => return Ok(Some(relative.clone())),
+            }
+        }
+        for (here, copy) in to_compare {
+            if !crate::model_library::volumes::homes::same_content(
+                &here,
+                &copy,
+                &self.volumes.closing,
+            )? {
+                return Ok(copy.strip_prefix(folder).map(Path::to_path_buf).ok());
+            }
+        }
+        Ok(None)
+    }
+
+    fn require_nothing_only_in_copy(
+        &self,
+        journal: &MoveJournal,
+        folder: &Path,
+        moved: impl Fn(&Path) -> bool,
+    ) -> Result<()> {
+        match self.only_in_copy(&journal.payload_id, folder, &journal.model_dir, moved)? {
+            None => Ok(()),
+            Some(only) => Err(PumasError::Other(format!(
+                "the library does not have {} from there. Copy what you still need from {}, then \
+                 delete that folder",
+                only.display(),
+                folder.display()
+            ))),
         }
     }
 
@@ -2244,46 +2787,72 @@ impl ModelLibrary {
                 "the volume holding the copy is offline".into(),
             ));
         };
-        if library_references_payload(&self.library_root, &journal.payload_id) {
+        if journal.home && !journal.model_deleted {
+            self.leave_volume(journal, &root)?;
+        } else if library_references_copy(&self.library_root, &journal.copy()) {
             // Another model directory still links to these bytes: keep them
             // and their record.
             tracing::warn!(
                 payload_id = journal.payload_id,
                 "A placed copy is kept because another model links to it"
             );
+        } else if journal.home {
+            self.remove_home(journal, &root)?;
         } else {
-            remove_dir_if_present(&payload_dir(&root, &journal.payload_id))?;
+            let folder = journal.copy().dir(&root);
+            // Without the folder, a person has finished this.
+            if folder.is_dir() && !journal.model_deleted {
+                self.require_moved_back(journal, &folder)?;
+                self.require_nothing_only_in_copy(journal, &folder, |file| {
+                    journal.files.iter().any(|moved| moved.there() == file)
+                })?;
+            }
+            remove_dir_if_present(&folder)?;
             sync_dir(&payloads_root(&root))?;
-            self.volumes.journals.remove_manifest(&journal.payload_id)?;
+            self.forget_payload(&journal.payload_id)?;
         }
         self.volumes.journals.remove(&journal.move_id)
     }
 
+    fn forget_payload(&self, payload_id: &str) -> Result<()> {
+        self.volumes.journals.remove_manifest(payload_id)?;
+        Settled::remove(&self.library_root, payload_id)
+    }
+
     /// Recovery under the library's root grant. With `wait` false, a busy
     /// library skips this pass (it runs again on the next report).
-    fn recover_volume_moves_sync(&self, wait: bool) -> Result<()> {
+    fn recover_volume_moves_sync(&self, wait: bool) -> Result<bool> {
         let Some(authority) = self.mutation_authority.get() else {
-            return Ok(());
+            return Ok(true);
         };
+        // Do not hold the library, which refuses other work, for nothing.
+        if self.volumes.journals.list()?.is_empty() && !self.a_volume_has_moved()? {
+            return Ok(true);
+        }
         let _grant = loop {
             match authority.root().try_acquire_execution_grant() {
                 Ok(grant) => break grant,
                 Err(PumasError::DownloadRootBusy) if wait => std::thread::sleep(SWITCH_RETRY),
-                Err(PumasError::DownloadRootBusy) => return Ok(()),
+                Err(PumasError::DownloadRootBusy) => return Ok(false),
                 Err(error) => return Err(error),
             }
         };
+        let _homes = lock(&self.volumes.homes_lock);
         self.follow_moved_volumes();
         for journal in self.volumes.journals.list()? {
             if self.volumes.running_move(&journal.model_id).is_some() {
                 continue;
             }
             let recovered = self.recover_journal(&journal);
-            if recovered.is_err() {
+            if let Err(error) = &recovered {
                 lock(&self.volumes.recovery_failures)
-                    .insert(journal.move_id.clone(), Instant::now());
+                    .insert(journal.move_id.clone(), (Instant::now(), error.to_string()));
             } else {
                 lock(&self.volumes.recovery_failures).remove(&journal.move_id);
+                if volume_homes::on_its_way(&journal) {
+                    // The volume was read without this model, if at all.
+                    lock(&self.volumes.readings).remove(&journal.volume_id);
+                }
             }
             match recovered {
                 Ok(true) => tracing::info!(
@@ -2305,7 +2874,7 @@ impl ModelLibrary {
                 ),
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Finish or undo one journaled step. `Ok(false)` when it needs a volume
@@ -2325,22 +2894,27 @@ impl ModelLibrary {
         }
         match (journal.kind, journal.phase) {
             (JournalKind::ToPrimary, JournalPhase::Copying | JournalPhase::Verified) => {
-                self.discard_unswitched(&journal);
+                self.try_discard_unswitched(&journal)?;
                 Ok(true)
             }
             (JournalKind::ToVolume, JournalPhase::Copying | JournalPhase::Verified) => {
                 if root.is_none() {
                     return Ok(false);
                 }
-                if references_payload(&journal.model_dir, &journal.payload_id) {
+                // Links into a home are of another move, after this one.
+                if !journal.home && references_copy(&journal.model_dir, &journal.copy()) {
                     return self.roll_forward_out(&journal).map(|()| true);
                 }
-                self.discard_unswitched(&journal);
+                self.try_discard_unswitched(&journal)?;
                 Ok(true)
             }
             (JournalKind::ToVolume, _) => {
                 if root.is_none() {
                     return Ok(false);
+                }
+                if journal.home && !self.finish_home(&mut journal)? {
+                    self.try_discard_unswitched(&journal)?;
+                    return Ok(true);
                 }
                 self.roll_forward_out(&journal).map(|()| true)
             }
@@ -2370,15 +2944,18 @@ impl ModelLibrary {
             return Ok(false);
         };
         if journal.kind == JournalKind::DeletePayload {
-            if library_references_payload(&self.library_root, &journal.payload_id) {
+            if library_references_copy(&self.library_root, &journal.copy()) {
                 tracing::warn!(
                     payload_id = journal.payload_id,
-                    "A placed copy is kept because another model links to it"
+                    model_id = journal.model_id,
+                    "A placed copy is kept because a model links to it"
                 );
+            } else if journal.home {
+                self.remove_home(journal, &root)?;
             } else {
-                remove_dir_if_present(&payload_dir(&root, &journal.payload_id))?;
+                remove_dir_if_present(&journal.copy().dir(&root))?;
                 sync_dir(&payloads_root(&root))?;
-                self.volumes.journals.remove_manifest(&journal.payload_id)?;
+                self.forget_payload(&journal.payload_id)?;
             }
             self.volumes.journals.remove(&journal.move_id)?;
             return Ok(true);
@@ -2386,11 +2963,23 @@ impl ModelLibrary {
         self.clean_moved_back(journal).map(|()| true)
     }
 
+    /// A file of a model that got its home was written since it was copied. It
+    /// stays, beside the copy, and the next reading of the volume says so.
+    fn keep_newer_file(&self, journal: &MoveJournal, relative: &Path) {
+        tracing::warn!(
+            model_id = journal.model_id,
+            file = %relative.display(),
+            "A model file changed while its model was moved; both versions are kept"
+        );
+        lock(&self.volumes.readings).remove(&journal.volume_id);
+        self.volumes.changed.notify_one();
+    }
+
     /// Complete a switch to a volume: every file becomes a link to its
     /// verified copy. A source is replaced only while it still has the
     /// recorded size.
     fn roll_forward_out(&self, journal: &MoveJournal) -> Result<()> {
-        let payload = payload_dir(&journal.volume_root, &journal.payload_id);
+        let payload = journal.copy_dir();
         let manifest = self.volumes.journals.read_manifest(&journal.payload_id)?;
         let files = if journal.files.is_empty() {
             manifest.map(|manifest| manifest.files).unwrap_or_default()
@@ -2412,8 +3001,7 @@ impl ModelLibrary {
             let path = journal.model_dir.join(&file.relative);
             match std::fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.file_type().is_symlink() => {
-                    if placed_payload(&path).map(|target| target.payload_id)
-                        != Some(journal.payload_id.clone())
+                    if !placed_payload(&path).is_some_and(|target| same_path(&target.path(), &copy))
                     {
                         replace_with_symlink(&path, &copy, &journal.move_id)?;
                     }
@@ -2421,11 +3009,17 @@ impl ModelLibrary {
                 Ok(metadata)
                     if metadata.is_file()
                         && metadata.len() == file.size
-                        && file
-                            .source
-                            .is_none_or(|source| file_identity(&metadata) == Some(source)) =>
+                        && file.source.map_or_else(
+                            // Windows, or a move of an older version.
+                            || !self.volumes.journals.written_since(journal, &path),
+                            |source| file_identity(&metadata) == Some(source),
+                        ) =>
                 {
                     replace_with_symlink(&path, &copy, &journal.move_id)?;
+                }
+                Ok(_) if journal.home => {
+                    self.keep_newer_file(journal, &file.relative);
+                    continue;
                 }
                 Ok(_) => {
                     return Err(PumasError::Other(format!(
@@ -2461,6 +3055,17 @@ impl ModelLibrary {
                 .map(|metadata| metadata.len())
                 .ok();
             if staged_size == Some(file.size) {
+                let replaceable = match std::fs::symlink_metadata(&path) {
+                    Ok(metadata) => metadata.is_symlink(),
+                    Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+                };
+                if !replaceable {
+                    return Err(PumasError::Other(format!(
+                        "{} was put there since the move began; it is kept, and so are the copies. \
+                         Remove or rename it to finish the move",
+                        path.display()
+                    )));
+                }
                 std::fs::rename(&staged, &path)
                     .map_err(|error| PumasError::io_with_path(error, &path))?;
                 if let Some(parent) = path.parent() {
@@ -2469,7 +3074,11 @@ impl ModelLibrary {
                 continue;
             }
             let in_place = std::fs::symlink_metadata(&path)
-                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size);
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
+                // Reserved in its full size by a copy that did not finish?
+                && (!self.volumes.journals.written_since(journal, &path)
+                    || hash_file(&path, &self.volumes.closing)
+                        .is_ok_and(|hash| hash == file.sha256));
             if !in_place {
                 return Err(PumasError::Other(format!(
                     "neither the staged copy nor the switched file of {} is complete; \
@@ -2479,6 +3088,16 @@ impl ModelLibrary {
             }
         }
         Ok(())
+    }
+
+    fn a_volume_has_moved(&self) -> Result<bool> {
+        let registry = self.volumes.registry();
+        Ok(registry.load()?.iter().any(|volume| {
+            registry
+                .resolve(volume)
+                .online_root()
+                .is_some_and(|root| root != volume.root)
+        }))
     }
 
     /// A volume found at a new mount point: record the new root and
@@ -2543,7 +3162,7 @@ impl ModelLibrary {
                 if !same_path(&target.volume_root, old_root) {
                     continue;
                 }
-                let moved = payload_dir(new_root, &target.payload_id).join(&target.relative);
+                let moved = target.at(new_root);
                 if let Err(error) =
                     replace_with_symlink(&model_dir.join(&relative), &moved, "repoint")
                 {
@@ -2587,19 +3206,50 @@ impl ModelLibrary {
                 ),
             });
         }
+        let home = self.index.home_of(model_id)?;
+        if home.is_some() {
+            // Its records there go first, which its volume must take.
+            self.require_deletable(model_id)?;
+            let users = self.users_of_home(model_id)?;
+            if !users.is_empty() {
+                return Err(PumasError::Validation {
+                    field: "library_volumes".into(),
+                    message: format!(
+                        "{} use(s) files of {model_id} on its volume; delete or move it first",
+                        users.join(", ")
+                    ),
+                });
+            }
+        }
         let links = placed_links(model_dir);
-        if links.is_empty() {
+        if links.is_empty() && home.is_none() {
             return Ok(Vec::new());
         }
         let registry = self.volumes.registry();
         let registered = registry.load()?;
-        let mut payloads: BTreeMap<String, (String, PathBuf)> = BTreeMap::new();
-        for (_, target) in &links {
-            if payloads.contains_key(&target.payload_id) {
+        let mut payloads: BTreeMap<PlacedCopy, (String, PathBuf)> = BTreeMap::new();
+        if let Some(volume) = home.as_ref().and_then(|home| {
+            registered
+                .iter()
+                .find(|volume| volume.volume_id == home.volume_id)
+        }) {
+            let root = registry
+                .resolve(volume)
+                .online_root()
+                .map_or_else(|| volume.root.clone(), Path::to_path_buf);
+            payloads.insert(
+                PlacedCopy::Home(model_id.to_string()),
+                (volume.volume_id.clone(), root),
+            );
+        }
+        for (link, target) in &links {
+            let copy = target.copy(link);
+            // The home of another model stays that model's.
+            if payloads.contains_key(&copy) || matches!(copy, PlacedCopy::Home(_)) {
                 continue;
             }
             let Some(volume) = self
-                .volume_of_payload(target, &registered)
+                .volume_of_copy(target, link, &registered)
                 .and_then(|id| registered.iter().find(|volume| volume.volume_id == id))
             else {
                 // Not a payload this library placed; deleting the model
@@ -2610,19 +3260,20 @@ impl ModelLibrary {
                 .resolve(volume)
                 .online_root()
                 .map_or_else(|| volume.root.clone(), Path::to_path_buf);
-            payloads.insert(target.payload_id.clone(), (volume.volume_id.clone(), root));
+            payloads.insert(copy, (volume.volume_id.clone(), root));
         }
         let mut journals = Vec::new();
-        for (payload_id, (volume_id, root)) in payloads {
+        for (copy, (volume_id, root)) in payloads {
             let mut journal = new_journal(
                 JournalKind::DeletePayload,
                 model_id,
                 model_dir,
                 &volume_id,
                 &root,
-                &payload_id,
+                &self.payload_id_of(&copy).unwrap_or_default(),
                 0,
             );
+            journal.home = matches!(copy, PlacedCopy::Home(_));
             journal.phase = JournalPhase::Cleaning;
             self.volumes.journals.write(&journal)?;
             journals.push(journal);
@@ -2632,7 +3283,25 @@ impl ModelLibrary {
 
     /// After the model directory is gone: remove its placed payloads now,
     /// or when their volume is connected again.
-    pub(crate) fn finish_placed_payload_delete(&self, journals: &[MoveJournal]) {
+    pub(crate) fn finish_placed_payload_delete(&self, model_id: &str, journals: &[MoveJournal]) {
+        let _homes = lock(&self.volumes.homes_lock);
+        // What a move left behind goes with its model.
+        for mut journal in self.volumes.journals.list().unwrap_or_default() {
+            if journal.model_id == model_id
+                && journal.kind.direction().is_some()
+                && !blocks_model(&journal)
+            {
+                journal.model_deleted = true;
+                let deleted = self
+                    .volumes
+                    .journals
+                    .write(&journal)
+                    .and_then(|()| self.recover_journal(&journal));
+                if let Err(error) = deleted {
+                    tracing::warn!(model_id, %error, "Could not remove a leftover copy yet");
+                }
+            }
+        }
         for journal in journals {
             match self.finish_cleaning(journal) {
                 Ok(true) => {}
@@ -2648,23 +3317,6 @@ impl ModelLibrary {
             }
         }
     }
-}
-
-/// Make a staged copy visible as a published payload in one rename.
-fn publish_staging(staging: &Path, payload: &Path) -> Result<()> {
-    let parent = payload
-        .parent()
-        .ok_or_else(|| PumasError::Other("payload directory has no parent".into()))?;
-    create_dir_once(parent)?;
-    if let Some(state) = parent.parent() {
-        sync_dir(state)?;
-    }
-    std::fs::rename(staging, payload).map_err(|error| PumasError::io_with_path(error, payload))?;
-    sync_dir(parent)?;
-    if let Some(staging_parent) = staging.parent() {
-        sync_dir(staging_parent)?;
-    }
-    Ok(())
 }
 
 /// Create one directory level whose parent must already exist (it is never
@@ -2800,29 +3452,13 @@ fn validate_unchanged(plan: &MovePlan) -> std::result::Result<(), String> {
         return Err(format!("{} is gone", plan.journal.model_id));
     }
     for file in &plan.files {
-        let path = model_dir.join(&file.relative);
-        let metadata = std::fs::symlink_metadata(&path).map_err(|_| {
-            format!(
+        if std::fs::symlink_metadata(model_dir.join(&file.relative)).is_err() {
+            return Err(format!(
                 "{} disappeared while it was copied",
                 file.relative.display()
-            )
-        })?;
-        let unchanged = match &file.link_target {
-            Some(target) => {
-                metadata.file_type().is_symlink()
-                    && std::fs::read_link(&path).ok().as_ref() == Some(target)
-            }
-            None => {
-                metadata.is_file()
-                    && metadata.len() == file.size
-                    && metadata.modified().ok() == file.modified
-                    && file
-                        .identity
-                        .is_none_or(|identity| file_identity(&metadata) == Some(identity))
-                    && hard_link_count(&path, &metadata).is_ok_and(|links| links == 1)
-            }
-        };
-        if !unchanged {
+            ));
+        }
+        if !is_unchanged(plan, file) {
             return Err(format!(
                 "{} changed while it was copied",
                 file.relative.display()
@@ -2832,9 +3468,51 @@ fn validate_unchanged(plan: &MovePlan) -> std::result::Result<(), String> {
     Ok(())
 }
 
+fn planned_file<'a>(plan: &'a MovePlan, relative: &Path) -> Option<&'a PlannedFile> {
+    plan.files.iter().find(|file| file.relative == relative)
+}
+
+/// Whether a file of the model is still the one the move was planned for.
+fn is_unchanged(plan: &MovePlan, file: &PlannedFile) -> bool {
+    let path = plan.model_dir().join(&file.relative);
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return false;
+    };
+    match &file.link_target {
+        Some(target) => {
+            metadata.file_type().is_symlink()
+                && std::fs::read_link(&path).ok().as_ref() == Some(target)
+        }
+        None => {
+            metadata.is_file()
+                && metadata.len() == file.size
+                && metadata.modified().ok() == file.modified
+                && file
+                    .identity
+                    .is_none_or(|identity| file_identity(&metadata) == Some(identity))
+                && hard_link_count(&path, &metadata).is_ok_and(|links| links == 1)
+        }
+    }
+}
+
+#[path = "volume_homes.rs"]
+mod volume_homes;
+pub(crate) use volume_homes::{change_refusal, is_volume_refusal};
+
+#[path = "volume_home_moves.rs"]
+mod volume_home_moves;
+
 #[cfg(test)]
 #[path = "volume_test_fixture.rs"]
 mod volume_test_fixture;
+
+#[cfg(test)]
+#[path = "volume_homes_tests.rs"]
+mod volume_homes_tests;
+
+#[cfg(test)]
+#[path = "volume_interruption_tests.rs"]
+mod volume_interruption_tests;
 
 #[cfg(test)]
 #[path = "volume_moves_tests.rs"]

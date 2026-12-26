@@ -1,7 +1,8 @@
 # ADR 0019: Self-contained library volumes
 
 Status: Accepted for v0.10.0 (2026-12-25, [owner decisions](#owner-decisions)).
-Being implemented in [phases](#phases); phase 1 is in the code.
+Being implemented in [phases](#phases); phases 1 and 2, and the
+layout and its writer of phase 3, are in the code.
 Issue: [#374](https://github.com/MrScripty/Pumas-Library/issues/374).
 
 This replaces [ADR 0013](0013-library-volumes.md) §1 (only weight files move)
@@ -107,21 +108,41 @@ interrupted.
 | Volume registrations, move and migration journals | `.pumas-volumes/` on the main drive | |
 | Downloads, `registry.db`, app links, consumer intents, Hugging Face cache, settings, secrets, runtimes | This computer only | Never on a volume |
 
-An edit commits in the home's database first, then its `metadata.json` is
-written, then the main drive's copy. If a drive is pulled during the commit,
+An edit commits in the home's database first, then in the main drive's copy.
+The home's `metadata.json` follows. If a drive is pulled during the commit,
 SQLite completes it or rolls it back at the next open. Pumas reports the edit
 as not confirmed, and the home's version is taken when the drive returns.
 
 Volume databases use SQLite's rollback journal with full sync, not WAL, so each
 is one file at rest and can be read from a write-protected drive.
 
+Every change of a record goes through one place, `ModelIndex::commit_records`.
+It commits to the home, and only when that succeeded to the main drive. The
+small files follow the records: a file written into the main drive's folder is
+copied to the home the next time Pumas looks at the model, and a file that is
+only on one side is copied to the other. Pumas never takes a file being gone
+from one side as a wish to delete it. A weight file added to the main drive's
+folder of such a model is copied to its home and replaced by a link, once it was
+not written for five minutes, because a program may still be at it. The copy is
+made in `staging/`, so that edits of models go on meanwhile.
+
+Of a small file that differs, the side that was written since both were last the
+same is used. When both were, or nothing tells, the home's is used and the other
+version is kept in `.pumas-volumes/replaced/<model_id>/`, and the volumes report
+says so until a person deletes it. A weight file that differs is only reported,
+and both stay. The model cannot leave its volume before a person chose one. A
+name the drive does not tell apart from another (upper and lower case, accents)
+is treated the same way, so it never replaces a file.
+
 ### 3. While a volume is unavailable
 
 Its models are listed and searchable, and nothing about them can change. Edits,
 deletes, category changes, link exclusions and moves are refused with the
-reason. Background work (re-detection, card updates, rebuilds, duplicate
-cleanup) skips them. A volume that is connected but read-only refuses the same
-changes, and its models still run.
+reason, which the API gives too. A model that v0.9.0 placed and that is not
+migrated yet follows the same rule, except that it can still be deleted: its
+records are on the main drive. Background work (re-detection, card updates,
+rebuilds, duplicate cleanup) skips them. A volume that is connected but
+read-only refuses the same changes, and its models still run.
 
 **Forget this drive** is for a drive that is not coming back. After a warning it
 removes the drive's models from the list. Nothing on the drive is touched, and
@@ -143,9 +164,15 @@ Some copies can still disagree:
 | Weight files differ in size from the records | Reported. That model is not used, and nothing is changed |
 
 To detect the first case, each volume database keeps a list of random change
-IDs, one for each session that changed it. The main drive remembers the last
-one it saw. If that ID is missing from the volume's list, the volume does not
-continue what the main drive knows. Clocks are never compared.
+IDs, one for each commit that changed a record and one when a file of a model
+was written there. The main drive remembers the last one it saw. If that ID is
+missing from the volume's list, the volume does not continue what the main
+drive knows. Clocks are never compared. When a person keeps the main drive's
+records then, models that were deleted or renamed since the backup are listed
+again under their old IDs, because their files are on the volume.
+
+A volume that could not be read, for a reason that may pass, is read again every
+ten minutes and when a person looks for drives.
 
 ### 5. The same model on two volumes
 
@@ -182,6 +209,8 @@ Import receipts are bound to a physical folder
 ([ADR 0008](0008-retained-copied-publications.md)), so a move or migration
 writes a new receipt for the new folder. If a model uses another model's files,
 the move names those models, and a volume opened alone names what is missing.
+A model whose files another model uses cannot leave its volume or be deleted
+before that one.
 
 ### 7. Finding volumes
 
@@ -239,8 +268,9 @@ returns. Unfinished v0.9.0 moves are recovered first.
 Before the first change, Pumas writes a compact backup of the main database and
 raises the index schema version from 1 to 2. Releases 0.8.0 to 0.9.0 then refuse
 the library before writing to it and say to use the newer release. The backup is
-for recovering records. It is not a way back to v0.9.0. Releases 0.7.0 and
-earlier do not check the version, and do not understand ADR 0013's links either.
+for recovering records, and a later one never replaces it. It is not a way back
+to v0.9.0. Releases 0.7.0 and earlier do not check the version, and do not
+understand ADR 0013's links either.
 
 For each model, with a journal entry before each step:
 
@@ -268,7 +298,8 @@ report gives the reason, and Pumas tries again when the cause may have changed:
 - no space for the small files, the database or the backup;
 - the volume is read-only, or a program holds the files open (Windows);
 - a weight file is missing or has another size;
-- two models share one payload, or the target folder already exists;
+- two model folders have links into one payload, also a folder the library does
+  not list, or the target folder already exists;
 - **the filesystem does not journal folder renames** (FAT, exFAT, or one Pumas
   does not recognise). Pulling such a drive during a rename can lose the whole
   folder entry. Moving the model to the main drive and back copies and verifies

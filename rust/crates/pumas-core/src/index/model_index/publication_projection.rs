@@ -146,7 +146,7 @@ impl ModelIndex {
             return Ok(ProjectionCommit::Conflict);
         }
         let (changed, event) = self.upsert_with_conn(&tx, record)?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         if let Some(event) = event {
             self.publish_model_library_update_event_with_conn(&conn, event)?;
         }

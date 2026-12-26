@@ -130,14 +130,18 @@ states; earlier disagreements are reported and, on request, repaired by the
 [library consistency check](contracts/library-consistency-v1.md). See the
 [core guide](../rust/crates/pumas-core/README.md#model-categories).
 
-Library volumes let the library keep model files on more than one drive.
-The primary volume holds `shared-resources/models/`: every model's directory
-and records, and the database. Moving a model to a registered additional
-volume moves its weight files only, each replaced by a symbolic link to its
-verified copy, so its ID, links and runtime routes do not change. Moves are
-journaled and recovered at startup, and a volume that is away leaves its
-models listed as offline, never removed. See
-[ADR 0013](adr/0013-library-volumes.md).
+Library volumes let the library keep models on more than one drive.
+The primary volume holds `shared-resources/models/`: a directory for every
+model, and the database that lists them all. Each model has one home. Moving it
+to a registered additional volume moves its files and its records there, into a
+folder that has the shape of a library, with a database of its own. The primary
+volume keeps copies of the small files and the records, and a symbolic link for
+each weight file, so the model's ID, links and runtime routes do not change.
+A change is stored in the home first, and refused with the reason while the
+home is away; the model stays listed. `ModelIndex::commit_records` is the one
+place that writes records. Moves are journaled and recovered at startup. See
+[ADR 0013](adr/0013-library-volumes.md) and
+[ADR 0019](adr/0019-self-contained-library-volumes.md).
 
 Pumas also looks for library drives it does not use: at the top of each local
 drive and one folder down, at startup, on request and when a drive is

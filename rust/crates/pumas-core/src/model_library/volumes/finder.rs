@@ -45,6 +45,8 @@ pub(crate) struct VolumeFinder {
     limit: Duration,
     state: Arc<Mutex<State>>,
     wake: Arc<tokio::sync::Notify>,
+    /// Told when a drive came or left.
+    changed: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Default)]
@@ -145,13 +147,18 @@ pub(crate) struct OwnVolumes<'a> {
 }
 
 impl VolumeFinder {
-    pub(crate) fn new(library_root: &Path, scratch: PathBuf) -> Self {
+    pub(crate) fn new(
+        library_root: &Path,
+        scratch: PathBuf,
+        changed: Arc<tokio::sync::Notify>,
+    ) -> Self {
         Self {
             library_root: library_root.to_path_buf(),
             scratch,
             limit: DRIVE_LIMIT,
             state: Arc::default(),
             wake: Arc::default(),
+            changed,
         }
     }
 
@@ -163,6 +170,7 @@ impl VolumeFinder {
             state.asked += 1;
         }
         self.remove_old_copies();
+        let mut connected = None;
         loop {
             // One asked for from here on needs the next reading.
             let request = lock(&self.state).asked;
@@ -173,7 +181,14 @@ impl VolumeFinder {
                 .name("pumas-mounts".into())
                 .spawn(move || sender.send(list.list()).is_ok());
             match (spawned, receiver.await) {
-                (Ok(_), Ok(Ok(mounts))) => self.keep_up(mounts, request),
+                (Ok(_), Ok(Ok(mounts))) => {
+                    let drives = Some(mounts.drives());
+                    self.keep_up(mounts, request);
+                    if drives != connected {
+                        connected = drives;
+                        self.changed.notify_one();
+                    }
+                }
                 (Ok(_), Ok(Err(error))) => self.list_failed(&error.to_string(), request),
                 (Ok(_), Err(_)) => self.list_failed("the reader stopped", request),
                 (Err(error), _) => self.list_failed(&error.to_string(), request),

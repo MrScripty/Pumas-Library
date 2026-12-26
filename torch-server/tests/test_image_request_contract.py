@@ -9,6 +9,7 @@ returns the private provider result, never the public OpenAI shape.
 import asyncio
 import base64
 import io
+import random
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -33,7 +34,7 @@ _install_dependency_stubs()
 from PIL import Image  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
-from image_api import MAX_PNG_BYTES, ImageRequest, generate_image, owned_generation  # noqa: E402
+from image_api import ImageRequest, generate_image, max_png_bytes, owned_generation  # noqa: E402
 from image_generation import ImageRefusal  # noqa: E402
 from validation import MODEL_NAME_MAX_LENGTH  # noqa: E402
 
@@ -251,15 +252,41 @@ class ImageRequestDimensionsTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as caught:
                 await owned_generation(_adapter(generate), payload, _request())
             self.assertEqual(caught.exception.status_code, 502)
-            self.assertEqual(caught.exception.detail["code"], "invalid_backend_response")
+            detail = caught.exception.detail
+            self.assertEqual(detail["code"], "invalid_backend_response")
+            self.assertEqual((detail["made_width"], detail["made_height"]), (640, 480))
+            self.assertIn("640x480", detail["message"])
 
         _run_generation(run())
 
-    def test_oversized_png_is_rejected(self):
-        from fastapi import HTTPException
+    def test_a_large_picture_that_does_not_compress_is_returned_whole(self):
+        pixels = random.Random(1).randbytes(2048 * 2048 * 3)
+        picture = Image.frombytes("RGB", (2048, 2048), pixels)
 
         def generate(_prompt, _width, _height, _seed, _cancel):
-            return _image((64, 64), content=b"x" * (MAX_PNG_BYTES + 1))
+            return picture
+
+        payload = ImageRequest(model_id="fixture", prompt="kingfisher", width=2048, height=2048)
+        result = _run_generation(owned_generation(_adapter(generate), payload, _request()))
+        content = base64.b64decode(result["png_base64"])
+        self.assertGreater(len(content), 2048 * 2048 * 3)
+        self.assertEqual(Image.open(io.BytesIO(content)).tobytes(), pixels)
+
+    def test_the_bound_holds_any_picture_of_the_size(self):
+        for size in ((1, 1), (3, 700), (64, 64), (700, 3)):
+            with self.subTest(size=size):
+                pixels = random.Random(1).randbytes(size[0] * size[1] * 4)
+                output = io.BytesIO()
+                Image.frombytes("RGBA", size, pixels).save(output, format="PNG")
+                self.assertLessEqual(len(output.getvalue()), max_png_bytes(*size))
+
+    def test_oversized_png_is_rejected_with_its_size_and_the_limit(self):
+        from fastapi import HTTPException
+
+        limit = max_png_bytes(64, 64)
+
+        def generate(_prompt, _width, _height, _seed, _cancel):
+            return _image((64, 64), content=b"x" * (limit + 1))
 
         payload = ImageRequest(model_id="fixture", prompt="kingfisher", width=64, height=64)
 
@@ -267,7 +294,9 @@ class ImageRequestDimensionsTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as caught:
                 await owned_generation(_adapter(generate), payload, _request())
             self.assertEqual(caught.exception.status_code, 502)
-            self.assertEqual(caught.exception.detail["code"], "invalid_backend_response")
+            detail = caught.exception.detail
+            self.assertEqual(detail["code"], "invalid_backend_response")
+            self.assertEqual((detail["png_bytes"], detail["max_png_bytes"]), (limit + 1, limit))
 
         _run_generation(run())
 

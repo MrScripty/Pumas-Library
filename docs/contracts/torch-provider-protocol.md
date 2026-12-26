@@ -147,11 +147,15 @@ that declares a per-pixel memory estimate refuses a request beyond the
 budget derived from free GPU memory with `out_of_memory`; the generic
 adapter declares neither.
 
-The PNG must match the requested dimensions and is limited to 8 MiB.
+The PNG must match the requested dimensions. Its size is bounded by what a
+picture of those dimensions can need: four bytes a pixel, 1/64 of that for the
+container, and 64 KiB for metadata. The sidecar and the gateway derive the same
+bound. No picture of the requested size is refused for its bytes.
 `steps`, `guidance`, and `memory_policy` are adapter-reported values the
 gateway relays into public metadata unchanged. These six canonical fields are
 required. Unknown additive private result fields are accepted within the
-12 MiB whole-response bound, but the gateway never projects them publicly.
+whole-response bound (the PNG bound as base64, and 64 KiB), but the gateway
+never projects them publicly.
 
 ### Image edits
 
@@ -473,7 +477,7 @@ never forwarded:
 | `out_of_memory` | Insufficient GPU memory, at admission (budget from free memory) or during generation |
 | `cancelled` | Gateway disconnect; work stopped at a checkpoint |
 | `backend_failure` | Adapter or pipeline failure |
-| `invalid_backend_response` | Adapter returned an unusable image or video frames |
+| `invalid_backend_response` | Adapter returned an unusable image or video frames. For an image, `made_width` and `made_height` tell the size it made instead, or `png_bytes` and `max_png_bytes` that it holds too many bytes |
 | `invalid_request` | A request field breaks a rule the provider or model declares; the message names it |
 | `unsupported_option` | The pipeline that would run takes no such option; `option` names it (`guidance`, `strength`) |
 | `unsupported_input` | The loaded pipelines do not serve such a request; `input` names what they do not take (`text` alone, `image` or `mask`) |

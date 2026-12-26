@@ -110,8 +110,23 @@ const MAX_TRANSCRIPTION_RESPONSE_BYTES: usize = 256 * 1024;
 /// response bound.
 const MAX_SPEECH_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
-/// Upper bound for a sidecar image-generation response body (12 MiB gateway JSON).
-const MAX_IMAGE_RESPONSE_BYTES: usize = 12 * 1024 * 1024;
+/// The largest PNG a picture of this size can need: PNG falls back to storing
+/// pixels as they are, so four bytes a pixel, the container's framing and room
+/// for metadata cover every picture. The sidecar derives the same bound
+/// (`max_png_bytes` in `torch-server/image_api.py`).
+fn max_png_bytes(width: u32, height: u32) -> u64 {
+    let pixels = (u64::from(width) * u64::from(height)).saturating_mul(4);
+    pixels.saturating_add(pixels / 64).saturating_add(64 * 1024)
+}
+
+/// The largest sidecar answer to an image request of this size: the PNG as
+/// base64, and room for the other fields.
+fn max_image_response_bytes(width: u32, height: u32) -> u64 {
+    max_png_bytes(width, height)
+        .div_ceil(3)
+        .saturating_mul(4)
+        .saturating_add(64 * 1024)
+}
 
 /// Helper to create a network error.
 fn net_err(msg: String) -> PumasError {
@@ -695,6 +710,11 @@ pub enum TorchImageError {
     BackendFailure,
     /// The sidecar response was not the typed image result.
     InvalidBackendResult,
+    /// The model made a picture of another size than the request asked for.
+    WrongSize { width: u32, height: u32 },
+    /// The answer holds more bytes than a picture of the requested size can
+    /// take.
+    TooManyBytes { max_bytes: u64 },
     /// No connection to the sidecar was made: it did not get the request.
     Unreached,
     /// The sidecar's answer was lost: it may have done the operation.
@@ -784,7 +804,9 @@ impl TorchImageError {
             Self::OutOfMemory => "out_of_memory",
             Self::Cancelled => "cancelled",
             Self::BackendFailure => "backend_failure",
-            Self::InvalidBackendResult => "invalid_backend_result",
+            Self::InvalidBackendResult | Self::WrongSize { .. } | Self::TooManyBytes { .. } => {
+                "invalid_backend_result"
+            }
             Self::Unreached | Self::Transport => "transport",
             Self::UnsupportedOption { .. } => "unsupported_option",
             Self::UnsupportedInput { .. } => "unsupported_input",
@@ -1088,7 +1110,17 @@ fn decode_image_error(body: &[u8]) -> TorchImageError {
         Some("out_of_memory") => TorchImageError::OutOfMemory,
         Some("cancelled") => TorchImageError::Cancelled,
         Some("invalid_backend_result") | Some("invalid_backend_response") => {
-            TorchImageError::InvalidBackendResult
+            let number = |field: &str| detail.as_ref()?.get(field)?.as_u64();
+            let side = |field: &str| u32::try_from(number(field)?).ok();
+            match (
+                side("made_width"),
+                side("made_height"),
+                number("max_png_bytes"),
+            ) {
+                (Some(width), Some(height), _) => TorchImageError::WrongSize { width, height },
+                (_, _, Some(max_bytes)) => TorchImageError::TooManyBytes { max_bytes },
+                _ => TorchImageError::InvalidBackendResult,
+            }
         }
         Some("unsupported_option") => TorchImageError::UnsupportedOption {
             option: named("option", &["steps", "guidance", "strength"]),
@@ -1107,10 +1139,6 @@ fn decode_image_error(body: &[u8]) -> TorchImageError {
         _ => TorchImageError::BackendFailure,
     }
 }
-
-/// Decoded PNG payload limit: the sidecar must not return more than 8 MiB of
-/// PNG bytes for one image.
-const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
 
 /// Decode one base64 character into its 6-bit value. Rejects whitespace and
 /// non-alphabet characters so sidecar payloads are checked strictly.
@@ -1228,12 +1256,14 @@ fn decode_image_result(
         return Err(TorchImageError::InvalidBackendResult);
     }
     let png = decode_base64_strict(&png_base64).ok_or(TorchImageError::InvalidBackendResult)?;
-    if png.len() > MAX_PNG_BYTES {
-        return Err(TorchImageError::InvalidBackendResult);
+    let max_bytes = max_png_bytes(expected_width, expected_height);
+    if png.len() as u64 > max_bytes {
+        return Err(TorchImageError::TooManyBytes { max_bytes });
     }
     match png_dimensions(&png) {
         Some((width, height)) if width == expected_width && height == expected_height => {}
-        _ => return Err(TorchImageError::InvalidBackendResult),
+        Some((width, height)) => return Err(TorchImageError::WrongSize { width, height }),
+        None => return Err(TorchImageError::InvalidBackendResult),
     }
     Ok(TorchImageResult {
         png_base64,
@@ -1531,14 +1561,17 @@ impl TorchClient {
             .map_err(TorchImageError::not_answered)?;
 
         let status = response.status();
-        // Bound the body while streaming, mirroring the gateway JSON limit,
+        // Bound the body while streaming by what the requested size can need,
         // instead of buffering an unbounded sidecar response.
+        let max_bytes = max_image_response_bytes(request.width, request.height);
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| TorchImageError::Transport)?;
-            if bytes.len().saturating_add(chunk.len()) > MAX_IMAGE_RESPONSE_BYTES {
-                return Err(TorchImageError::InvalidBackendResult);
+            if bytes.len().saturating_add(chunk.len()) as u64 > max_bytes {
+                return Err(TorchImageError::TooManyBytes {
+                    max_bytes: max_png_bytes(request.width, request.height),
+                });
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -2608,8 +2641,6 @@ mod tests {
         // Only connection establishment is bounded; there is no total, read,
         // idle, or elapsed generation deadline anywhere on this path.
         assert_eq!(GENERATION_CONNECT_TIMEOUT, Duration::from_secs(10));
-        assert_eq!(MAX_IMAGE_RESPONSE_BYTES, 12 * 1024 * 1024);
-        assert_eq!(MAX_PNG_BYTES, 8 * 1024 * 1024);
     }
 
     #[test]
@@ -2757,6 +2788,21 @@ mod tests {
             ),
             (
                 r#"{"detail":{"code":"invalid_backend_response"}}"#,
+                TorchImageError::InvalidBackendResult,
+            ),
+            (
+                r#"{"detail":{"code":"invalid_backend_response","message":"/srv/x","made_width":640,"made_height":480}}"#,
+                TorchImageError::WrongSize {
+                    width: 640,
+                    height: 480,
+                },
+            ),
+            (
+                r#"{"detail":{"code":"invalid_backend_response","png_bytes":99,"max_png_bytes":80}}"#,
+                TorchImageError::TooManyBytes { max_bytes: 80 },
+            ),
+            (
+                r#"{"detail":{"code":"invalid_backend_response","made_width":"wide","made_height":-1}}"#,
                 TorchImageError::InvalidBackendResult,
             ),
             (
@@ -2943,7 +2989,10 @@ mod tests {
         // Dimension mismatch, non-PNG bytes, and malformed base64 fail closed.
         assert_eq!(
             decode_image_result(&good, 512, 512),
-            Err(TorchImageError::InvalidBackendResult)
+            Err(TorchImageError::WrongSize {
+                width: 1280,
+                height: 720
+            })
         );
         let not_png = fixture_result_body(&fixture_base64(b"hello"));
         assert_eq!(
@@ -2976,17 +3025,68 @@ mod tests {
             decode_image_result(&blank_policy, 1280, 720),
             Err(TorchImageError::InvalidBackendResult)
         );
-        // A PNG beyond the 8 MiB decoded bound fails even with valid
+        // More bytes than a picture of the size can need fail even with valid
         // dimensions (the whole-payload bound is enforced separately on the
         // transport while streaming).
+        let max_bytes = max_png_bytes(64, 64);
         let mut oversized = fixture_png_bytes(64, 64);
-        oversized.extend(vec![0u8; MAX_PNG_BYTES]);
+        oversized.extend(vec![0u8; max_bytes as usize]);
         let oversized_body = fixture_result_body(&fixture_base64(&oversized));
-        assert!(oversized_body.len() < MAX_IMAGE_RESPONSE_BYTES);
         assert_eq!(
             decode_image_result(&oversized_body, 64, 64),
-            Err(TorchImageError::InvalidBackendResult)
+            Err(TorchImageError::TooManyBytes { max_bytes })
         );
+    }
+
+    /// The bound follows the size asked for: a picture that does not compress
+    /// is taken whole, whatever its size.
+    #[tokio::test]
+    async fn a_large_picture_that_does_not_compress_is_taken_whole() {
+        // Uncompressed 2048x2048 RGB, as PNG stores what it cannot compress.
+        let mut png = fixture_png_bytes(2048, 2048);
+        png.extend(vec![0x5a; 2048 * 2048 * 3]);
+        let png = fixture_base64(&png);
+        let answer = |body: Vec<u8>| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert_ne!(socket.read(&mut [0; 4096]).await.unwrap(), 0);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                // The client hangs up on an answer it refuses.
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+            let request = TorchImageRequest {
+                model_id: "fixture".into(),
+                prompt: "kingfisher".into(),
+                width: 2048,
+                height: 2048,
+                seed: None,
+                sampling: TorchImageSampling::default(),
+                edit: None,
+            };
+            TorchClient::new(Some(&url)).generate_image(&request).await
+        };
+        let result = answer(fixture_result_body(&png)).await.unwrap();
+        assert_eq!(result.png_base64.len(), png.len());
+        let max_bytes = max_png_bytes(2048, 2048);
+        assert_eq!(
+            answer(vec![
+                b' ';
+                max_image_response_bytes(2048, 2048) as usize + 1
+            ])
+            .await,
+            Err(TorchImageError::TooManyBytes { max_bytes })
+        );
+    }
+
+    #[test]
+    fn image_bounds_do_not_overflow_for_any_size() {
+        assert_eq!(max_png_bytes(1, 1), 4 + 64 * 1024);
+        assert_eq!(max_png_bytes(u32::MAX, u32::MAX), u64::MAX);
+        assert_eq!(max_image_response_bytes(u32::MAX, u32::MAX), u64::MAX);
     }
 
     #[test]

@@ -113,6 +113,11 @@ impl ConnectorServingPath for StubPath {
                 )
                     .into_response();
             }
+            if request["user"] == json!("too long") {
+                let error = json!({"message": format!("too long for {path_model}")});
+                return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error})))
+                    .into_response();
+            }
             if request["user"] == json!("whole error") {
                 let error = json!({"message": format!("cannot read {path_model}")});
                 return axum::Json(json!({"error": error})).into_response();
@@ -883,7 +888,8 @@ async fn what_community_tokens_callers_send_is_passed_on() {
         ),
         (
             "/v1/images/generations",
-            json!({"prompt": "a", "n": 1, "response_format": "b64_json", "stream": true}),
+            json!({"prompt": "a", "n": 1, "response_format": "b64_json", "stream": true,
+                "width": 64, "height": 64}),
         ),
         (
             "/v1/images/generations",
@@ -1474,6 +1480,60 @@ async fn the_production_path_serves_the_gateway_handlers_on_the_servers_state() 
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["error"]["code"], "model_unavailable");
     handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_image_request_that_cannot_work_is_refused_with_the_reason() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Images]).await;
+    let cases = [
+        (json!({"prompt": "a"}), "width and height are required"),
+        (
+            json!({"prompt": "a", "width": 64}),
+            "width and height are required",
+        ),
+        (
+            json!({"prompt": "a", "size": "auto"}),
+            "width and height are required",
+        ),
+        (json!({"prompt": "a", "size": "big"}), "size must be auto"),
+        (
+            json!({"prompt": "a", "size": "64x64", "width": 32}),
+            "contradicts width or height",
+        ),
+        (
+            json!({"prompt": "a", "width": "wide", "height": 64}),
+            "invalid type: string \"wide\"",
+        ),
+        (json!({"width": 64, "height": 64}), "missing field `prompt`"),
+    ];
+    let calls = cases.len() as u64;
+    for (mut body, reason) in cases {
+        body["model"] = json!("llama");
+        let request = fixture.request(reqwest::Method::POST, "/v1/images/generations");
+        let answer = request.json(&body).send().await.unwrap();
+        assert_eq!(answer.status(), 400, "{body}");
+        let answer: Value = answer.json().await.unwrap();
+        assert_eq!(answer["error"]["code"], "field_not_allowed", "{body}");
+        let told = answer["error"]["message"].as_str().unwrap();
+        assert!(told.contains(reason), "{body}: {told}");
+        assert!(!told.contains("retry"), "{told}");
+    }
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    let refused = fixture.count(ConnectorEndpoint::Images, Outcome::Refused);
+    assert_eq!(refused.await, calls);
+}
+
+#[tokio::test]
+async fn a_request_that_the_pipeline_cannot_take_is_not_to_be_sent_again() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let (status, body) = fixture
+        .chat(json!({"model": "llama", "messages": [], "user": "too long"}))
+        .await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        body["error"],
+        json!({"code": "call_failed", "message": "The model could not take this request."})
+    );
 }
 
 #[tokio::test]

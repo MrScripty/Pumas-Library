@@ -14,7 +14,7 @@ use axum::{
 use pumas_app_manager::{TorchImageError, TorchImageResult, TorchImageSampling};
 use pumas_library::models::InferenceParamSchema;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::borrow::Cow;
 
 #[derive(Deserialize)]
@@ -57,9 +57,13 @@ pub struct PublicImageGenerationRequest {
 
 /// Decode and validate untrusted gateway JSON into the public request.
 pub(super) fn parse(body: &Value) -> Result<PublicImageGenerationRequest, Cow<'static, str>> {
-    // serde's message names the field it refused (and the fields it accepts).
-    let request: ImageRequest = serde_json::from_value(body.clone())
-        .map_err(|error| format!("Unsupported or invalid image request fields: {error}"))?;
+    // serde's message names the field it refused (and the fields it accepts), or
+    // repeats the value, which can be long.
+    let request: ImageRequest = serde_json::from_value(body.clone()).map_err(|error| {
+        crate::public_text::public_reason(&format!(
+            "Unsupported or invalid image request fields: {error}"
+        ))
+    })?;
     if request.model.trim().is_empty() || request.model.chars().count() > 256 {
         return Err("model must contain 1 to 256 characters".into());
     }
@@ -79,6 +83,12 @@ pub(super) fn parse(body: &Value) -> Result<PublicImageGenerationRequest, Cow<'s
         n: request.n,
         response_format: request.response_format,
     })
+}
+
+/// Why [`parse`] would refuse `body`, for a listener that hides what the route
+/// answers. The reason is about the caller's own fields only.
+pub(crate) fn check(body: &Map<String, Value>) -> Result<(), Cow<'static, str>> {
+    parse(&Value::Object(body.clone())).map(|_| ())
 }
 
 /// The picture's width and height, from their own fields or OpenAI's `size`.
@@ -342,6 +352,14 @@ mod tests {
         assert_eq!(request.seed, Some(0));
         assert_eq!(request.n, 1);
         assert_eq!(request.response_format, "b64_json");
+    }
+
+    #[test]
+    fn a_long_value_is_not_repeated_whole() {
+        let body = json!({"model": "image", "prompt": "a", "width": "1".repeat(100_000)});
+        let reason = parse(&body).unwrap_err();
+        assert!(reason.contains("invalid type: string \"111"), "{reason}");
+        assert!(reason.chars().count() <= crate::public_text::MAX_PUBLIC_REASON_CHARS);
     }
 
     #[test]

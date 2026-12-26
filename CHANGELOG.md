@@ -275,7 +275,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `/v1/images/generations` takes OpenAI's `size`, such as `512x512`, for local
   models, also from a connector's callers. Apps that send only `size`, such as
   Open WebUI, were refused. A `size` that contradicts `width` or `height` is
-  refused with the reason; a connector's caller learns only that the call failed.
+  refused with the reason.
+- A connector's caller whose image request cannot work, for example without a
+  width and height, is told why. When a model cannot take a request, the answer
+  no longer advises to retry it.
 - A llama.cpp router you run yourself, used as an external preset, no longer
   needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one

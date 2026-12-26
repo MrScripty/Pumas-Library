@@ -146,6 +146,8 @@ pub(crate) use openai_gateway::{
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
 #[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway_images::check as check_image_request;
+#[cfg(feature = "inference-plugins")]
 pub(crate) use openai_gateway_model_echo::{echo_in_json, SseModelEcho};
 
 /// Request declarations the desktop contract export projects.

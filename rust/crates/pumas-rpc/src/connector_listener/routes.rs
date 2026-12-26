@@ -478,6 +478,18 @@ async fn watch_cloud(
     }
 }
 
+/// What a caller is told when a local model did not answer. A request that is
+/// itself at fault fails again however often it is sent.
+fn neutral_reason(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::BAD_REQUEST
+        | StatusCode::PAYLOAD_TOO_LARGE
+        | StatusCode::UNSUPPORTED_MEDIA_TYPE
+        | StatusCode::UNPROCESSABLE_ENTITY => "The model could not take this request.",
+        _ => "The model could not answer this call; retry later.",
+    }
+}
+
 /// What a caller is told when a cloud model did not answer. The pipeline's
 /// own words and codes say how the owner stands with the provider.
 fn cloud_failure(status: StatusCode) -> Response {
@@ -657,11 +669,20 @@ async fn shared_call(
         else {
             return unserved();
         };
-        if let (ConnectorEndpoint::Chat, Decoded::Json(object)) = (endpoint, &mut decoded) {
-            let context = entry["context_length"].as_u64();
-            if let Err(reason) = request_rules::bound_numbers(object, context) {
-                return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+        match (endpoint, &mut decoded) {
+            (ConnectorEndpoint::Chat, Decoded::Json(object)) => {
+                let context = entry["context_length"].as_u64();
+                if let Err(reason) = request_rules::bound_numbers(object, context) {
+                    return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+                }
             }
+            // The route would refuse it too, but its answer stays hidden.
+            (ConnectorEndpoint::Images, Decoded::Json(object)) => {
+                if let Err(reason) = crate::handlers::check_image_request(object) {
+                    return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+                }
+            }
+            _ => {}
         }
     }
     // Admission: lower priority than the owner. Nothing is admitted after
@@ -821,11 +842,7 @@ async fn shared_call(
         if model.is_cloud {
             return cloud_failure(parts.status);
         }
-        let mut neutral = error(
-            parts.status,
-            "call_failed",
-            "The model could not answer this call; retry later.",
-        );
+        let mut neutral = error(parts.status, "call_failed", neutral_reason(parts.status));
         if let Some(retry) = parts.headers.get(header::RETRY_AFTER) {
             neutral
                 .headers_mut()

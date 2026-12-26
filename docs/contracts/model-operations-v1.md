@@ -257,9 +257,13 @@ add fields of their own, so for a local model:
   `quality` and `style`; for speech `instructions` and `language`. One that is
   empty or `"auto"` is left out.
 - An image's `size`, such as `"512x768"`, is read as
-  [everywhere else](image-generation.md). It may have up to 32 characters. The
-  caller of one that cannot be used learns only that the call failed
-  (`call_failed`).
+  [everywhere else](image-generation.md). It may have up to 32 characters.
+- An image request that the route would refuse, for example without a width and
+  height or with a `size` that contradicts them, is refused with that reason (400,
+  `field_not_allowed`).
+- Of any other failure the caller learns the status and `call_failed`, not the
+  reason, which can name something local. The message advises to retry only when
+  that can help: not for 400, 413, 415 and 422.
 - Of Ollama's `options`, those that shape the answer are kept. Those that say how
   a model is loaded, such as `num_ctx`, are left out.
 - `repeat_last_n` and `dry_penalty_last_n` are lowered to the model's context, or

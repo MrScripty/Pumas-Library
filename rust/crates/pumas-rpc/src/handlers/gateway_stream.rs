@@ -1,6 +1,7 @@
 //! Transport ownership for admitted text generation. No detached body pump,
 //! duration deadline, queue, or replay is introduced here.
 
+use super::engine_exit::EngineWatch;
 use super::openai_gateway_model_echo::SseModelEcho;
 use crate::access::Caller;
 use crate::http_transport::RequestDisconnect;
@@ -9,6 +10,7 @@ use crate::server::ShutdownRequest;
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue};
 use axum::response::{IntoResponse, Response};
+use futures::stream::BoxStream;
 use futures::StreamExt;
 use std::io;
 use std::sync::{Arc, OnceLock};
@@ -37,6 +39,8 @@ pub(super) struct GenerationTransport {
     pub(super) disconnect: Option<RequestDisconnect>,
     pub(super) shutdown: ShutdownRequest,
     pub(super) session_stop: Option<watch::Receiver<bool>>,
+    /// The engine that generates, to say why it is gone if it dies.
+    pub(super) engine: Option<EngineWatch>,
     // Held through headers, streaming body, finite buffering, and disposal.
     pub(super) _permit: OwnedSemaphorePermit,
 }
@@ -47,6 +51,7 @@ pub(super) struct GenerationCancellation {
     disconnect: Option<RequestDisconnect>,
     shutdown: ShutdownRequest,
     session_stop: Option<watch::Receiver<bool>>,
+    pub(super) engine: Option<EngineWatch>,
 }
 impl GenerationCancellation {
     pub(super) async fn cancelled(&mut self) {
@@ -65,6 +70,7 @@ impl GenerationTransport {
             disconnect: self.disconnect.clone(),
             shutdown: self.shutdown.clone(),
             session_stop: self.session_stop.clone(),
+            engine: self.engine.clone(),
         }
     }
     pub(super) async fn cancelled(&mut self) {
@@ -93,7 +99,8 @@ async fn await_cancellation(
 
 /// Forward a provider's event stream as it arrives. With `echo`, each
 /// `data:` event's `model` becomes the ID the client requested. The record of
-/// `caller` is told when the lifetime ends the stream.
+/// `caller` is told when the lifetime ends the stream. When the engine died,
+/// an `error` event with the reason precedes the broken end.
 pub(super) fn progressive_response(
     response: reqwest::Response,
     lifetime: GenerationTransport,
@@ -105,22 +112,28 @@ pub(super) fn progressive_response(
     let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
     let stream = futures::stream::try_unfold(
         (
-            Some(response.bytes_stream()),
+            Upstream::Open(Box::pin(response.bytes_stream())),
             lifetime,
             0usize,
             echo,
             caller,
+            SentEnd::default(),
         ),
-        move |(stream, mut lifetime, count, mut echo, caller)| async move {
-            // The provider's end was seen; the echo's held line was flushed.
-            let Some(mut stream) = stream else {
-                return Ok(None);
+        move |(upstream, mut lifetime, count, mut echo, caller, mut sent)| async move {
+            let mut stream = match upstream {
+                Upstream::Open(stream) => stream,
+                // The provider's end was seen; the echo's held line was flushed.
+                Upstream::Ended => return Ok(None),
+                Upstream::Lost => return Err(transport_error()),
             };
             let chunk = tokio::select! {
                 biased;
                 () = lifetime.cancelled() => {
                     caller.record(RequestRecord::stopped);
-                    return Err(transport_error());
+                    let Some(event) = engine_exit_event(&lifetime, &sent).await else {
+                        return Err(transport_error());
+                    };
+                    return Ok(Some((event, (Upstream::Lost, lifetime, count, echo, caller, sent))));
                 }
                 chunk = stream.next() => chunk,
             };
@@ -128,7 +141,7 @@ pub(super) fn progressive_response(
                 None => match echo.as_mut().map(SseModelEcho::finish) {
                     Some(rest) if !rest.is_empty() => Ok(Some((
                         Bytes::from(rest),
-                        (None, lifetime, count, echo, caller),
+                        (Upstream::Ended, lifetime, count, echo, caller, sent),
                     ))),
                     _ => Ok(None),
                 },
@@ -139,9 +152,21 @@ pub(super) fn progressive_response(
                         Some(echo) => Bytes::from(echo.push(&chunk)),
                         None => chunk,
                     };
-                    Ok(Some((chunk, (Some(stream), lifetime, count, echo, caller))))
+                    sent.push(&chunk);
+                    let upstream = Upstream::Open(stream);
+                    Ok(Some((
+                        chunk,
+                        (upstream, lifetime, count, echo, caller, sent),
+                    )))
                 }
-                Some(_) => Err(transport_error()),
+                Some(Ok(_)) => Err(transport_error()),
+                Some(Err(_)) => match engine_exit_event(&lifetime, &sent).await {
+                    Some(event) => Ok(Some((
+                        event,
+                        (Upstream::Lost, lifetime, count, echo, caller, sent),
+                    ))),
+                    None => Err(transport_error()),
+                },
             }
         },
     );
@@ -155,6 +180,46 @@ pub(super) fn progressive_response(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     response
+}
+
+/// Where a forwarded event stream stands.
+enum Upstream {
+    Open(BoxStream<'static, reqwest::Result<Bytes>>),
+    Ended,
+    Lost,
+}
+
+/// The last bytes sent of an event stream, to know whether an event is open.
+#[derive(Default)]
+pub(super) struct SentEnd(Vec<u8>);
+
+impl SentEnd {
+    pub(super) fn push(&mut self, chunk: &[u8]) {
+        self.0.extend(&chunk[chunk.len().saturating_sub(4)..]);
+        self.0.drain(..self.0.len().saturating_sub(4));
+    }
+
+    /// Nothing was sent, or a blank line ended the last event.
+    pub(super) fn is_whole(&self) -> bool {
+        self.0.is_empty() || self.0.ends_with(b"\n\n") || self.0.ends_with(b"\r\n\r\n")
+    }
+}
+
+/// The `error` event for a stream whose engine died, in the shape of the
+/// OpenAI routes. `None` when the engine is not gone, or when the event would
+/// land inside an unfinished one.
+async fn engine_exit_event(lifetime: &GenerationTransport, sent: &SentEnd) -> Option<Bytes> {
+    let reason = lifetime
+        .engine
+        .as_ref()
+        .filter(|_| sent.is_whole())?
+        .exit_reason();
+    let error = serde_json::json!({"error": {
+        "message": reason.await?,
+        "type": "pumas_error",
+        "code": "transport_lost",
+    }});
+    Some(Bytes::from(format!("data: {error}\n\n")))
 }
 
 fn transport_error() -> io::Error {

@@ -15,6 +15,8 @@ pub(crate) use launch_specs::{
 #[path = "runtime_profiles/ollama_proposals.rs"]
 mod ollama_proposals;
 pub(crate) use ollama_proposals::{ollama_profile_of, propose_llama_cpp_profile};
+#[path = "runtime_profiles/engine_exit.rs"]
+mod engine_exit;
 #[path = "runtime_profiles/mmproj.rs"]
 pub(crate) mod mmproj;
 #[path = "runtime_profiles/process_owner.rs"]
@@ -29,6 +31,7 @@ pub use router_observer::ROUTER_OBSERVATION_RETRY_AFTER;
 mod route_config;
 #[path = "runtime_profiles/torch_sidecar.rs"]
 pub mod torch_sidecar;
+pub use engine_exit::{EngineExit, OwnedRuntimeFate, OwnedRuntimeLaunch};
 pub(crate) use process_owner::RuntimeProfileProcessOwner;
 pub use process_owner::{OwnedRuntimeProfileLaunchReceipt, OwnedRuntimeProfileObservation};
 
@@ -977,7 +980,9 @@ impl RuntimeProfileService {
         profile: RuntimeProfileConfig,
     ) -> Result<RuntimeProfileMutationResponse> {
         let operation_guard = self.begin_profile_operation(profile.profile_id.clone())?;
+        self.process_owner.settle_ended(&profile.profile_id).await?;
         self.process_owner.ensure_inactive(&profile.profile_id)?;
+        self.process_owner.ensure_settled(&profile.profile_id)?;
         validate_profile_config(&profile, &self.provider_registry, &self.provider_adapters).await?;
         let profile_id = profile.profile_id.clone();
         let launcher_root = self.launcher_root.clone();
@@ -1007,7 +1012,9 @@ impl RuntimeProfileService {
         profile_id: RuntimeProfileId,
     ) -> Result<RuntimeProfileMutationResponse> {
         let operation_guard = self.begin_profile_operation(profile_id.clone())?;
+        self.process_owner.settle_ended(&profile_id).await?;
         self.process_owner.ensure_inactive(&profile_id)?;
+        self.process_owner.ensure_settled(&profile_id)?;
         self.mutate_config(move |config| {
             let _guard = operation_guard;
             config
@@ -3186,9 +3193,9 @@ mod tests {
         next_status_change(&mut updates, &profile_id).await;
         observed.push(profile_status(&service, &profile_id).await.state);
 
-        // Draining the crashed session reports its failure and publishes
-        // nothing new: the terminal state was already pushed.
-        assert!(service.process_owner.stop(&profile_id).await.is_err());
+        // Draining the crashed session finds nothing left to stop and
+        // publishes nothing new: the terminal state was already pushed.
+        assert!(service.process_owner.stop(&profile_id).await.unwrap());
         assert_no_further_push(&mut updates).await;
 
         let second = launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;

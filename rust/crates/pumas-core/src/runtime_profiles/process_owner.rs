@@ -11,6 +11,7 @@
 //! kill-on-close, and on macOS a watcher in its process group ends the group
 //! (see `ManagedChild::spawn_bound_to_thread`).
 
+use super::engine_exit::{EngineExit, OwnedRuntimeFate, OwnedRuntimeLaunch};
 use super::router_model_operation::{OwnedRouterModelOperation, RouterModelState};
 use super::{
     RuntimeProfileLaunchSpec, RuntimeProfileOperationGuard, RuntimeProfileStatusPublisher,
@@ -26,7 +27,7 @@ use futures::future::{BoxFuture, FutureExt, Shared};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -89,6 +90,9 @@ struct Session {
     context_size: Option<u32>,
     router_models: Option<Arc<Mutex<RouterModelState>>>,
     stop: AtomicBool,
+    /// The process ended by itself: seen before its descendants are drained,
+    /// so a request it was working on learns why without waiting for that.
+    exit: Arc<OnceLock<EngineExit>>,
     child_custody: Arc<crate::platform::managed_child::ManagedChildCustodySlot>,
     state: Mutex<SessionState>,
     observer_stop: tokio::sync::watch::Sender<bool>,
@@ -126,6 +130,9 @@ impl Session {
 struct SessionState {
     status: RuntimeProfileStatus,
     launch: Option<std::result::Result<OwnedRuntimeProfileObservation, String>>,
+    /// Whether nothing of the launch is left running (`Ok(true)` when there
+    /// was a process), or why that is not known. Why a process ended belongs
+    /// in `status.last_error`: an engine that crashed has still stopped.
     terminal: Option<std::result::Result<bool, String>>,
     worker: Option<JoinHandle<()>>,
     observer: Option<JoinHandle<Result<()>>>,
@@ -335,6 +342,123 @@ impl RuntimeProfileProcessOwner {
         Ok(())
     }
 
+    /// Collect what a process that already ended left behind, so its profile
+    /// can be launched or changed again without a stop in between. A running
+    /// or stopping process is left alone; `ensure_inactive` still decides.
+    pub(crate) async fn settle_ended(&self, profile_id: &RuntimeProfileId) -> Result<()> {
+        let session = self
+            .registry
+            .lock()
+            .map_err(|_| failure("Runtime process registry poisoned"))?
+            .sessions
+            .get(profile_id)
+            .cloned();
+        let Some(session) = session else {
+            return Ok(());
+        };
+        let ended = {
+            let state = session
+                .state
+                .lock()
+                .map_err(|_| failure("Runtime process session poisoned"))?;
+            session.exit.get().is_some() || state.terminal.is_some()
+        };
+        if ended {
+            if let Err(error) = drain_session(&session).await {
+                tracing::warn!(
+                    profile_id = profile_id.as_str(),
+                    %error,
+                    "Ended runtime could not be fully settled"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuse to change a profile while an ended session may have left a
+    /// process running: the change could move the PID file that names it.
+    pub(crate) fn ensure_settled(&self, profile_id: &RuntimeProfileId) -> Result<()> {
+        let registry = self
+            .registry
+            .lock()
+            .map_err(|_| failure("Runtime process registry poisoned"))?;
+        let Some(session) = registry.sessions.get(profile_id) else {
+            return Ok(());
+        };
+        let state = session
+            .state
+            .lock()
+            .map_err(|_| failure("Runtime process session poisoned"))?;
+        match &state.terminal {
+            Some(Err(reason)) => Err(failure(format!(
+                "Managed runtime profile {} may still have a running process: {reason}",
+                profile_id.as_str()
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// The profile's current launch on `endpoint`, as a request sees it that
+    /// is about to begin; `None` when Pumas runs no process there.
+    pub(crate) fn current_launch(
+        &self,
+        id: &RuntimeProfileId,
+        endpoint: &RuntimeEndpointUrl,
+    ) -> Result<Option<OwnedRuntimeLaunch>> {
+        let session = self
+            .registry
+            .lock()
+            .map_err(|_| failure("Runtime process registry poisoned"))?
+            .sessions
+            .get(id)
+            .filter(|session| &session.spec.endpoint_url == endpoint)
+            .cloned();
+        Ok(session.map(|session| OwnedRuntimeLaunch {
+            profile_id: id.clone(),
+            generation: session.generation,
+            output_length: std::fs::metadata(&session.spec.log_file)
+                .map_or(0, |metadata| metadata.len()),
+            exit: session.exit.clone(),
+        }))
+    }
+
+    /// What became of a launch, for a request that lost its connection to it.
+    /// How it ended stays known when a later launch has taken its place.
+    pub(crate) fn fate(&self, launch: &OwnedRuntimeLaunch) -> Result<OwnedRuntimeFate> {
+        let id = &launch.profile_id;
+        let observation = self
+            .snapshot(id)?
+            .filter(|observation| observation.generation == launch.generation);
+        let gone = {
+            let registry = self
+                .registry
+                .lock()
+                .map_err(|_| failure("Runtime process registry poisoned"))?;
+            match registry.sessions.get(id) {
+                Some(session) if session.generation == launch.generation => {
+                    let state = session
+                        .state
+                        .lock()
+                        .map_err(|_| failure("Runtime process session poisoned"))?;
+                    session.stop.load(Ordering::Acquire) || state.terminal.is_some()
+                }
+                _ => true,
+            }
+        };
+        // Read after `gone`: an exit is recorded before what follows from it.
+        if let Some(exit) = launch.exit.get() {
+            return Ok(OwnedRuntimeFate::Exited(exit.clone()));
+        }
+        let Some(observation) = observation.filter(|_| !gone) else {
+            return Ok(OwnedRuntimeFate::Stopped);
+        };
+        // A process on its way out closes its listener before it is reaped.
+        Ok(match self.owns_current_listener(id, &observation) {
+            Ok(true) => OwnedRuntimeFate::Running,
+            Ok(false) | Err(_) => OwnedRuntimeFate::Ending,
+        })
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) async fn launch(
         &self,
@@ -411,6 +535,7 @@ impl RuntimeProfileProcessOwner {
                     model_path,
                     context_size,
                     stop: AtomicBool::new(false),
+                    exit: Arc::default(),
                     child_custody: crate::platform::managed_child::ManagedChildCustodySlot::new(),
                     state: Mutex::new(SessionState {
                         status: RuntimeProfileStatus {
@@ -1020,14 +1145,24 @@ async fn drain_session(session: &Session) -> Result<bool> {
             }
             state.listener = None;
             state.status.pid = None;
+            // The process the worker could not end is gone now.
+            state.terminal = Some(Ok(true));
             session.observer_terminal.send_replace(Some(true));
         }
         {
-            let state = session
+            let mut state = session
                 .state
                 .lock()
                 .map_err(|_| failure("Runtime process session poisoned"))?;
             if state.joined && state.observer.is_none() && state.terminal_observer.is_none() {
+                // Nothing of this launch is left; only the process that the
+                // PID file names can still run.
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                if matches!(state.terminal, Some(Err(_)))
+                    && stale_pid_record(&session.spec.pid_file).is_ok()
+                {
+                    state.terminal = Some(Ok(matches!(state.launch, Some(Ok(_)))));
+                }
                 if let Some(error) = &state.observer_error {
                     return Err(failure(error.clone()));
                 }
@@ -1119,6 +1254,8 @@ fn stale_pid_record(path: &std::path::Path) -> std::result::Result<String, Strin
 fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfileOperationGuard) {
     let mut child = None;
     let mut pid_file = None;
+    // Why something may still be running after this worker, if it may.
+    let mut unsettled: Option<String> = None;
     let execution = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
         use std::io::Write;
         use std::process::{Command, Stdio};
@@ -1129,7 +1266,9 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
         if let Some(parent) = config.pid_file.parent() {
             std::fs::create_dir_all(parent).map_err(|e| PumasError::io_with_path(e, parent))?;
         }
-        let mut file = reserve_pid_file(&config.pid_file)?;
+        // The refused record may name a process that still runs.
+        let mut file = reserve_pid_file(&config.pid_file)
+            .inspect_err(|error| unsettled = Some(error.to_string()))?;
         pid_file = Some((
             config.pid_file.clone(),
             file.try_clone()
@@ -1268,7 +1407,11 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
                 .observe_exit()
                 .map_err(|e| failure(format!("Runtime exit observation failed: {e}")))?
             {
-                return Err(failure(format!("Managed runtime exited: {status}")));
+                let exit = EngineExit::observe(status, config.log_file.as_deref());
+                let reason = exit.to_string();
+                // One worker observes one exit.
+                let _ = session.exit.set(exit);
+                return Err(failure(reason));
             }
             std::thread::sleep(OBSERVATION_INTERVAL);
         }
@@ -1292,6 +1435,7 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
                 "{}; cleanup failed: {e}",
                 error.unwrap_or_default()
             ));
+            unsettled = error.clone();
         } else {
             child = None;
         }
@@ -1306,6 +1450,7 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
             });
             if let Err(e) = cleanup {
                 error = Some(format!("Runtime PID metadata cleanup failed: {e}"));
+                unsettled = error.clone();
             }
         }
     }
@@ -1331,8 +1476,8 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
         session
             .observer_terminal
             .send_replace(Some(state.residual_child.is_none()));
-        state.terminal = Some(match error {
-            Some(error) => Err(error),
+        state.terminal = Some(match unsettled {
+            Some(reason) => Err(reason),
             None => Ok(spawned),
         });
     }
@@ -1974,7 +2119,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn natural_exit_cleans_descendants_and_preserves_failed_receipt() {
+    async fn natural_exit_cleans_descendants_and_counts_as_stopped() {
         let fixture = Fixture::new();
         let (config, spec, guard) = fixture.launch("sleep 30 & exit 7");
         let id = spec.profile_id.clone();
@@ -1992,9 +2137,88 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(fixture.owner.stop(&id).await.is_err());
+        // The process and its descendant are gone, so the profile has stopped;
+        // that it failed, and how, stays in its status.
+        assert!(fixture.owner.stop(&id).await.unwrap());
+        let status = fixture.owner.statuses().unwrap().remove(0);
+        assert_eq!(status.state, RuntimeLifecycleState::Failed);
+        assert_eq!(
+            status.last_error.as_deref(),
+            Some("Managed runtime exited: exit status: 7")
+        );
         assert!(fixture.owner.snapshot(&id).unwrap().unwrap().pid.is_none());
         assert!(!fixture.root.path().join("runtime.pid").exists());
+    }
+
+    /// The fate of an engine that ends by itself, and that a new launch needs
+    /// no stop in between while a running one is still protected.
+    #[tokio::test]
+    async fn an_ended_engine_says_how_and_makes_way_for_the_next_launch() {
+        let fixture = Fixture::new();
+        let id = RuntimeProfileId::parse("controlled-fixture").unwrap();
+        let endpoint = RuntimeEndpointUrl::parse("http://127.0.0.1:39123").unwrap();
+        let current = || fixture.owner.current_launch(&id, &endpoint).unwrap();
+        assert!(current().is_none());
+        fixture.owner.settle_ended(&id).await.unwrap();
+        let (config, spec, guard) = fixture.launch(
+            // A signal that leaves no core file.
+            "echo 'CUDA error: out of memory' >&2; \
+             while [ ! -e end ]; do sleep 0.02; done; kill -USR1 $$",
+        );
+        fixture
+            .owner
+            .launch(config, spec, None, None, guard)
+            .await
+            .unwrap();
+        let crashed = current().unwrap();
+        let fate = || fixture.owner.fate(&crashed).unwrap();
+        // It runs, but nothing listens on its endpoint.
+        assert_eq!(fate(), OwnedRuntimeFate::Ending);
+        fixture.owner.settle_ended(&id).await.unwrap();
+        assert!(fixture.owner.ensure_inactive(&id).is_err());
+
+        std::fs::write(fixture.root.path().join("end"), "").unwrap();
+        let exit = tokio::time::timeout(Duration::from_secs(6), async {
+            loop {
+                if let OwnedRuntimeFate::Exited(exit) = fate() {
+                    break exit;
+                }
+                tokio::time::sleep(OBSERVATION_INTERVAL).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(exit.out_of_gpu_memory_during(&OwnedRuntimeLaunch {
+            output_length: 0,
+            ..crashed.clone()
+        }));
+        // The profile may come to stand for another server.
+        let other = RuntimeEndpointUrl::parse("http://127.0.0.1:39124").unwrap();
+        assert!(fixture.owner.current_launch(&id, &other).unwrap().is_none());
+        assert!(exit.status.contains("SIGUSR1"), "{}", exit.status);
+
+        fixture.owner.settle_ended(&id).await.unwrap();
+        fixture.owner.ensure_inactive(&id).unwrap();
+        let (config, spec, guard) = fixture.launch("exec sleep 30");
+        assert!(
+            fixture
+                .owner
+                .launch(config, spec, None, None, guard)
+                .await
+                .unwrap()
+                .response
+                .success
+        );
+        // The next launch has a fate of its own.
+        let next = current().unwrap();
+        assert_eq!(fixture.owner.fate(&next).unwrap(), OwnedRuntimeFate::Ending);
+        assert_eq!(fate(), OwnedRuntimeFate::Exited(exit.clone()));
+        assert!(fixture.owner.stop(&id).await.unwrap());
+        assert_eq!(
+            fixture.owner.fate(&next).unwrap(),
+            OwnedRuntimeFate::Stopped
+        );
+        assert_eq!(fate(), OwnedRuntimeFate::Exited(exit));
     }
 
     #[tokio::test]
@@ -2120,18 +2344,15 @@ mod tests {
         let drained = fixture.owner.close_and_drain().await.unwrap();
         assert_eq!(drained.len(), 1);
         assert!(
-            drained[0].1.is_err(),
-            "natural exit remains a failed receipt"
+            drained[0].1.as_ref().is_ok_and(|stopped| *stopped),
+            "a server that exited by itself has stopped"
         );
         {
             let state = session.state.lock().unwrap();
             assert!(state.joined);
             assert!(state.worker.is_none());
             assert!(state.residual_child.is_none());
-            assert!(state
-                .terminal
-                .as_ref()
-                .is_some_and(|result| result.is_err()));
+            assert_eq!(state.terminal, Some(Ok(true)));
         }
 
         let after_cleanup = serving.status().await.snapshot;

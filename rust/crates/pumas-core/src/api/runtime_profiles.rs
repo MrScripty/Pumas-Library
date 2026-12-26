@@ -118,6 +118,31 @@ impl PumasApi {
             .snapshot(profile_id)
     }
 
+    /// The process that Pumas runs for a profile on `endpoint`, noted by a
+    /// request before it begins; `None` when the endpoint is not Pumas' own.
+    pub fn owned_runtime_profile_launch(
+        &self,
+        profile_id: &RuntimeProfileId,
+        endpoint: &crate::models::RuntimeEndpointUrl,
+    ) -> Result<Option<crate::runtime_profiles::OwnedRuntimeLaunch>> {
+        self.try_primary()?
+            .runtime_profile_service
+            .process_owner
+            .current_launch(profile_id, endpoint)
+    }
+
+    /// What became of a launch, for a request that lost its connection to it:
+    /// an engine that ended by itself says how.
+    pub fn owned_runtime_launch_fate(
+        &self,
+        launch: &crate::runtime_profiles::OwnedRuntimeLaunch,
+    ) -> Result<crate::runtime_profiles::OwnedRuntimeFate> {
+        self.try_primary()?
+            .runtime_profile_service
+            .process_owner
+            .fate(launch)
+    }
+
     /// Prove that the current admitted child owns its configured loopback listener.
     pub fn owned_runtime_profile_has_listener(
         &self,

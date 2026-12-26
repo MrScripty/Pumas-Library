@@ -867,7 +867,7 @@ async fn confirmed_natural_child_exit_retires_observation_authority() {
         s.router_profiles.is_empty() && s.served_models.is_empty()
     })
     .await;
-    assert!(fixture.owner.stop(&id).await.is_err());
+    assert!(fixture.owner.stop(&id).await.unwrap());
     fixture.owner.ensure_inactive(&id).unwrap();
 }
 

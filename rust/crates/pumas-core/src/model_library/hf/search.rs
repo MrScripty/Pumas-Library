@@ -1425,7 +1425,7 @@ mod tests {
             downloads: Some(1),
             total_size_bytes: None,
             quant_sizes: None,
-            compatible_engines: vec!["ollama".to_string()],
+            compatible_engines: vec!["llama.cpp".to_string()],
             runtime_providers: Vec::new(),
             serving_task: None,
             observed_at: None,

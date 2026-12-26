@@ -69,24 +69,27 @@ pub(super) async fn serve_llama_cpp_router_model(
         }
     };
 
-    // A running router keeps the version it started from; check that one.
-    // Only a router that must start resolves the profile's version (and the
-    // launch below takes the lease for it).
-    let version_dir = match running_llama_cpp_version_dir(state, &request).await? {
-        Some(version_dir) => version_dir,
-        None => match profile_llama_cpp_runtime(state, &request).await? {
-            Ok(runtime) => runtime.version_dir.clone(),
-            Err(reason) => {
-                return non_critical_failure_response(
-                    state,
-                    serving_error(ModelServeErrorCode::MissingRuntime, reason, &request),
-                )
-                .await;
-            }
-        },
-    };
-    if let Some(error) = llama_cpp_runtime_support_error(&version_dir, &request) {
-        return non_critical_failure_response(state, error).await;
+    // A router someone else runs needs no llama.cpp installed here. A running
+    // router keeps the version it started from; check that one. Only a router
+    // that must start resolves the profile's version (and the launch below
+    // takes the lease for it).
+    if profile.management_mode == RuntimeManagementMode::Managed {
+        let version_dir = match running_llama_cpp_version_dir(state, &request).await? {
+            Some(version_dir) => version_dir,
+            None => match profile_llama_cpp_runtime(state, &request).await? {
+                Ok(runtime) => runtime.version_dir.clone(),
+                Err(reason) => {
+                    return non_critical_failure_response(
+                        state,
+                        serving_error(ModelServeErrorCode::MissingRuntime, reason, &request),
+                    )
+                    .await;
+                }
+            },
+        };
+        if let Some(error) = llama_cpp_runtime_support_error(&version_dir, &request) {
+            return non_critical_failure_response(state, error).await;
+        }
     }
 
     let router_model_id = provider_request_model_id(&request, &state.provider_registry);

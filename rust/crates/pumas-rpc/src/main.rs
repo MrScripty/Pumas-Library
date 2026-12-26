@@ -65,7 +65,6 @@ const RPC_MAX_BLOCKING_THREADS: usize = 16;
 const BLOCKING_WORK_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(feature = "inference-plugins")]
 const VERSION_MANAGED_APPS: &[AppId] = &[
-    AppId::Ollama,
     AppId::Torch,
     AppId::LlamaCpp,
     AppId::OnnxRuntime,
@@ -595,7 +594,6 @@ mod tests {
         assert_eq!(
             VERSION_MANAGED_APPS,
             &[
-                AppId::Ollama,
                 AppId::Torch,
                 AppId::LlamaCpp,
                 AppId::OnnxRuntime,

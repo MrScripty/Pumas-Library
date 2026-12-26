@@ -20,7 +20,7 @@ import { useVersionFetching } from '../src/hooks/useVersionFetching';
 import { useInstallationAccess } from '../src/hooks/useInstallationAccess';
 import { projectInstallationProgress } from '../src/hooks/installationProgressTracking';
 import { useInstallationManager } from '../src/hooks/useInstallationManager';
-import { useOllamaProcess } from '../src/hooks/useOllamaProcess';
+import { useTorchProcess } from '../src/hooks/useTorchProcess';
 import { ModelMetadataModal } from '../src/components/ModelMetadataModal';
 import type { RemoteModelInfo } from '../src/types/apps';
 import { decodeHfDownloadDetailsOutcome } from '@pumas/desktop-contract';
@@ -101,8 +101,8 @@ function installActualPreload(
         if (method === 'switch_version') return switchResult();
         if (method === 'set_default_version') return defaultResult();
         if (method === 'install_version') return installResult();
-        if (method === 'launch_ollama' || method === 'launch_torch') return runtimeLaunchResult();
-        if (method === 'stop_ollama' || method === 'stop_torch') return runtimeStopResult();
+        if (method === 'launch_torch') return runtimeLaunchResult();
+        if (method === 'stop_torch') return runtimeStopResult();
         if (method === 'get_installed_versions') return installedVersions();
         if (method === 'get_active_version' || method === 'get_default_version') return selectedVersion();
         if (method === 'get_inference_settings') return inferenceRead;
@@ -210,11 +210,11 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
         return stopResponse;
       });
     const { result, rerender } = renderHook(
-      ({ isRunning }: { isRunning: boolean }) => useOllamaProcess(isRunning),
+      ({ isRunning }: { isRunning: boolean }) => useTorchProcess(isRunning),
       { initialProps: { isRunning: false } },
     );
 
-    await act(async () => { await result.current.launchOllama(); });
+    await act(async () => { await result.current.launchTorch(); });
     expect(result.current.launchLogPath).toBe(' fixture/λ.log ');
     expect(result.current.launchError).toBeNull();
     expect(result.current.isStarting).toBe(true);
@@ -223,30 +223,30 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
     rerender({ isRunning: false });
     response = fixture['runtime_launch_omitted'];
-    await act(async () => { await result.current.launchOllama(); });
+    await act(async () => { await result.current.launchTorch(); });
     expect(result.current.launchLogPath).toBeNull();
     expect(result.current.isStarting).toBe(true);
 
     response = fixture['runtime_launch_failed'];
-    await act(async () => { await result.current.launchOllama(); });
+    await act(async () => { await result.current.launchTorch(); });
     expect(result.current.launchError).toBe(' exact λ error ');
     expect(result.current.launchLogPath).toBe(' failure.log ');
     expect(result.current.isStarting).toBe(false);
 
     response = { success: true, ready: null };
-    await act(async () => { await result.current.launchOllama(); });
-    expect(result.current.launchError).toBe('Error trying to launch Ollama');
+    await act(async () => { await result.current.launchTorch(); });
+    expect(result.current.launchError).toBe('Error trying to launch Torch');
     expect(result.current.launchLogPath).toBe(' failure.log ');
     expect(result.current.isStarting).toBe(false);
 
     response = new Error('runtime launch transport unavailable');
-    await act(async () => { await result.current.launchOllama(); });
-    expect(result.current.launchError).toBe('Error trying to launch Ollama');
+    await act(async () => { await result.current.launchTorch(); });
+    expect(result.current.launchError).toBe('Error trying to launch Torch');
     expect(result.current.launchLogPath).toBe(' failure.log ');
-    expect(requests.filter(request => request.method === 'launch_ollama')).toHaveLength(5);
+    expect(requests.filter(request => request.method === 'launch_torch')).toHaveLength(5);
 
     rerender({ isRunning: true });
-    await act(async () => { await result.current.stopOllama(); });
+    await act(async () => { await result.current.stopTorch(); });
     expect(result.current.isStopping).toBe(true);
     expect(result.current.launchError).toBeNull();
     expect(result.current.launchLogPath).toBe(' failure.log ');
@@ -255,22 +255,22 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
     rerender({ isRunning: true });
     stopResponse = fixture['runtime_stop_false'];
-    await act(async () => { await result.current.stopOllama(); });
+    await act(async () => { await result.current.stopTorch(); });
     expect(result.current.isStopping).toBe(false);
-    expect(result.current.launchError).toBe('Failed to stop Ollama');
+    expect(result.current.launchError).toBe('Failed to stop Torch');
     expect(result.current.launchLogPath).toBe(' failure.log ');
 
     stopResponse = { success: 'true' };
-    await act(async () => { await result.current.stopOllama(); });
+    await act(async () => { await result.current.stopTorch(); });
     expect(result.current.isStopping).toBe(false);
-    expect(result.current.launchError).toBe('Error trying to stop Ollama');
+    expect(result.current.launchError).toBe('Error trying to stop Torch');
     expect(result.current.launchLogPath).toBe(' failure.log ');
     stopResponse = new Error('runtime stop transport unavailable');
-    await act(async () => { await result.current.stopOllama(); });
+    await act(async () => { await result.current.stopTorch(); });
     expect(result.current.isStopping).toBe(false);
-    expect(result.current.launchError).toBe('Error trying to stop Ollama');
+    expect(result.current.launchError).toBe('Error trying to stop Torch');
     expect(result.current.launchLogPath).toBe(' failure.log ');
-    expect(requests.filter(request => request.method === 'stop_ollama')).toHaveLength(4);
+    expect(requests.filter(request => request.method === 'stop_torch')).toHaveLength(4);
   });
 
 
@@ -284,7 +284,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       });
     const onRefreshVersions = vi.fn();
     const { result, unmount } = renderHook(() => useInstallationManager({
-      appId: 'ollama', availableVersions: [], onRefreshVersions,
+      appId: 'llama-cpp', availableVersions: [], onRefreshVersions,
     }));
 
     await act(async () => {
@@ -324,7 +324,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     // The first hook goes first, so its poll timer cannot add a request.
     unmount();
     const idle = renderHook(() => useInstallationManager({
-      appId: 'ollama', availableVersions: [], onRefreshVersions,
+      appId: 'llama-cpp', availableVersions: [], onRefreshVersions,
     }));
     const refused: [unknown, Record<string, unknown> | string][] = [
       [fixture['install_version_no_manager'], {
@@ -354,7 +354,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       undefined, () => response);
-    const { result } = renderHook(() => useVersionFetching({ appId: 'ollama' }));
+    const { result } = renderHook(() => useVersionFetching({ appId: 'llama-cpp' }));
 
     await act(async () => result.current.setDefaultVersion(' exact λ '));
     const refreshedDefault = (fixture['version_status'] as { status: { defaultVersion: string | null } }).status.defaultVersion;
@@ -379,7 +379,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       () => response);
     const onRefreshVersions = vi.fn().mockResolvedValue(undefined);
     const { result } = renderHook(() => useInstallationManager({
-      appId: 'ollama', availableVersions: [], onRefreshVersions,
+      appId: 'llama-cpp', availableVersions: [], onRefreshVersions,
     }));
 
     await expect(result.current.switchVersion('v1.2.3')).resolves.toBe(true);
@@ -394,7 +394,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     });
     expect(onRefreshVersions).toHaveBeenCalledTimes(1);
     expect(requests.filter(request => request.method === 'switch_version')).toHaveLength(3);
-    expect(requests.at(-1)?.params).toEqual({ tag: 'v1.2.3', app_id: 'ollama' });
+    expect(requests.at(-1)?.params).toEqual({ tag: 'v1.2.3', app_id: 'llama-cpp' });
   });
 
   it('consumes exact removal confirmations and never retries malformed mutation replies', async () => {
@@ -403,7 +403,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       undefined, undefined, undefined, undefined, undefined, undefined, () => response);
     const onRefreshVersions = vi.fn().mockResolvedValue(undefined);
     const { result } = renderHook(() => useInstallationManager({
-      appId: 'ollama', availableVersions: [], onRefreshVersions,
+      appId: 'llama-cpp', availableVersions: [], onRefreshVersions,
     }));
 
     await expect(result.current.removeVersion('v1.2.3')).resolves.toBe(true);
@@ -418,7 +418,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     });
     expect(onRefreshVersions).toHaveBeenCalledTimes(1);
     expect(requests.filter(request => request.method === 'remove_version')).toHaveLength(3);
-    expect(requests.at(-1)?.params).toEqual({ tag: 'v1.2.3', app_id: 'ollama' });
+    expect(requests.at(-1)?.params).toEqual({ tag: 'v1.2.3', app_id: 'llama-cpp' });
   });
 
   it('consumes exact cancellation confirmations without retrying the mutation', async () => {
@@ -426,7 +426,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       undefined, undefined, undefined, undefined, undefined, () => response);
     const { result } = renderHook(() => useInstallationManager({
-      appId: 'ollama', availableVersions: [], onRefreshVersions: vi.fn(),
+      appId: 'llama-cpp', availableVersions: [], onRefreshVersions: vi.fn(),
     }));
 
     await expect(result.current.cancelInstallation()).resolves.toBe(true);
@@ -439,7 +439,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       name: 'DesktopContractError',
     });
     expect(requests.filter(request => request.method === 'cancel_installation')).toHaveLength(3);
-    expect(requests.at(-1)?.params).toEqual({ app_id: 'ollama' });
+    expect(requests.at(-1)?.params).toEqual({ app_id: 'llama-cpp' });
   });
 
   it('validates installation progress and projects actual camelCase facts once for UI state', async () => {
@@ -449,30 +449,30 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     const bridge = window.electronAPI;
     if (!bridge) throw new ValidationError('Desktop bridge was not installed.', 'producer-fixtures');
 
-    const wire = await bridge.get_installation_progress('ollama');
+    const wire = await bridge.get_installation_progress('llama-cpp');
     if (!wire) throw new ValidationError('Expected populated progress.', 'producer-fixtures');
     expect(projectInstallationProgress(wire)).toMatchObject({
       tag: ' vλ.1 ', stage: 'dependencies', stage_progress: 125.5,
       overall_progress: 107.25, completed_at: 'done', success: true,
     });
-    expect(requests.at(-1)?.params).toEqual({ app_id: 'ollama' });
+    expect(requests.at(-1)?.params).toEqual({ app_id: 'llama-cpp' });
 
     const populated = fixture['installation_progress_populated'];
     if (!isFixtureRecord(populated)) throw new ValidationError('Expected progress record.', 'producer-fixtures');
     response = { ...populated, completed_at: 'old-wire' };
-    await expect(bridge.get_installation_progress('ollama')).rejects.toMatchObject({ name: 'DesktopContractError' });
+    await expect(bridge.get_installation_progress('llama-cpp')).rejects.toMatchObject({ name: 'DesktopContractError' });
     expect(requests.filter(request => request.method === 'get_installation_progress')).toHaveLength(2);
   });
 
   it('returns exact version info and rejects malformed replies without retrying', async () => {
     let response: unknown = fixture['version_info_installed'];
     const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
-    const { result } = renderHook(() => useInstallationAccess({ isEnabled: true, resolvedAppId: 'ollama' }));
+    const { result } = renderHook(() => useInstallationAccess({ isEnabled: true, resolvedAppId: 'llama-cpp' }));
 
     await expect(result.current.getVersionInfo(' vλ.1 ')).resolves.toEqual({
       tag: ' vλ.1 ', installed: true, size: null,
     });
-    expect(requests.at(-1)?.params).toEqual({ tag: ' vλ.1 ', app_id: 'ollama' });
+    expect(requests.at(-1)?.params).toEqual({ tag: ' vλ.1 ', app_id: 'llama-cpp' });
     response = { success: true, info: { tag: ' vλ.1 ', installed: true, size: 0 } };
     await expect(result.current.getVersionInfo(' vλ.1 ')).rejects.toMatchObject({ name: 'DesktopContractError' });
     expect(requests.filter(request => request.method === 'get_version_info')).toHaveLength(2);
@@ -481,13 +481,13 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
   it('retains comprehensive status and default selection on malformed replies without retrying', async () => {
     let response: unknown = fixture['version_status'];
     const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
-    const { result } = renderHook(() => useVersionFetching({ appId: 'ollama', trackAvailableVersions: false }));
+    const { result } = renderHook(() => useVersionFetching({ appId: 'llama-cpp', trackAvailableVersions: false }));
     await act(async () => { await result.current.fetchVersionStatus(); });
     const accepted = result.current.versionStatus;
     expect({ success: true, status: accepted }).toEqual(fixture['version_status']);
     expect(accepted).not.toBeNull();
     const previousDefault = result.current.defaultVersion;
-    expect(requests.at(-1)?.params).toEqual({ app_id: 'ollama' });
+    expect(requests.at(-1)?.params).toEqual({ app_id: 'llama-cpp' });
     response = { success: true, status: { ...accepted, defaultVersion: 'replacement', versions: { bad: { isActive: true, dependencies: { installed: [42], missing: [] } } } } };
     await act(async () => { await result.current.fetchVersionStatus(); });
     expect(result.current.versionStatus).toBe(accepted);
@@ -503,12 +503,12 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
   it.each(['active', 'default'] as const)('preserves the %s selection on invalid replies and maps explicit empty absence', async (kind) => {
     let response: unknown = fixture['selected_version'];
     const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
-    const { result } = renderHook(() => useVersionFetching({ appId: 'ollama', trackAvailableVersions: false }));
+    const { result } = renderHook(() => useVersionFetching({ appId: 'llama-cpp', trackAvailableVersions: false }));
     const fetch = () => kind === 'active' ? result.current.fetchActiveVersion() : result.current.fetchDefaultVersion();
     const selection = () => kind === 'active' ? result.current.activeVersion : result.current.defaultVersion;
     await act(async () => { await fetch(); });
     expect(selection()).toBe(' vλ.1 ');
-    expect(requests.at(-1)?.params).toEqual({ app_id: 'ollama' });
+    expect(requests.at(-1)?.params).toEqual({ app_id: 'llama-cpp' });
     response = { success: true, version: null };
     await act(async () => { await fetch(); });
     expect(selection()).toBe(' vλ.1 ');
@@ -523,10 +523,10 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
   it('keeps exact installed tags and retains the last list when preload rejects malformed data', async () => {
     let response: unknown = fixture['installed_versions'];
     const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
-    const { result } = renderHook(() => useVersionFetching({ appId: 'ollama', trackAvailableVersions: false }));
+    const { result } = renderHook(() => useVersionFetching({ appId: 'llama-cpp', trackAvailableVersions: false }));
     await act(async () => { await result.current.fetchInstalledVersions(); });
     expect(result.current.installedVersions).toEqual([' vλ.1 ', 'v2', 'v2', '']);
-    expect(requests.at(-1)?.params).toEqual({ app_id: 'ollama' });
+    expect(requests.at(-1)?.params).toEqual({ app_id: 'llama-cpp' });
     response = { success: true, versions: ['valid', 42] };
     await act(async () => { await result.current.fetchInstalledVersions(); });
     expect(result.current.error).toMatch(/Desktop contract/);
@@ -543,11 +543,11 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     try {
       let response: unknown = fixture['github_cache_status_populated'];
       const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
-      const hook = renderHook(() => useAvailableVersionState({ isEnabled: true, resolvedAppId: 'ollama', trackAvailableVersions: true }));
+      const hook = renderHook(() => useAvailableVersionState({ isEnabled: true, resolvedAppId: 'llama-cpp', trackAvailableVersions: true }));
       unmount = hook.unmount;
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
       expect(hook.result.current.cacheStatus).toEqual(response);
-      expect(requests.at(-1)?.params).toEqual({ app_id: 'ollama' });
+      expect(requests.at(-1)?.params).toEqual({ app_id: 'llama-cpp' });
       for (const key of ['github_cache_status_empty', 'github_cache_status_fetching', 'github_cache_status_refresh_failed', 'github_cache_status_no_manager', 'github_cache_status_populated']) {
         response = fixture[key];
         await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
@@ -566,11 +566,11 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
   it('consumes producer releases and rate limits without reading absent versions or dropping valid rows', async () => {
     let response: unknown = fixture['available_versions'];
     const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
-    const { result } = renderHook(() => useAvailableVersionState({ isEnabled: true, resolvedAppId: 'ollama', trackAvailableVersions: false }));
+    const { result } = renderHook(() => useAvailableVersionState({ isEnabled: true, resolvedAppId: 'llama-cpp', trackAvailableVersions: false }));
     await act(async () => { await result.current.fetchAvailableVersions(false); });
     const initial = result.current.availableVersions;
     expect(initial.length).toBeGreaterThan(0);
-    expect(requests.at(-1)?.params).toEqual({ force_refresh: false, app_id: 'ollama' });
+    expect(requests.at(-1)?.params).toEqual({ force_refresh: false, app_id: 'llama-cpp' });
     const producer = fixture['available_versions'];
     if (!isFixtureRecord(producer) || !Array.isArray(producer['versions'])) throw new ValidationError('Missing releases', 'producer-fixtures');
     expect(initial).toEqual(producer['versions'].map((version: unknown) => {

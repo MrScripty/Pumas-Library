@@ -2,16 +2,17 @@ use super::*;
 use pumas_library::models::{RuntimePort, RuntimeProviderId, RuntimeProviderMode};
 use std::collections::HashMap;
 
-fn profile(id: &str, provider: RuntimeProviderId, endpoint: Option<&str>) -> RuntimeProfileConfig {
-    let mut profile = RuntimeProfileConfig::default_ollama();
-    profile.profile_id = RuntimeProfileId::parse(id).unwrap();
-    profile.provider = provider;
-    profile.provider_mode = match provider {
+fn profile(
+    profile_id: &str,
+    provider: RuntimeProviderId,
+    endpoint: Option<&str>,
+) -> RuntimeProfileConfig {
+    let mode = match provider {
         RuntimeProviderId::LlamaCpp => RuntimeProviderMode::LlamaCppRouter,
-        _ => RuntimeProviderMode::OllamaServe,
+        _ => RuntimeProviderMode::TorchServe,
     };
+    let mut profile = RuntimeProfileConfig::managed(id(profile_id), provider, mode, profile_id);
     profile.endpoint_url = endpoint.map(|url| RuntimeEndpointUrl::parse(url).unwrap());
-    profile.port = None;
     profile
 }
 
@@ -73,39 +74,39 @@ fn the_default_profiles_running_worker_wins_over_a_newer_one() {
 
 #[test]
 fn a_stopped_worker_falls_back_to_the_default_profiles_saved_address() {
-    let mut ollama = profile("ollama-default", RuntimeProviderId::Ollama, None);
-    ollama.port = Some(RuntimePort::parse(11434).unwrap());
-    let profiles = [ollama, profile("llama", RuntimeProviderId::LlamaCpp, None)];
-    let mut stopped = running(3, "http://127.0.0.1:11434");
+    let mut torch = profile("torch-default", RuntimeProviderId::Torch, None);
+    torch.port = Some(RuntimePort::parse(8400).unwrap());
+    let profiles = [torch, profile("llama", RuntimeProviderId::LlamaCpp, None)];
+    let mut stopped = running(3, "http://127.0.0.1:8400");
     stopped.state = RuntimeLifecycleState::Stopped;
-    let owned = HashMap::from([("ollama-default", stopped)]);
-    // The default runtime profile is llama.cpp's; Ollama's only profile is
+    let owned = HashMap::from([("torch-default", stopped)]);
+    // The default runtime profile is llama.cpp's; Torch's only profile is
     // the plugin's default.
-    let target = resolve(RuntimeProviderId::Ollama, &profiles, Some("llama"), owned).unwrap();
-    assert_eq!(target.base_url, "http://127.0.0.1:11434");
+    let target = resolve(RuntimeProviderId::Torch, &profiles, Some("llama"), owned).unwrap();
+    assert_eq!(target.base_url, "http://127.0.0.1:8400");
 }
 
 #[test]
 fn every_refusal_says_why() {
-    let none = resolve(RuntimeProviderId::Ollama, &[], None, HashMap::new()).unwrap_err();
+    let none = resolve(RuntimeProviderId::Torch, &[], None, HashMap::new()).unwrap_err();
     assert!(none.contains("has no runtime profile"), "{none}");
 
     let several = [
-        profile("a", RuntimeProviderId::Ollama, Some("http://127.0.0.1:1")),
-        profile("b", RuntimeProviderId::Ollama, Some("http://127.0.0.1:2")),
+        profile("a", RuntimeProviderId::Torch, Some("http://127.0.0.1:1")),
+        profile("b", RuntimeProviderId::Torch, Some("http://127.0.0.1:2")),
     ];
-    let reason = resolve(RuntimeProviderId::Ollama, &several, None, HashMap::new()).unwrap_err();
+    let reason = resolve(RuntimeProviderId::Torch, &several, None, HashMap::new()).unwrap_err();
     assert!(reason.contains("none of them is the default"), "{reason}");
 
-    let unsaved = [profile("a", RuntimeProviderId::Ollama, None)];
-    let reason = resolve(RuntimeProviderId::Ollama, &unsaved, None, HashMap::new()).unwrap_err();
+    let unsaved = [profile("a", RuntimeProviderId::Torch, None)];
+    let reason = resolve(RuntimeProviderId::Torch, &unsaved, None, HashMap::new()).unwrap_err();
     assert!(reason.contains("saves no address"), "{reason}");
 
     let remote = [profile(
         "a",
-        RuntimeProviderId::Ollama,
-        Some("http://192.0.2.7:11434"),
+        RuntimeProviderId::Torch,
+        Some("http://192.0.2.7:8400"),
     )];
-    let reason = resolve(RuntimeProviderId::Ollama, &remote, None, HashMap::new()).unwrap_err();
+    let reason = resolve(RuntimeProviderId::Torch, &remote, None, HashMap::new()).unwrap_err();
     assert!(reason.contains("not a local address"), "{reason}");
 }

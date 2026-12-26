@@ -406,16 +406,6 @@ fn gguf_text_surface_declares_how_each_runtime_applies_a_setting() {
             "{} reaches Strata as it reaches llama.cpp",
             entry.key
         );
-        let ollama = runtime(entry, RuntimeProviderId::Ollama);
-        let ollama_refuses = matches!(entry.key.as_str(), "top_k" | "min_p" | "repeat_penalty");
-        assert_eq!(ollama.applied, !ollama_refuses, "{}", entry.key);
-        if ollama_refuses {
-            assert_eq!(
-                ollama.refusal,
-                Some(InferenceSettingRefusal::NotAcceptedByRuntime)
-            );
-            assert!(ollama.note.is_some());
-        }
     }
 }
 
@@ -659,26 +649,6 @@ fn explicit_request_values_win_under_every_name_the_runtime_reads() {
 
 #[test]
 fn only_names_the_runtime_reads_count_as_explicit() {
-    // Ollama's OpenAI endpoint reads neither n_predict nor think: the saved
-    // values still apply beside them.
-    let body = merged(
-        GenerationDialect::Ollama { thinks: true },
-        GenerationRoute::Chat,
-        &[("max_tokens", json!(64)), (THINKING_KEY, json!("high"))],
-        json!({"n_predict": 16, "think": false}),
-    );
-    assert_eq!(
-        body,
-        json!({"n_predict": 16, "think": false, "max_tokens": 64, "reasoning_effort": "high"})
-    );
-    // Ollama reads reasoning.effort for the thinking level.
-    let body = merged(
-        GenerationDialect::Ollama { thinks: true },
-        GenerationRoute::Chat,
-        &[(THINKING_KEY, json!("high"))],
-        json!({"reasoning": {"effort": "low"}}),
-    );
-    assert_eq!(body, json!({"reasoning": {"effort": "low"}}));
     // Basalt reads repetition_penalty only under its own name.
     let body = merged(
         GenerationDialect::Basalt,
@@ -690,60 +660,6 @@ fn only_names_the_runtime_reads_count_as_explicit() {
         body,
         json!({"repeat_penalty": 1.0, "n_predict": 4, "repetition_penalty": 1.1, "max_tokens": 8})
     );
-}
-
-#[test]
-fn ollama_gets_thinking_levels_only_for_a_model_it_reports_as_thinking() {
-    let level = |thinks: bool, saved: &str| {
-        merged(
-            GenerationDialect::Ollama { thinks },
-            GenerationRoute::Chat,
-            &[(THINKING_KEY, json!(saved))],
-            json!({}),
-        )
-    };
-    assert_eq!(level(false, "high"), json!({}));
-    assert_eq!(level(false, "on"), json!({}));
-    // Ollama has no plain "on": the model's own default applies.
-    assert_eq!(level(true, "on"), json!({}));
-    // Off is always accepted: Ollama refuses only a request to think.
-    assert_eq!(level(false, "none"), json!({"reasoning_effort": "none"}));
-    assert_eq!(level(true, "low"), json!({"reasoning_effort": "low"}));
-}
-
-#[test]
-fn ollama_receives_only_fields_its_openai_endpoint_takes() {
-    let body = merged(
-        GenerationDialect::Ollama { thinks: true },
-        GenerationRoute::Chat,
-        &[
-            (THINKING_KEY, json!("high")),
-            ("temperature", json!(0.3)),
-            ("top_k", json!(20)),
-            ("min_p", json!(0.05)),
-            ("repeat_penalty", json!(1.2)),
-            ("presence_penalty", json!(0.5)),
-            ("seed", json!(3)),
-        ],
-        json!({"messages": []}),
-    );
-    assert_eq!(
-        body,
-        json!({
-            "messages": [],
-            "reasoning_effort": "high",
-            "temperature": 0.3,
-            "presence_penalty": 0.5,
-            "seed": 3
-        })
-    );
-    let off = merged(
-        GenerationDialect::Ollama { thinks: true },
-        GenerationRoute::Chat,
-        &[(THINKING_KEY, json!("none"))],
-        json!({}),
-    );
-    assert_eq!(off, json!({"reasoning_effort": "none"}));
 }
 
 #[test]

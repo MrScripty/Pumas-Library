@@ -33,7 +33,6 @@ describe('runtime provider presentation from the producer registry', () => {
     // and SGLang's marks are new. Strata's outer bars suit only one
     // background, so it names one image per theme.
     const common: Record<string, string | null> = {
-      ollama: './ollama-icon.svg',
       llama_cpp: './llama-cpp-icon.svg',
       onnx_runtime: './onnx-runtime-icon.svg',
       torch: './torch-icon.svg',
@@ -66,7 +65,7 @@ describe('runtime provider presentation from the producer registry', () => {
         }
       }
       const marks = engines.filter((engine) => engine.iconSrc && monochromeMarkUrl(engine.iconSrc));
-      expect(marks.map((engine) => engine.provider)).toEqual(['ollama', 'llama_cpp', 'onnx_runtime']);
+      expect(marks.map((engine) => engine.provider)).toEqual(['llama_cpp', 'onnx_runtime']);
     }
   });
 });

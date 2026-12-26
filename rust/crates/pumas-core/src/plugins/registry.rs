@@ -20,7 +20,7 @@ use super::schema::PluginConfig;
 /// One manifest as a build embeds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ManifestSource<'a> {
-    /// The manifest's file name, used in reasons (such as `ollama.json`).
+    /// The manifest's file name, used in reasons (such as `llama-cpp.json`).
     pub name: &'a str,
     pub json: &'a str,
 }

@@ -728,7 +728,7 @@ async fn operate(
         // gateway sends the saved value; Basalt always uses its own default.
         let saved_limit = match served.provider {
             RuntimeProviderId::Basalt => true,
-            RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama => state
+            RuntimeProviderId::LlamaCpp => state
                 .api
                 .get_applied_inference_settings(&served.model_id)
                 .await

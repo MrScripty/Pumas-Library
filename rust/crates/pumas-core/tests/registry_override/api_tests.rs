@@ -33,7 +33,7 @@ fn create_test_env() -> TempDir {
     std::fs::create_dir_all(temp_dir.path().join("launcher-data/metadata")).unwrap();
     std::fs::create_dir_all(temp_dir.path().join("launcher-data/cache")).unwrap();
     std::fs::create_dir_all(temp_dir.path().join("launcher-data/logs")).unwrap();
-    std::fs::create_dir_all(temp_dir.path().join("ollama-versions")).unwrap();
+    std::fs::create_dir_all(temp_dir.path().join("llama-cpp-versions")).unwrap();
     std::fs::create_dir_all(temp_dir.path().join("shared-resources")).unwrap();
     std::fs::create_dir_all(temp_dir.path().join("shared-resources/models")).unwrap();
 
@@ -279,7 +279,9 @@ async fn test_api_paths() {
     assert!(api.launcher_data_dir().ends_with("launcher-data"));
     assert!(api.metadata_dir().ends_with("metadata"));
     assert!(api.cache_dir().ends_with("cache"));
-    assert!(api.versions_dir(AppId::Ollama).ends_with("ollama-versions"));
+    assert!(api
+        .versions_dir(AppId::LlamaCpp)
+        .ends_with("llama-cpp-versions"));
 }
 
 #[tokio::test]
@@ -298,32 +300,24 @@ async fn test_get_status() {
 }
 
 #[tokio::test]
-async fn test_runtime_profile_snapshot_preserves_singleton_ollama_status() {
+async fn a_fresh_install_has_no_profile_and_never_reports_a_local_ollama() {
     let temp_dir = create_test_env();
     let _registry = registry_test_guard(temp_dir.path());
     let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
 
     let snapshot = api.get_runtime_profiles_snapshot().await.unwrap();
     assert!(snapshot.success);
-    assert_eq!(snapshot.snapshot.profiles.len(), 1);
-    assert_eq!(
-        snapshot
-            .snapshot
-            .default_profile_id
-            .as_ref()
-            .map(|id| id.as_str()),
-        Some("ollama-default")
-    );
+    assert!(snapshot.snapshot.profiles.is_empty());
+    assert_eq!(snapshot.snapshot.default_profile_id, None);
 
-    let singleton_ollama_running = api.is_ollama_running().await;
     let status = api.get_status().await.unwrap();
 
     assert!(status.success);
-    assert_eq!(status.ollama_running, singleton_ollama_running);
+    assert!(!status.ollama_running);
 }
 
 // Linux launches every binary runtime. Windows and macOS launch the runtimes
-// supported there (llama.cpp and Ollama on both) and
+// supported there (llama.cpp on both) and
 // refuse the others before anything is spawned, with a reason that names the
 // provider and the platform (the exact lists are unit-tested in
 // `process_owner_platform_tests`).
@@ -331,7 +325,7 @@ fn expect_binary_launch_result(
     result: pumas_library::Result<pumas_library::models::LaunchResponse>,
     provider: &str,
 ) -> Option<pumas_library::models::LaunchResponse> {
-    let launches = cfg!(target_os = "linux") || provider == "llama.cpp" || provider == "Ollama";
+    let launches = cfg!(target_os = "linux") || provider == "llama.cpp";
     if launches {
         return Some(result.unwrap());
     }
@@ -344,54 +338,6 @@ fn expect_binary_launch_result(
         "expected the {platform} refusal for {provider} profiles, got {result:?}"
     );
     None
-}
-
-#[tokio::test]
-async fn test_launch_runtime_profile_reports_profile_scoped_failure() {
-    let temp_dir = create_test_env();
-    let _registry = registry_test_guard(temp_dir.path());
-    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
-
-    let mut profile = RuntimeProfileConfig::default_ollama();
-    profile.profile_id = RuntimeProfileId::parse("ollama-test-profile").unwrap();
-    profile.name = "Ollama Test Profile".to_string();
-    profile.endpoint_url = None;
-    profile.port = RuntimePort::parse(12555).ok();
-    api.upsert_runtime_profile(profile).await.unwrap();
-
-    let version_dir = temp_dir.path().join("ollama-versions").join("missing-bin");
-    std::fs::create_dir_all(&version_dir).unwrap();
-    let response = api
-        .launch_runtime_profile(
-            RuntimeProfileId::parse("ollama-test-profile").unwrap(),
-            "missing-bin",
-            &version_dir,
-        )
-        .await;
-    let Some(response) = expect_binary_launch_result(response, "Ollama") else {
-        return;
-    };
-
-    assert!(!response.success);
-    assert!(response
-        .error
-        .as_deref()
-        .unwrap_or_default()
-        .starts_with("Runtime spawn failed:"));
-
-    let snapshot = api.get_runtime_profiles_snapshot().await.unwrap();
-    let status = snapshot
-        .snapshot
-        .statuses
-        .iter()
-        .find(|status| status.profile_id.as_str() == "ollama-test-profile")
-        .unwrap();
-    assert_eq!(status.state, RuntimeLifecycleState::Failed);
-    assert!(status
-        .last_error
-        .as_deref()
-        .unwrap_or_default()
-        .starts_with("Runtime spawn failed:"));
 }
 
 #[tokio::test]
@@ -526,15 +472,18 @@ async fn test_stop_runtime_profile_without_pid_is_profile_scoped() {
     let _registry = registry_test_guard(temp_dir.path());
     let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
 
-    let mut profile = RuntimeProfileConfig::default_ollama();
-    profile.profile_id = RuntimeProfileId::parse("ollama-stop-profile").unwrap();
-    profile.name = "Ollama Stop Profile".to_string();
+    let mut profile = RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("llama-stop-profile").unwrap(),
+        RuntimeProviderId::LlamaCpp,
+        RuntimeProviderMode::LlamaCppRouter,
+        "llama.cpp Stop Profile",
+    );
     profile.endpoint_url = None;
     profile.port = RuntimePort::parse(12556).ok();
     api.upsert_runtime_profile(profile).await.unwrap();
 
     let stopped = api
-        .stop_runtime_profile(RuntimeProfileId::parse("ollama-stop-profile").unwrap())
+        .stop_runtime_profile(RuntimeProfileId::parse("llama-stop-profile").unwrap())
         .await
         .unwrap();
 
@@ -544,7 +493,7 @@ async fn test_stop_runtime_profile_without_pid_is_profile_scoped() {
         .snapshot
         .statuses
         .iter()
-        .find(|status| status.profile_id.as_str() == "ollama-stop-profile")
+        .find(|status| status.profile_id.as_str() == "llama-stop-profile")
         .unwrap();
     assert_eq!(status.state, RuntimeLifecycleState::Stopped);
     assert!(status.last_error.is_none());
@@ -648,17 +597,6 @@ async fn test_background_fetch_flag() {
 }
 
 #[tokio::test]
-async fn test_ollama_process_status() {
-    let temp_dir = create_test_env();
-    let _registry = registry_test_guard(temp_dir.path());
-    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
-
-    // Ollama should not be running in the isolated test environment.
-    let running = api.is_ollama_running().await;
-    assert!(!running);
-}
-
-#[tokio::test]
 async fn test_open_path_with_invalid_path() {
     let temp_dir = create_test_env();
     let _registry = registry_test_guard(temp_dir.path());
@@ -693,23 +631,6 @@ async fn test_open_directory_for_nonexistent_path() {
     // Opening non-existent directory should fail
     let result = api.open_directory(Path::new("/nonexistent/path")).await;
     assert!(result.is_err());
-}
-
-#[tokio::test]
-async fn test_launch_version_for_nonexistent_version() {
-    let temp_dir = create_test_env();
-    let _registry = registry_test_guard(temp_dir.path());
-    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
-
-    // Create a non-existent version directory path
-    let version_dir = temp_dir.path().join("ollama-versions/v999.999.999");
-
-    // Launching non-installed version should return error response
-    let result = api.launch_ollama("v999.999.999", &version_dir).await;
-    assert!(result.is_ok());
-    let launch = result.unwrap();
-    assert!(!launch.success);
-    assert!(launch.error.is_some());
 }
 
 #[tokio::test]
@@ -974,7 +895,7 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
     assert!(thinking
         .runtimes
         .as_ref()
-        .is_some_and(|runtimes| runtimes.len() == 3));
+        .is_some_and(|runtimes| runtimes.len() == 2));
 
     // A level the template cannot honour is refused with its reason.
     let mut refused = settings.clone();
@@ -1748,25 +1669,29 @@ async fn an_injected_provider_registry_decides_which_providers_take_profiles() {
 
     let temp_dir = create_test_env();
     let _registry = registry_test_guard(temp_dir.path());
-    let without_ollama = ProviderRegistry::from_behaviors(
+    let without_torch = ProviderRegistry::from_behaviors(
         ProviderRegistry::builtin()
             .providers()
             .into_iter()
-            .filter(|behavior| behavior.provider != RuntimeProviderId::Ollama)
+            .filter(|behavior| behavior.provider != RuntimeProviderId::Torch)
             .cloned()
             .collect::<Vec<ProviderBehavior>>(),
     );
     let api = PumasApi::builder(temp_dir.path())
-        .with_provider_registry(without_ollama)
+        .with_provider_registry(without_torch)
         .build()
         .await
         .unwrap();
 
-    let mut ollama = RuntimeProfileConfig::default_ollama();
-    ollama.profile_id = RuntimeProfileId::parse("ollama-unregistered").unwrap();
+    let torch = RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("torch-unregistered").unwrap(),
+        RuntimeProviderId::Torch,
+        RuntimeProviderMode::TorchServe,
+        "Torch",
+    );
     // The builtin registry accepts this profile; the injected one does not
-    // know Ollama, so the refusal proves the builder used it.
-    let refusal = api.upsert_runtime_profile(ollama).await;
+    // know Torch, so the refusal proves the builder used it.
+    let refusal = api.upsert_runtime_profile(torch).await;
     assert!(
         matches!(&refusal, Err(PumasError::InvalidParams { message })
             if message == "runtime profile provider is not registered"),

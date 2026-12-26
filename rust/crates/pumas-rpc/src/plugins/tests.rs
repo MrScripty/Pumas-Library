@@ -64,7 +64,6 @@ fn the_registry_holds_the_embedded_plugins_in_builtin_order() {
         registry.unavailable()
     );
     let mut expected = vec![
-        "ollama",
         "llama-cpp",
         "onnx-runtime",
         "torch",
@@ -109,7 +108,6 @@ fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
     // of every provider must match, so serving and launch are unchanged.
     #[allow(deprecated)]
     let constructors = [
-        ("ollama.json", ProviderBehavior::ollama()),
         ("llama-cpp.json", ProviderBehavior::llama_cpp()),
         ("onnx-runtime.json", ProviderBehavior::onnx_runtime()),
         ("torch.json", ProviderBehavior::torch()),
@@ -171,7 +169,6 @@ fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
         &projection.providers,
         &plugins,
         |_| true,
-        None,
     );
     let mut actual = serde_json::to_value(outcome).unwrap();
     // The Tier 1 servers are providers added since: additive entries.
@@ -226,7 +223,6 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
         &projection.providers,
         &plugins,
         |_| true,
-        None,
     );
     let value = serde_json::to_value(outcome).unwrap();
     let presented: Vec<_> = value["providers"]
@@ -265,12 +261,6 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
         )
     };
     let mut expected = vec![
-        row(
-            "ollama",
-            "Ollama",
-            Some("ollama-icon.svg"),
-            "ollama_serve=Serve",
-        ),
         row(
             "llama_cpp",
             "llama.cpp",
@@ -348,7 +338,6 @@ fn get_plugins_lists_the_enabled_plugins_with_ties_in_registry_order() {
         .map(|config| (config.id, config.sidebar_priority))
         .collect();
     let mut expected = vec![
-        ("ollama".to_string(), 20),
         ("llama-cpp".to_string(), 21),
         ("onnx-runtime".to_string(), 22),
         ("trellis-cpp".to_string(), 23),
@@ -481,12 +470,12 @@ fn native_archive_sources_are_the_runtimes_pumas_installs_from_archives() {
             .sources
             .iter()
             .any(|source| source.installer == InstallerStrategy::NativeArchive);
-        // Ollama installs through its own `install_ollama_binary`, which is
-        // the native archive path in all but name: the publisher's digest
-        // checked through the shared asset resolver, then extraction. Phase 3
-        // folds it into the `native_archive` strategy (ADR 0014).
-        let installs_from_archive = app.uses_native_archive_installer() || app == AppId::Ollama;
-        assert_eq!(declared, installs_from_archive, "{}", manifest.id());
+        assert_eq!(
+            declared,
+            app.uses_native_archive_installer(),
+            "{}",
+            manifest.id()
+        );
     }
 }
 
@@ -514,7 +503,6 @@ fn the_community_tokens_connector_is_never_an_inference_backend() {
         &projection.providers,
         &registry,
         |_| true,
-        None,
     );
     assert!(!serde_json::to_string(&descriptors)
         .unwrap()

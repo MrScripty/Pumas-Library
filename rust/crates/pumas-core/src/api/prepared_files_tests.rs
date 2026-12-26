@@ -249,9 +249,12 @@ async fn refuses_unknown_sets_and_runtimes_that_keep_none() {
 #[test]
 fn an_instance_on_another_gpu_does_not_hold_the_set() {
     let store = PreparedStore::Strata(StrataHome::new("/unused"));
-    let mut profile = RuntimeProfileConfig::default_ollama();
-    profile.profile_id = RuntimeProfileId::parse("strata-gpu").unwrap();
-    profile.provider = RuntimeProviderId::Strata;
+    let mut profile = RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("strata-gpu").unwrap(),
+        RuntimeProviderId::Strata,
+        crate::models::RuntimeProviderMode::StrataServe,
+        "Strata",
+    );
     profile.device = RuntimeDeviceSettings {
         mode: RuntimeDeviceMode::SpecificDevice,
         device_id: Some("1".into()),
@@ -292,9 +295,12 @@ fn an_instance_on_another_gpu_does_not_hold_the_set() {
 #[test]
 fn a_profile_process_launched_without_a_serve_holds_its_devices_sets() {
     let store = PreparedStore::Strata(StrataHome::new("/unused"));
-    let mut profile = RuntimeProfileConfig::default_ollama();
-    profile.profile_id = RuntimeProfileId::parse("strata-direct").unwrap();
-    profile.provider = RuntimeProviderId::Strata;
+    let mut profile = RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("strata-direct").unwrap(),
+        RuntimeProviderId::Strata,
+        crate::models::RuntimeProviderMode::StrataServe,
+        "Strata",
+    );
     profile.device = RuntimeDeviceSettings {
         mode: RuntimeDeviceMode::SpecificDevice,
         device_id: Some("1".into()),

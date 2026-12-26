@@ -1007,8 +1007,8 @@ mod tests {
             "request": {
                 "model_id": "llm/missing/serving-fixture",
                 "config": {
-                    "provider": "ollama",
-                    "profile_id": "ollama-default",
+                    "provider": "llama_cpp",
+                    "profile_id": "llama-cpp-default",
                     "device_mode": "auto",
                     "keep_loaded": false
                 }
@@ -2656,7 +2656,7 @@ mod tests {
             .is_some());
 
         // get_active_version
-        let response = rpc_call(port, "get_active_version", json!({"app_id": "ollama"}))
+        let response = rpc_call(port, "get_active_version", json!({"app_id": "llama-cpp"}))
             .await
             .unwrap();
         assert!(response
@@ -2666,7 +2666,7 @@ mod tests {
         // version can be null or a string
 
         // get_default_version
-        let response = rpc_call(port, "get_default_version", json!({"app_id": "ollama"}))
+        let response = rpc_call(port, "get_default_version", json!({"app_id": "llama-cpp"}))
             .await
             .unwrap();
         assert!(response
@@ -2681,9 +2681,7 @@ mod tests {
     async fn test_process_methods() {
         let port = 9999;
 
-        let response = rpc_call(port, "is_ollama_running", json!({}))
-            .await
-            .unwrap();
+        let response = rpc_call(port, "is_torch_running", json!({})).await.unwrap();
         assert!(response.is_boolean());
     }
 
@@ -2831,13 +2829,13 @@ async fn run_all_contract_tests() {
         ("get_network_status", json!({})),
         ("get_library_status", json!({})),
         ("get_link_health", json!({})),
-        ("get_available_versions", json!({"app_id": "ollama"})),
-        ("get_installed_versions", json!({"app_id": "ollama"})),
-        ("get_active_version", json!({"app_id": "ollama"})),
-        ("get_default_version", json!({"app_id": "ollama"})),
-        ("is_ollama_running", json!({})),
+        ("get_available_versions", json!({"app_id": "llama-cpp"})),
+        ("get_installed_versions", json!({"app_id": "llama-cpp"})),
+        ("get_active_version", json!({"app_id": "llama-cpp"})),
+        ("get_default_version", json!({"app_id": "llama-cpp"})),
+        ("is_torch_running", json!({})),
         ("has_background_fetch_completed", json!({})),
-        ("get_github_cache_status", json!({"app_id": "ollama"})),
+        ("get_github_cache_status", json!({"app_id": "llama-cpp"})),
     ];
 
     let mut passed = 0;

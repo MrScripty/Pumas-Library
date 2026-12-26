@@ -1011,13 +1011,6 @@ impl VersionState {
 
         // Required files/directories for a complete installation
         let required = match self.app_id {
-            AppId::Ollama => {
-                // The launch binary: at the root (`ollama.exe` on Windows), or
-                // in bin/ for a version installed before the installer moved it.
-                vec![pumas_library::ollama_distribution::launch_binary(
-                    version_path,
-                )]
-            }
             AppId::LlamaCpp => {
                 let binary_name = if cfg!(windows) {
                     "llama-server.exe"

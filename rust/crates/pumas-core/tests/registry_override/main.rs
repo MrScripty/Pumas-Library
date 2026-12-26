@@ -22,3 +22,4 @@ fn registry_override_tests_never_default_to_the_os_keychain() {
 }
 mod intent_api_tests;
 mod intent_desired_state_tests;
+mod local_ollama_upgrade_tests;

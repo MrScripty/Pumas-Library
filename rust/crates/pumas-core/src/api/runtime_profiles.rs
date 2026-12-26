@@ -290,6 +290,21 @@ impl PumasApi {
             .await
     }
 
+    /// The name clients call `model_id` by on `profile_id`, when its route
+    /// sets one.
+    pub async fn model_runtime_route_alias(
+        &self,
+        provider: RuntimeProviderId,
+        model_id: &str,
+        profile_id: &RuntimeProfileId,
+    ) -> Result<Option<String>> {
+        self.try_primary()?;
+        self.primary()
+            .runtime_profile_service
+            .model_route_alias(provider, model_id, profile_id)
+            .await
+    }
+
     pub async fn launch_runtime_profile(
         &self,
         profile_id: RuntimeProfileId,
@@ -481,15 +496,5 @@ impl PumasApi {
     pub async fn stop_all_managed_runtime_profiles(&self) -> Result<ManagedRuntimeShutdownSummary> {
         self.try_primary()?;
         super::state_runtime_profiles::stop_all_managed_runtime_profiles(self.primary()).await
-    }
-
-    pub async fn refresh_default_ollama_profile_status(&self) -> Result<()> {
-        self.try_primary()?;
-        let is_running = self.is_ollama_running().await;
-        self.primary()
-            .runtime_profile_service
-            .record_default_ollama_status(is_running)
-            .await?;
-        Ok(())
     }
 }

@@ -56,13 +56,10 @@ regex = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
 
-# Hashing (for Ollama blob uploads)
+# Hashing (for downloaded archives and wheels)
 sha2 = { workspace = true }
 url = { workspace = true }
 rand = { workspace = true }
-
-# Byte buffers (for streaming uploads)
-bytes = { workspace = true }
 
 # Platform-specific: Unix
 [target.'cfg(unix)'.dependencies]

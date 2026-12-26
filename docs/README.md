@@ -16,6 +16,7 @@ available through Git history rather than in the working tree.
 | [Security](SECURITY.md) | Reporting, trust boundaries, and accepted advisory exceptions |
 | [Native bindings](native-bindings.md) | Binding status, generation, and packaging |
 | [Opening an older library](library-upgrade.md) | The one-time library metadata upgrade |
+| [Local Ollama was removed](runtimes/local-ollama.md) | What an install that used it keeps, and where to go next |
 | [Package-facts fingerprint](package-facts-fingerprint-canonicalization.md) | Canonical package-facts fingerprint |
 | [Changelog](../CHANGELOG.md) and [0.8.0 release notes](release-notes-0.8.0.md) | What changed, per release |
 

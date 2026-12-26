@@ -371,12 +371,11 @@ const electronAPI = {
   // ========================================
   // Process Management
   // ========================================
-  launch_ollama: () => apiCall('launch_ollama',
-    requireDecoded(decodeRuntimeLaunchParams({}), 'launch_ollama request')
-  ),
-  stop_ollama: () => apiCall('stop_ollama',
-    requireDecoded(decodeRuntimeLaunchParams({}), 'stop_ollama request')
-  ),
+  get_local_ollama_removal: () => apiCall('get_local_ollama_removal'),
+  accept_local_ollama_proposal: (modelId: string) =>
+    apiCall('accept_local_ollama_proposal', { model_id: modelId }),
+  acknowledge_local_ollama_removal: () => apiCall('acknowledge_local_ollama_removal'),
+  remove_local_ollama_versions: () => apiCall('remove_local_ollama_versions', { confirm: true }),
   get_runtime_providers: () =>
     apiCall('get_runtime_providers'),
   get_model_parts: (modelId: string, question: Record<string, unknown> = {}) =>
@@ -420,33 +419,6 @@ const electronAPI = {
   stop_torch: () => apiCall('stop_torch',
     requireDecoded(decodeRuntimeLaunchParams({}), 'stop_torch request')
   ),
-
-  // Ollama Model Management
-  ollama_list_models: (connectionUrl?: string) =>
-    apiCall('ollama_list_models', { connection_url: connectionUrl }),
-  ollama_create_model: (modelId: string, modelName?: string, connectionUrl?: string) =>
-    apiCall('ollama_create_model', {
-      model_id: modelId,
-      model_name: modelName,
-      connection_url: connectionUrl,
-    }),
-  ollama_delete_model: (modelName: string, connectionUrl?: string) =>
-    apiCall('ollama_delete_model', {
-      model_name: modelName,
-      connection_url: connectionUrl,
-    }),
-  ollama_load_model: (modelName: string, connectionUrl?: string) =>
-    apiCall('ollama_load_model', {
-      model_name: modelName,
-      connection_url: connectionUrl,
-    }),
-  ollama_unload_model: (modelName: string, connectionUrl?: string) =>
-    apiCall('ollama_unload_model', {
-      model_name: modelName,
-      connection_url: connectionUrl,
-    }),
-  ollama_list_running: (connectionUrl?: string) =>
-    apiCall('ollama_list_running', { connection_url: connectionUrl }),
 
   // ========================================
   // Model Management

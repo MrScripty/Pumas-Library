@@ -25,7 +25,7 @@ connector manifest (launcher-data/plugins/community-tokens.json):
    use against the built ct-agent's `enroll`, `configure` and `run -h`;
 3. builds `ct-gateway` from the same upstream commit and runs it on
    loopback with a fresh database;
-4. serves a model on an external Ollama-shaped profile whose endpoint is a
+4. serves a model on an external llama.cpp router profile whose endpoint is a
    stub engine in this script (a GGUF header only: no model is downloaded),
    and shares it;
 5. enrols with an invite and the confirmation code Pumas shows, the steps
@@ -155,7 +155,7 @@ def request_json(url, body=None, timeout=60):
 
 
 class StubEngine:
-    """An external Ollama stand-in: the Ollama calls Pumas makes to serve a
+    """An external llama.cpp router stand-in: the calls Pumas makes to serve a
     model, and `/v1/chat/completions` with a fixed answer. A streamed answer
     sends one chunk per `max_tokens`, CHUNK_DELAY apart, so a stop can land
     during it."""
@@ -164,6 +164,7 @@ class StubEngine:
 
     def __init__(self):
         self.requests = []
+        self.state = "unloaded"
         engine = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -196,35 +197,17 @@ class StubEngine:
 
             def do_GET(self):
                 engine.requests.append(f"GET {self.path}")
-                if self.path == "/api/tags":
-                    model = {
-                        "name": ALIAS,
-                        "size": 1,
-                        "digest": "sha256:00",
-                        "modified_at": "2026-01-01T00:00:00Z",
-                    }
-                    return self._json(200, {"models": [model]})
-                if self.path == "/api/ps":
-                    model = {
-                        "name": ALIAS,
-                        "size": 1,
-                        "digest": "sha256:00",
-                        "expires_at": "2099-01-01T00:00:00Z",
-                    }
-                    return self._json(200, {"models": [model]})
-                if self.path == "/api/version":
-                    return self._json(200, {"version": "0.0.0"})
+                if self.path == "/v1/models":
+                    model = {"id": EVIDENCE.get("model_id"), "status": {"value": engine.state}}
+                    return self._json(200, {"object": "list", "data": [model]})
                 return self._json(404, {"error": "not found"})
 
             def do_POST(self):
                 body = self._body()
                 engine.requests.append(f"POST {self.path} stream={body.get('stream')}")
-                if self.path.startswith("/api/blobs") or self.path == "/api/create":
-                    return self._json(200, {"status": "success"})
-                if self.path in ("/api/generate", "/api/embed"):
-                    return self._json(200, {"model": ALIAS, "done": True})
-                if self.path == "/api/show":
-                    return self._json(200, {"capabilities": ["completion"]})
+                if self.path in ("/models/load", "/models/unload"):
+                    engine.state = "loaded" if self.path == "/models/load" else "unloaded"
+                    return self._json(200, {"success": True})
                 if self.path != "/v1/chat/completions":
                     return self._json(404, {"error": "not found"})
                 if body.get("stream"):
@@ -1078,7 +1061,7 @@ def serve(backend):
             "request": {
                 "model_id": EVIDENCE["model_id"],
                 "config": {
-                    "provider": "ollama",
+                    "provider": "llama_cpp",
                     "profile_id": PROFILE,
                     "device_mode": "auto",
                     "keep_loaded": True,
@@ -1125,8 +1108,8 @@ def first_run(binary, root, args, manifest, engine):
             {
                 "profile": {
                     "profile_id": PROFILE,
-                    "provider": "ollama",
-                    "provider_mode": "ollama_serve",
+                    "provider": "llama_cpp",
+                    "provider_mode": "llama_cpp_router",
                     "management_mode": "external",
                     "name": "CT acceptance stub engine",
                     "enabled": True,

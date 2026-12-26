@@ -41,13 +41,13 @@ impl ProviderBehavior {
                     provider_mode,
                     target: ProviderManagedLaunchTarget::BinaryProcess(launch_target(
                         provider_mode,
-                    )),
+                    )?),
                 });
             }
         }
         for (mode, provider_mode) in manifest.worker.modes.iter().zip(&provider_modes) {
             let tier1_mode =
-                launch_target(*provider_mode) == ProviderBinaryLaunchTarget::OpenAiServer;
+                launch_target(*provider_mode)? == ProviderBinaryLaunchTarget::OpenAiServer;
             if tier1_mode != (serving_adapter_kind == ProviderServingAdapterKind::OpenAiCompatible)
             {
                 return Err(format!(
@@ -192,7 +192,6 @@ fn legacy_adapter_kind(
         };
     };
     Ok(match custom.id.as_str() {
-        "ollama" => ProviderServingAdapterKind::OllamaProviderApi,
         "llama-cpp" => ProviderServingAdapterKind::LlamaCppRuntime,
         "onnx-runtime" => ProviderServingAdapterKind::OnnxRuntime,
         "torch" => ProviderServingAdapterKind::TorchRuntime,
@@ -209,11 +208,14 @@ fn legacy_adapter_kind(
 }
 
 /// The launch code a managed mode runs. Every mode with an enum value has
-/// one; a mode without one was refused before this.
-fn launch_target(mode: RuntimeProviderMode) -> ProviderBinaryLaunchTarget {
-    match mode {
+/// one, except the retired local Ollama's; a mode without an enum value was
+/// refused before this.
+fn launch_target(mode: RuntimeProviderMode) -> Result<ProviderBinaryLaunchTarget, String> {
+    Ok(match mode {
         RuntimeProviderMode::TorchServe => ProviderBinaryLaunchTarget::TorchServe,
-        RuntimeProviderMode::OllamaServe => ProviderBinaryLaunchTarget::OllamaServe,
+        RuntimeProviderMode::OllamaServe => {
+            return Err(crate::local_ollama::REMOVED_REASON.to_string())
+        }
         RuntimeProviderMode::LlamaCppRouter => ProviderBinaryLaunchTarget::LlamaCppRouter,
         RuntimeProviderMode::LlamaCppDedicated => ProviderBinaryLaunchTarget::LlamaCppDedicated,
         RuntimeProviderMode::OnnxServe => ProviderBinaryLaunchTarget::OnnxHost,
@@ -225,7 +227,7 @@ fn launch_target(mode: RuntimeProviderMode) -> ProviderBinaryLaunchTarget {
         RuntimeProviderMode::VllmServe | RuntimeProviderMode::SglangServe => {
             ProviderBinaryLaunchTarget::OpenAiServer
         }
-    }
+    })
 }
 
 fn placement_policy(
@@ -289,7 +291,12 @@ fn unload_behavior(
     Ok(match manifest.worker.unload {
         UnloadKind::StopProcess => ProviderUnloadBehavior::DedicatedProcess,
         UnloadKind::RouterUnload => ProviderUnloadBehavior::RouterPreset,
-        UnloadKind::HttpRequest => ProviderUnloadBehavior::ProviderApi,
+        UnloadKind::HttpRequest => {
+            return Err(format!(
+                "plugin {} declares an HTTP unload request, which no adapter of this Pumas sends",
+                manifest.id
+            ))
+        }
         UnloadKind::ProtocolUnload => match adapter {
             ProviderServingAdapterKind::TorchRuntime => ProviderUnloadBehavior::TorchSlot,
             ProviderServingAdapterKind::OnnxRuntime => ProviderUnloadBehavior::SessionManager,

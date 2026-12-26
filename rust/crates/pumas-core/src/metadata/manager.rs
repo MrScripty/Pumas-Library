@@ -692,26 +692,26 @@ mod tests {
             .update_installed_version("v0.1.0", legacy_metadata, None)
             .unwrap();
 
-        // Add Ollama version
-        let ollama_metadata = InstalledVersionMetadata {
+        // Add a llama.cpp version
+        let llama_cpp_metadata = InstalledVersionMetadata {
             path: "v0.5.0".to_string(),
             installed_date: "2024-01-01T00:00:00Z".to_string(),
             release_tag: "v0.5.0".to_string(),
             ..Default::default()
         };
         manager
-            .update_installed_version("v0.5.0", ollama_metadata, Some(AppId::Ollama))
+            .update_installed_version("v0.5.0", llama_cpp_metadata, Some(AppId::LlamaCpp))
             .unwrap();
 
         // Verify they're in separate files
         let comfy_versions = manager.load_versions(None).unwrap();
-        let ollama_versions = manager.load_versions(Some(AppId::Ollama)).unwrap();
+        let llama_cpp_versions = manager.load_versions(Some(AppId::LlamaCpp)).unwrap();
 
         assert!(comfy_versions.installed.contains_key("v0.1.0"));
         assert!(!comfy_versions.installed.contains_key("v0.5.0"));
 
-        assert!(ollama_versions.installed.contains_key("v0.5.0"));
-        assert!(!ollama_versions.installed.contains_key("v0.1.0"));
+        assert!(llama_cpp_versions.installed.contains_key("v0.5.0"));
+        assert!(!llama_cpp_versions.installed.contains_key("v0.1.0"));
     }
 
     #[test]

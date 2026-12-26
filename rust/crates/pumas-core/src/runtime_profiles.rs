@@ -12,6 +12,9 @@ pub(crate) mod llama_cpp_placement;
 pub(crate) use launch_specs::{
     llama_cpp_cpu_moe_layers_arg, llama_cpp_device_selection_args, llama_cpp_gpu_layers_arg,
 };
+#[path = "runtime_profiles/ollama_proposals.rs"]
+mod ollama_proposals;
+pub(crate) use ollama_proposals::{ollama_profile_of, propose_llama_cpp_profile};
 #[path = "runtime_profiles/mmproj.rs"]
 pub(crate) mod mmproj;
 #[path = "runtime_profiles/process_owner.rs"]
@@ -37,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 use crate::index::ModelRecord;
+use crate::local_ollama::first_supported_profile;
 use crate::metadata::atomic_write_json;
 use crate::model_library::ModelLibrary;
 use crate::models::{
@@ -99,10 +103,6 @@ impl RuntimeProviderCapabilities {
         }
     }
 
-    pub fn ollama() -> Self {
-        Self::from_behavior(&ProviderBehavior::ollama())
-    }
-
     pub fn llama_cpp() -> Self {
         Self::from_behavior(&ProviderBehavior::llama_cpp())
     }
@@ -149,7 +149,6 @@ impl RuntimeProviderAdapter for DerivedRuntimeProviderAdapter {
 /// plugin id.
 fn profile_refusals(plugin: &crate::plugins::PluginId) -> Option<Arc<dyn RuntimeProviderAdapter>> {
     Some(match plugin.as_str() {
-        "ollama" => Arc::new(OllamaRuntimeProviderAdapter),
         "llama_cpp" => Arc::new(LlamaCppRuntimeProviderAdapter),
         "onnx_runtime" => Arc::new(OnnxRuntimeProviderAdapter),
         "torch" => Arc::new(TorchRuntimeProviderAdapter),
@@ -191,7 +190,6 @@ impl RuntimeProviderAdapters {
     /// plugin registry. Kept for library consumers until phase 5.
     pub fn builtin() -> Self {
         let mut adapters: Vec<Arc<dyn RuntimeProviderAdapter>> = vec![
-            Arc::new(OllamaRuntimeProviderAdapter),
             Arc::new(LlamaCppRuntimeProviderAdapter),
             Arc::new(OnnxRuntimeProviderAdapter),
             Arc::new(TorchRuntimeProviderAdapter),
@@ -456,40 +454,6 @@ fn sanitize_llama_cpp_preset_section(value: &str) -> String {
 
 fn sanitize_llama_cpp_preset_value(value: &str) -> String {
     value.replace(['\r', '\n'], " ")
-}
-
-pub struct OllamaRuntimeProviderAdapter;
-
-#[async_trait]
-impl RuntimeProviderAdapter for OllamaRuntimeProviderAdapter {
-    fn provider(&self) -> RuntimeProviderId {
-        RuntimeProviderId::Ollama
-    }
-
-    fn capabilities(&self) -> RuntimeProviderCapabilities {
-        RuntimeProviderCapabilities::ollama()
-    }
-
-    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
-        if profile.provider != RuntimeProviderId::Ollama {
-            return Err(PumasError::InvalidParams {
-                message: "Ollama adapter received a non-Ollama profile".to_string(),
-            });
-        }
-        if profile.provider_mode != RuntimeProviderMode::OllamaServe {
-            return Err(PumasError::InvalidParams {
-                message: "Ollama profiles must use provider_mode=ollama_serve".to_string(),
-            });
-        }
-        if profile.management_mode == RuntimeManagementMode::External
-            && profile.endpoint_url.is_none()
-        {
-            return Err(PumasError::InvalidParams {
-                message: "external Ollama profiles require endpoint_url".to_string(),
-            });
-        }
-        Ok(())
-    }
 }
 
 pub struct LlamaCppRuntimeProviderAdapter;
@@ -938,60 +902,6 @@ impl RuntimeProfileService {
         self.updates.subscribe()
     }
 
-    pub async fn record_default_ollama_status(
-        &self,
-        is_running: bool,
-    ) -> Result<Option<RuntimeProfileEvent>> {
-        let config_path = self.config_path.clone();
-        let write_lock = self.write_lock.clone();
-        let default_status = self
-            .store_lifetime
-            .spawn_blocking(move || -> Result<Option<RuntimeProfileStatus>> {
-                let _guard = write_lock.write().map_err(|_| {
-                    PumasError::Other("Failed to acquire runtime profile config lock".to_string())
-                })?;
-                let config = load_or_initialize_config(&config_path)?;
-                let Some(default_profile_id) = config.default_profile_id.clone() else {
-                    return Ok(None);
-                };
-                let Some(profile) = config
-                    .profiles
-                    .iter()
-                    .find(|profile| profile.profile_id == default_profile_id)
-                else {
-                    return Ok(None);
-                };
-                if profile.provider != RuntimeProviderId::Ollama {
-                    return Ok(None);
-                }
-
-                Ok(Some(RuntimeProfileStatus {
-                    profile_id: profile.profile_id.clone(),
-                    state: if is_running {
-                        RuntimeLifecycleState::Running
-                    } else {
-                        RuntimeLifecycleState::Stopped
-                    },
-                    endpoint_url: profile.endpoint_url.clone(),
-                    pid: None,
-                    log_path: None,
-                    last_error: None,
-                    runtime_version: None,
-                }))
-            })
-            .await
-            .map_err(|err| {
-                PumasError::Other(format!(
-                    "Failed to join default Ollama status refresh task: {err}"
-                ))
-            })??;
-
-        let Some(status) = default_status else {
-            return Ok(None);
-        };
-        self.record_profile_status(status)
-    }
-
     pub async fn list_managed_profile_launch_specs(&self) -> Result<Vec<RuntimeProfileLaunchSpec>> {
         let config_path = self.config_path.clone();
         let write_lock = self.write_lock.clone();
@@ -1017,6 +927,14 @@ impl RuntimeProfileService {
         &self,
         profile_id: RuntimeProfileId,
     ) -> Result<RuntimeProfileLaunchSpec> {
+        let snapshot = self.snapshot().await?.snapshot;
+        if let Some(profile) = snapshot
+            .profiles
+            .iter()
+            .find(|profile| profile.profile_id == profile_id)
+        {
+            refuse_local_ollama(profile.provider)?;
+        }
         let specs = self.list_managed_profile_launch_specs().await?;
         specs
             .into_iter()
@@ -1075,6 +993,9 @@ impl RuntimeProfileService {
             } else {
                 config.profiles.push(profile);
             }
+            if config.default_profile_id.is_none() {
+                config.default_profile_id = first_supported_profile(&config.profiles);
+            }
             derive_managed_profile_launch_specs(&launcher_root, config, &provider_registry)?;
             Ok(RuntimeProfileMutationResponse::success(Some(profile_id)))
         })
@@ -1100,10 +1021,7 @@ impl RuntimeProfileService {
                     .unwrap_or(true)
             });
             if config.default_profile_id.as_ref() == Some(&profile_id) {
-                config.default_profile_id = config
-                    .profiles
-                    .first()
-                    .map(|profile| profile.profile_id.clone());
+                config.default_profile_id = first_supported_profile(&config.profiles);
             }
             Ok(RuntimeProfileMutationResponse::success(Some(profile_id)))
         })
@@ -1116,6 +1034,7 @@ impl RuntimeProfileService {
     ) -> Result<RuntimeProfileMutationResponse> {
         validate_model_route(&route)?;
         self.mutate_config(move |config| {
+            let mut route = route;
             if let Some(profile_id) = &route.profile_id {
                 if !config
                     .profiles
@@ -1130,6 +1049,12 @@ impl RuntimeProfileService {
             if let Some(existing) = config.routes.iter_mut().find(|existing| {
                 existing.provider == route.provider && existing.model_id == route.model_id
             }) {
+                // A client that does not know the alias must not drop it; an
+                // empty one clears it.
+                route.model_alias = match route.model_alias {
+                    None => existing.model_alias.take(),
+                    alias => alias.filter(|alias| !alias.is_empty()),
+                };
                 *existing = route;
             } else {
                 config.routes.push(route);
@@ -1215,6 +1140,7 @@ impl RuntimeProfileService {
         provider: RuntimeProviderId,
         profile_id: Option<RuntimeProfileId>,
     ) -> Result<ResolvedRuntimeProfileEndpoint> {
+        refuse_local_ollama(provider)?;
         let config_path = self.config_path.clone();
         let write_lock = self.write_lock.clone();
         let launcher_root = self.launcher_root.clone();
@@ -1277,6 +1203,7 @@ impl RuntimeProfileService {
         model_id: &str,
         explicit_profile_id: Option<RuntimeProfileId>,
     ) -> Result<ResolvedRuntimeProfileEndpoint> {
+        refuse_local_ollama(provider)?;
         let model_id = model_id.trim().to_string();
         if model_id.is_empty() {
             return Err(PumasError::InvalidParams {
@@ -1362,6 +1289,27 @@ impl RuntimeProfileService {
                     "Failed to join model runtime route auto-load task: {err}"
                 ))
             })?
+    }
+
+    /// The name a model's route gives it on this profile, when it has one.
+    pub async fn model_route_alias(
+        &self,
+        provider: RuntimeProviderId,
+        model_id: &str,
+        profile_id: &RuntimeProfileId,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .snapshot()
+            .await?
+            .snapshot
+            .routes
+            .into_iter()
+            .find(|route| {
+                route.provider == provider
+                    && route.model_id == model_id
+                    && route.profile_id.as_ref() == Some(profile_id)
+            })
+            .and_then(|route| route.model_alias))
     }
 
     fn ensure_profile_available_for_operation(
@@ -1630,6 +1578,7 @@ fn resolve_config_profile_endpoint(
     provider: RuntimeProviderId,
     profile_id: RuntimeProfileId,
 ) -> Result<ResolvedRuntimeProfileEndpoint> {
+    refuse_local_ollama(provider)?;
     let profile = config
         .profiles
         .iter()
@@ -1674,6 +1623,14 @@ fn resolve_config_profile_endpoint(
         endpoint_url,
         management_mode: profile.management_mode,
     })
+}
+
+/// Refuses the retired local Ollama provider with its reason.
+fn refuse_local_ollama(provider: RuntimeProviderId) -> Result<()> {
+    if provider == RuntimeProviderId::Ollama {
+        return Err(crate::local_ollama::refusal());
+    }
+    Ok(())
 }
 
 fn bump_cursor(config: &mut RuntimeProfilesConfigFile) {
@@ -1746,6 +1703,7 @@ fn validate_profile_provider_behavior(
     profile: &RuntimeProfileConfig,
     registry: &ProviderRegistry,
 ) -> Result<()> {
+    refuse_local_ollama(profile.provider)?;
     let Some(behavior) = registry.get(profile.provider) else {
         return Err(PumasError::InvalidParams {
             message: "runtime profile provider is not registered".to_string(),
@@ -1805,14 +1763,10 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn provider_capabilities_separate_ollama_and_llama_cpp_modes() {
-        let ollama = RuntimeProviderCapabilities::ollama();
-        assert_eq!(ollama.provider, RuntimeProviderId::Ollama);
-        assert_eq!(
-            ollama.provider_modes,
-            vec![RuntimeProviderMode::OllamaServe]
-        );
-        assert!(!ollama.supports_dedicated_model_processes);
+    fn provider_capabilities_separate_torch_and_llama_cpp_modes() {
+        let torch = RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::torch());
+        assert_eq!(torch.provider_modes, vec![RuntimeProviderMode::TorchServe]);
+        assert!(!torch.supports_dedicated_model_processes);
 
         let llama_cpp = RuntimeProviderCapabilities::llama_cpp();
         assert_eq!(llama_cpp.provider, RuntimeProviderId::LlamaCpp);
@@ -1856,18 +1810,6 @@ mod tests {
 
         let decoded: RuntimeProviderCapabilities = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, capabilities);
-    }
-
-    #[tokio::test]
-    async fn ollama_provider_adapter_rejects_invalid_modes() {
-        let mut profile = RuntimeProfileConfig::default_ollama();
-        profile.provider_mode = RuntimeProviderMode::LlamaCppRouter;
-
-        let result = OllamaRuntimeProviderAdapter
-            .validate_profile(&profile)
-            .await;
-
-        assert!(result.is_err());
     }
 
     #[tokio::test]
@@ -1951,6 +1893,18 @@ mod tests {
         )
     }
 
+    /// A service whose config already has the `llama-cpp-default` profile.
+    async fn service_with_default_profile(
+        launcher_root: impl AsRef<Path>,
+    ) -> RuntimeProfileService {
+        let service = runtime_profile_service(launcher_root);
+        service
+            .upsert_profile(managed_llama_cpp_profile("llama-cpp-default"))
+            .await
+            .unwrap();
+        service
+    }
+
     #[tokio::test]
     async fn llama_cpp_provider_adapter_accepts_router_and_dedicated_modes() {
         let mut profile = managed_llama_cpp_profile("llama-router");
@@ -1970,7 +1924,7 @@ mod tests {
     #[tokio::test]
     async fn llama_cpp_provider_adapter_rejects_wrong_mode_and_external_missing_endpoint() {
         let mut profile = managed_llama_cpp_profile("llama-invalid");
-        profile.provider_mode = RuntimeProviderMode::OllamaServe;
+        profile.provider_mode = RuntimeProviderMode::TorchServe;
         let wrong_mode = LlamaCppRuntimeProviderAdapter
             .validate_profile(&profile)
             .await;
@@ -2064,9 +2018,9 @@ mod tests {
             );
         }
 
-        let mut external = RuntimeProfileConfig::default_ollama();
+        let mut external = managed_llama_cpp_profile("llama-cpp-default");
         external.management_mode = RuntimeManagementMode::External;
-        external.endpoint_url = RuntimeEndpointUrl::parse("http://127.0.0.1:11434").ok();
+        external.endpoint_url = RuntimeEndpointUrl::parse("http://127.0.0.1:18080").ok();
         external.runtime_version = Some("v0.5.0".into());
         let error = validate_builtin_profile_config(&external)
             .await
@@ -2080,9 +2034,6 @@ mod tests {
 
     #[tokio::test]
     async fn validate_profile_config_accepts_builtin_provider_behavior() {
-        validate_builtin_profile_config(&RuntimeProfileConfig::default_ollama())
-            .await
-            .unwrap();
         validate_builtin_profile_config(&managed_llama_cpp_profile("llama-router"))
             .await
             .unwrap();
@@ -2093,8 +2044,8 @@ mod tests {
 
     #[tokio::test]
     async fn validate_profile_config_rejects_mode_before_provider_adapter() {
-        let mut profile = RuntimeProfileConfig::default_ollama();
-        profile.provider_mode = RuntimeProviderMode::LlamaCppRouter;
+        let mut profile = managed_llama_cpp_profile("wrong-mode");
+        profile.provider_mode = RuntimeProviderMode::TorchServe;
 
         let error = validate_builtin_profile_config(&profile).await.unwrap_err();
 
@@ -2108,7 +2059,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let service = RuntimeProfileService::with_provider_registry_and_adapters(
             temp_dir.path(),
-            ProviderRegistry::from_behaviors([ProviderBehavior::ollama()]),
+            ProviderRegistry::from_behaviors([ProviderBehavior::torch()]),
             RuntimeProviderAdapters::builtin(),
         );
 
@@ -2142,7 +2093,7 @@ mod tests {
         std::fs::write(&config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
         let service = RuntimeProfileService::with_provider_registry_and_adapters(
             temp_dir.path(),
-            ProviderRegistry::from_behaviors([ProviderBehavior::ollama()]),
+            ProviderRegistry::from_behaviors([ProviderBehavior::torch()]),
             RuntimeProviderAdapters::builtin(),
         );
 
@@ -2162,7 +2113,7 @@ mod tests {
             temp_dir.path(),
             ProviderRegistry::builtin(),
             RuntimeProviderAdapters::from_adapters(vec![
-                Arc::new(OllamaRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>
+                Arc::new(StrataRuntimeProviderAdapter) as Arc<dyn RuntimeProviderAdapter>
             ]),
         );
 
@@ -2393,37 +2344,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runtime_profile_service_seeds_and_persists_default_profile() {
+    async fn a_fresh_install_persists_no_profile_and_no_default() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let service = runtime_profile_service(temp_dir.path());
 
         let snapshot = service.snapshot().await.unwrap();
 
         assert!(snapshot.success);
-        assert_eq!(snapshot.snapshot.profiles.len(), 1);
-        assert_eq!(
-            snapshot
-                .snapshot
-                .default_profile_id
-                .as_ref()
-                .map(RuntimeProfileId::as_str),
-            Some("ollama-default")
-        );
+        assert!(snapshot.snapshot.profiles.is_empty());
+        assert_eq!(snapshot.snapshot.default_profile_id, None);
         assert!(temp_dir
             .path()
             .join("launcher-data/metadata/runtime-profiles.json")
             .exists());
+
+        // The first profile a person makes becomes the default.
+        service
+            .upsert_profile(managed_llama_cpp_profile("first"))
+            .await
+            .unwrap();
+        let snapshot = service.snapshot().await.unwrap().snapshot;
+        assert_eq!(
+            snapshot
+                .default_profile_id
+                .as_ref()
+                .map(RuntimeProfileId::as_str),
+            Some("first")
+        );
     }
 
     #[tokio::test]
     async fn runtime_profile_service_updates_routes_and_requires_known_profiles() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
+        let service = service_with_default_profile(temp_dir.path()).await;
         let route = ModelRuntimeRoute {
-            provider: RuntimeProviderId::Ollama,
+            provider: RuntimeProviderId::LlamaCpp,
             model_id: "llm/test/model".to_string(),
-            profile_id: Some(RuntimeProfileId::parse("ollama-default").unwrap()),
+            profile_id: Some(RuntimeProfileId::parse("llama-cpp-default").unwrap()),
             auto_load: true,
+            model_alias: None,
         };
 
         service.set_model_route(route).await.unwrap();
@@ -2432,15 +2391,16 @@ mod tests {
         assert_eq!(snapshot.snapshot.routes.len(), 1);
         assert_eq!(
             snapshot.snapshot.routes[0].provider,
-            RuntimeProviderId::Ollama
+            RuntimeProviderId::LlamaCpp
         );
         assert_eq!(snapshot.snapshot.routes[0].model_id, "llm/test/model");
 
         let invalid_route = ModelRuntimeRoute {
-            provider: RuntimeProviderId::Ollama,
+            provider: RuntimeProviderId::LlamaCpp,
             model_id: "llm/test/model".to_string(),
             profile_id: Some(RuntimeProfileId::parse("missing-profile").unwrap()),
             auto_load: true,
+            model_alias: None,
         };
         assert!(service.set_model_route(invalid_route).await.is_err());
     }
@@ -2454,13 +2414,14 @@ mod tests {
             model_id: model_id.to_string(),
             profile_id: None,
             auto_load,
+            model_alias: None,
         };
         for route in [
-            route(RuntimeProviderId::Ollama, "audio/ltx/model", true),
+            route(RuntimeProviderId::OnnxRuntime, "audio/ltx/model", true),
             route(RuntimeProviderId::LlamaCpp, "audio/ltx/model", false),
             // The new identity already has its own llama.cpp route; it stays.
             route(RuntimeProviderId::LlamaCpp, "video/ltx/model", true),
-            route(RuntimeProviderId::Ollama, "llm/other/model", false),
+            route(RuntimeProviderId::OnnxRuntime, "llm/other/model", false),
         ] {
             service.set_model_route(route).await.unwrap();
         }
@@ -2471,8 +2432,8 @@ mod tests {
         let routes = service.snapshot().await.unwrap().snapshot.routes;
         assert_eq!(routes.len(), 3, "{routes:?}");
         for expected in [
-            route(RuntimeProviderId::Ollama, "llm/other/model", false),
-            route(RuntimeProviderId::Ollama, "video/ltx/model", true),
+            route(RuntimeProviderId::OnnxRuntime, "llm/other/model", false),
+            route(RuntimeProviderId::OnnxRuntime, "video/ltx/model", true),
             route(RuntimeProviderId::LlamaCpp, "video/ltx/model", true),
         ] {
             assert!(routes.contains(&expected), "{expected:?} in {routes:?}");
@@ -2482,50 +2443,49 @@ mod tests {
     #[tokio::test]
     async fn runtime_profile_service_resolves_model_route_endpoint() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
-        let mut profile = RuntimeProfileConfig::default_ollama();
-        profile.profile_id = RuntimeProfileId::parse("ollama-route").unwrap();
-        profile.name = "Ollama Route".to_string();
+        let service = service_with_default_profile(temp_dir.path()).await;
+        let mut profile = managed_llama_cpp_profile("llama-route");
         profile.endpoint_url = RuntimeEndpointUrl::parse("http://127.0.0.1:12557").ok();
         profile.port = RuntimePort::parse(12557).ok();
         service.upsert_profile(profile).await.unwrap();
         service
             .set_model_route(ModelRuntimeRoute {
-                provider: RuntimeProviderId::Ollama,
+                provider: RuntimeProviderId::LlamaCpp,
                 model_id: "llm/test/model".to_string(),
-                profile_id: Some(RuntimeProfileId::parse("ollama-route").unwrap()),
+                profile_id: Some(RuntimeProfileId::parse("llama-route").unwrap()),
                 auto_load: true,
+                model_alias: None,
             })
             .await
             .unwrap();
 
         let routed_endpoint = service
-            .resolve_model_endpoint(RuntimeProviderId::Ollama, "llm/test/model", None)
+            .resolve_model_endpoint(RuntimeProviderId::LlamaCpp, "llm/test/model", None)
             .await
             .unwrap();
         assert_eq!(routed_endpoint.as_str(), "http://127.0.0.1:12557/");
 
         let explicit_endpoint = service
             .resolve_model_endpoint(
-                RuntimeProviderId::Ollama,
+                RuntimeProviderId::LlamaCpp,
                 "llm/test/model",
-                Some(RuntimeProfileId::parse("ollama-default").unwrap()),
+                Some(RuntimeProfileId::parse("llama-cpp-default").unwrap()),
             )
             .await
             .unwrap();
-        assert_eq!(explicit_endpoint.as_str(), "http://127.0.0.1:11434/");
+        assert_eq!(explicit_endpoint.as_str(), "http://127.0.0.1:18080/");
     }
 
     #[tokio::test]
     async fn runtime_profile_service_does_not_default_onnx_model_endpoint_to_global_profile() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
+        let service = service_with_default_profile(temp_dir.path()).await;
 
-        let ollama_endpoint = service
-            .resolve_model_endpoint(RuntimeProviderId::Ollama, "unrouted/model", None)
+        let llama_endpoint = service
+            .resolve_model_endpoint(RuntimeProviderId::LlamaCpp, "unrouted/model", None)
             .await
             .unwrap();
-        assert_eq!(ollama_endpoint.as_str(), "http://127.0.0.1:11434/");
+        assert_eq!(llama_endpoint.as_str(), "http://127.0.0.1:18080/");
 
         let onnx_error = service
             .resolve_model_endpoint(RuntimeProviderId::OnnxRuntime, "unrouted/model", None)
@@ -2541,12 +2501,10 @@ mod tests {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let service = runtime_profile_service(temp_dir.path());
 
-        let mut ollama = RuntimeProfileConfig::default_ollama();
-        ollama.profile_id = RuntimeProfileId::parse("ollama-route").unwrap();
-        ollama.name = "Ollama Route".to_string();
-        ollama.endpoint_url = RuntimeEndpointUrl::parse("http://127.0.0.1:12557").ok();
-        ollama.port = RuntimePort::parse(12557).ok();
-        service.upsert_profile(ollama).await.unwrap();
+        let mut onnx = managed_onnx_runtime_profile("onnx-route");
+        onnx.endpoint_url = RuntimeEndpointUrl::parse("http://127.0.0.1:12557").ok();
+        onnx.port = RuntimePort::parse(12557).ok();
+        service.upsert_profile(onnx).await.unwrap();
 
         let mut llama = managed_llama_cpp_profile("llama-route");
         llama.endpoint_url = RuntimeEndpointUrl::parse("http://127.0.0.1:18088").ok();
@@ -2555,10 +2513,11 @@ mod tests {
 
         service
             .set_model_route(ModelRuntimeRoute {
-                provider: RuntimeProviderId::Ollama,
+                provider: RuntimeProviderId::OnnxRuntime,
                 model_id: "shared/model".to_string(),
-                profile_id: Some(RuntimeProfileId::parse("ollama-route").unwrap()),
+                profile_id: Some(RuntimeProfileId::parse("onnx-route").unwrap()),
                 auto_load: true,
+                model_alias: None,
             })
             .await
             .unwrap();
@@ -2568,12 +2527,13 @@ mod tests {
                 model_id: "shared/model".to_string(),
                 profile_id: Some(RuntimeProfileId::parse("llama-route").unwrap()),
                 auto_load: false,
+                model_alias: None,
             })
             .await
             .unwrap();
 
-        let ollama_endpoint = service
-            .resolve_model_endpoint(RuntimeProviderId::Ollama, "shared/model", None)
+        let onnx_endpoint = service
+            .resolve_model_endpoint(RuntimeProviderId::OnnxRuntime, "shared/model", None)
             .await
             .unwrap();
         let llama_endpoint = service
@@ -2581,11 +2541,11 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(ollama_endpoint.as_str(), "http://127.0.0.1:12557/");
+        assert_eq!(onnx_endpoint.as_str(), "http://127.0.0.1:12557/");
         assert_eq!(llama_endpoint.as_str(), "http://127.0.0.1:18088/");
         assert_eq!(
             service
-                .model_route_auto_load(RuntimeProviderId::Ollama, "shared/model")
+                .model_route_auto_load(RuntimeProviderId::OnnxRuntime, "shared/model")
                 .await
                 .unwrap(),
             Some(true)
@@ -2602,28 +2562,29 @@ mod tests {
     #[tokio::test]
     async fn runtime_profile_service_reads_model_route_auto_load_policy() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
+        let service = service_with_default_profile(temp_dir.path()).await;
 
         assert_eq!(
             service
-                .model_route_auto_load(RuntimeProviderId::Ollama, "llm/test/model")
+                .model_route_auto_load(RuntimeProviderId::LlamaCpp, "llm/test/model")
                 .await
                 .unwrap(),
             None
         );
         service
             .set_model_route(ModelRuntimeRoute {
-                provider: RuntimeProviderId::Ollama,
+                provider: RuntimeProviderId::LlamaCpp,
                 model_id: "llm/test/model".to_string(),
-                profile_id: Some(RuntimeProfileId::parse("ollama-default").unwrap()),
+                profile_id: Some(RuntimeProfileId::parse("llama-cpp-default").unwrap()),
                 auto_load: false,
+                model_alias: None,
             })
             .await
             .unwrap();
 
         assert_eq!(
             service
-                .model_route_auto_load(RuntimeProviderId::Ollama, "llm/test/model")
+                .model_route_auto_load(RuntimeProviderId::LlamaCpp, "llm/test/model")
                 .await
                 .unwrap(),
             Some(false)
@@ -2640,7 +2601,15 @@ mod tests {
         let legacy_config = serde_json::json!({
             "schema_version": 1,
             "cursor": "runtime-profiles:7",
-            "profiles": [RuntimeProfileConfig::default_ollama()],
+            "profiles": [
+                RuntimeProfileConfig::managed(
+                    RuntimeProfileId::parse("ollama-default").unwrap(),
+                    RuntimeProviderId::Ollama,
+                    RuntimeProviderMode::OllamaServe,
+                    "Ollama Default",
+                ),
+                managed_llama_cpp_profile("llama-router"),
+            ],
             "routes": [
                 {
                     "model_id": "llm/test/model",
@@ -2667,6 +2636,16 @@ mod tests {
             snapshot.snapshot.schema_version,
             RUNTIME_PROFILES_SCHEMA_VERSION
         );
+        // The old Ollama route is kept for its llama.cpp proposal; only the
+        // default moves to a preset that can still run.
+        assert_eq!(
+            snapshot
+                .snapshot
+                .default_profile_id
+                .as_ref()
+                .map(RuntimeProfileId::as_str),
+            Some("llama-router")
+        );
         assert_eq!(snapshot.snapshot.routes.len(), 1);
         assert_eq!(
             snapshot.snapshot.routes[0].provider,
@@ -2685,22 +2664,22 @@ mod tests {
     #[tokio::test]
     async fn runtime_profile_service_rejects_stopped_model_operation_routes() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
+        let service = service_with_default_profile(temp_dir.path()).await;
 
         let stopped = service
             .resolve_model_endpoint_for_operation(
-                RuntimeProviderId::Ollama,
+                RuntimeProviderId::LlamaCpp,
                 "llm/test/model",
-                Some(RuntimeProfileId::parse("ollama-default").unwrap()),
+                Some(RuntimeProfileId::parse("llama-cpp-default").unwrap()),
             )
             .await;
         assert!(stopped.unwrap_err().to_string().contains("is not running"));
 
         service
             .record_profile_lifecycle_status(RuntimeProfileStatus {
-                profile_id: RuntimeProfileId::parse("ollama-default").unwrap(),
+                profile_id: RuntimeProfileId::parse("llama-cpp-default").unwrap(),
                 state: RuntimeLifecycleState::Running,
-                endpoint_url: RuntimeEndpointUrl::parse("http://127.0.0.1:11434").ok(),
+                endpoint_url: RuntimeEndpointUrl::parse("http://127.0.0.1:18080").ok(),
                 pid: Some(1234),
                 log_path: None,
                 last_error: None,
@@ -2709,60 +2688,43 @@ mod tests {
             .unwrap();
         let running = service
             .resolve_model_endpoint_for_operation(
-                RuntimeProviderId::Ollama,
+                RuntimeProviderId::LlamaCpp,
                 "llm/test/model",
-                Some(RuntimeProfileId::parse("ollama-default").unwrap()),
+                Some(RuntimeProfileId::parse("llama-cpp-default").unwrap()),
             )
             .await
             .unwrap();
-        assert_eq!(running.as_str(), "http://127.0.0.1:11434/");
+        assert_eq!(running.as_str(), "http://127.0.0.1:18080/");
     }
 
     #[tokio::test]
     async fn runtime_profile_service_allows_external_model_operation_routes() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let service = runtime_profile_service(temp_dir.path());
-        let mut profile = RuntimeProfileConfig::default_ollama();
-        profile.profile_id = RuntimeProfileId::parse("ollama-external").unwrap();
-        profile.name = "External Ollama".to_string();
+        let mut profile = managed_llama_cpp_profile("llama-external");
         profile.management_mode = RuntimeManagementMode::External;
-        profile.endpoint_url = RuntimeEndpointUrl::parse("http://192.0.2.10:11434").ok();
-        profile.port = RuntimePort::parse(11434).ok();
+        profile.endpoint_url = RuntimeEndpointUrl::parse("http://192.0.2.10:18080").ok();
+        profile.port = RuntimePort::parse(18080).ok();
         service.upsert_profile(profile).await.unwrap();
 
         let endpoint = service
             .resolve_model_endpoint_for_operation(
-                RuntimeProviderId::Ollama,
+                RuntimeProviderId::LlamaCpp,
                 "llm/test/model",
-                Some(RuntimeProfileId::parse("ollama-external").unwrap()),
+                Some(RuntimeProfileId::parse("llama-external").unwrap()),
             )
             .await
             .unwrap();
 
-        assert_eq!(endpoint.as_str(), "http://192.0.2.10:11434/");
-    }
-
-    #[tokio::test]
-    async fn runtime_profile_service_resolves_default_ollama_endpoint() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
-
-        let endpoint = service
-            .resolve_profile_endpoint(RuntimeProviderId::Ollama, None)
-            .await
-            .unwrap();
-
-        assert_eq!(endpoint.as_str(), "http://127.0.0.1:11434/");
+        assert_eq!(endpoint.as_str(), "http://192.0.2.10:18080/");
     }
 
     #[tokio::test]
     async fn runtime_profile_service_derives_managed_launch_specs() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
+        let service = service_with_default_profile(temp_dir.path()).await;
 
-        let mut gpu_profile = RuntimeProfileConfig::default_ollama();
-        gpu_profile.profile_id = RuntimeProfileId::parse("ollama-gpu").unwrap();
-        gpu_profile.name = "Ollama GPU".to_string();
+        let mut gpu_profile = managed_llama_cpp_profile("llama-gpu");
         gpu_profile.endpoint_url = None;
         gpu_profile.port = None;
         gpu_profile.device.mode = RuntimeDeviceMode::Gpu;
@@ -2774,35 +2736,31 @@ mod tests {
 
         let default_spec = specs
             .iter()
-            .find(|spec| spec.profile_id.as_str() == "ollama-default")
+            .find(|spec| spec.profile_id.as_str() == "llama-cpp-default")
             .unwrap();
-        assert_eq!(default_spec.port.value(), 11434);
+        assert_eq!(default_spec.port.value(), 18080);
         assert_eq!(
             default_spec.launch_strategy,
             RuntimeProfileLaunchStrategy::BinaryProcess(
-                RuntimeProfileBinaryLaunchKind::OllamaServe
+                RuntimeProfileBinaryLaunchKind::LlamaCppRouter
             )
         );
         assert_eq!(
             default_spec.endpoint_url.as_str(),
-            "http://127.0.0.1:11434/"
-        );
-        assert_eq!(
-            default_spec.env_vars.get("OLLAMA_HOST").map(String::as_str),
-            Some("127.0.0.1:11434")
+            "http://127.0.0.1:18080/"
         );
         assert!(default_spec
             .pid_file
-            .ends_with("runtime-profiles/ollama/ollama-default/runtime.pid"));
+            .ends_with("runtime-profiles/llama-cpp/llama-cpp-default/runtime.pid"));
         assert!(default_spec
             .log_file
-            .ends_with("runtime-profiles/ollama/ollama-default/runtime.log"));
+            .ends_with("runtime-profiles/llama-cpp/llama-cpp-default/runtime.log"));
 
         let gpu_spec = specs
             .iter()
-            .find(|spec| spec.profile_id.as_str() == "ollama-gpu")
+            .find(|spec| spec.profile_id.as_str() == "llama-gpu")
             .unwrap();
-        assert_ne!(gpu_spec.port.value(), 11434);
+        assert_ne!(gpu_spec.port.value(), 18080);
         assert_eq!(
             gpu_spec.endpoint_url.as_str(),
             format!("http://127.0.0.1:{}/", gpu_spec.port.value())
@@ -2827,23 +2785,21 @@ mod tests {
                 .env_vars
                 .get("PUMAS_RUNTIME_PROFILE_ID")
                 .map(String::as_str),
-            Some("ollama-gpu")
+            Some("llama-gpu")
         );
     }
 
     #[tokio::test]
     async fn runtime_profile_service_rejects_managed_port_collisions() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
+        let service = service_with_default_profile(temp_dir.path()).await;
 
-        let mut duplicate_port_profile = RuntimeProfileConfig::default_ollama();
-        duplicate_port_profile.profile_id = RuntimeProfileId::parse("ollama-duplicate").unwrap();
-        duplicate_port_profile.name = "Ollama Duplicate".to_string();
+        let duplicate_port_profile = managed_llama_cpp_profile("llama-duplicate");
 
         let result = service.upsert_profile(duplicate_port_profile).await;
         let error = result.unwrap_err().to_string();
-        assert!(error.contains("runtime profile port collision: 11434"));
-        assert!(error.contains("ollama-default"));
+        assert!(error.contains("runtime profile port collision: 18080"));
+        assert!(error.contains("llama-cpp-default"));
         assert!(error.contains("leave the port blank"));
     }
 
@@ -2876,9 +2832,7 @@ mod tests {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let service = runtime_profile_service(temp_dir.path());
 
-        let mut cpu_profile = RuntimeProfileConfig::default_ollama();
-        cpu_profile.profile_id = RuntimeProfileId::parse("ollama-cpu").unwrap();
-        cpu_profile.name = "Ollama CPU".to_string();
+        let mut cpu_profile = managed_llama_cpp_profile("llama-cpu");
         cpu_profile.endpoint_url = None;
         cpu_profile.port = None;
         cpu_profile.device.mode = RuntimeDeviceMode::Cpu;
@@ -2887,7 +2841,7 @@ mod tests {
         let specs = service.list_managed_profile_launch_specs().await.unwrap();
         let cpu_spec = specs
             .iter()
-            .find(|spec| spec.profile_id.as_str() == "ollama-cpu")
+            .find(|spec| spec.profile_id.as_str() == "llama-cpu")
             .unwrap();
 
         assert_eq!(
@@ -3039,11 +2993,11 @@ mod tests {
         assert_eq!(endpoint, spec.endpoint_url);
     }
 
-    #[test]
-    fn runtime_profile_service_serializes_profile_operations() {
+    #[tokio::test]
+    async fn runtime_profile_service_serializes_profile_operations() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
-        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        let service = service_with_default_profile(temp_dir.path()).await;
+        let profile_id = RuntimeProfileId::parse("llama-cpp-default").unwrap();
 
         let guard = service
             .begin_profile_operation(profile_id.clone())
@@ -3062,10 +3016,14 @@ mod tests {
         root: &Path,
         profile_id: &RuntimeProfileId,
     ) -> u32 {
-        let spec = service
+        let mut spec = service
             .managed_profile_launch_spec(profile_id.clone())
             .await
             .unwrap();
+        // A plain process: a router's preset is not this fixture's concern.
+        spec.launch_strategy = RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::LlamaCppDedicated,
+        );
         let config = crate::process::BinaryLaunchConfig {
             tag: "fixture".into(),
             version_dir: root.to_path_buf(),
@@ -3147,8 +3105,8 @@ mod tests {
     #[tokio::test]
     async fn killed_managed_child_publishes_failed_terminal_state() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
-        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        let service = service_with_default_profile(temp_dir.path()).await;
+        let profile_id = RuntimeProfileId::parse("llama-cpp-default").unwrap();
         // Align the event journal with the seeded configuration's cursor.
         service.snapshot().await.unwrap();
         let mut updates = service.subscribe_updates();
@@ -3187,8 +3145,8 @@ mod tests {
     #[tokio::test]
     async fn requested_stop_publishes_exactly_one_stopped_state() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
-        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        let service = service_with_default_profile(temp_dir.path()).await;
+        let profile_id = RuntimeProfileId::parse("llama-cpp-default").unwrap();
         service.snapshot().await.unwrap();
         let mut updates = service.subscribe_updates();
         launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;
@@ -3214,8 +3172,8 @@ mod tests {
     #[tokio::test]
     async fn crash_then_relaunch_publishes_running_failed_running_in_order() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
-        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        let service = service_with_default_profile(temp_dir.path()).await;
+        let profile_id = RuntimeProfileId::parse("llama-cpp-default").unwrap();
         service.snapshot().await.unwrap();
         let mut updates = service.subscribe_updates();
         let mut observed = Vec::new();
@@ -3256,15 +3214,23 @@ mod tests {
     #[tokio::test]
     async fn runtime_profile_status_changes_emit_update_events() {
         let temp_dir = tempfile::TempDir::new().unwrap();
-        let service = runtime_profile_service(temp_dir.path());
+        let service = service_with_default_profile(temp_dir.path()).await;
         let mut updates = service.subscribe_updates();
         let snapshot = service.snapshot().await.unwrap();
         let cursor = snapshot.snapshot.cursor.clone();
 
-        let stopped_event = service.record_default_ollama_status(false).await.unwrap();
-        assert!(stopped_event.is_none());
-
-        let running_event = service.record_default_ollama_status(true).await.unwrap();
+        let record = |state| {
+            service.record_profile_lifecycle_status(RuntimeProfileStatus {
+                profile_id: RuntimeProfileId::parse("llama-cpp-default").unwrap(),
+                state,
+                endpoint_url: RuntimeEndpointUrl::parse("http://127.0.0.1:18080").ok(),
+                pid: None,
+                log_path: None,
+                last_error: None,
+                runtime_version: None,
+            })
+        };
+        let running_event = record(RuntimeLifecycleState::Running).unwrap();
         assert_eq!(
             running_event.as_ref().map(|event| event.event_kind),
             Some(RuntimeProfileEventKind::StatusChanged)
@@ -3290,7 +3256,7 @@ mod tests {
                 .profile_id
                 .as_ref()
                 .map(RuntimeProfileId::as_str),
-            Some("ollama-default")
+            Some("llama-cpp-default")
         );
         assert!(!feed.feed.snapshot_required);
 
@@ -3307,9 +3273,7 @@ mod tests {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let service = runtime_profile_service(temp_dir.path());
         let mut updates = service.subscribe_updates();
-        let mut profile = RuntimeProfileConfig::default_ollama();
-        profile.profile_id = RuntimeProfileId::parse("ollama-extra").unwrap();
-        profile.name = "Ollama Extra".to_string();
+        let mut profile = managed_llama_cpp_profile("llama-extra");
         profile.endpoint_url = None;
         profile.port = None;
 

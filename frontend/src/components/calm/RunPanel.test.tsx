@@ -91,19 +91,12 @@ function options(fitGpu: 'fits' | 'exceeds_gpu_memory', trained: number | null =
     estimate: { bytes: 5 * GIB, basis: 'package_size_without_context' },
     memory: { ram_free_bytes: 40 * GIB, ram_total_bytes: 64 * GIB, vram_free_bytes: 4 * GIB, vram_total_bytes: 24 * GIB },
     providers: [
-      { provider: 'ollama', runnable: true, refusal: null, placements: [], parallel_requests: null },
+      { provider: 'torch', runnable: true, refusal: null, placements: [], parallel_requests: null },
       { provider: 'llama_cpp', runnable: true, refusal: null, placements, parallel_requests: null },
       {
         provider: 'onnx_runtime',
         runnable: false,
         refusal: { code: 'invalid_format', severity: 'non_critical', message: 'selected provider does not support this model artifact format' },
-        placements: [],
-        parallel_requests: null,
-      },
-      {
-        provider: 'torch',
-        runnable: false,
-        refusal: { code: 'invalid_format', severity: 'non_critical', message: 'no safetensors' },
         placements: [],
         parallel_requests: null,
       },
@@ -117,7 +110,7 @@ function engines() {
     profiles: profileState.profiles,
     statuses: [],
     servedModels: [],
-    installedVersionsByAppId: { 'llama-cpp': ['b1'], ollama: [] },
+    installedVersionsByAppId: { 'llama-cpp': ['b1'], torch: [] },
     legacyIconStates: {},
     theme: 'dark',
   });
@@ -230,9 +223,9 @@ describe('RunPanel', () => {
     expect(await screen.findByText('Selected provider does not support this model artifact format')).toBeInTheDocument();
     expect(getRunOptions).toHaveBeenCalledWith('llm/qwen');
     await waitFor(() => expect(screen.getByRole('radio', { name: /llama\.cpp/ })).toBeChecked());
-    // Ollama can run it but is not installed: it offers install on its page.
+    // Torch can run it but is not installed: it offers install on its page.
     fireEvent.click(screen.getByRole('button', { name: 'Install' }));
-    expect(setUpEngine).toHaveBeenCalledWith('ollama', 'install');
+    expect(setUpEngine).toHaveBeenCalledWith('torch', 'install');
     expect(onOpenEngine).not.toHaveBeenCalled();
   });
 

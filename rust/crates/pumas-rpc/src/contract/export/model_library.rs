@@ -644,11 +644,11 @@ fn request_probes(existing_file: &Path) -> Value {
         ),
         typed(
             "set_model_link_exclusion",
-            serde_json::json!({"model_id":"llm/example/model","app_id":"ollama","excluded":true}),
+            serde_json::json!({"model_id":"llm/example/model","app_id":"llama-cpp","excluded":true}),
         ),
         typed(
             "set_model_link_exclusion",
-            serde_json::json!({"model_id":"llm/example/model","app_id":"ollama"}),
+            serde_json::json!({"model_id":"llm/example/model","app_id":"llama-cpp"}),
         ),
         typed(
             "set_model_link_exclusion",
@@ -656,7 +656,7 @@ fn request_probes(existing_file: &Path) -> Value {
         ),
         typed(
             "get_link_exclusions",
-            serde_json::json!({"app_id":"ollama"}),
+            serde_json::json!({"app_id":"llama-cpp"}),
         ),
         typed(
             "get_link_exclusions",

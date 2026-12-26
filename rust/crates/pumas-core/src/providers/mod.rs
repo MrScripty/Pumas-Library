@@ -88,7 +88,6 @@ pub enum ProviderLaunchKind {
 #[serde(rename_all = "snake_case")]
 pub enum ProviderBinaryLaunchTarget {
     TorchServe,
-    OllamaServe,
     LlamaCppRouter,
     LlamaCppDedicated,
     /// The ONNX host process (`pumas-rpc --onnx-host`) of an ONNX Runtime profile.
@@ -136,7 +135,6 @@ pub enum ProviderModelIdPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderGatewayAliasPolicy {
-    OllamaModelName,
     LibraryModelId,
 }
 
@@ -144,7 +142,6 @@ pub enum ProviderGatewayAliasPolicy {
 #[serde(rename_all = "snake_case")]
 pub enum ProviderServingAdapterKind {
     TorchRuntime,
-    OllamaProviderApi,
     LlamaCppRuntime,
     OnnxRuntime,
     BasaltRuntime,
@@ -217,7 +214,6 @@ impl ProviderServingPlacementPolicy {
 #[serde(rename_all = "snake_case")]
 pub enum ProviderUnloadBehavior {
     TorchSlot,
-    ProviderApi,
     RouterPreset,
     SessionManager,
     /// Unloading stops the profile's dedicated process.
@@ -275,62 +271,6 @@ pub struct ProviderBehavior {
 }
 
 impl ProviderBehavior {
-    pub fn ollama() -> Self {
-        Self {
-            provider: RuntimeProviderId::Ollama,
-            display_name: "Ollama".to_string(),
-            provider_modes: vec![RuntimeProviderMode::OllamaServe],
-            device_modes: vec![
-                RuntimeDeviceMode::Auto,
-                RuntimeDeviceMode::Cpu,
-                RuntimeDeviceMode::Gpu,
-                RuntimeDeviceMode::Hybrid,
-            ],
-            local_artifact_formats: vec![ExecutableArtifactFormat::Gguf],
-            serving_tasks: vec![
-                ServingTask::Chat,
-                ServingTask::Completion,
-                ServingTask::Embedding,
-            ],
-            openai_endpoints: vec![
-                OpenAiGatewayEndpoint::Models,
-                OpenAiGatewayEndpoint::ChatCompletions,
-                OpenAiGatewayEndpoint::Completions,
-                OpenAiGatewayEndpoint::Embeddings,
-            ],
-            launch_kinds: vec![
-                ProviderLaunchKind::BinaryProcess,
-                ProviderLaunchKind::ExternalOnly,
-            ],
-            managed_launch_strategies: vec![ProviderManagedLaunchStrategy {
-                provider_mode: RuntimeProviderMode::OllamaServe,
-                target: ProviderManagedLaunchTarget::BinaryProcess(
-                    ProviderBinaryLaunchTarget::OllamaServe,
-                ),
-            }],
-            managed_runtime_app_id: "ollama".to_string(),
-            managed_runtime_uninitialized_message: "Version manager not initialized for ollama"
-                .to_string(),
-            managed_runtime_no_active_version_message: "No active Ollama version set".to_string(),
-            managed_runtime_path_segment: "ollama".to_string(),
-            managed_runtime_base_port: 11_434,
-            provider_model_id_policy: ProviderModelIdPolicy::GatewayAlias,
-            gateway_alias_policy: ProviderGatewayAliasPolicy::OllamaModelName,
-            serving_adapter_kind: ProviderServingAdapterKind::OllamaProviderApi,
-            serving_placement_policy: ProviderServingPlacementPolicy::ProfileOnly,
-            unload_behavior: ProviderUnloadBehavior::ProviderApi,
-            supports_managed_profiles: true,
-            supports_external_profiles: true,
-            supports_model_catalog: false,
-            supports_dedicated_model_processes: false,
-            supports_launch_on_serve: false,
-            supports_default_profile_fallback: true,
-            keeps_prepared_files: false,
-            preset_options: Vec::new(),
-            openai_server: None,
-        }
-    }
-
     pub fn llama_cpp() -> Self {
         Self {
             provider: RuntimeProviderId::LlamaCpp,
@@ -774,7 +714,6 @@ impl ProviderRegistry {
     /// default for library consumers until phase 5.
     pub fn builtin() -> Self {
         let mut behaviors = vec![
-            ProviderBehavior::ollama(),
             ProviderBehavior::llama_cpp(),
             ProviderBehavior::onnx_runtime(),
             ProviderBehavior::torch(),
@@ -826,7 +765,6 @@ impl ProviderRegistry {
     pub fn providers(&self) -> Vec<&ProviderBehavior> {
         let mut providers = Vec::new();
         for provider in [
-            RuntimeProviderId::Ollama,
             RuntimeProviderId::LlamaCpp,
             RuntimeProviderId::OnnxRuntime,
             RuntimeProviderId::Torch,
@@ -858,7 +796,6 @@ mod tests {
     #[test]
     fn every_provider_behaviour_names_its_runtime() {
         let names: Vec<_> = [
-            ProviderBehavior::ollama(),
             ProviderBehavior::llama_cpp(),
             ProviderBehavior::onnx_runtime(),
             ProviderBehavior::basalt(),
@@ -872,7 +809,6 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Ollama",
                 "llama.cpp",
                 "ONNX Runtime",
                 "Basalt",
@@ -901,7 +837,6 @@ mod tests {
             [SpeechGeneration, SpeechRecognition]
         );
         for behavior in [
-            ProviderBehavior::ollama(),
             ProviderBehavior::onnx_runtime(),
             ProviderBehavior::basalt(),
             ProviderBehavior::trellis_cpp(),
@@ -928,7 +863,8 @@ mod tests {
     fn builtin_registry_contains_existing_runtime_providers() {
         let registry = ProviderRegistry::builtin();
 
-        assert!(registry.contains(RuntimeProviderId::Ollama));
+        // Local Ollama was removed; its id stays only to read old profiles.
+        assert!(!registry.contains(RuntimeProviderId::Ollama));
         assert!(registry.contains(RuntimeProviderId::LlamaCpp));
         assert!(registry.contains(RuntimeProviderId::OnnxRuntime));
         assert!(registry.contains(RuntimeProviderId::Torch));
@@ -941,7 +877,7 @@ mod tests {
         );
         assert_eq!(
             registry.providers().len(),
-            7 + usize::from(crate::basalt_distribution::available())
+            6 + usize::from(crate::basalt_distribution::available())
         );
     }
 
@@ -990,49 +926,6 @@ mod tests {
         assert!(!behavior.supports_management_mode(RuntimeManagementMode::External));
         assert!(behavior.supports_launch_on_serve(RuntimeProviderMode::TrellisServe));
         assert_eq!(behavior.managed_runtime_app_id, "trellis-cpp");
-    }
-
-    #[test]
-    fn ollama_behavior_matches_existing_profile_surface() {
-        let registry = ProviderRegistry::builtin();
-        let behavior = registry.get(RuntimeProviderId::Ollama).unwrap();
-
-        assert!(behavior.supports_mode(RuntimeProviderMode::OllamaServe));
-        assert!(behavior.supports_openai_endpoint(OpenAiGatewayEndpoint::Models));
-        assert!(behavior.supports_openai_endpoint(OpenAiGatewayEndpoint::ChatCompletions));
-        assert!(behavior.supports_openai_endpoint(OpenAiGatewayEndpoint::Completions));
-        assert!(behavior.supports_openai_endpoint(OpenAiGatewayEndpoint::Embeddings));
-        assert_eq!(
-            behavior.provider_model_id_policy,
-            ProviderModelIdPolicy::GatewayAlias
-        );
-        assert_eq!(
-            behavior.gateway_alias_policy,
-            ProviderGatewayAliasPolicy::OllamaModelName
-        );
-        assert_eq!(
-            behavior.serving_adapter_kind,
-            ProviderServingAdapterKind::OllamaProviderApi
-        );
-        assert_eq!(
-            behavior.serving_placement_policy,
-            ProviderServingPlacementPolicy::ProfileOnly
-        );
-        assert_eq!(behavior.managed_runtime_app_id, "ollama");
-        assert_eq!(
-            behavior.managed_runtime_uninitialized_message,
-            "Version manager not initialized for ollama"
-        );
-        assert_eq!(
-            behavior.managed_runtime_no_active_version_message,
-            "No active Ollama version set"
-        );
-        assert_eq!(behavior.managed_runtime_path_segment, "ollama");
-        assert_eq!(behavior.managed_runtime_base_port, 11_434);
-        assert!(behavior.supports_artifact_format(ExecutableArtifactFormat::Gguf));
-        assert!(behavior.supports_managed_profiles);
-        assert!(behavior.supports_external_profiles);
-        assert!(!behavior.supports_launch_on_serve(RuntimeProviderMode::OllamaServe));
     }
 
     #[test]
@@ -1160,13 +1053,14 @@ mod tests {
 
     #[test]
     fn provider_request_model_id_uses_declared_model_id_policy() {
-        let ollama = ProviderBehavior::ollama();
+        let mut by_alias = ProviderBehavior::llama_cpp();
+        by_alias.provider_model_id_policy = ProviderModelIdPolicy::GatewayAlias;
         assert_eq!(
-            ollama.provider_request_model_id("library/model.gguf", Some("gateway-alias")),
+            by_alias.provider_request_model_id("library/model.gguf", Some("gateway-alias")),
             "gateway-alias"
         );
         assert_eq!(
-            ollama.provider_request_model_id("library/model.gguf", None),
+            by_alias.provider_request_model_id("library/model.gguf", None),
             "library/model.gguf"
         );
 
@@ -1195,7 +1089,7 @@ mod tests {
 
     #[test]
     fn provider_management_modes_derive_from_launch_kinds() {
-        let mut behavior = ProviderBehavior::ollama();
+        let mut behavior = ProviderBehavior::llama_cpp();
         behavior.launch_kinds = vec![ProviderLaunchKind::ExternalOnly];
 
         assert!(!behavior.supports_management_mode(RuntimeManagementMode::Managed));
@@ -1209,14 +1103,6 @@ mod tests {
 
     #[test]
     fn provider_managed_launch_target_maps_existing_modes() {
-        let ollama = ProviderBehavior::ollama();
-        assert_eq!(
-            ollama.managed_launch_target(RuntimeProviderMode::OllamaServe),
-            Some(ProviderManagedLaunchTarget::BinaryProcess(
-                ProviderBinaryLaunchTarget::OllamaServe
-            ))
-        );
-
         let llama_cpp = ProviderBehavior::llama_cpp();
         assert_eq!(
             llama_cpp.managed_launch_target(RuntimeProviderMode::LlamaCppRouter),

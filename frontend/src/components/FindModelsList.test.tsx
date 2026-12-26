@@ -13,7 +13,7 @@ function createModel(overrides: Partial<RemoteModelInfo> = {}): RemoteModelInfo 
     quants: ['Q4_K_M'],
     downloadOptions: [],
     url: 'https://huggingface.co/test/model',
-    compatibleEngines: ['ollama'],
+    compatibleEngines: ['llama.cpp'],
     ...overrides,
   };
 }

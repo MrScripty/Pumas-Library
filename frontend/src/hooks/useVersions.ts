@@ -70,8 +70,8 @@ export function useVersions({
   enabled = true,
   trackAvailableVersions = true,
 }: UseVersionsOptions = {}): UseVersionsResult {
-  const resolvedAppId = appId ?? 'ollama';
-  const isEnabled = enabled;
+  const resolvedAppId = appId ?? '';
+  const isEnabled = enabled && resolvedAppId !== '';
   // Version fetching hook
   const {
     installedVersions,

@@ -53,7 +53,7 @@ describe('useModelPreferences', () => {
   });
 
   it('toggles local starred models without calling the backend', async () => {
-    const { result } = renderHook(() => useModelPreferences({ selectedAppId: 'ollama' }));
+    const { result } = renderHook(() => useModelPreferences({ selectedAppId: 'llama-cpp' }));
 
     await act(async () => {
       result.current.toggleStar('model-a');
@@ -70,14 +70,14 @@ describe('useModelPreferences', () => {
   });
 
   it('persists optimistic link exclusion changes to the active app', async () => {
-    const { result } = renderHook(() => useModelPreferences({ selectedAppId: 'ollama' }));
+    const { result } = renderHook(() => useModelPreferences({ selectedAppId: 'llama-cpp' }));
 
     await act(async () => {
       result.current.toggleLink('model-a');
     });
 
     expect(result.current.excludedModels.has('model-a')).toBe(true);
-    expect(setModelLinkExclusionMock).toHaveBeenCalledWith('model-a', 'ollama', true);
+    expect(setModelLinkExclusionMock).toHaveBeenCalledWith('model-a', 'llama-cpp', true);
   });
 
   it('rolls back optimistic link exclusion changes when persistence fails', async () => {
@@ -86,7 +86,7 @@ describe('useModelPreferences', () => {
       rejectPersistence = reject;
     });
     setModelLinkExclusionMock.mockReturnValue(persistence);
-    const { result } = renderHook(() => useModelPreferences({ selectedAppId: 'ollama' }));
+    const { result } = renderHook(() => useModelPreferences({ selectedAppId: 'llama-cpp' }));
 
     await act(async () => {
       result.current.toggleLink('model-a');

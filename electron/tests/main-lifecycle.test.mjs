@@ -483,17 +483,17 @@ test('main IPC refuses senders other than the application document in the main f
       // These two report refusal in their own result contracts (covered above).
       if (channel === 'launcher:upgradeLibrary' || channel === 'launcher-root:presentation-committed') continue;
       for (const event of refused) {
-        await assert.rejects(async () => handler(event, 'get_installed_versions', { app_id: 'ollama' }),
+        await assert.rejects(async () => handler(event, 'get_installed_versions', { app_id: 'llama-cpp' }),
           /sender is not the application window/, `${channel} must refuse a foreign sender`);
       }
     }
     // The main frame itself, once it shows a remote document, is refused too.
     contents.mainFrame.url = 'https://example.test/';
-    await assert.rejects(async () => harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'ollama' }),
+    await assert.rejects(async () => harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'llama-cpp' }),
       /sender is not the application window/);
     contents.mainFrame.url = harness.appEntryUrl;
     assert.deepEqual(calls, [], 'refused IPC never reaches the backend');
-    assert.deepEqual(await harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'ollama' }), { success: true });
+    assert.deepEqual(await harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'llama-cpp' }), { success: true });
     assert.deepEqual(calls, ['get_installed_versions']);
   } finally {
     for (const window of harness.windows) if (!window.destroyed) window.destroy();

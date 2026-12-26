@@ -859,6 +859,8 @@ async fn audio_refusals_carry_reasons_and_are_never_replayed() {
         (400, r#"{"detail":{"code":"invalid_request","message":"Audio input does not satisfy the supported PCM contract"}}"#),
         (409, r#"{"detail":{"code":"runtime_busy","message":"Audio runtime is busy"}}"#),
         (502, r#"{"detail":{"code":"backend_failure","message":"/secret/path"}}"#),
+        (502, r#"{"detail":{"code":"model_failure","message":"SomeModel could not process the recording"}}"#),
+        (503, r#"{"detail":{"code":"package_unavailable","message":"SomeProcessor could not process the recording"}}"#),
     ])
     .await;
     let (_root, state) = torch_audio_state(&endpoint, "audio").await;
@@ -905,7 +907,33 @@ async fn audio_refusals_carry_reasons_and_are_never_replayed() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["error"]["code"], "provider_failure");
     assert!(!body.to_string().contains("/secret/path"));
-    assert_eq!(seen.lock().unwrap().len(), 3);
+
+    // A model that ran and failed is admitted; one that never ran is not.
+    for (expected, code, outcome, owner) in [
+        (
+            StatusCode::BAD_GATEWAY,
+            "provider_failure",
+            "unknown",
+            "SomeModel",
+        ),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "capability_unavailable",
+            "not_admitted",
+            "SomeProcessor",
+        ),
+    ] {
+        let response = operation(state.clone(), audio_request()).await;
+        assert_eq!(response.status(), expected);
+        let body = json_body(response).await;
+        assert_eq!(body["error"]["code"], code, "{body}");
+        assert_eq!(body["error"]["outcome"], outcome, "{body}");
+        assert_eq!(
+            body["error"]["message"],
+            format!("{owner} could not process the recording")
+        );
+    }
+    assert_eq!(seen.lock().unwrap().len(), 5);
 }
 
 #[tokio::test]

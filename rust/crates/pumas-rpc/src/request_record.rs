@@ -28,7 +28,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 /// A request's open record. Clones are the same record; it is cancelled when
@@ -41,6 +41,8 @@ struct Inner {
     open: OpenRecord,
     /// How far the request got, one of the constants below. It only grows.
     progress: AtomicU8,
+    /// Usage of this request's earlier parts, and of the one that runs.
+    usage: Mutex<(UsageAmounts, UsageAmounts)>,
     /// The spend caps the request carries. A local request costs nothing, so
     /// only a cloud one asks whether they are valid.
     caps: Result<SpendCaps, SpendRefusal>,
@@ -76,6 +78,7 @@ impl RequestRecord {
         Self(Arc::new(Inner {
             open: ledger.begin(start),
             progress: AtomicU8::new(NOT_SENT),
+            usage: Mutex::default(),
             caps,
         }))
     }
@@ -179,11 +182,32 @@ impl RequestRecord {
         }
     }
 
+    /// What is reported from now on is for another part of the request, and
+    /// adds to what was reported.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) fn next_part(&self) {
+        let (earlier, part) = &mut *self.usage();
+        for (unit, amount) in std::mem::take(part) {
+            *earlier.entry(unit).or_default() += amount;
+        }
+    }
+
+    fn usage(&self) -> MutexGuard<'_, (UsageAmounts, UsageAmounts)> {
+        self.0.usage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn report_usage(&self, unit: UsageUnit, amount: f64) {
+        let (earlier, part) = &mut *self.usage();
+        part.insert(unit, amount);
+        let earlier = earlier.get(&unit).copied().unwrap_or_default();
+        self.0.open.report_usage(unit, earlier + amount);
+    }
+
     /// The usage an answer reports, when it reports any.
     pub(crate) fn report_answer(&self, answer: &Value) {
         if let Some(usage) = answer.get("usage") {
             for (unit, amount) in reported_usage(usage) {
-                self.0.open.report_usage(unit, amount);
+                self.report_usage(unit, amount);
             }
         }
         if let Some(Ok(result)) = answer.get("result").map(OperationFigures::deserialize) {
@@ -194,17 +218,16 @@ impl RequestRecord {
     fn report_result(&self, result: &OperationFigures) {
         match (&*result.kind, result.sample_count, result.sample_rate_hz) {
             ("image", ..) => self.report_images(1),
-            ("audio", Some(samples), Some(rate)) if rate > 0 => self
-                .0
-                .open
-                .report_usage(UsageUnit::AudioSeconds, samples as f64 / f64::from(rate)),
+            ("audio", Some(samples), Some(rate)) if rate > 0 => {
+                self.report_usage(UsageUnit::AudioSeconds, samples as f64 / f64::from(rate))
+            }
             _ => {}
         }
     }
 
     /// The answer holds this many images.
     pub(crate) fn report_images(&self, images: usize) {
-        self.0.open.report_usage(UsageUnit::Images, images as f64);
+        self.report_usage(UsageUnit::Images, images as f64);
     }
 
     pub(crate) fn finish(&self, outcome: Outcome, code: Option<&str>) {

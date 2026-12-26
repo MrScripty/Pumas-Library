@@ -235,6 +235,30 @@ library's `remote_providers` module holds their settings and catalogs, in
 - `/events/remote-provider-updates` sends every provider's state on connect and
   after each change (`remote-provider-update`).
 
+## Network access
+
+Opt-in access to `/v1` for containers and other computers
+([ADR 0020](../../../docs/adr/0020-network-model-endpoint.md)). It
+needs the `inference-plugins` feature and an OS keychain, where endpoint keys
+live.
+
+```bash
+pumas-rpc --network-address 192.168.1.2 --network-port 9400
+```
+
+- `--network-encryption none` is plain HTTP, only for a loopback address or a
+  virtual network on this computer, such as Docker's bridge.
+- `--network-host-name NAME` (repeatable) is another name clients use. `Host`
+  must be the address or such a name.
+- `--network-certificate FILE --network-certificate-key FILE` replaces the
+  certificate Pumas makes.
+- Flags hold for one run and are not saved. If they cannot be met, `pumas-rpc`
+  exits with the reason.
+- Over JSON-RPC: `get_network_endpoint` (state, addresses, certificate, examples),
+  `set_network_endpoint`, `create_network_certificate` and
+  `use_network_certificate`. These settings are saved.
+- Revoking a key or turning access off ends its open streams at once.
+
 ## Explicit S3 model import
 
 The optional `s3` Cargo feature composes the existing native

@@ -109,7 +109,7 @@ impl AddressPolicy {
 
 /// Whether an address is on the public internet: not this computer, its
 /// networks, or a range set aside for special use (IANA registries).
-fn is_public(ip: IpAddr) -> bool {
+pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => is_public_v4(ip),
         IpAddr::V6(ip) => is_public_v6(ip),

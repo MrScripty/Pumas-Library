@@ -147,6 +147,7 @@ pub(crate) async fn build_test_app_state_with_api(
             #[cfg(feature = "inference-plugins")]
             connectors: Default::default(),
             remote_providers,
+            network: Default::default(),
             trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),

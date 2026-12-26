@@ -15,6 +15,7 @@ use std::future::Future;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
@@ -36,9 +37,11 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Transport resource bounds for accepted connections.
 #[derive(Clone, Copy)]
-struct ConnectionPolicy {
-    max_connections: usize,
-    header_read_timeout: Duration,
+pub(crate) struct ConnectionPolicy {
+    pub(crate) max_connections: usize,
+    pub(crate) header_read_timeout: Duration,
+    /// The largest request head; Hyper's own bound when absent.
+    pub(crate) max_head_bytes: Option<usize>,
 }
 
 impl Default for ConnectionPolicy {
@@ -46,6 +49,7 @@ impl Default for ConnectionPolicy {
         Self {
             max_connections: MAX_OPEN_CONNECTIONS,
             header_read_timeout: HEADER_READ_TIMEOUT,
+            max_head_bytes: None,
         }
     }
 }
@@ -167,24 +171,28 @@ fn spawn_request(
 /// The permit is released when the connection ends, whatever its outcome.
 async fn serve_admitted_connection(
     _permit: OwnedSemaphorePermit,
-    socket: TcpStream,
+    socket: impl Connection,
     requests: mpsc::Sender<OwnedRequest>,
     stopping: watch::Receiver<Option<Instant>>,
     shutdown: ShutdownRequest,
-    header_read_timeout: Duration,
+    policy: ConnectionPolicy,
 ) -> Result<(), &'static str> {
-    serve_connection(socket, requests, stopping, shutdown, header_read_timeout).await
+    serve_connection(socket, requests, stopping, shutdown, policy).await
 }
 
 async fn serve_connection(
-    socket: TcpStream,
+    socket: impl Connection,
     requests: mpsc::Sender<OwnedRequest>,
     mut stopping: watch::Receiver<Option<Instant>>,
     shutdown: ShutdownRequest,
-    header_read_timeout: Duration,
+    policy: ConnectionPolicy,
 ) -> Result<(), &'static str> {
-    let service = hyper::service::service_fn(move |request| {
+    let facts = socket.facts();
+    let ended = socket.ended();
+    tokio::pin!(ended);
+    let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
         let requests = requests.clone();
+        request.extensions_mut().extend(facts.clone());
         async move {
             let (response, received) = oneshot::channel();
             let response = if requests
@@ -210,7 +218,10 @@ async fn serve_connection(
     // Hyper drops its header-read deadline unless it has a timer.
     builder
         .timer(hyper_util::rt::TokioTimer::new())
-        .header_read_timeout(header_read_timeout);
+        .header_read_timeout(policy.header_read_timeout);
+    if let Some(bytes) = policy.max_head_bytes {
+        builder.max_buf_size(bytes);
+    }
     let connection = builder.serve_connection(TokioIo::new(socket), service);
     tokio::pin!(connection);
     let deadline = loop {
@@ -224,6 +235,7 @@ async fn serve_connection(
                 }
                 return Ok(());
             },
+            () = &mut ended => return Ok(()),
             changed = stopping.changed() => {
                 // Only the listener owner holds the sender until all tasks join.
                 if changed.is_err() { return Err("HTTP connection shutdown owner disappeared"); }
@@ -235,7 +247,13 @@ async fn serve_connection(
     // tasks remain in the supervisor's JoinSet and must still be observed.
     // Whether a caller received its response says nothing about the work behind
     // it, so an undelivered response is logged and never fails the receipt.
-    match tokio::time::timeout_at(deadline, &mut connection).await {
+    let finished = async {
+        tokio::select! {
+            result = &mut connection => result,
+            () = &mut ended => Ok(()),
+        }
+    };
+    match tokio::time::timeout_at(deadline, finished).await {
         Ok(Ok(())) => {}
         Ok(Err(_)) => tracing::info!("A caller left before its HTTP response during shutdown"),
         Err(_) => {
@@ -245,13 +263,41 @@ async fn serve_connection(
     Ok(())
 }
 
-/// An owned accept source; the private seam permits deterministic OS-error tests.
-trait AcceptSource: Send {
-    fn accept(&mut self) -> impl Future<Output = io::Result<TcpStream>> + Send;
+/// An accepted connection, and what its listener knows and decides about it.
+pub(crate) trait Connection: AsyncRead + AsyncWrite + Unpin + Send + 'static {
+    /// Added to the extensions of each request on this connection. Only the
+    /// listener can put them there; nothing a caller sends can.
+    fn facts(&self) -> axum::http::Extensions {
+        axum::http::Extensions::new()
+    }
+
+    /// Resolves when the listener ends the connection. It is then closed at
+    /// once, and a request on it is told that its caller is gone.
+    fn ended(&self) -> impl Future<Output = ()> + Send + 'static {
+        std::future::pending()
+    }
+
+    /// Close a connection beyond the bound.
+    fn refuse(self, limit: usize);
+}
+
+impl Connection for TcpStream {
+    fn refuse(self, limit: usize) {
+        refuse_connection(self, limit);
+    }
+}
+
+/// An owned accept source: the listener's socket, one that admits and decrypts
+/// first, or a test's scripted errors.
+pub(crate) trait AcceptSource: Send {
+    type Connection: Connection;
+    fn accept(&mut self) -> impl Future<Output = io::Result<Self::Connection>> + Send;
     fn check_listener(&self) -> io::Result<()>;
 }
 
 impl AcceptSource for TcpListener {
+    type Connection = TcpStream;
+
     async fn accept(&mut self) -> io::Result<TcpStream> {
         TcpListener::accept(self).await.map(|(socket, _)| socket)
     }
@@ -341,7 +387,7 @@ fn refuse_connection(socket: TcpStream, limit: usize) {
     let _ = socket.write(response.as_bytes());
 }
 
-async fn serve_owned_listener(
+pub(crate) async fn serve_owned_listener(
     mut listener: impl AcceptSource,
     app: Router,
     shutdown: ShutdownRequest,
@@ -387,14 +433,14 @@ async fn serve_owned_listener(
                             send_request.clone(),
                             stopping.clone(),
                             shutdown.clone(),
-                            connection_policy.header_read_timeout,
+                            connection_policy,
                         ));
                     }
                     Err(_) => {
                         if !std::mem::replace(&mut capacity_reported, true) {
                             tracing::warn!(max_connections, "HTTP connection bound reached; refusing new connections until one closes");
                         }
-                        refuse_connection(socket, max_connections);
+                        socket.refuse(max_connections);
                     }
                 },
                 Err(error) => {
@@ -528,6 +574,8 @@ mod tests {
     }
 
     impl AcceptSource for ScriptedListener {
+        type Connection = TcpStream;
+
         async fn accept(&mut self) -> io::Result<TcpStream> {
             // Keep scripted state intact if another select arm cancels this
             // pending accept. Count only an actually delivered result.
@@ -793,6 +841,7 @@ mod tests {
             ConnectionPolicy {
                 max_connections: 1,
                 header_read_timeout: Duration::from_millis(300),
+                ..ConnectionPolicy::default()
             },
         ));
         // The first connection holds the only slot by sending a partial head.
@@ -1174,7 +1223,13 @@ mod tests {
         let (requests, _received) = mpsc::channel(1);
         tokio::time::timeout(
             Duration::from_secs(5),
-            serve_connection(socket, requests, stopping, shutdown, HEADER_READ_TIMEOUT),
+            serve_connection(
+                socket,
+                requests,
+                stopping,
+                shutdown,
+                ConnectionPolicy::default(),
+            ),
         )
         .await
         .unwrap()

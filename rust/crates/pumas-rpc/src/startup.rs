@@ -132,6 +132,11 @@ pub(crate) async fn start(
         let registry = pumas_library::registry::LibraryRegistry::open()?;
         match prepare_local_access(registry, &root, &CompatibilityRequirements::default()).await? {
             PreparedLocalAccess::Borrowed(_) => {
+                #[cfg(feature = "inference-plugins")]
+                anyhow::ensure!(
+                    !args.network.asked(),
+                    "network access: a Pumas that is already running has this library; turn network access on there"
+                );
                 return Ok(Started::Borrowed(Box::new(
                     discovery::describe_local_http(&root).await?,
                 )));
@@ -248,7 +253,18 @@ pub(crate) async fn start(
         .await
     };
     match result {
-        Ok(server) => Ok(Started::Owned { server, root }),
+        Ok(server) => {
+            #[cfg(feature = "inference-plugins")]
+            if let Err(error) = server.start_network_access(args.network).await {
+                // It was asked for in so many words, so running without it
+                // would be the wrong surprise.
+                return Err(match server.shutdown().await {
+                    Ok(()) => error,
+                    Err(stopping) => anyhow::anyhow!("{error:#}; {stopping:#}"),
+                });
+            }
+            Ok(Started::Owned { server, root })
+        }
         Err(error) => Err(failed_initialization(
             &api,
             #[cfg(feature = "inference-plugins")]
@@ -354,6 +370,46 @@ mod tests {
             reply.json::<serde_json::Value>().await.unwrap()["result"]["models"],
             serde_json::json!({})
         );
+        // A second start borrows this owner. It cannot open what flags ask
+        // for, so it says so.
+        #[cfg(feature = "inference-plugins")]
+        for (flags, refused) in [
+            (&[][..], false),
+            (
+                &["--network-address", "127.0.0.1", "--network-port", "9400"][..],
+                true,
+            ),
+        ] {
+            let args = Args::try_parse_from(
+                [
+                    &[
+                        "pumas-rpc",
+                        "--attach-or-start-local-http",
+                        "--launcher-root",
+                        root.to_str().unwrap(),
+                    ],
+                    flags,
+                ]
+                .concat(),
+            )
+            .unwrap();
+            let second = start(
+                args,
+                root.clone(),
+                server::LoopbackHost::parse("127.0.0.1").unwrap(),
+                HttpShutdownPolicy::default(),
+                server::ShutdownRequest::default(),
+            )
+            .await;
+            match second {
+                Ok(Started::Borrowed(_)) => assert!(!refused),
+                Err(error) => {
+                    assert!(refused, "{error:#}");
+                    assert!(error.to_string().contains("already running"), "{error:#}");
+                }
+                Ok(_) => panic!("expected to borrow"),
+            }
+        }
         server.shutdown().await.unwrap();
         server.shutdown().await.unwrap();
         assert!(discovery::describe_local_http(&root).await.is_err());

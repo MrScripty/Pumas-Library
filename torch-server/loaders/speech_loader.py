@@ -5,7 +5,9 @@ read from its own ``config.json`` ``model_type`` and the installed
 Transformers' auto mappings: a speech-to-text (encoder-decoder) or CTC
 architecture transcribes, a text-to-waveform architecture speaks. Pumas names
 the task the model's library record declares; a package whose architecture
-does not implement that task is refused with the reason.
+does not implement that task is refused with the reason. How a processor takes
+a recording is read from its own signature (``transcription_call``), and one
+that needs something Pumas does not have is refused at load.
 
 Models load from local files only, without repository code. Each call handles
 one bounded recording or one text, and the caller holds the slot's device
@@ -15,6 +17,7 @@ lease (``ModelManager.audio_lease``) until the worker returns.
 import inspect
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
@@ -38,6 +41,13 @@ _DECODER_PROMPT_ROOM = 32
 _MAX_CONFIG_BYTES = 1024 * 1024
 # Speech output must fit the 32 MiB typed response once base64 encoded.
 MAX_SPEECH_BYTES = 24 * 1024 * 1024
+# The names under which Transformers' processors declare the spoken language.
+_LANGUAGE_PARAMETERS = ("language", "source_language")
+# Asked of a model that takes a recording only inside a prompt.
+_INSTRUCTION = "Transcribe the speech with proper punctuation and capitalization."
+# What a library raises for a call that does not fit it, as opposed to a
+# failure of the device or the runtime.
+_CALL_ERRORS = (TypeError, ValueError, LookupError, AttributeError, ImportError)
 
 
 class SpeechRuntimeUnsupported(ModelLoadRefusal):
@@ -48,14 +58,49 @@ class SpeechCancelled(RuntimeError):
     """Inference stopped after cooperative cancellation."""
 
 
+class SpeechCallRefused(RuntimeError):
+    """The processor did not take a recording, so no inference ran.
+
+    The message is written here and names classes and types only. The
+    library's own text, which can carry local paths, goes to the log.
+    """
+
+
+class SpeechModelFailed(RuntimeError):
+    """The model failed on a recording it was given; the message, written here
+    as for ``SpeechCallRefused``, says where."""
+
+
+@dataclass(frozen=True)
+class TranscriptionCall:
+    """How one processor takes a recording, read from its own signature."""
+
+    entry: Callable
+    # None when the processor takes no language.
+    language: str | None
+    # Arguments that are the same for every recording.
+    fixed: dict
+
+    def prepare(self, audio, language: str):
+        """The model inputs the processor makes of one recording."""
+        options = dict(self.fixed)
+        if self.language is not None:
+            options[self.language] = language
+        return self.entry(audio=audio, **options)
+
+
 @dataclass
 class SpeechModel:
-    """A loaded speech model. ``processor`` is None for a synthesis pipeline."""
+    """A loaded speech model.
+
+    ``processor`` and ``call`` are None for a synthesis pipeline.
+    """
 
     task: str
     model: Any
     processor: Any
     max_new_tokens: int | None = None
+    call: TranscriptionCall | None = None
 
 
 def _supported_device(device: Any) -> str:
@@ -161,13 +206,142 @@ def _named_library(message: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _parameters(callable_) -> dict[str, inspect.Parameter]:
+    """The parameters ``callable_`` declares; none when it declares nothing readable."""
+    try:
+        return dict(inspect.signature(callable_).parameters)
+    except (TypeError, ValueError):
+        return {}
+
+
+def _accepts(callable_, name: str) -> bool:
+    return name in _parameters(callable_)
+
+
+def _transcription_prompt(processor) -> str | None:
+    """The model's own chat template around one recording and the instruction.
+
+    None unless the processor declares both a marker for the recording and a
+    template, and the rendered text holds the marker exactly once. A template
+    takes a message as typed parts or as plain text, so both are tried.
+    """
+    marker = getattr(processor, "audio_token", None)
+    tokenizer = getattr(processor, "tokenizer", None)
+    owner = processor if getattr(processor, "chat_template", None) else tokenizer
+    if not isinstance(marker, str) or not marker or not getattr(owner, "chat_template", None):
+        return None
+    parts = [{"type": "audio"}, {"type": "text", "text": _INSTRUCTION}]
+    for content in (parts, f"{marker}{_INSTRUCTION}"):
+        try:
+            text = owner.apply_chat_template(
+                [{"role": "user", "content": content}],
+                tokenize=False,
+                add_generation_prompt=True,
+            )
+        except Exception:  # a template can raise anything on content it does not take
+            logger.debug("Chat template refused a message form", exc_info=True)
+            continue
+        if isinstance(text, str) and text.count(marker) == 1 and _INSTRUCTION in text:
+            return text
+    return None
+
+
+def transcription_call(processor) -> TranscriptionCall:
+    """Read how ``processor`` takes a recording, or refuse it with the reason.
+
+    A processor with ``apply_transcription_request``, Transformers' method for
+    preparing a transcription, is called through it: it writes the model's
+    prompt. Any other is called directly. When that call requires text, the
+    text is the model's own chat template around the recording.
+    """
+    name = type(processor).__name__
+    for part in ("feature_extractor", "audio_processor"):
+        rate = getattr(getattr(processor, part, None), "sampling_rate", None)
+        if isinstance(rate, int) and rate != SAMPLE_RATE:
+            raise ModelLoadRefusal(
+                f"{name} takes audio at {rate} Hz, and Pumas prepares recordings at "
+                f"{SAMPLE_RATE} Hz"
+            )
+    request = getattr(processor, "apply_transcription_request", None)
+    entry = request if callable(request) else processor.__call__
+    parameters = _parameters(entry)
+    kinds = {parameter.kind for parameter in parameters.values()}
+    # Transformers' processors that declare only (*args, **kwargs) read
+    # ``audio`` from the latter.
+    undeclared = {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}
+    if "audio" not in parameters and kinds != undeclared:
+        raise ModelLoadRefusal(f"{name} declares no parameter for a recording")
+    language = next((known for known in _LANGUAGE_PARAMETERS if known in parameters), None)
+    fixed = {"return_tensors": "pt"}
+    # The request method hands undeclared options to the chat template.
+    if "sampling_rate" in parameters or entry is not request:
+        fixed["sampling_rate"] = SAMPLE_RATE
+    if inspect.Parameter.VAR_KEYWORD not in kinds:
+        fixed = {key: value for key, value in fixed.items() if key in parameters}
+    needed = [
+        key
+        for key, parameter in parameters.items()
+        if parameter.default is inspect.Parameter.empty
+        and parameter.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        and key not in ("audio", language, *fixed)
+    ]
+    if "text" in needed and entry is not request:
+        prompt = _transcription_prompt(processor)
+        if prompt is None:
+            raise ModelLoadRefusal(
+                f"{name} needs text beside the recording, and the package has no chat "
+                "template that places a recording in it"
+            )
+        fixed["text"] = prompt
+        needed.remove("text")
+    if needed:
+        raise ModelLoadRefusal(
+            f"{name} needs {', '.join(needed)} to transcribe, which Pumas does not provide"
+        )
+    return TranscriptionCall(entry, language, fixed)
+
+
+def _seq2seq_class(model_type: str) -> type:
+    """The class Transformers' auto mapping names for a speech-to-text ``model_type``."""
+    import transformers
+    from transformers.models.auto import modeling_auto
+
+    return getattr(transformers, modeling_auto.MODEL_FOR_SPEECH_SEQ_2_SEQ_MAPPING_NAMES[model_type])
+
+
+def _check_generate_language(model_class: type, call: TranscriptionCall) -> None:
+    """Refuse a model whose ``generate`` takes a language Pumas has no value for.
+
+    Such a model would guess the language.
+    """
+    declared = [name for name in _parameters(model_class.generate) if "lang" in name]
+    if call.language is None and declared and "language" not in declared:
+        raise ModelLoadRefusal(
+            f"{model_class.__name__} needs {', '.join(declared)} to transcribe, which Pumas "
+            "does not provide"
+        )
+
+
+def _generate_language(model, call: TranscriptionCall, language: str) -> str | None:
+    """The language to pass to ``generate``, or None when it is not to be told one."""
+    if call.language is not None or not _accepts(model.generate, "language"):
+        return None
+    generation = getattr(model, "generation_config", None)
+    if getattr(generation, "is_multilingual", None) is not False:
+        return language
+    # An English-only Whisper model refuses to be told any language, even its own.
+    if language != "en":
+        raise ValueError(f"This model transcribes English only, not language {language!r}")
+    return None
+
+
 def load_speech_model(model_path: Path, device: Any, task: str) -> SpeechModel:
     """Load a package for ``task`` from local files, without repository code."""
     _supported_device(device)
     root, config = package_config(model_path)
     kind = architecture_task(config["model_type"], task)
     try:
-        return _load(root, device, kind)
+        return _load(root, device, kind, config["model_type"])
     except ImportError as error:
         # A package the architecture needs (librosa for some feature
         # extractors, for example) is missing from this runtime.
@@ -183,7 +357,7 @@ def load_speech_model(model_path: Path, device: Any, task: str) -> SpeechModel:
         ) from error
 
 
-def _load(root: Path, device: Any, kind: str) -> SpeechModel:
+def _load(root: Path, device: Any, kind: str, model_type: str) -> SpeechModel:
     if kind == "waveform":
         from transformers import pipeline
 
@@ -203,6 +377,10 @@ def _load(root: Path, device: Any, kind: str) -> SpeechModel:
     processor = AutoProcessor.from_pretrained(
         str(root), local_files_only=True, trust_remote_code=False
     )
+    # A model Pumas cannot call is refused before its weights load.
+    call = transcription_call(processor)
+    if kind == "seq2seq":
+        _check_generate_language(_seq2seq_class(model_type), call)
     model_class = AutoModelForSpeechSeq2Seq if kind == "seq2seq" else AutoModelForCTC
     model = model_class.from_pretrained(
         str(root),
@@ -214,7 +392,7 @@ def _load(root: Path, device: Any, kind: str) -> SpeechModel:
     )
     model.eval()
     limit = _decoder_limit(model) if kind == "seq2seq" else None
-    return SpeechModel(SPEECH_RECOGNITION, model, processor, limit)
+    return SpeechModel(SPEECH_RECOGNITION, model, processor, limit, call)
 
 
 def _check_cancel(cancel: Event) -> None:
@@ -234,11 +412,46 @@ def _finish_device_work(torch, device, failure) -> None:
         logger.warning("CUDA synchronize failed after an earlier failure", exc_info=True)
 
 
-def _accepts(callable_, name: str) -> bool:
-    try:
-        return name in inspect.signature(callable_).parameters
-    except (TypeError, ValueError):
-        return False
+def _safe_failure(kind: type, owner, error: Exception, language: str | None = None) -> Exception:
+    """The caller-safe ``kind`` of failure for ``error``, which ``owner`` raised.
+
+    ``language`` is the one this call passed. It is the only value of the call
+    the caller chose, so a ``ValueError`` is answered as a request refusal.
+    """
+    name = type(owner).__name__
+    logger.warning("%s failed on a transcription", name, exc_info=error)
+    if isinstance(error, ImportError):
+        missing = error.name or _named_library(str(error)) or "a package"
+        return kind(f"{name} needs {missing}, which this Torch runtime does not include")
+    if language is not None and isinstance(error, ValueError):
+        return ValueError(
+            f"{name} did not take this recording with language {language!r}; the model or its "
+            "generation_config.json may not support it (details are in the Torch runtime log)"
+        )
+    return kind(
+        f"{name} could not process the recording ({type(error).__name__}); "
+        "details are in the Torch runtime log"
+    )
+
+
+def _generated(sequences: list, inputs: dict) -> list[tuple[list, int]]:
+    """Each sequence without the prompt it repeats, and how many of the tokens
+    left at its front were not generated.
+
+    Most models' ``generate`` returns the prompt before the new tokens. Without
+    a prompt among the inputs, a decoder still begins with its start token,
+    which decodes to nothing and is left in place.
+    """
+    prompt = inputs.get("decoder_input_ids")
+    if prompt is None:
+        prompt = inputs.get("input_ids")
+    if prompt is None:
+        return [(list(sequence), 1) for sequence in sequences]
+    found = []
+    for sequence, row in zip(sequences, prompt.tolist(), strict=True):
+        repeats = list(sequence[: len(row)]) == list(row)
+        found.append((list(sequence[len(row) :] if repeats else sequence), 0))
+    return found
 
 
 def _forward_inputs(model, inputs) -> dict:
@@ -270,10 +483,14 @@ def transcribe(
     """Transcribe one 16 kHz mono recording; return ``(text, finish_reason)``.
 
     The language goes to whichever of the processor or ``generate`` declares a
-    ``language`` parameter; a model that takes none transcribes as it was
-    trained. ``finish_reason`` is ``"length"`` whenever generation reached
-    the token bound and ``"stop"`` when it ended on an end-of-sequence token
-    before that. CTC models decode in one pass and always report ``"stop"``.
+    parameter for it; a model that takes none transcribes as it was trained.
+    ``finish_reason`` is ``"length"`` whenever generation reached the token
+    bound and ``"stop"`` when it ended on an end-of-sequence token before that.
+    CTC models decode in one pass and always report ``"stop"``.
+
+    A recording the processor does not take raises ``SpeechCallRefused`` and a
+    failure after that ``SpeechModelFailed``, or either ``ValueError`` when the
+    language may be the cause. None carries the library's own text.
     """
     _check_cancel(cancel)
     if loaded.task != SPEECH_RECOGNITION:
@@ -293,35 +510,45 @@ def transcribe(
     import torch
 
     audio = np.frombuffer(pcm16le, dtype="<i2").astype(np.float32) / 32768.0
-    processor_language = _accepts(processor.__call__, "language")
-    options = {"language": language} if processor_language else {}
+    call = loaded.call
     failure = None
     output = None
     try:
-        inputs = processor(audio, sampling_rate=SAMPLE_RATE, return_tensors="pt", **options)
+        try:
+            inputs = call.prepare(audio, language)
+        except _CALL_ERRORS as error:
+            raise _safe_failure(
+                SpeechCallRefused, processor, error, language if call.language else None
+            ) from error
         _check_cancel(cancel)
         inputs = inputs.to(model.device, dtype=model.dtype)
         inputs = _forward_inputs(model, inputs)
-        with torch.inference_mode():
-            if loaded.max_new_tokens is None:
-                logits = model(**inputs).logits
-                output = logits.argmax(dim=-1)
-            else:
-                from transformers import StoppingCriteria, StoppingCriteriaList
+        generate_options = {}
+        if loaded.max_new_tokens is not None:
+            from transformers import StoppingCriteria, StoppingCriteriaList
 
-                class CancelCriterion(StoppingCriteria):
-                    def __call__(self, input_ids, scores, **kwargs):
-                        return cancel.is_set()
+            class CancelCriterion(StoppingCriteria):
+                def __call__(self, input_ids, scores, **kwargs):
+                    return cancel.is_set()
 
-                generate_options = {}
-                if not processor_language and _accepts(model.generate, "language"):
-                    generate_options["language"] = language
-                output = model.generate(
-                    **inputs,
-                    max_new_tokens=loaded.max_new_tokens,
-                    stopping_criteria=StoppingCriteriaList([CancelCriterion()]),
-                    **generate_options,
-                )
+            told = _generate_language(model, call, language)
+            if told is not None:
+                generate_options["language"] = told
+        try:
+            with torch.inference_mode():
+                if loaded.max_new_tokens is None:
+                    output = model(**inputs).logits.argmax(dim=-1)
+                else:
+                    output = model.generate(
+                        **inputs,
+                        max_new_tokens=loaded.max_new_tokens,
+                        stopping_criteria=StoppingCriteriaList([CancelCriterion()]),
+                        **generate_options,
+                    )
+        except _CALL_ERRORS as error:
+            raise _safe_failure(
+                SpeechModelFailed, model, error, generate_options.get("language")
+            ) from error
         _check_cancel(cancel)
     except BaseException as error:
         failure = error
@@ -334,15 +561,21 @@ def transcribe(
         finish_reason = "stop"
     else:
         sequences = output.tolist() if hasattr(output, "tolist") else list(output)
-        # generate() returns the decoder prompt plus the new tokens.
-        prompt = inputs.get("decoder_input_ids")
-        prefix_length = prompt.shape[-1] if prompt is not None else 1
+        generated = _generated(sequences, inputs)
         reasons = {
-            _finish_reason(list(sequence), prefix_length, loaded.max_new_tokens)
-            for sequence in sequences
+            _finish_reason(sequence, prefix_length, loaded.max_new_tokens)
+            for sequence, prefix_length in generated
         }
         finish_reason = "length" if "length" in reasons else "stop"
-    texts = processor.batch_decode(output, skip_special_tokens=True)
+        output = [sequence for sequence, _ in generated]
+    try:
+        texts = processor.batch_decode(output, skip_special_tokens=True)
+        # A model that writes more than the words says how to take them out.
+        extract = getattr(processor, "extract_transcription", None)
+        if callable(extract):
+            texts = extract(texts)
+    except _CALL_ERRORS as error:
+        raise _safe_failure(SpeechModelFailed, processor, error) from error
     text = " ".join(part.strip() for part in texts if isinstance(part, str)).strip()
     if len(text.encode("utf-8")) > MAX_TEXT_BYTES:
         raise ValueError("Speech recognition returned an oversized transcript")

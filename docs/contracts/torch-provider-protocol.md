@@ -227,7 +227,18 @@ the package's architecture implements. The package's `config.json`
 mapping (recognition) or its text-to-waveform mapping (synthesis); otherwise,
 or when the runtime lacks a package the architecture needs, the load is
 refused (`model_rejected`) with the reason. The slot's `model_type` reports
-the task it was loaded for. Weights must be safetensors; models load from
+the task it was loaded for.
+
+How a recognition model takes a recording is read from its processor's own
+signature, never from a list of models. A processor with Transformers'
+`apply_transcription_request` is called through it, since it writes the
+model's prompt. Any other is called directly, with the recording under the
+name the call declares; when that call requires text, the text is the model's
+own chat template around the recording and an instruction to transcribe. A
+processor that requires anything else, takes no recording, or works at another
+rate than 16 kHz is refused at load, before its weights are read, and the
+reason names what is missing. So is a model whose `generate` takes the language
+under a name Pumas has no value for, such as `tgt_lang`. Weights must be safetensors; models load from
 local files only with `trust_remote_code=False`.
 
 ## Private transcription endpoint
@@ -252,15 +263,21 @@ local files only with `trust_remote_code=False`.
 finite float32 PCM in [-1, 1], 8–192 kHz, one or two channels and at most 30
 seconds. The sidecar downmixes and resamples it to 16 kHz mono. `language` is
 one of `en de fr it es pt el nl pl vi zh ar ja ko` and defaults to `en`; it
-reaches the model's processor or `generate` when either declares a
-`language` parameter. Unknown fields are rejected. The slot must be a
+reaches the model's processor when it declares `language` or
+`source_language`, else `generate` when that declares `language`. A model whose
+`generation_config` says it is not multilingual is told no language and refuses
+any but `en` with `invalid_request`. Unknown fields are rejected. The slot must be a
 `speech-recognition` slot.
 
 A successful result is `{"text": "...", "finish_reason": "stop" | "length"}`.
 `length` means generation reached the adapter's bound: 512 tokens, or fewer
 when the model's decoder declares fewer positions (less 32 for its prompt).
 CTC models decode in one pass and report `stop`. Refusals use the codes
-below; `invalid_request` carries a reason naming the field.
+below; `invalid_request` carries a reason naming the field, or the language
+when the model refuses the recording with it. `package_unavailable` (503) means
+the processor did not take the recording, so no inference ran; `model_failure`
+(502) means the model failed on it afterwards. Both messages name the class and
+the kind of error, and the library's own text stays in the runtime log.
 
 ## Private speech endpoint
 
@@ -488,6 +505,8 @@ never forwarded:
 | `strength_too_low` | The strength, stated or the pipeline's default, leaves none of the inference steps to run; `steps` is their number |
 | `output_unavailable` | Video staging root not configured (`PUMAS_TORCH_OUTPUT_ROOT`) |
 | `encoder_unavailable` | The host `ffmpeg` or both video encoders are missing |
+| `package_unavailable` | The runtime lacks a package the model needs during the call, or a speech model's processor does not take the recording; the message says which |
+| `model_failure` | A speech model failed on a recording it was given; the message is safe to pass on (public 502 `provider_failure`) |
 
 ## Lifetime and cancellation ownership
 
@@ -514,7 +533,8 @@ never forwarded:
   `encoder_unavailable`, `output_unavailable` and `PUMAS_TORCH_OUTPUT_ROOT`),
   and the image edits (`image`, `mask` and `strength`, the slot
   `image_generation` facts, and the codes `unsupported_input`,
-  `unusable_image`, `mask_too_small` and `strength_too_low`).
+  `unusable_image`, `mask_too_small` and `strength_too_low`), and the
+  transcription code `model_failure`.
   An older client decodes an unknown code as `backend_failure`.
 - Requests are closed and reject unknown fields. Results require the canonical
   fields but permit bounded additive fields; changing required semantics still

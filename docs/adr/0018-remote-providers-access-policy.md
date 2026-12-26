@@ -538,7 +538,9 @@ manifest says how the provider's own list shows which ones they are, never a
 model's name: on OpenRouter a price for web searches together with the
 parameter `web_search_options`, on OpenAI's price page the category `Search`. A
 price for searches alone does not mean this. On OpenRouter most models with one
-search only with a tool of the request. The entry then has the reason in
+search only with a tool of the request. A model with a dynamic price is meant
+too. It passes the request on, and some routers, such as OpenRouter's Fusion,
+ask several models and let them search. The entry then has the reason in
 `charges_unasked`. It is a fact about the model and not about its price, so an
 owner's price leaves it, and it stays while the source cannot be read.
 
@@ -814,9 +816,10 @@ and a cap never grants access or replaces a required budget.
 
 A cost budget that covers a request whose cost cannot be bounded refuses it
 with that reason. That happens only when its price source could not be read
-and no owner price applies, when a price is dynamic, when the request uses
-a unit or modifier its source gives no price for, or when the provider can do
-paid work of its own for it. A budget in requests can still admit it. This is
+and no owner price applies, when a price is dynamic (an owner's price does not
+change that, since the router decides how much work is done), when the request
+uses a unit or modifier its source gives no price for, or when the provider can
+do paid work of its own for it. A budget in requests can still admit it. This is
 how "cost cannot go over" holds: a call is never sent unless its worst case
 fits. It works the same way for every provider: with the price sources of
 section 5, a dollar budget covers Anthropic, OpenAI, Gemini, OpenRouter and

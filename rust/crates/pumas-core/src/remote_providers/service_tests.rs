@@ -551,6 +551,7 @@ async fn openrouter_reads_its_public_list_without_the_key_and_checks_the_key_apa
     let auto = bench.entry("example/auto").model;
     assert!(auto.pricing.is_none());
     assert!(auto.pricing_reason.unwrap().contains("each request"));
+    assert!(auto.charges_unasked.unwrap().contains("which models"));
 
     // A wrong key is found though the list needs none.
     bench
@@ -1566,10 +1567,16 @@ async fn a_list_that_cannot_be_read_ages_the_prices_in_it() {
     let old = entry.provider_pricing.unwrap();
     assert!(old.stale_reason.unwrap().contains("HTTP 500"));
     assert_eq!(bench.headline("example/one").0.as_deref(), Some("3"));
+    let decides = || bench.entry("example/auto").model.charges_unasked;
+    assert!(decides().is_some());
 
-    bench.api.on("/api/v1/models", ok(openrouter_list()));
+    let mut list = openrouter_list();
+    list["data"][1]["pricing"] = json!({"prompt": "0.000001", "completion": "0.000001"});
+    bench.api.on("/api/v1/models", ok(list));
     bench.refreshed().await;
     assert_eq!(bench.headline("example/one"), amounts("2", "4"));
+    // The list says now that it is a model like the others.
+    assert_eq!(decides(), None);
 }
 
 #[tokio::test]
@@ -1860,8 +1867,8 @@ async fn sharing_is_accepted_for_each_provider_and_connector_and_kept() {
 #[tokio::test]
 async fn what_a_model_is_charged_for_unasked_outlives_its_price() {
     let bench = Bench::new(shipped!("openai")).await;
-    let list = json!({"data": [{"id": "example-search"}, {"id": "example-mini"}],
-        "has_more": false});
+    let list = json!({"data": [{"id": "example-search"}, {"id": "example-mini"},
+        {"id": "example-search-2026-01-31"}], "has_more": false});
     bench.api.on("/v1/models", ok(list));
     let page = include_str!("fixtures/openai-pricing.md");
     bench.page.on("/pricing", ok(page));
@@ -1869,6 +1876,9 @@ async fn what_a_model_is_charged_for_unasked_outlives_its_price() {
     let why = |id: &str| bench.entry(id).model.charges_unasked;
     assert!(why("example-search").unwrap().contains("searches the web"));
     assert_eq!(why("example-mini"), None);
+    // A version of it has no row of its own.
+    let version = bench.entry("example-search-2026-01-31").model;
+    assert!(version.pricing.is_none() && version.charges_unasked.is_some());
 
     let price = OwnerPriceInput {
         mode: OwnerPriceMode::Override,
@@ -1893,4 +1903,11 @@ async fn what_a_model_is_charged_for_unasked_outlives_its_price() {
         assert!(why("example-search").is_some());
         assert_eq!(why("example-mini"), None);
     }
+    // Its row was read, and another table was not.
+    let part = page
+        .replace("| Search |", "| Other |")
+        .replace("image-generation", "other-images");
+    bench.page.on("/pricing", ok(part));
+    bench.refreshed().await;
+    assert!(why("example-search").is_some());
 }

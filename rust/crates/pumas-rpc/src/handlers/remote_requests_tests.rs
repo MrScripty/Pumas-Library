@@ -1439,3 +1439,32 @@ async fn a_search_that_happened_all_the_same_is_not_left_out_of_the_cost() {
     assert_eq!(totals.known_cost["USD"], "0.05");
     assert_eq!(totals.overruns.unwrap().requests, 1);
 }
+
+/// A router can ask several models and let them search, whatever the owner
+/// says it costs.
+#[tokio::test]
+async fn a_router_is_refused_under_a_budget_in_dollars_or_tokens() {
+    let mut case = case("openrouter");
+    case.list.1["data"][0]["pricing"] = json!({"prompt": "-1", "completion": "-1"});
+    let pumas = Pumas::granted(&case).await;
+    pumas.api.answers_with(answered("openrouter"));
+    let own = json!({"provider_id": "openrouter", "owner_prices": {case.model: {
+        "mode": "override", "prices": [{"unit": "input_token", "amount": "2"},
+            {"unit": "output_token", "amount": "4"}]}}});
+    let answer = super::super::remote_providers::set_remote_provider(&pumas.state, &own);
+    assert_eq!(answer.await.unwrap()["success"], true);
+    let ledger = pumas.state.api.usage_ledger().unwrap();
+    for limit in [
+        json!({"unit": "usd", "amount": "100"}),
+        json!({"unit": "tokens", "amount": 1_000_000}),
+    ] {
+        pumas.set_budget(json!({"limit": limit})).await;
+        let (status, body) = pumas.ask(chat(&pumas.id)).await;
+        assert_eq!(status, 402, "{body}");
+        assert!(body.to_string().contains("which models"), "{body}");
+        let id = pumas.budget().await.budget.id;
+        ledger.remove_budget(&id).await.unwrap();
+    }
+    assert!(pumas.api.posted().is_empty());
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+}

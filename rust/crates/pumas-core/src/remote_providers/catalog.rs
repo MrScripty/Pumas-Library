@@ -72,8 +72,8 @@ pub struct RemoteModel {
     pub pricing_reason: Option<String>,
     /// Why nobody can say what a request costs at most, whatever it asks for:
     /// the model does paid work by itself, such as a web search before every
-    /// answer. It is the provider's to say, so a price the owner enters does
-    /// not change it.
+    /// answer, or passes the request on to others of its choice. It is the
+    /// provider's to say, so a price the owner enters does not change it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charges_unasked: Option<String>,
 }
@@ -394,6 +394,17 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
 /// Why the model is charged for work no request asks for, if it is.
 pub(super) fn charges_unasked(entry: &Value, map: &CatalogPricing) -> Option<String> {
     let prices = entry.pointer(&map.object)?.as_object()?;
+    // A router. Some ask several models and let them search.
+    let is_dynamic = |field: &CatalogPriceField| {
+        (prices.get(&field.field)).is_some_and(|price| map.dynamic.contains(&shown(price)))
+    };
+    if map.units.iter().any(is_dynamic) {
+        return Some(
+            "the provider decides for each request which models do the work, how much of it they \
+             do and what it costs"
+                .to_owned(),
+        );
+    }
     let charge = map.unasked.iter().find(|charge| {
         let does = (entry.pointer(&charge.list))
             .and_then(Value::as_array)

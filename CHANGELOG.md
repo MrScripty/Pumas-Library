@@ -47,12 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   HTTP status.
 - A web search that a provider makes by itself cannot pass a budget unseen. A
   budget in dollars or tokens refuses the models that search whatever they are
-  asked, such as OpenAI's search models and Perplexity's on OpenRouter, with the
-  reason; a price you enter yourself does not change that. The web search that an
+  asked, such as OpenAI's search models and Perplexity's on OpenRouter, and
+  OpenRouter's routers, such as Auto and Fusion, with the reason; a price you
+  enter yourself does not change that. The web search that an
   OpenRouter account can add to every request is turned off for your own requests
   too, unless they send `plugins`. A search that took place is in the recorded
   cost where the provider reports it, and otherwise the cost is shown as unknown
-  or unsettled. See [Web searches](docs/cloud-models.md#web-searches).
+  or unsettled. The same goes for a request with a field Pumas does not know.
+  See [Web searches](docs/cloud-models.md#web-searches).
 - Budgets for cloud models, in US dollars, tokens, images or requests, for a
   day, a week, a month, a number of days or in total. A budget covers a
   provider, a caller, a user label or everything. What a request can cost at

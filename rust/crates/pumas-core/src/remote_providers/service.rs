@@ -44,7 +44,7 @@ use crate::plugins::remote_provider::{
 use crate::plugins::PluginRegistry;
 use crate::secret_store::{Secret, SecretKind, SecretStore, SecretStoreStatus};
 
-const CATALOG_VERSION: u32 = 1;
+const CATALOG_VERSION: u32 = 2;
 /// The first wait after a failed read. It doubles up to the refresh interval.
 const FIRST_RETRY: Duration = Duration::from_secs(60);
 /// A whole read ends by then, however many pages the provider sends. The
@@ -2235,9 +2235,13 @@ fn join_rows(
         .collect();
     price_list::join(reading, by, &keys)
         .into_iter()
-        .map(|row| {
+        .zip(&keys)
+        .map(|(row, (id, _))| {
             let row = match row {
-                Err(reason) => return (PriceReading::Unreadable(reason), None),
+                Err(reason) => {
+                    let unasked = price_list::unasked_by_version(reading, id);
+                    return (PriceReading::Unreadable(reason), unasked);
+                }
                 Ok(row) => row,
             };
             let PricedRow { prices, unread, .. } = row;

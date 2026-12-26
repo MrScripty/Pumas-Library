@@ -18,9 +18,10 @@
 //! again, and models that were already removed are added again. Only between
 //! the last two steps, which follow each other at once, its copy of a model
 //! that stays would be a second one. A model that v0.9.0 placed there and that
-//! was never completed has no records on the volume: its files are reported
-//! then, and its details are where they were saved. Nothing on the volume is
-//! written, and every step stops when it is connected.
+//! was never completed has no records on the volume. When Pumas is killed and
+//! the drive then comes back, the files of such a model are reported, and its
+//! details are where they were saved. Nothing on the volume is written, and
+//! every step stops when it is connected.
 
 use super::volume_homes::{being_switched, change_refusal};
 use super::*;
@@ -194,6 +195,17 @@ impl ModelLibrary {
                         platform_display_path(&root)
                     )))
                 }
+                // Its files on another drive, such as a restored backup.
+                VolumeResolution::Offline {
+                    code: VolumeOfflineCode::DifferentFilesystem,
+                    ..
+                } if VolumeRegistry::is_marked(&root, volume_id) => {
+                    return Ok(connected(format!(
+                        "{} holds a copy of {label} on another drive. Add that folder again to use \
+                         it",
+                        platform_display_path(&root)
+                    )))
+                }
                 VolumeResolution::Offline { .. } => {}
             }
         }
@@ -326,9 +338,17 @@ impl ModelLibrary {
                 Err(refused) => return Ok(Err(refused)),
             };
             let mut undo = LetGo::default();
-            let done = self.let_go(&volume.volume_id, &kept_now, &mut undo);
+            let mut done = self.let_go(&volume.volume_id, &kept_now, &mut undo);
             if !matches!(done, Ok(Ok(()))) {
-                self.undo_letting_go(&undo);
+                if self.volumes.registry().find(&volume.volume_id)?.is_none() {
+                    tracing::warn!(
+                        ?done,
+                        "A volume left the list, but not all that follows worked"
+                    );
+                    done = Ok(Ok(()));
+                } else {
+                    self.undo_letting_go(&undo);
+                }
             }
             for model in &kept_now {
                 self.after_switch(&model.model_id);
@@ -739,13 +759,17 @@ impl ModelLibrary {
                 }
             }
         }
-        // It refuses when a model came to use the volume meanwhile.
-        Ok(match self.unregister_library_volume_sync(volume_id)? {
-            UnregisterVolumeOutcome::Refused { code, reason } => {
-                Err(VolumeRefusal::new(code, reason))
-            }
-            UnregisterVolumeOutcome::Unregistered { .. } => Ok(()),
-        })
+        self.volumes.stop("forget: homes left")?;
+        // It refuses when a model came to use the volume meanwhile, or when it
+        // is connected.
+        Ok(
+            match self.unregister_library_volume_sync(volume_id, true)? {
+                UnregisterVolumeOutcome::Refused { code, reason } => {
+                    Err(VolumeRefusal::new(code, reason))
+                }
+                UnregisterVolumeOutcome::Unregistered { .. } => Ok(()),
+            },
+        )
     }
 
     /// Remove the links of a model into the volume.
@@ -788,7 +812,7 @@ impl ModelLibrary {
     /// Whether the link at `link`, relative to its model, leads to the volume
     /// that is gone. One that works, or that names the place of another volume,
     /// was put there by a person.
-    fn leads_to_lost(
+    pub(super) fn leads_to_lost(
         &self,
         target: &PlacedTarget,
         link: &Path,

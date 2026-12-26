@@ -747,7 +747,7 @@ impl ModelLibrary {
         let library = self.clone();
         let volume_id = volume_id.to_string();
         self.store_lifetime
-            .spawn_blocking(move || library.unregister_library_volume_sync(&volume_id))
+            .spawn_blocking(move || library.unregister_library_volume_sync(&volume_id, false))
             .await
             .map_err(join_error("unregister library volume"))?
     }
@@ -1382,10 +1382,21 @@ impl ModelLibrary {
         volume_id: &str,
         registered: &[RegisteredVolume],
     ) -> Result<BTreeSet<String>> {
+        self.models_using(volume_id, |target, link| {
+            self.volume_of_copy(target, link, registered).as_deref() == Some(volume_id)
+        })
+    }
+
+    /// The models at home on a volume, or with a link that `leads_there`.
+    fn models_using(
+        &self,
+        volume_id: &str,
+        leads_there: impl Fn(&PlacedTarget, &Path) -> bool,
+    ) -> Result<BTreeSet<String>> {
         let mut users = BTreeSet::new();
         for record in self.index.list_all()? {
             for (link, target) in placed_links(&self.library_root.join(&record.id)) {
-                if self.volume_of_copy(&target, &link, registered).as_deref() == Some(volume_id) {
+                if leads_there(&target, &link) {
                     users.insert(record.id.clone());
                 }
             }
@@ -1400,7 +1411,13 @@ impl ModelLibrary {
         Ok(users)
     }
 
-    fn unregister_library_volume_sync(&self, volume_id: &str) -> Result<UnregisterVolumeOutcome> {
+    /// Remove a volume from the list. One that is `lost` must not be there, and
+    /// nothing on it is touched.
+    fn unregister_library_volume_sync(
+        &self,
+        volume_id: &str,
+        lost: bool,
+    ) -> Result<UnregisterVolumeOutcome> {
         // Cleanup that waits only for this volume runs first while it is
         // connected.
         let pending_here = self
@@ -1434,7 +1451,18 @@ impl ModelLibrary {
             )
             .into());
         }
-        let mut users = self.models_on_volume(volume_id, &registry.load()?)?;
+        let registered = registry.load()?;
+        let mut users = match lost {
+            true => self.models_using(volume_id, |target, link| {
+                self.leads_to_lost(target, link, volume_id, &registered)
+            })?,
+            false => self.models_on_volume(volume_id, &registered)?,
+        };
+        if lost {
+            if let Some(refusal) = self.forget_refusal(volume_id)? {
+                return Ok(refusal.into());
+            }
+        }
         let resolution = registry.resolve(&volume);
         let online = resolution.online_root().is_some();
         let mut forgotten = Vec::new();
@@ -1499,11 +1527,19 @@ impl ModelLibrary {
             );
             self.volumes.journals.remove(&journal.move_id)?;
         }
-        if let Some(root) = resolution.online_root() {
-            self.remove_empty_volume_library(root);
+        if lost {
+            registry.forget(&guard, volume_id)?;
+        } else {
+            if let Some(root) = resolution.online_root() {
+                self.remove_empty_volume_library(root);
+            }
+            registry.unregister(&guard, volume_id)?;
         }
-        registry.unregister(&guard, volume_id)?;
-        self.index.forget_volume_changes(volume_id)?;
+        // The volume has left the list. What is left here of it is removed
+        // when it is added again.
+        if let Err(error) = self.index.forget_volume_changes(volume_id) {
+            tracing::warn!(volume_id, %error, "Could not forget what was read of a volume");
+        }
         lock(&self.volumes.readings).remove(volume_id);
         Ok(UnregisterVolumeOutcome::Unregistered {
             volume_id: volume_id.to_string(),

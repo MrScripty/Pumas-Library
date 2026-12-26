@@ -588,11 +588,12 @@ async fn files_copied_back_before_the_drive_left_are_removed_when_it_is_back() {
     assert!(report.issues.is_empty(), "{:?}", report.issues);
 }
 
-const STEPS: [&str; 5] = [
+const STEPS: [&str; 6] = [
     "forget: move settled",
     "forget: model saved",
     "forget: model removed",
     "forget: model kept",
+    "forget: homes left",
     "",
 ];
 
@@ -635,7 +636,7 @@ async fn a_stopped_forgetting_is_repeated_or_undone_by_the_drive() {
             // After the first model left, the answer says so.
             let stopped = lost.forget(Some(&confirmation)).await;
             match *step {
-                "forget: model kept" => assert!(
+                "forget: model kept" | "forget: homes left" => assert!(
                     matches!(&stopped, Ok(ForgetVolumeOutcome::Refused { reason, .. })
                         if reason.contains("2 model(s) already left")),
                     "{when}: {stopped:?}"
@@ -682,7 +683,7 @@ async fn a_stopped_forgetting_is_repeated_or_undone_by_the_drive() {
 #[tokio::test]
 async fn a_drive_that_returns_while_it_is_forgotten_stops_it() {
     // From the second time of the third step, only letting go is to come.
-    for (step, time) in [(0, 1), (1, 1), (2, 1), (2, 2), (3, 1), (3, 2)] {
+    for (step, time) in [(0, 1), (1, 1), (2, 1), (2, 2), (3, 1), (3, 2), (4, 1)] {
         let step = &STEPS[step];
         let Some(mut lost) = with_everything().await else {
             return;

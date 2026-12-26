@@ -873,7 +873,11 @@ async fn a_volume_cannot_be_unregistered_during_a_move() {
     let outcome = Arc::new(StdMutex::new(None));
     let (seen, volume_id) = (outcome.clone(), volume.clone());
     fixture.library.set_before_switch(Box::new(move |library| {
-        *seen.lock().unwrap() = Some(library.unregister_library_volume_sync(&volume_id).unwrap());
+        *seen.lock().unwrap() = Some(
+            library
+                .unregister_library_volume_sync(&volume_id, false)
+                .unwrap(),
+        );
     }));
     let status = move_and_wait(&fixture.library, MODEL, &volume).await;
     assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");

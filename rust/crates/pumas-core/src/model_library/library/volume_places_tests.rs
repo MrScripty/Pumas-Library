@@ -284,6 +284,47 @@ async fn an_older_copy_at_another_place_replaces_no_records_when_it_is_added() {
     note("third").await.unwrap_err();
 }
 
+/// The drive died, and its files were restored to another one at its place:
+/// that one is added, and nothing is forgotten. Without a marker, forgetting
+/// leaves the links that work.
+#[tokio::test]
+async fn a_restored_drive_is_not_forgotten() {
+    use crate::model_library::volumes::ForgetVolumeOutcome;
+    let Some((fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    let id = register(&fixture).await;
+    add_model(&fixture.library, MODEL, &FILES).await;
+    move_and_wait(&fixture.library, MODEL, &id).await;
+    std::fs::write(place.join(NAME), "8").unwrap();
+    let ask = || fixture.library.forget_library_volume(&id, None);
+    match ask().await.unwrap() {
+        ForgetVolumeOutcome::Refused { code, reason } => {
+            assert_eq!(code, VolumeRefusalCode::VolumeConnected, "{reason}");
+            assert!(reason.contains("on another drive"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let marker = place
+        .join("pumas")
+        .join(VOLUME_STATE_DIR)
+        .join("volume.json");
+    std::fs::remove_file(marker).unwrap();
+    let ForgetVolumeOutcome::NeedsConfirmation { confirmation, .. } = ask().await.unwrap() else {
+        panic!("asked nothing");
+    };
+    let outcome = fixture
+        .library
+        .forget_library_volume(&id, Some(confirmation))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&outcome, ForgetVolumeOutcome::Forgotten { removed, .. } if removed.is_empty()),
+        "{outcome:?}"
+    );
+    assert_works(&fixture.library, &place.join("pumas"));
+}
+
 /// The drive is connected at another place, where its marker cannot be read:
 /// it is not gone, so it is not forgotten.
 #[tokio::test]

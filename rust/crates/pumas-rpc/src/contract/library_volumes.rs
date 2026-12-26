@@ -6,8 +6,9 @@
 //! show.
 
 use pumas_library::model_library::{
-    DismissFoundVolumeOutcome, LibraryVolumesReport, ModelMoveOutcome, OpenFoundVolumeOutcome,
-    RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeRecordsChoice, VolumeRecordsOutcome,
+    CheckVolumeOutcome, DismissFoundVolumeOutcome, LibraryVolumesReport, ModelMoveOutcome,
+    OpenFoundVolumeOutcome, RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeRecordsChoice,
+    VolumeRecordsOutcome,
 };
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +27,15 @@ pub(crate) struct RegisterLibraryVolumeParams {
     /// taken over.
     #[serde(default)]
     pub(crate) take_over: bool,
+}
+
+/// `check_library_volume` request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CheckLibraryVolumeParams {
+    /// The folder holding `.pumas-volume`.
+    pub(crate) path: String,
 }
 
 /// `unregister_library_volume` request.
@@ -117,6 +127,23 @@ impl RegisterLibraryVolumeOutcome {
     pub(crate) fn new(result: RegisterVolumeOutcome) -> Self {
         Self {
             success: matches!(result, RegisterVolumeOutcome::Registered { .. }),
+            result,
+        }
+    }
+}
+
+/// `check_library_volume` reply.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CheckLibraryVolumeOutcome {
+    success: bool,
+    result: CheckVolumeOutcome,
+}
+
+impl CheckLibraryVolumeOutcome {
+    pub(crate) fn new(result: CheckVolumeOutcome) -> Self {
+        Self {
+            success: matches!(result, CheckVolumeOutcome::Ready { .. }),
             result,
         }
     }
@@ -267,6 +294,7 @@ pub(crate) fn library_volumes_fixtures(
         model_count: Some(1),
         payload_bytes: Some(4_000_000_000),
         can_open: true,
+        is_volume: false,
         code: FoundVolumeCode::Ready,
         reason: "Files of 1 model that belong to the Pumas library in \
                  /home/other/pumas/shared-resources/models"
@@ -283,6 +311,7 @@ pub(crate) fn library_volumes_fixtures(
         model_count: None,
         payload_bytes: None,
         can_open: false,
+        is_volume: false,
         code: FoundVolumeCode::MarkerDamaged,
         reason: "/media/stick/.pumas-volume/volume.json is not a marker Pumas writes".into(),
         dismissed: true,
@@ -381,6 +410,7 @@ pub(crate) fn library_volumes_fixtures(
             drive: Some("/".into()),
             reason: Some("Pumas may not write at the top of /: Permission denied".into()),
         }),
+        opened_alone: None,
     };
     let status = report.moves[0].clone();
     Ok(vec![
@@ -404,6 +434,23 @@ pub(crate) fn library_volumes_fixtures(
                     reason: "/home/user/models-2 is on the same filesystem as the library; \
                              a volume must be another filesystem"
                         .into(),
+                },
+            ))?,
+        ),
+        (
+            "check_library_volume_ready",
+            serde_json::to_value(CheckLibraryVolumeOutcome::new(CheckVolumeOutcome::Ready {
+                volume_id: volume_id.into(),
+                label: "Second drive".into(),
+                root: "/media/second-drive".into(),
+            }))?,
+        ),
+        (
+            "check_library_volume_refused",
+            serde_json::to_value(CheckLibraryVolumeOutcome::new(
+                CheckVolumeOutcome::Refused {
+                    code: VolumeRefusalCode::VolumeInUse,
+                    reason: "another Pumas is using /media/second-drive. Close it first".into(),
                 },
             ))?,
         ),

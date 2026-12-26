@@ -64,14 +64,22 @@ pub(super) fn weights(name: &str) -> Vec<u8> {
 }
 
 pub(super) async fn add_model(library: &ModelLibrary, model_id: &str, files: &[&str]) -> PathBuf {
+    try_add_model(library, model_id, files).await.unwrap()
+}
+
+pub(super) async fn try_add_model(
+    library: &ModelLibrary,
+    model_id: &str,
+    files: &[&str],
+) -> Result<PathBuf> {
     let dir = library.library_root().join(model_id);
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir)?;
     for name in files {
         let path = dir.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, weights(name)).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, weights(name))?;
     }
-    std::fs::write(dir.join("config.json"), br#"{"architectures":["Tiny"]}"#).unwrap();
+    std::fs::write(dir.join("config.json"), br#"{"architectures":["Tiny"]}"#)?;
     let parts: Vec<&str> = model_id.split('/').collect();
     let metadata = ModelMetadata {
         schema_version: Some(2),
@@ -90,9 +98,9 @@ pub(super) async fn add_model(library: &ModelLibrary, model_id: &str, files: &[&
         updated_date: Some("2026-01-02T03:04:05+00:00".into()),
         ..Default::default()
     };
-    library.save_metadata(&dir, &metadata).await.unwrap();
-    library.index_model_dir(&dir).await.unwrap();
-    dir
+    library.save_metadata(&dir, &metadata).await?;
+    library.index_model_dir(&dir).await?;
+    Ok(dir)
 }
 
 pub(super) async fn try_register(fixture: &Fixture) -> RegisterVolumeOutcome {

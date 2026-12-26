@@ -361,6 +361,16 @@ impl PumasApi {
         &self.launcher_root
     }
 
+    /// The folder of the library that is open: the launcher root's own, or the
+    /// one of a volume that is open alone
+    /// ([`PumasApiBuilder::with_library_volume`]).
+    pub fn library_root(&self) -> PathBuf {
+        match &self.inner {
+            ApiInner::Primary(primary) => primary.model_library.library_root().to_path_buf(),
+            ApiInner::Catalog(_) => self.launcher_root.join("shared-resources").join("models"),
+        }
+    }
+
     /// Get the launcher-data directory path.
     pub fn launcher_data_dir(&self) -> PathBuf {
         self.launcher_root.join("launcher-data")

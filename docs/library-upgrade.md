@@ -21,6 +21,24 @@ moment can lose a folder. Those models work as before, but their details cannot
 be changed while the drive is away. Moving one to the main volume and back
 completes it.
 
+## Use a library drive on another computer
+
+Connect the drive and open **Library maintenance → Library volumes**. Under
+**Found drives** there are two ways to use it:
+
+- **Open by itself** restarts Pumas with only that drive. You can run, edit, add
+  and delete its models. When the drive is back at its own library, that library
+  shows the changes. A model you deleted is reported there as gone, until you
+  remove its entry. Downloads and moves are off meanwhile. **Open my library**,
+  or the next start of Pumas, goes back.
+- **Add to this library** makes it a drive of the library that is open. A drive
+  belongs to one library at a time: where it came from, its models are listed but
+  unavailable, until you add it there again.
+
+Neither works for a drive that only holds weight files from version 0.9.0. Open
+its library once with this version while the drive is connected. A drive with
+links or other mounts inside its library is refused, and nothing on it is changed.
+
 ## The download database
 
 If the desktop app shows **Library upgrade required**, the selected library's

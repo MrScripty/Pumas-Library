@@ -11,6 +11,7 @@
 //! database knows about that while the drive is away.
 
 use super::*;
+use crate::model_library::volumes::drive_lock::DriveLock;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Transaction;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +29,12 @@ pub(crate) trait HomeVolumes: Send + Sync {
 
     /// Fail while the records of `model_id` must stay as they are there.
     fn may_change(&self, _model_id: &str) -> Result<()> {
+        Ok(())
+    }
+
+    /// Fail when the volume this index is on, open alone, is not there any
+    /// more.
+    fn require_in_place(&self) -> Result<()> {
         Ok(())
     }
 
@@ -219,7 +226,16 @@ impl ModelRecords {
             return Ok(true);
         };
         if !held.same_row(self) {
-            let row = library.map_or_else(|| row.clone(), |library| located(row.clone(), library));
+            let row = match library {
+                None => row.clone(),
+                Some(library) => {
+                    let mut row = located(row.clone(), library);
+                    if let Some(own) = ModelIndex::projection_row(conn, id)? {
+                        keep_own_paths(&own, &mut row);
+                    }
+                    row
+                }
+            };
             ModelIndex::write_model_row(conn, &row)?;
         }
         if !held.same_tables(self) {
@@ -231,6 +247,21 @@ impl ModelRecords {
             }
         }
         Ok(true)
+    }
+}
+
+/// Paths of `own`, a row of this computer, that lead out of the model's folder
+/// are not in the records of its home ([`portable`]), and stay here.
+fn keep_own_paths(own: &ModelRecord, row: &mut ModelRecord) {
+    for field in PATH_FIELDS {
+        let outside = own
+            .metadata
+            .get(field)
+            .and_then(|value| value.as_str())
+            .filter(|path| inside_folder(&own.id, path).is_none());
+        if let (Some(path), Some(fields)) = (outside, row.metadata.as_object_mut()) {
+            fields.entry(field).or_insert_with(|| path.into());
+        }
     }
 }
 
@@ -279,27 +310,83 @@ fn insert_rows(
     Ok(())
 }
 
-/// `record` with the paths of its own folder relative to the library.
+/// `record` with the paths of its own folder relative to the library. Another
+/// path means nothing on another computer and says something about this one,
+/// so it is left out.
 pub(crate) fn portable(mut record: ModelRecord) -> ModelRecord {
-    let folder = PathBuf::from(&record.path);
-    portable_metadata(&record.id, &folder, &mut record.metadata);
+    portable_metadata(&record.id, &mut record.metadata);
     record.path = record.id.clone();
     record
 }
 
-/// [`portable`] for the metadata of the model `id` alone, whose folder is
-/// `folder`.
-pub(crate) fn portable_metadata(id: &str, folder: &Path, metadata: &mut serde_json::Value) {
+/// [`portable`] for the metadata of the model `id` alone.
+pub(crate) fn portable_metadata(id: &str, metadata: &mut serde_json::Value) {
+    each_path(metadata, |path| {
+        inside_folder(id, path).map(|inside| {
+            let mut path = id.to_string();
+            for step in inside {
+                path.push('/');
+                path.push_str(step);
+            }
+            path
+        })
+    });
+}
+
+/// Give every path field of `metadata` what `change` makes of it, and leave
+/// out the ones it gives nothing for.
+fn each_path(metadata: &mut serde_json::Value, change: impl Fn(&str) -> Option<String>) {
+    let Some(fields) = metadata.as_object_mut() else {
+        return;
+    };
     for field in PATH_FIELDS {
-        let inside = metadata
-            .get(field)
-            .and_then(|value| value.as_str())
-            .and_then(|path| Path::new(path).strip_prefix(folder).ok())
-            .map(|inside| slashed(id, inside));
-        if let Some(inside) = inside {
-            metadata[field] = inside.into();
+        let changed = match fields.get(field) {
+            Some(serde_json::Value::String(path)) => change(path),
+            _ => continue,
+        };
+        match changed {
+            Some(path) => {
+                fields.insert(field.into(), path.into());
+            }
+            None => {
+                fields.remove(field);
+            }
         }
     }
+}
+
+/// The steps below the folder of the model `id` that `path` leads to. The path
+/// may be relative to a library, or absolute and of any computer: what comes
+/// after the folder of the model counts. `None` when it leads elsewhere.
+fn inside_folder<'a>(id: &str, path: &'a str) -> Option<Vec<&'a str>> {
+    let windows = path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\");
+    let absolute = windows || path.starts_with('/');
+    let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let mut steps: Vec<&str> = path.split(separators).collect();
+    if steps.last() == Some(&"") {
+        steps.pop();
+    }
+    let folder: Vec<&str> = id.split('/').collect();
+    let start = if steps.starts_with(&folder) {
+        0
+    } else if absolute {
+        steps
+            .windows(folder.len())
+            .rposition(|window| window == folder)?
+    } else {
+        return None;
+    };
+    let inside = steps.split_off(start + folder.len());
+    let plain = |step: &&str| {
+        let name = Path::new(step);
+        !step.is_empty()
+            && name.components().count() == 1
+            && matches!(
+                name.components().next(),
+                Some(std::path::Component::Normal(_))
+            )
+    };
+    inside.iter().all(plain).then_some(inside)
 }
 
 /// What is wrong with the database at `path`, a finished copy.
@@ -312,42 +399,40 @@ pub(crate) fn volume_index_problem(path: &Path) -> Result<Option<String>> {
     Ok((answer != "ok").then_some(answer))
 }
 
-fn slashed(id: &str, inside: &Path) -> String {
-    let mut path = id.to_string();
-    for part in inside.components() {
-        path.push('/');
-        path.push_str(&part.as_os_str().to_string_lossy());
-    }
-    path
-}
-
-/// The opposite of [`portable`], for the library at `library`. A path that is
-/// absolute already stays.
+/// The opposite of [`portable`], for the library at `library`. Whatever a
+/// path says, it leads into the folder of the model there or is left out.
 pub(crate) fn located(mut record: ModelRecord, library: &Path) -> ModelRecord {
-    record.path = located_path(&record.id, record.path, library);
-    for field in PATH_FIELDS {
-        if let Some(path) = record.metadata.get(field).and_then(|value| value.as_str()) {
-            record.metadata[field] = located_path(&record.id, path.to_string(), library).into();
-        }
-    }
+    record.path = model_folder(&record.id, library).display().to_string();
+    located_metadata(&record.id, &mut record.metadata, library);
     record
 }
 
-/// `path` of the model `id`, absolute when it is one [`portable`] made.
-pub(super) fn located_path(id: &str, path: String, library: &Path) -> String {
-    let inside = path
-        .strip_prefix(id)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    if !inside {
-        return path;
-    }
-    let mut absolute = library.to_path_buf();
-    absolute.extend(path.split('/'));
-    absolute.display().to_string()
+/// [`located`] for the metadata of the model `id` alone.
+pub(crate) fn located_metadata(id: &str, metadata: &mut serde_json::Value, library: &Path) {
+    each_path(metadata, |path| located_path(id, path, library));
+}
+
+fn located_json(id: &str, json: &str, library: &Path) -> Result<String> {
+    let mut metadata = serde_json::from_str(json)?;
+    located_metadata(id, &mut metadata, library);
+    Ok(serde_json::to_string(&metadata)?)
+}
+
+/// `path` of the model `id` in the library at `library`.
+pub(crate) fn located_path(id: &str, path: &str, library: &Path) -> Option<String> {
+    let mut located = model_folder(id, library);
+    located.extend(inside_folder(id, path)?);
+    Some(located.display().to_string())
+}
+
+fn model_folder(id: &str, library: &Path) -> PathBuf {
+    let mut folder = library.to_path_buf();
+    folder.extend(id.split('/'));
+    folder
 }
 
 /// Whether `db_path` is the database of an additional volume's `library/`.
-pub(super) fn is_volume_index(db_path: &Path) -> bool {
+pub(crate) fn is_volume_index(db_path: &Path) -> bool {
     use crate::model_library::volumes::{VOLUME_LIBRARY_DIR, VOLUME_STATE_DIR};
     let named = |path: Option<&Path>, name: &str| {
         path.and_then(Path::file_name)
@@ -361,7 +446,13 @@ pub(super) fn is_volume_index(db_path: &Path) -> bool {
 /// that an idle Pumas never keeps a drive from being unmounted.
 pub(crate) struct VolumeIndex {
     conn: Connection,
+    /// Keeps out a Pumas that wants to open the volume alone. Closed after
+    /// the database.
+    _lock: Option<DriveLock>,
 }
+
+/// How long a write waits while another Pumas opens or marks the drive.
+const LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl VolumeIndex {
     pub(crate) fn exists(library: &Path) -> bool {
@@ -436,11 +527,45 @@ impl VolumeIndex {
     /// Open to change records. The file must exist: a path whose drive is
     /// gone never gets a new database.
     pub(crate) fn open(library: &Path) -> Result<Self> {
-        Self::open_with(library, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        let lock = DriveLock::shared(library.parent().unwrap_or(library), LOCK_PATIENCE).map_err(
+            |error| {
+                PumasError::Other(format!(
+                    "the drive of {} cannot be written now: {error}",
+                    library.display()
+                ))
+            },
+        )?;
+        let mut index = Self::open_with(library, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        index._lock = Some(lock);
+        Ok(index)
+    }
+
+    /// Undo a change that was being written when its drive or program went
+    /// away. Reading alone cannot do that, and fails until it is done. What
+    /// the file holds is not looked at.
+    pub(crate) fn undo_unfinished_change(library: &Path) -> Result<()> {
+        use crate::model_library::volumes::{look::refuse_shared_journal, INDEX_FILENAME};
+        let journal = library.join(format!("{INDEX_FILENAME}-journal"));
+        if !std::fs::symlink_metadata(&journal).is_ok_and(|found| found.len() > 0) {
+            return Ok(());
+        }
+        refuse_shared_journal(&journal).map_err(|refusal| PumasError::Other(refusal.reason))?;
+        let conn = Connection::open_with_flags(
+            library.join(INDEX_FILENAME),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(LOCK_PATIENCE)?;
+        // Begins to read, which is when SQLite does it.
+        let _: i64 = conn.pragma_query_value(None, "schema_version", |row| row.get(0))?;
+        Ok(())
     }
 
     /// Open to read. A drive that takes no writes can be read too.
     pub(crate) fn open_to_read(library: &Path) -> Result<Self> {
+        if let Err(error) = Self::undo_unfinished_change(library) {
+            // Reading says what is wrong, if anything is.
+            tracing::debug!(%error, "An unfinished change of a volume's database was not undone");
+        }
         Self::open_with(library, OpenFlags::SQLITE_OPEN_READ_ONLY)
     }
 
@@ -449,7 +574,7 @@ impl VolumeIndex {
         let conn = Connection::open_with_flags(&path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         ModelIndex::configure_volume_connection(&conn)?;
         ModelIndex::inspect_index_schema_identity(&conn)?;
-        Ok(Self { conn })
+        Ok(Self { conn, _lock: None })
     }
 
     /// The models it lists.
@@ -536,7 +661,13 @@ impl ModelIndex {
             PRAGMA busy_timeout=30000;
             PRAGMA synchronous=EXTRA;
             PRAGMA temp_store=MEMORY;
+            -- An unfinished change keeps nobody from reading.
+            PRAGMA cache_spill=OFF;
             ",
+        )?;
+        conn.set_limit(
+            rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,
+            found_index::MAX_VALUE_BYTES,
         )?;
         Ok(())
     }
@@ -561,8 +692,9 @@ impl ModelIndex {
     }
 
     /// Note, on this connection, every change to a record of a model at home
-    /// elsewhere, whatever statement makes it.
-    pub(super) fn watch_home_records(conn: &Connection) -> Result<()> {
+    /// elsewhere, whatever statement makes it. In a volume's own database, that
+    /// is every model.
+    pub(super) fn watch_home_records(conn: &Connection, on_volume: bool) -> Result<()> {
         let mut sql = String::from(
             "CREATE TEMP TABLE IF NOT EXISTS home_changes (model_id TEXT, volume_id TEXT);",
         );
@@ -575,6 +707,11 @@ impl ModelIndex {
                 let body: String = sides
                     .iter()
                     .map(|side| {
+                        if on_volume {
+                            return format!(
+                                "INSERT INTO home_changes VALUES ({side}.{column}, '');"
+                            );
+                        }
                         format!(
                             "INSERT INTO home_changes
                              SELECT model_id, volume_id FROM main.model_homes
@@ -617,7 +754,7 @@ impl ModelIndex {
         Self::ensure_homes_schema(&tx)?;
         tx.pragma_update(None, "user_version", HOMES_SCHEMA_VERSION)?;
         tx.commit()?;
-        Self::watch_home_records(&conn)
+        Self::watch_home_records(&conn, false)
     }
 
     /// Write a complete copy of this index without its empty pages to the new
@@ -704,6 +841,9 @@ impl ModelIndex {
             tx.commit()?;
             return Ok(());
         }
+        if self.on_volume {
+            return self.commit_on_volume(tx);
+        }
         let mut by_volume: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         {
             let mut statement = tx.prepare(
@@ -750,6 +890,62 @@ impl ModelIndex {
             }
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    /// Commit `tx` in the volume's own database, which is open alone. A change
+    /// of a record gets an ID as one of the main library does, which is how
+    /// that library learns of it. A time alone is not a change.
+    fn commit_on_volume(&self, tx: Transaction<'_>) -> Result<()> {
+        if let Some(volumes) = self.home_volumes.get() {
+            volumes.require_in_place()?;
+        }
+        let touched: BTreeSet<String> = tx
+            .prepare("SELECT model_id FROM home_changes")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut changed = false;
+        if !touched.is_empty() {
+            // Reads what the database held before `tx`.
+            let before = VolumeIndex::open_to_read(&self.library_folder())?;
+            for id in &touched {
+                if let Some(row) = Self::projection_row(&tx, id)? {
+                    let kept = portable(row.clone());
+                    if kept.path != row.path || kept.metadata != row.metadata {
+                        Self::write_model_row(&tx, &kept)?;
+                    }
+                }
+                changed = changed || !before.records(id)?.same(&ModelRecords::read(&tx, id)?);
+            }
+            tx.execute("DELETE FROM home_changes", [])?;
+        }
+        if changed {
+            tx.execute(
+                "INSERT INTO volume_changes (change_id) VALUES (?1)",
+                params![new_change()],
+            )?;
+        }
+        let reached = |step: &str| match self.home_volumes.get() {
+            Some(volumes) => volumes.reached(step),
+            None => Ok(()),
+        };
+        reached("alone: before the commit")?;
+        tx.commit()?;
+        reached("alone: committed")
+    }
+
+    /// What this computer keeps for itself is not on a volume (ADR 0019 §2).
+    /// Whatever an opened volume holds of it came from somewhere else.
+    pub(crate) fn forget_what_is_not_a_volumes(&self) -> Result<()> {
+        let conn = self.lock_conn()?;
+        for table in [
+            "intent_declarations",
+            "model_package_facts_cache",
+            "model_homes",
+            "volume_sync",
+        ] {
+            conn.execute(&format!("DELETE FROM {table}"), [])?;
+        }
         Ok(())
     }
 
@@ -850,7 +1046,8 @@ impl ModelIndex {
             }
             if records.present() && records.write(&tx, id, Some(&self.library_folder()))? {
                 if let Some(row) = Self::projection_row(&tx, id)? {
-                    before_commit(&row, Self::effective_metadata_json_on(&tx, id)?)?;
+                    let stored = self.stored_details_on(&tx, id)?;
+                    before_commit(&row, stored)?;
                 }
             }
         }
@@ -902,7 +1099,8 @@ impl ModelIndex {
             let existed = Self::projection_row(&tx, id)?.is_some();
             if records.write(&tx, id, Some(&own_library))? {
                 if let Some(row) = Self::projection_row(&tx, id)? {
-                    before_commit(&row, Self::effective_metadata_json_on(&tx, id)?)?;
+                    let stored = self.stored_details_on(&tx, id)?;
+                    before_commit(&row, stored)?;
                 }
                 changed.push(id.clone());
                 events.push(Self::append_model_library_update_event_with_conn(
@@ -1028,6 +1226,37 @@ impl ModelIndex {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_default()
+    }
+
+    /// All details stored for the model `id`, whose paths may be those of
+    /// another computer.
+    fn stored_details_on(&self, conn: &Connection, id: &str) -> Result<Option<String>> {
+        Self::effective_metadata_json_on(conn, id)?
+            .map(|json| located_json(id, &json, &self.library_folder()))
+            .transpose()
+    }
+
+    /// `json`, details stored for the model `id`, with the paths of this
+    /// library, when they are the ones of a volume.
+    pub(super) fn locate_json(
+        &self,
+        conn: &Connection,
+        id: &str,
+        json: Option<String>,
+    ) -> Result<Option<String>> {
+        let Some(json) = json else { return Ok(None) };
+        let homed = || -> Result<bool> {
+            Ok(Self::homes_schema_on(conn)?
+                && conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM model_homes WHERE model_id = ?1)",
+                    params![id],
+                    |row| row.get(0),
+                )?)
+        };
+        if self.on_volume || homed()? {
+            return located_json(id, &json, &self.library_folder()).map(Some);
+        }
+        Ok(Some(json))
     }
 
     /// A volume's own database holds paths relative to its folder.

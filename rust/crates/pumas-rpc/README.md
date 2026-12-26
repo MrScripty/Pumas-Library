@@ -85,6 +85,13 @@ project their outcomes.
   `--discover-local`, `--describe-local-http`, `--attach-or-start-local-http`,
   `--retain-local-http-owner` and the offline download-store upgrade
   (`--migrate-download-store-offline --confirm-old-writers-stopped`).
+- `--library-volume FOLDER` (with `--launcher-root`) opens the library volume in
+  the folder that holds `.pumas-volume`, without the library it belongs to (ADR
+  0019 §4). The launcher root still gives the settings, runtimes and secrets, and
+  its own library is not opened. Ask `check_library_volume(path)` first: a drive
+  that is refused fails the start with the reason. `opened_alone` in
+  `list_library_volumes` is then the volume's ID, and downloads, moves and
+  registrations are refused with `open_alone`.
 - Desktop launch: after binding, an owned server prints `RPC_PORT=N` and one
   `PUMAS_RPC_READY={"version":1,"port":N,"nonce":...}` line. A parent may pass
   a launch nonce in `PUMAS_RPC_LAUNCH_NONCE` (1–256 visible ASCII characters;

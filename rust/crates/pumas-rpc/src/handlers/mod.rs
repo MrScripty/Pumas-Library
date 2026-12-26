@@ -1386,6 +1386,27 @@ async fn dispatch_admitted_command(
         .map(crate::contract::RegisterLibraryVolumeOutcome::new)
         .map(Box::new)
         .map(RpcOutcome::RegisterLibraryVolume),
+        RpcCommand::CheckLibraryVolume { path } => {
+            // It only reads, for as long as the drive takes; closing Pumas
+            // does not wait for it.
+            let shutdown = state.shutdown_request.clone();
+            let checked = async {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.requested() => {
+                        Ok(pumas_library::model_library::CheckVolumeOutcome::Refused {
+                            code: pumas_library::model_library::VolumeRefusalCode::VolumeOffline,
+                            reason: "Pumas is closing".into(),
+                        })
+                    }
+                    checked = state.api.check_library_volume(std::path::Path::new(&path)) => checked,
+                }
+            };
+            boxed(|| checked)
+                .await
+                .map(crate::contract::CheckLibraryVolumeOutcome::new)
+                .map(RpcOutcome::CheckLibraryVolume)
+        }
         RpcCommand::UnregisterLibraryVolume { volume_id } => {
             boxed(|| state.api.unregister_library_volume(&volume_id))
                 .await

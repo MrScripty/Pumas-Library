@@ -536,7 +536,11 @@ at startup or when its volume returns. A placed payload is removed only
 when no link in the library points into it. A volume belongs to one library;
 `register_library_volume(path, label, take_over)` adopts a volume of a library
 that cannot be checked only with `take_over`, and never one its owner still
-uses. See [ADR 0013](../../../docs/adr/0013-library-volumes.md).
+uses. A volume that this library never had is looked through first
+(`check_library_volume(folder)` does only that), and its records come with it.
+`PumasApi::builder(root).with_library_volume(folder)` opens one volume without
+the library it belongs to. See
+[ADR 0013](../../../docs/adr/0013-library-volumes.md).
 
 A change of a model's records is stored in the database of its home first
 (`ModelIndex::commit_records`), then in the primary volume's. While the home is

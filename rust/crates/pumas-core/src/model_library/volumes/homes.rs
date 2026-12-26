@@ -554,6 +554,7 @@ pub(crate) fn settle(
         if here.weight(relative) || there.weight(relative) {
             if !on_main {
                 link(&in_main, &in_home, main)?;
+                result.home_written = true;
             } else if !at_home {
                 result.added.push(relative.clone());
             } else {
@@ -601,6 +602,8 @@ pub(crate) fn settle(
             }
             (false, true) => {
                 copy_file(home, main, relative, InPlaceOf::Nothing)?;
+                // An older copy of the drive does not have it.
+                result.home_written = true;
             }
             _ => {
                 let (now_main, now_home) = (stamp(&in_main)?, stamp(&in_home)?);

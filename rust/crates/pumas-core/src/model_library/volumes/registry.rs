@@ -10,6 +10,7 @@
 use super::drive_lock::{DriveLock, DriveLockError};
 use super::filesystem::{admit_volume, FilesystemProbe};
 use super::main_drive::MARKER_PATIENCE;
+use super::mounts::MountSource;
 use super::types::{
     LibraryVolume, LibraryVolumeKind, LibraryVolumeState, VolumeOfflineCode, VolumeRefusal,
     VolumeRefusalCode,
@@ -17,6 +18,7 @@ use super::types::{
 use super::{LIBRARY_STATE_DIR, MARKER_FILENAME, REGISTRY_FILENAME, VOLUME_STATE_DIR};
 use crate::error::{PumasError, Result};
 use crate::metadata::{atomic_read_json, atomic_write_json};
+use crate::platform::platform_display_path;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -515,6 +517,29 @@ impl VolumeRegistry {
                 ),
             );
         }
+        // A drive that this library has never seen is looked through first,
+        // which can take a while.
+        let mut looked_through = None;
+        if let Ok(Some(marker)) = read_marker(&marker_path(&root)) {
+            let volumes = self.load()?;
+            // One without a library of its own is only told apart below.
+            let library = root.join(VOLUME_STATE_DIR).join(super::VOLUME_LIBRARY_DIR);
+            if marker.library_path.is_none()
+                && library.join(super::INDEX_FILENAME).is_file()
+                && self.is_a_strangers(&marker, &volumes)
+            {
+                let refusal =
+                    self.not_ours(&marker, &volumes, &root, take_over, Some(&marker.volume_id));
+                if let Some(refusal) = refusal {
+                    return Ok(Err(refusal));
+                }
+                match self.look_through(&root) {
+                    Ok(volume_id) => looked_through = Some(volume_id),
+                    Err(refusal) => return Ok(Err(refusal)),
+                }
+            }
+        }
+        let looked_through = looked_through.as_deref();
         let _guard = lock_registry();
         let mut volumes = self.load()?;
         let state = root.join(VOLUME_STATE_DIR);
@@ -533,7 +558,8 @@ impl VolumeRegistry {
             Err(refusal) => return Ok(Err(refusal)),
         };
         if let Some(marker) = &marker {
-            if let Some(refusal) = self.not_ours(marker, &volumes, &root, take_over) {
+            if let Some(refusal) = self.not_ours(marker, &volumes, &root, take_over, looked_through)
+            {
                 return Ok(Err(refusal));
             }
         } else {
@@ -577,7 +603,9 @@ impl VolumeRegistry {
         }
         if let Some(marker) = marker {
             // The owner may have come back while this waited for the lock.
-            if let Some(refusal) = self.not_ours(&marker, &volumes, &root, take_over) {
+            if let Some(refusal) =
+                self.not_ours(&marker, &volumes, &root, take_over, looked_through)
+            {
                 return Ok(Err(refusal));
             }
             let existing = volumes
@@ -619,13 +647,60 @@ impl VolumeRegistry {
         Ok(Ok(volume))
     }
 
+    /// Whether this library has never had the volume that `marker` names.
+    fn is_a_strangers(&self, marker: &VolumeMarker, volumes: &[RegisteredVolume]) -> bool {
+        let recorded_owner = marker.library_root.is_some() || marker.library_identity.is_some();
+        !volumes
+            .iter()
+            .any(|volume| volume.volume_id == marker.volume_id)
+            && !(recorded_owner && self.owns(marker))
+            && !self.knows_volume(&marker.volume_id)
+    }
+
+    /// Look through the volume of another library at `root` before it is
+    /// added to this one (ADR 0019 §8), and return its ID.
+    fn look_through(&self, root: &Path) -> std::result::Result<String, VolumeRefusal> {
+        let mounts = MountSource::System.list().map_err(|error| {
+            VolumeRefusal::new(
+                VolumeRefusalCode::NotFound,
+                format!("the mounted drives could not be listed: {error}"),
+            )
+        })?;
+        let shown = platform_display_path(root);
+        let scratch = self.state_dir();
+        let volume_id = super::alone::look_through(root, &shown, &scratch, &mounts)?;
+        let payloads = root.join(VOLUME_STATE_DIR).join(super::PAYLOADS_DIR);
+        // A folder without a record is a download that is not finished. It
+        // stays there, and no model of that library needs it.
+        let unfinished = |folder: &Path| {
+            std::fs::symlink_metadata(folder.join(super::journal::PAYLOAD_RECORD))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        };
+        let left = std::fs::read_dir(&payloads).is_ok_and(|mut entries| {
+            entries.any(|entry| !entry.is_ok_and(|entry| unfinished(&entry.path())))
+        });
+        if left {
+            return Err(VolumeRefusal::new(
+                VolumeRefusalCode::MarkerConflict,
+                format!(
+                    "{shown} still holds files of models whose details are only with the library \
+                     it belongs to. Open that library once with this version of Pumas while the \
+                     drive is connected"
+                ),
+            ));
+        }
+        Ok(volume_id)
+    }
+
     /// Why this library may not have the volume at `root` that `marker` names.
+    /// `looked_through` is the volume that [`Self::look_through`] found usable.
     fn not_ours(
         &self,
         marker: &VolumeMarker,
         volumes: &[RegisteredVolume],
         root: &Path,
         take_over: bool,
+        looked_through: Option<&str>,
     ) -> Option<VolumeRefusal> {
         let refused = |code, reason: String| Some(VolumeRefusal::new(code, reason));
         if marker.library_path.is_some() {
@@ -661,7 +736,8 @@ impl VolumeRegistry {
                 ),
             );
         }
-        if existing.is_none() && !owned_here && !self.knows_volume(&marker.volume_id) {
+        let strangers = self.is_a_strangers(marker, volumes);
+        if strangers && looked_through != Some(marker.volume_id.as_str()) {
             return refused(
                 VolumeRefusalCode::MarkerConflict,
                 format!(
@@ -687,6 +763,22 @@ impl VolumeRegistry {
                              must not take over a volume another library's models link to",
                             root.display(),
                             owner.display()
+                        ),
+                    );
+                }
+                // A volume with its own records keeps them (ADR 0019 §4).
+                OwnerStatus::Unknown(why) if strangers && !take_over => {
+                    return refused(
+                        VolumeRefusalCode::OwnerUnconfirmed,
+                        format!(
+                            "{} belongs to the library at {}, which cannot be checked: {why}. \
+                             Its models can be used in one library at a time. In that library \
+                             they are unavailable until the drive is added there again",
+                            root.display(),
+                            marker.library_root.as_deref().map_or_else(
+                                || "another path".to_string(),
+                                |owner| owner.display().to_string()
+                            )
                         ),
                     );
                 }
@@ -910,7 +1002,7 @@ impl VolumeRegistry {
             volume_id: volume.volume_id.clone(),
             kind: LibraryVolumeKind::Additional,
             label: volume.label.clone(),
-            root: crate::platform::platform_display_path(&root),
+            root: platform_display_path(&root),
             state,
             offline_category: offline_code.map(VolumeOfflineCode::category),
             offline_code,

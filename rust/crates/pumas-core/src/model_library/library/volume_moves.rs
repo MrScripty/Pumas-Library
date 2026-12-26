@@ -7,6 +7,7 @@
 //! the library's held mutation lock, after proving that the model is
 //! unchanged since the copy began.
 use super::*;
+use crate::model_library::volumes::alone::AloneVolume;
 use crate::model_library::volumes::filesystem::{
     admit_volume, admit_writes, files_too_large, hard_link_count, in_use_hint,
     library_drive_failure, read_only_file, replace_blocked, replaceable, symlink_privilege_missing,
@@ -30,12 +31,13 @@ use crate::model_library::volumes::registry::{
     VolumeResolution,
 };
 use crate::model_library::volumes::{
-    bytes_text, DismissFoundVolumeOutcome, FoundVolumeContents, LibraryVolume, LibraryVolumeIssue,
-    LibraryVolumeIssueCode, LibraryVolumeKind, LibraryVolumeState, LibraryVolumesReport,
-    ModelMoveDirection, ModelMoveOutcome, ModelMovePhase, ModelMoveStatus, ModelPlacement,
-    ModelPlacementState, MountSource, OpenFoundVolumeOutcome, RegisterVolumeOutcome,
-    UnregisterVolumeOutcome, VolumeRefusal, VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION,
-    PRIMARY_VOLUME_ID, PRIMARY_VOLUME_LABEL, STAGING_DIR, VOLUME_STATE_DIR,
+    bytes_text, CheckVolumeOutcome, DismissFoundVolumeOutcome, FoundVolumeContents, LibraryVolume,
+    LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind, LibraryVolumeState,
+    LibraryVolumesReport, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase, ModelMoveStatus,
+    ModelPlacement, ModelPlacementState, MountSource, OpenFoundVolumeOutcome,
+    RegisterVolumeOutcome, UnregisterVolumeOutcome, VolumeRefusal, VolumeRefusalCode,
+    LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID, PRIMARY_VOLUME_LABEL, STAGING_DIR,
+    VOLUME_STATE_DIR,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +58,12 @@ type StepHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// In-memory owner of running and finished moves.
 pub(crate) struct VolumeService {
+    /// The volume that is open without the library it belongs to, if this
+    /// Pumas has one open. The library is the volume's own then, and nothing
+    /// here has any other volume.
+    alone: Option<AloneVolume>,
+    /// Where the registrations and journals of this library are: its own
+    /// folder, or one on this computer for a volume that is open alone.
     library_root: PathBuf,
     journals: JournalStore,
     allow_same_filesystem: AtomicBool,
@@ -135,8 +143,19 @@ fn lock<T>(mutex: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl VolumeService {
     pub(crate) fn new(library_root: &Path) -> Self {
+        Self::with_alone(library_root, None)
+    }
+
+    /// For `volume`, open alone. `on_this_computer` is the folder for what
+    /// belongs to this computer and not to the drive.
+    pub(crate) fn for_alone(volume: AloneVolume, on_this_computer: &Path) -> Self {
+        Self::with_alone(on_this_computer, Some(volume))
+    }
+
+    fn with_alone(library_root: &Path, alone: Option<AloneVolume>) -> Self {
         let changed = Arc::new(tokio::sync::Notify::new());
         Self {
+            alone,
             library_root: library_root.to_path_buf(),
             journals: JournalStore::new(library_root),
             allow_same_filesystem: AtomicBool::new(false),
@@ -165,6 +184,15 @@ impl VolumeService {
             #[cfg(test)]
             before_switch: StdMutex::new(None),
         }
+    }
+
+    pub(crate) fn alone(&self) -> Option<&AloneVolume> {
+        self.alone.as_ref()
+    }
+
+    /// Why nothing about this library's other volumes can be done now.
+    fn open_alone(&self) -> Option<VolumeRefusal> {
+        self.alone.as_ref().map(AloneVolume::refusal)
     }
 
     fn registry(&self) -> VolumeRegistry {
@@ -502,6 +530,12 @@ impl ModelLibrary {
             || self.require_changeable_sync(model_id).is_err()
     }
 
+    /// Why this library has no downloads and no other volumes: one volume is
+    /// open without the library it belongs to.
+    pub fn open_alone_reason(&self) -> Option<String> {
+        self.volumes.open_alone().map(|refusal| refusal.reason)
+    }
+
     /// The volumes of this library, where each model's payload is, and moves.
     pub async fn list_library_volumes(&self) -> Result<LibraryVolumesReport> {
         let library = self.clone();
@@ -517,7 +551,13 @@ impl ModelLibrary {
         &self,
         source: MountSource,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
-        Arc::clone(&self.volumes.finder).run(source)
+        // Nothing can be added to a volume, and its drive is marked.
+        let finder = (self.volumes.alone.is_none()).then(|| Arc::clone(&self.volumes.finder));
+        async move {
+            if let Some(finder) = finder {
+                finder.run(source).await;
+            }
+        }
     }
 
     /// Let the marker of the library's own drive be finished, for a shutdown.
@@ -656,6 +696,9 @@ impl ModelLibrary {
         label: Option<String>,
         take_over: bool,
     ) -> Result<RegisterVolumeOutcome> {
+        if let Some(refusal) = self.volumes.open_alone() {
+            return Ok(refusal.into());
+        }
         let library = self.clone();
         let path = path.to_path_buf();
         self.store_lifetime
@@ -685,10 +728,37 @@ impl ModelLibrary {
             .map_err(join_error("register library volume"))?
     }
 
+    /// Whether the volume in `folder` can be opened by itself, which takes
+    /// another start of Pumas. Nothing on the drive is changed.
+    pub async fn check_library_volume(&self, folder: &Path) -> Result<CheckVolumeOutcome> {
+        let scratch = self.volumes.registry().state_dir();
+        let folder = folder.to_path_buf();
+        self.store_lifetime
+            .spawn_blocking(move || {
+                std::fs::create_dir_all(&scratch)
+                    .map_err(|error| PumasError::io_with_path(error, &scratch))?;
+                Ok(match AloneVolume::open(&folder, &scratch) {
+                    Ok(volume) => CheckVolumeOutcome::Ready {
+                        volume_id: volume.volume_id().to_string(),
+                        label: volume.label().to_string(),
+                        root: crate::platform::platform_display_path(volume.root()),
+                    },
+                    Err(VolumeRefusal { code, reason }) => {
+                        CheckVolumeOutcome::Refused { code, reason }
+                    }
+                })
+            })
+            .await
+            .map_err(join_error("check library volume"))?
+    }
+
     pub async fn unregister_library_volume(
         &self,
         volume_id: &str,
     ) -> Result<UnregisterVolumeOutcome> {
+        if let Some(refusal) = self.volumes.open_alone() {
+            return Ok(refusal.into());
+        }
         let library = self.clone();
         let volume_id = volume_id.to_string();
         self.store_lifetime
@@ -705,6 +775,9 @@ impl ModelLibrary {
         model_id: &str,
         volume_id: &str,
     ) -> Result<ModelMoveOutcome> {
+        if let Some(refusal) = self.volumes.open_alone() {
+            return Ok(refusal.into());
+        }
         let authority = self.mutation_authority()?;
         let library = self.clone();
         let (model, volume) = (model_id.to_string(), volume_id.to_string());
@@ -911,11 +984,17 @@ impl ModelLibrary {
         }
 
         let primary_space = space(&self.library_root);
+        let alone = self.volumes.alone();
         let mut volumes = vec![LibraryVolume {
             volume_id: PRIMARY_VOLUME_ID.to_string(),
             kind: LibraryVolumeKind::Primary,
-            label: PRIMARY_VOLUME_LABEL.to_string(),
-            root: self.library_display_root.display().to_string(),
+            label: alone
+                .map_or(PRIMARY_VOLUME_LABEL, AloneVolume::label)
+                .to_string(),
+            root: alone.map_or_else(
+                || self.library_display_root.display().to_string(),
+                |volume| crate::platform::platform_display_path(volume.root()),
+            ),
             state: LibraryVolumeState::Online,
             offline_code: None,
             offline_reason: None,
@@ -945,12 +1024,27 @@ impl ModelLibrary {
         let mut issues = Vec::new();
         for (volume, resolution) in registered.iter().zip(&resolutions) {
             if resolution.online_root().is_some() {
-                issues.extend(
-                    self.volumes
-                        .reading(&volume.volume_id)
-                        .unwrap_or_default()
-                        .issues,
-                );
+                let read = self.volumes.reading(&volume.volume_id).unwrap_or_default();
+                for issue in read.issues {
+                    // Solved since the volume was read, when the model was
+                    // deleted or has another home.
+                    let about_its_home = matches!(
+                        issue.code,
+                        LibraryVolumeIssueCode::ModelGone
+                            | LibraryVolumeIssueCode::FilesDiffer
+                            | LibraryVolumeIssueCode::ContentDiffers
+                            | LibraryVolumeIssueCode::NotOnVolume
+                    );
+                    let home = match &issue.model_id {
+                        Some(model_id) if about_its_home => self.index.home_of(model_id)?,
+                        _ => None,
+                    };
+                    if !about_its_home
+                        || home.is_some_and(|home| home.volume_id == volume.volume_id)
+                    {
+                        issues.push(issue);
+                    }
+                }
             }
         }
         for (path, reason) in unreadable {
@@ -1051,6 +1145,7 @@ impl ModelLibrary {
             found,
             found_search,
             main_drive_marker,
+            opened_alone: alone.map(|volume| volume.volume_id().to_string()),
         })
     }
 
@@ -3033,6 +3128,14 @@ impl ModelLibrary {
                     model_id = journal.model_id,
                     "A placed copy is kept because a model links to it"
                 );
+            } else if journal.home && self.was_used_elsewhere(journal, &root)? {
+                tracing::warn!(
+                    model_id = journal.model_id,
+                    "A deleted model was not yet removed from its volume, and the volume was \
+                     changed elsewhere since. The model is kept there, and is in the library again"
+                );
+                lock(&self.volumes.readings).remove(&journal.volume_id);
+                self.volumes.changed.notify_one();
             } else if journal.home {
                 self.remove_home(journal, &root)?;
             } else {
@@ -3044,6 +3147,23 @@ impl ModelLibrary {
             return Ok(true);
         }
         self.clean_moved_back(journal).map(|()| true)
+    }
+
+    /// Whether the volume still lists the journal's model, whose folder is
+    /// there, and has changes this library does not know: another library, or
+    /// a person who opened it alone, may have worked on the model.
+    fn was_used_elsewhere(&self, journal: &MoveJournal, root: &Path) -> Result<bool> {
+        let library = volume_library(root);
+        if !home_dir(root, &journal.model_id).is_dir()
+            || !crate::index::VolumeIndex::exists(&library)
+        {
+            return Ok(false);
+        }
+        let there = crate::index::VolumeIndex::open_to_read(&library)?;
+        let seen = self.index.last_seen_change(&journal.volume_id)?;
+        Ok(seen.is_some()
+            && seen != there.last_change()?
+            && there.records(&journal.model_id)?.present())
     }
 
     /// A file of a model that got its home was written since it was copied. It
@@ -3607,6 +3727,10 @@ mod volume_interruption_tests;
 #[cfg(test)]
 #[path = "volume_moves_tests.rs"]
 mod volume_moves_tests;
+
+#[cfg(test)]
+#[path = "volume_alone_tests.rs"]
+mod volume_alone_tests;
 
 #[cfg(test)]
 #[path = "volume_platform_tests.rs"]

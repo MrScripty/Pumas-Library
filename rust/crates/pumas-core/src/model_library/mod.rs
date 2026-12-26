@@ -187,15 +187,16 @@ pub use task_signature::{
 };
 pub use types::*;
 pub use volumes::{
-    DismissFoundVolumeOutcome, FoundLeftOut, FoundModel, FoundModelFile, FoundModelFileState,
-    FoundVolume, FoundVolumeCode, FoundVolumeContents, FoundVolumeKind, FoundVolumeOwner,
-    FoundVolumeSearch, FoundVolumeSearchState, HeldBackModel, LibraryVolume, LibraryVolumeIssue,
-    LibraryVolumeIssueCode, LibraryVolumeKind, LibraryVolumeState, LibraryVolumesReport,
-    MainDriveMarker, MainDriveMarkerState, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase,
-    ModelMoveStatus, ModelPlacement, ModelPlacementState, MountSource, OpenFoundVolumeOutcome,
-    RegisterVolumeOutcome, UncheckedDrive, UnregisterVolumeOutcome, VolumeCompletion,
-    VolumeOfflineCategory, VolumeOfflineCode, VolumeRecordsChoice, VolumeRecordsOutcome,
-    VolumeRefusal, VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
+    CheckVolumeOutcome, DismissFoundVolumeOutcome, FoundLeftOut, FoundModel, FoundModelFile,
+    FoundModelFileState, FoundVolume, FoundVolumeCode, FoundVolumeContents, FoundVolumeKind,
+    FoundVolumeOwner, FoundVolumeSearch, FoundVolumeSearchState, HeldBackModel, LibraryVolume,
+    LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind, LibraryVolumeState,
+    LibraryVolumesReport, MainDriveMarker, MainDriveMarkerState, ModelMoveDirection,
+    ModelMoveOutcome, ModelMovePhase, ModelMoveStatus, ModelPlacement, ModelPlacementState,
+    MountSource, OpenFoundVolumeOutcome, RegisterVolumeOutcome, UncheckedDrive,
+    UnregisterVolumeOutcome, VolumeCompletion, VolumeOfflineCategory, VolumeOfflineCode,
+    VolumeRecordsChoice, VolumeRecordsOutcome, VolumeRefusal, VolumeRefusalCode,
+    LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
 };
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};
 

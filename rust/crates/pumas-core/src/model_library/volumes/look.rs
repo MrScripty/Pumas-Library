@@ -26,7 +26,7 @@ use std::time::Instant;
 /// Pumas's markers are a few hundred bytes.
 pub(super) const MAX_MARKER_BYTES: u64 = 64 * 1024;
 /// A payload record holds about 300 bytes for each file.
-const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 /// Models and files listed for one drive, together. The app takes a reply of
 /// a million JSON values, and a model is at most six of them, a file four.
 const MAX_LISTED: usize = 100_000;
@@ -752,8 +752,13 @@ impl Look<'_> {
         };
         let folder = folder.ok_or_else(|| damaged("it is not a folder Pumas makes".into()))?;
         let record = folder.join(PAYLOAD_RECORD);
-        let bytes = read_small_file(&record, MAX_RECORD_BYTES)?
-            .ok_or_else(|| damaged(format!("its record {PAYLOAD_RECORD} is missing")))?;
+        let bytes = read_small_file(&record, MAX_RECORD_BYTES)?.ok_or_else(|| {
+            // The record is written last.
+            LookRefusal::new(
+                FoundVolumeCode::Empty,
+                "a download or a copy to it is not finished",
+            )
+        })?;
         let manifest: PayloadManifest = serde_json::from_slice(&bytes)
             .map_err(|error| damaged(format!("its record cannot be read: {error}")))?;
         if manifest.version > MANIFEST_VERSION {
@@ -1084,7 +1089,7 @@ fn in_use() -> LookRefusal {
 }
 
 /// A file of at most `limit` bytes; `None` when it is not there.
-pub(super) fn read_small_file(path: &Path, limit: u64) -> Looked<Option<Vec<u8>>> {
+pub(crate) fn read_small_file(path: &Path, limit: u64) -> Looked<Option<Vec<u8>>> {
     let too_large = || {
         LookRefusal::new(
             FoundVolumeCode::TooLarge,
@@ -1120,7 +1125,7 @@ pub(super) fn read_small_file(path: &Path, limit: u64) -> Looked<Option<Vec<u8>>
 /// databases. Pumas never makes one, and SQLite would open, and could
 /// delete, whatever file it names on this computer. The name is followed by
 /// its length, a checksum and these 8 bytes at the end of the journal.
-fn refuse_shared_journal(path: &Path) -> Looked<()> {
+pub(crate) fn refuse_shared_journal(path: &Path) -> Looked<()> {
     use std::io::{Seek, SeekFrom};
     const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
     let mut end = [0_u8; 8];

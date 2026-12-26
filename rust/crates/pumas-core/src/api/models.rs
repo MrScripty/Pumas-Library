@@ -1378,6 +1378,20 @@ impl PumasApi {
             .await
     }
 
+    /// Whether the volume in `folder` can be opened by itself with
+    /// [`crate::PumasApiBuilder::with_library_volume`], or why not. Nothing on
+    /// the drive is changed.
+    pub async fn check_library_volume(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<model_library::CheckVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .check_library_volume(folder)
+            .await
+    }
+
     /// Remove a volume registration; refused while any model uses it.
     pub async fn unregister_library_volume(
         &self,

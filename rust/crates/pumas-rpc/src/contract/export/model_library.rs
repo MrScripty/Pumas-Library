@@ -103,6 +103,7 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
             non_blank_identifier(&mut properties["path"]);
             properties["label"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
         }
+        "CheckLibraryVolumeParams" => non_blank_identifier(&mut properties["path"]),
         "LibraryVolumeIdParams" | "ChooseLibraryVolumeRecordsParams" => {
             non_blank_identifier(&mut properties["volume_id"])
         }
@@ -760,6 +761,11 @@ fn request_probes(existing_file: &Path) -> Value {
             "unregister_library_volume",
             serde_json::json!({"volume_id":""}),
         ),
+        typed(
+            "check_library_volume",
+            serde_json::json!({"path":"/media/second-drive"}),
+        ),
+        typed("check_library_volume", serde_json::json!({"path":" "})),
         typed(
             "move_model_to_volume",
             serde_json::json!({"model_id":"llm/example/model","volume_id":"primary"}),

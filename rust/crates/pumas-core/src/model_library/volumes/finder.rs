@@ -660,6 +660,7 @@ fn offer(sighting: &Sighting, twin: Option<&Path>, own: &OwnVolumes<'_>) -> Foun
         model_count: models.map(|models| u32::try_from(models).unwrap_or(u32::MAX)),
         payload_bytes: contents.map(|totals| totals.payload_bytes),
         can_open: code == FoundVolumeCode::Ready,
+        is_volume: code == FoundVolumeCode::Ready && one_volume(sighting),
         code,
         reason,
         dismissed: own
@@ -667,6 +668,15 @@ fn offer(sighting: &Sighting, twin: Option<&Path>, own: &OwnVolumes<'_>) -> Foun
             .iter()
             .any(|offer| offer.covers(volume_id(sighting), &sighting.marked.path)),
     }
+}
+
+/// Whether it is one volume of a library, with its own records.
+fn one_volume(sighting: &Sighting) -> bool {
+    sighting.kind == Some(FoundVolumeKind::Library)
+        && sighting
+            .marker
+            .as_ref()
+            .is_some_and(|marker| marker.library_path.is_none())
 }
 
 /// What a drive that can be opened is, in one sentence.
@@ -684,6 +694,10 @@ fn description(
     };
     let this_library = owner.is_some_and(|owner| owner.this_library);
     match sighting.kind {
+        Some(FoundVolumeKind::Library) if one_volume(sighting) => {
+            let whose = if this_library { "this" } else { "a" };
+            format!("One drive of {whose} Pumas library, with {models}")
+        }
         Some(FoundVolumeKind::Library) if this_library => {
             format!("A copy of this library with {models}")
         }

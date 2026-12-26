@@ -15,11 +15,13 @@
 //! - [`look`] owns reading a drive that was found, not added (ADR 0019 §8).
 //! - [`finder`] owns the search for such drives and what it found.
 //! - [`drive_lock`] owns the lock on a marked folder.
+//! - [`alone`] owns opening a volume without the library it belongs to.
 //! - [`main_drive`] owns the marker at the top of the library's own drive.
 //!
 //! The library-facing orchestration (held mutation, recovery, projection)
 //! lives with `ModelLibrary` in `library/volumes.rs`.
 
+pub(crate) mod alone;
 pub(crate) mod drive_lock;
 pub(crate) mod filesystem;
 pub(crate) mod finder;

@@ -218,7 +218,7 @@ impl ModelIndex {
         }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let current = Self::projection_row(&tx, &expected.id)?;
+        let current = Self::projection_row(&tx, &expected.id)?.map(|row| self.locate(row));
         if serde_json::to_value(&current)? != serde_json::to_value(Some(expected))? {
             return Ok(false);
         }

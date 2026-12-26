@@ -1,0 +1,243 @@
+//! A library volume opened by itself, without the main library it belongs to
+//! (ADR 0019 §2, §4 and §8).
+//!
+//! The volume's own `library/` is then the library this Pumas works on. The
+//! drive may come from anyone, so it is looked at first the way a found drive
+//! is, and refused as a whole when anything on it could lead Pumas outside of
+//! it. What belongs to this computer stays on this computer.
+
+use super::drive_lock::{DriveLock, DriveLockError};
+use super::filesystem::FilesystemProbe;
+use super::look::{Deadline, Look};
+use super::mounts::{MountList, MountSource};
+use super::registry::volume_label;
+use super::types::{FoundVolumeCode, FoundVolumeKind, VolumeRefusal, VolumeRefusalCode};
+use super::{INDEX_FILENAME, VOLUME_LIBRARY_DIR, VOLUME_STATE_DIR};
+use crate::error::{PumasError, Result};
+use crate::platform::platform_display_path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long reading a drive may take before it is refused.
+const LOOK_LIMIT: Duration = Duration::from_secs(5 * 60);
+/// How long another Pumas may take to finish what it writes to the drive.
+const PATIENCE: Duration = Duration::from_secs(15);
+
+type Checked<T> = std::result::Result<T, VolumeRefusal>;
+
+/// The volume this Pumas has open by itself. Until it is dropped no other
+/// Pumas on this computer writes to it.
+#[derive(Debug)]
+pub(crate) struct AloneVolume {
+    volume_id: String,
+    label: String,
+    /// The folder holding `.pumas-volume`.
+    root: PathBuf,
+    lock: DriveLock,
+}
+
+impl AloneVolume {
+    /// Open the volume in `folder`, the one that holds `.pumas-volume`.
+    /// `scratch` is a folder on this computer for a copy of its database.
+    pub(crate) fn open(folder: &Path, scratch: &Path) -> Checked<Self> {
+        let mounts = MountSource::System.list().map_err(|error| {
+            VolumeRefusal::new(
+                VolumeRefusalCode::NotFound,
+                format!("the mounted drives could not be listed: {error}"),
+            )
+        })?;
+        Self::open_with(folder, scratch, &mounts, FilesystemProbe::SYSTEM)
+    }
+
+    pub(crate) fn open_with(
+        folder: &Path,
+        scratch: &Path,
+        mounts: &MountList,
+        probe: FilesystemProbe,
+    ) -> Checked<Self> {
+        let refused = |code, reason: String| Err(VolumeRefusal::new(code, reason));
+        let shown = platform_display_path(folder);
+        if !folder.is_absolute() {
+            return refused(
+                VolumeRefusalCode::NotAbsolute,
+                format!("{shown} is not an absolute path; give the full path of the folder"),
+            );
+        }
+        let root = folder.canonicalize().map_err(|error| {
+            VolumeRefusal::new(
+                VolumeRefusalCode::NotFound,
+                format!("{shown} cannot be read: {error}"),
+            )
+        })?;
+        let facts = (probe.facts)(&root);
+        if facts.network {
+            return refused(
+                VolumeRefusalCode::NetworkFilesystem,
+                format!("{shown} is reached over a network. Only a drive of this computer can be opened by itself"),
+            );
+        }
+        if facts.read_only {
+            return refused(
+                VolumeRefusalCode::NotWritable,
+                format!("{shown} is mounted read-only, and a library that is open needs to write"),
+            );
+        }
+        let volume_id = look_through(&root, &shown, scratch, mounts)?;
+        let state = root.join(VOLUME_STATE_DIR);
+        let lock = DriveLock::alone(&state, PATIENCE).map_err(|error| match error {
+            DriveLockError::Held => VolumeRefusal::new(
+                VolumeRefusalCode::VolumeInUse,
+                format!("another Pumas is using {shown}. Close it first"),
+            ),
+            error => VolumeRefusal::new(
+                VolumeRefusalCode::NotWritable,
+                format!("{shown} cannot be opened: {error}"),
+            ),
+        })?;
+        Ok(Self {
+            volume_id,
+            label: volume_label(None, &root),
+            root,
+            lock,
+        })
+    }
+
+    pub(crate) fn volume_id(&self) -> &str {
+        &self.volume_id
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The library that is open.
+    pub(crate) fn library(&self) -> PathBuf {
+        self.root.join(VOLUME_STATE_DIR).join(VOLUME_LIBRARY_DIR)
+    }
+
+    /// Fail unless the drive is still where it was. A database that is open
+    /// can still take writes after its folder is gone, and what is written
+    /// then would say that every model is missing.
+    pub(crate) fn require_in_place(&self) -> Result<()> {
+        if self.lock.in_place(&self.root.join(VOLUME_STATE_DIR)) {
+            return Ok(());
+        }
+        Err(PumasError::Validation {
+            field: "library_volumes".into(),
+            message: format!(
+                "the drive in {} is not there any more. Nothing was changed",
+                platform_display_path(&self.root)
+            ),
+        })
+    }
+
+    /// Why what needs the main library does not work now.
+    pub(crate) fn refusal(&self) -> VolumeRefusal {
+        VolumeRefusal::new(
+            VolumeRefusalCode::OpenAlone,
+            format!(
+                "{} is open by itself. Open your own library to do this",
+                self.label
+            ),
+        )
+    }
+}
+
+/// Look at the whole volume without changing it, and return its ID. Asked
+/// before a volume that this Pumas's library does not know is written to:
+/// opened by itself, or added to that library.
+pub(crate) fn look_through(
+    root: &Path,
+    shown: &str,
+    scratch: &Path,
+    mounts: &MountList,
+) -> Checked<String> {
+    let refused = |code, reason: String| Err(VolumeRefusal::new(code, reason));
+    let look = Look {
+        mounts,
+        scratch,
+        asked: true,
+        deadline: Deadline(Instant::now() + LOOK_LIMIT),
+    };
+    let Some(sighting) = look.at_folder(root) else {
+        return refused(
+            VolumeRefusalCode::NotFound,
+            format!("{shown} is not a library volume: it holds no {VOLUME_STATE_DIR} folder that Pumas made"),
+        );
+    };
+    let unusable = |reason: &str| {
+        VolumeRefusal::new(
+            VolumeRefusalCode::RecordsUnreadable,
+            format!("{shown} cannot be used: {reason}"),
+        )
+    };
+    let contents = sighting
+        .contents
+        .map_err(|refusal| unusable(&refusal.reason))?;
+    let marker = sighting
+        .marker
+        .ok_or_else(|| unusable("it has no marker"))?;
+    if marker.library_path.is_some() {
+        return refused(
+            VolumeRefusalCode::NotFound,
+            format!(
+                "{shown} is the drive of a whole library, not one volume of a library. Start \
+                 Pumas with the folder of that library instead"
+            ),
+        );
+    }
+    let library = root.join(VOLUME_STATE_DIR).join(VOLUME_LIBRARY_DIR);
+    if sighting.kind != Some(FoundVolumeKind::Library) {
+        return Err(unusable(
+            "only the library it belongs to has the details of its models. Open that library \
+             once with this version of Pumas while the drive is connected",
+        ));
+    }
+    // Every model is reached by its ID from here on.
+    if let Some(left_out) = contents.left_out.iter().find(|left_out| {
+        !matches!(
+            left_out.code,
+            FoundVolumeCode::Unreadable | FoundVolumeCode::Empty
+        )
+    }) {
+        return Err(unusable(&format!("{}: {}", left_out.name, left_out.reason)));
+    }
+    require_nothing_leads_out(&library, mounts, look.deadline.0).map_err(|why| unusable(&why))?;
+    Ok(marker.volume_id)
+}
+
+/// A volume's library holds folders and files. A link, or another drive
+/// mounted inside, is not Pumas's and would take its writes elsewhere.
+fn require_nothing_leads_out(
+    library: &Path,
+    mounts: &MountList,
+    until: Instant,
+) -> std::result::Result<(), String> {
+    for name in ["", "-journal", "-wal", "-shm"] {
+        let path = library.join(format!("{INDEX_FILENAME}{name}"));
+        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
+            return Err(format!("{} is not a file", platform_display_path(&path)));
+        }
+    }
+    for entry in walkdir::WalkDir::new(library).follow_links(false) {
+        if Instant::now() >= until {
+            return Err("looking through its files took too long".into());
+        }
+        let entry = entry.map_err(|error| format!("its files cannot be listed: {error}"))?;
+        let path = platform_display_path(entry.path());
+        if entry.path_is_symlink() {
+            return Err(format!(
+                "{path} is a link. Pumas makes none there, and does not follow one from another \
+                 drive"
+            ));
+        }
+        if mounts.is_mount_point(entry.path()) {
+            return Err(format!("{path} is another drive"));
+        }
+    }
+    Ok(())
+}

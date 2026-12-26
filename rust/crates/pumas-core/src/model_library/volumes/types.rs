@@ -272,6 +272,9 @@ pub enum VolumeRefusalCode {
     /// There is nothing to choose: the volume continues from the records
     /// this library knows.
     RecordsNotDiverged,
+    /// A volume is open by itself, without the library it belongs to. What
+    /// needs that library waits until it is open again.
+    OpenAlone,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -333,6 +336,10 @@ pub struct LibraryVolumesReport {
     /// computer finds the library on it. Absent until it was looked at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_drive_marker: Option<MainDriveMarker>,
+    /// The ID of the volume that is open by itself, without the library it
+    /// belongs to (ADR 0019 §4). It is the only entry in `volumes` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_alone: Option<String>,
 }
 
 /// What a found folder holds.
@@ -427,6 +434,12 @@ pub struct FoundVolume {
     pub payload_bytes: Option<u64>,
     /// Whether `open_found_library_volume` can show what is inside.
     pub can_open: bool,
+    /// It is one volume of a library, with its own records in `root`.
+    /// `register_library_volume` can add it to this library, and Pumas can
+    /// open it by itself. Both look through the whole drive first and may
+    /// still refuse it with a reason.
+    #[serde(default)]
+    pub is_volume: bool,
     pub code: FoundVolumeCode,
     /// What was found and, when it cannot be opened, why.
     pub reason: String,
@@ -639,6 +652,24 @@ pub struct LibraryVolumeIssue {
 pub enum RegisterVolumeOutcome {
     Registered {
         volume: LibraryVolume,
+    },
+    Refused {
+        code: VolumeRefusalCode,
+        reason: String,
+    },
+}
+
+/// Whether a volume can be opened by itself, without the library it belongs
+/// to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum CheckVolumeOutcome {
+    Ready {
+        volume_id: String,
+        label: String,
+        /// The folder holding `.pumas-volume`, to start Pumas with.
+        root: String,
     },
     Refused {
         code: VolumeRefusalCode,

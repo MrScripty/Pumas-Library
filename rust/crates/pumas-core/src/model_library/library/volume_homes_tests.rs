@@ -161,7 +161,7 @@ pub(super) fn both_agree(library: &ModelLibrary, root: &Path, model_id: &str) {
     let mut details: Value = crate::metadata::atomic_read_json(&main.join(METADATA))
         .unwrap()
         .unwrap();
-    crate::index::portable_metadata(model_id, &main, &mut details);
+    crate::index::portable_metadata(model_id, &mut details);
     let there: Value = crate::metadata::atomic_read_json(&home.join(METADATA))
         .unwrap()
         .unwrap();
@@ -403,12 +403,14 @@ async fn nothing_is_written_while_a_move_back_waits_in_the_middle_of_its_switch(
         .set_volume_crash_point(Some((JournalPhase::Switching, 1)));
     let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
     assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
-    edit_elsewhere(&homed.root(), MODEL, "edited elsewhere");
-    homed.library().read_volumes(true).unwrap();
     let mut record = homed.library().index().get(MODEL).unwrap().unwrap();
     record.metadata["notes"] = "by background work".into();
     let refused = homed.library().index().upsert(&record).unwrap_err();
     assert!(refused.to_string().contains("being switched"), "{refused}");
+    edit_elsewhere(&homed.root(), MODEL, "edited elsewhere");
+    homed.library().read_volumes(true).unwrap();
+    let refused = homed.library().index().upsert(&record).unwrap_err();
+    assert!(refused.to_string().contains("not finished"), "{refused}");
     homed.note("by a person").await.unwrap_err();
     assert!(kept_there(&homed).contains("edited elsewhere"));
 

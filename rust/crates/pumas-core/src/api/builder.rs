@@ -52,11 +52,29 @@ pub struct PumasApiBuilder {
     hf_loopback_fixture: Option<model_library::test_support::HfLoopbackFixture>,
     secret_store: crate::secret_store::SecretStore,
     provider_registry: Option<crate::providers::ProviderRegistry>,
+    library_volume: Option<PathBuf>,
 }
 
 // A failed/cancelled startup retains its claiming row. Constructor blocking
 // work is not a cessation receipt; only a promoted owner's ordered coordinator
 // may release a ready generation after it has observed all owned work.
+
+/// Open the volume in `folder` alone, after checking its drive.
+async fn open_library_volume(
+    folder: PathBuf,
+    launcher_root: &Path,
+    lifetime: crate::platform::store_lifetime::StoreLifetime,
+) -> Result<model_library::ModelLibrary> {
+    let kept_here = launcher_root.join("launcher-data").join("library-volumes");
+    let scratch = kept_here.clone();
+    let volume = lifetime
+        .spawn_blocking(move || model_library::volumes::alone::AloneVolume::open(&folder, &scratch))
+        .await
+        .map_err(|error| PumasError::Other(format!("checking the drive stopped: {error}")))?
+        .map_err(|refusal| PumasError::Other(refusal.reason))?;
+    let kept_here = kept_here.join(volume.volume_id());
+    model_library::ModelLibrary::open_volume_alone(volume, kept_here, lifetime).await
+}
 
 async fn load_known_download_dirs(
     persistence: Option<Arc<model_library::DownloadPersistence>>,
@@ -259,6 +277,7 @@ impl PumasApiBuilder {
             hf_loopback_fixture: None,
             secret_store: crate::secret_store::SecretStore::platform_default(),
             provider_registry: None,
+            library_volume: None,
         }
     }
 
@@ -311,6 +330,20 @@ impl PumasApiBuilder {
         authority: crate::discovery::LocalStartAuthority,
     ) -> Self {
         self.local_start_authority = Some(authority);
+        self
+    }
+
+    /// Open the library volume in `folder`, the one that holds
+    /// `.pumas-volume`, without the library it belongs to (ADR 0019 §4).
+    ///
+    /// Its models, their details and their files can be changed; what was
+    /// changed reaches the library it belongs to when the drive is connected
+    /// there. Settings, runtimes, secrets and links into apps stay those of
+    /// this launcher root, whose own library is not opened. The drive is
+    /// checked first, and refused as a whole with the reason. Downloads and
+    /// other volumes wait until the own library is open again.
+    pub fn with_library_volume(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.library_volume = Some(folder.into());
         self
     }
 
@@ -425,6 +458,15 @@ impl PumasApiBuilder {
         {
             return Err(super::catalog::denied_full_operation());
         }
+        let reserved = self.catalog_reservation.is_some() || self.local_start_authority.is_some();
+        if self.library_volume.is_some()
+            && (reserved || self.instance_profile == crate::InstanceProfile::CatalogQuery)
+        {
+            return Err(PumasError::InvalidParams {
+                message: "a volume is opened by itself only by an ordinary start of Pumas".into(),
+            });
+        }
+        let mut volume_library = None;
         self.launcher_root = crate::platform::paths::absolute_launcher_root(&self.launcher_root)?;
         let (store_lifetime, registry, claim) = if let Some((registry, claim, lifetime)) =
             self.catalog_reservation.take()
@@ -483,6 +525,14 @@ impl PumasApiBuilder {
                     store_lifetime.clone(),
                 )
                 .require_acquisition_schema()?;
+            }
+            // Here too: a drive that is refused leaves no claim behind, so the
+            // own library can be opened right after.
+            if let Some(volume) = self.library_volume.take() {
+                volume_library = Some(
+                    open_library_volume(volume, &self.launcher_root, store_lifetime.clone())
+                        .await?,
+                );
             }
 
             let registry = match self.registry.take() {
@@ -597,18 +647,25 @@ impl PumasApiBuilder {
         let system_utils = Arc::new(system::SystemUtils::new(&self.launcher_root));
 
         // Initialize model library for AI model management
-        let model_library_dir = self.launcher_root.join("shared-resources").join("models");
+        let own_library_dir = self.launcher_root.join("shared-resources").join("models");
 
         // Establish the required library before capturing download authority,
         // including when the optional launcher directory setup was disabled.
-        let model_library = model_library::ModelLibrary::new_with_store_lifetime(
-            &model_library_dir,
-            store_lifetime.clone(),
-        )
-        .await
-        .map_err(|e| PumasError::Config {
+        let model_library = match volume_library {
+            Some(library) => Ok(library),
+            None => {
+                model_library::ModelLibrary::new_with_store_lifetime(
+                    &own_library_dir,
+                    store_lifetime.clone(),
+                )
+                .await
+            }
+        };
+        let model_library = model_library.map_err(|e| PumasError::Config {
             message: format!("Model library initialization failed: {}", e),
         })?;
+        let model_library_dir = model_library.library_root().to_path_buf();
+        let open_alone = model_library.open_alone_reason();
         let model_library = Arc::new(model_library);
 
         // Historical download custody applies even when upstream access is disabled.
@@ -744,6 +801,10 @@ impl PumasApiBuilder {
             .await
             .map_err(|error| PumasError::Other(format!("download store check failed: {error}")))?;
             match readable {
+                // The ones that wait belong to this computer's own library.
+                Ok(()) if open_alone.is_some() => {
+                    client.disable_downloads(open_alone.clone().unwrap_or_default());
+                }
                 Ok(()) => {
                     client.restore_persisted_downloads().await?;
                 }
@@ -801,6 +862,7 @@ impl PumasApiBuilder {
         let known_download_dirs = load_known_download_dirs(
             hf_client
                 .as_ref()
+                .filter(|_| open_alone.is_none())
                 .and_then(|client| client.persistence().cloned()),
         )
         .await;
@@ -905,6 +967,7 @@ impl PumasApiBuilder {
             })?
         };
         let primary_state = Arc::new(PrimaryState {
+            launcher_root: self.launcher_root.clone(),
             _state: state,
             network_manager,
             process_manager,
@@ -948,41 +1011,45 @@ impl PumasApiBuilder {
         // Records outside the model index that name a model follow it when the
         // library relocates it: completed downloads, runtime routes and access
         // grants. Weak: the primary owns the library.
-        let relocation_primary = Arc::downgrade(&primary_state);
-        primary_state
-            .model_library
-            .set_model_relocation_notifier(Some(Arc::new(move |old, new| {
-                let primary = relocation_primary.clone();
-                Box::pin(async move {
-                    let Some(primary) = primary.upgrade() else {
-                        return;
-                    };
-                    if let Some(client) = primary.hf_client.as_ref() {
-                        client.note_model_relocated(&old, &new).await;
-                    }
-                    if let Err(error) = primary
-                        .runtime_profile_service
-                        .remap_model_routes(old.clone(), new.clone())
-                        .await
-                    {
-                        tracing::warn!(
-                            "Runtime routes for relocated model {old} could not follow it to \
+        // Not those of a volume that is open alone: these records are about
+        // this computer's own library.
+        if open_alone.is_none() {
+            let relocation_primary = Arc::downgrade(&primary_state);
+            primary_state
+                .model_library
+                .set_model_relocation_notifier(Some(Arc::new(move |old, new| {
+                    let primary = relocation_primary.clone();
+                    Box::pin(async move {
+                        let Some(primary) = primary.upgrade() else {
+                            return;
+                        };
+                        if let Some(client) = primary.hf_client.as_ref() {
+                            client.note_model_relocated(&old, &new).await;
+                        }
+                        if let Err(error) = primary
+                            .runtime_profile_service
+                            .remap_model_routes(old.clone(), new.clone())
+                            .await
+                        {
+                            tracing::warn!(
+                                "Runtime routes for relocated model {old} could not follow it to \
                              {new}: {error}"
-                        );
-                    }
-                    let access = primary.access_policy.clone();
-                    let (from, to) = (old.clone(), new.clone());
-                    let moved =
-                        tokio::task::spawn_blocking(move || access.relocate_model(&from, &to))
-                            .await;
-                    if !matches!(moved, Ok(Ok(()))) {
-                        tracing::warn!(
-                            "Access grants for relocated model {old} could not follow it to \
+                            );
+                        }
+                        let access = primary.access_policy.clone();
+                        let (from, to) = (old.clone(), new.clone());
+                        let moved =
+                            tokio::task::spawn_blocking(move || access.relocate_model(&from, &to))
+                                .await;
+                        if !matches!(moved, Ok(Ok(()))) {
+                            tracing::warn!(
+                                "Access grants for relocated model {old} could not follow it to \
                              {new}: {moved:?}"
-                        );
-                    }
-                })
-            })));
+                            );
+                        }
+                    })
+                })));
+        }
         let intent_primary = Arc::downgrade(&primary_state);
         primary_state
             .intent_service
@@ -1058,6 +1125,73 @@ mod startup_claim_tests {
             std::fs::read(root.join("shared-resources")).unwrap(),
             b"blocked fixture"
         );
+    }
+}
+
+#[cfg(test)]
+mod library_volume_tests {
+    use super::*;
+    use crate::model_library::RegisterVolumeOutcome;
+
+    async fn open(root: &Path, registry: &Path, volume: Option<&Path>) -> Result<PumasApi> {
+        let builder = PumasApi::builder(root)
+            .with_registry(registry::LibraryRegistry::open_at(registry).unwrap())
+            .with_connectivity_probe(false)
+            .with_process_manager(false);
+        match volume {
+            Some(volume) => builder.with_library_volume(volume),
+            None => builder,
+        }
+        .build()
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_volume_opens_in_place_of_the_own_library_and_leaves_it_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, drive) = (temp.path().join("root"), temp.path().join("drive"));
+        for folder in [&root, &drive] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let registry = temp.path().join("registry.db");
+        // A refused drive leaves nothing that keeps the own library from
+        // opening.
+        let refused = open(&root, &registry, Some(&drive)).await.err().unwrap();
+        assert!(
+            refused.to_string().contains("not a library volume"),
+            "{refused}"
+        );
+        let api = open(&root, &registry, None).await.unwrap();
+        api.primary()
+            .model_library
+            .allow_same_filesystem_volumes_for_tests();
+        let registered = api
+            .register_library_volume(&drive, None, false)
+            .await
+            .unwrap();
+        assert!(matches!(
+            registered,
+            RegisterVolumeOutcome::Registered { .. }
+        ));
+        // As moving a first model there does.
+        let library = drive.join(".pumas-volume").join("library");
+        std::fs::create_dir(&library).unwrap();
+        crate::index::VolumeIndex::create(&library, || Ok(())).unwrap();
+        assert!(api.primary().model_library.open_alone_reason().is_none());
+        api.shutdown_instance().await.unwrap();
+        drop(api);
+
+        let own = root.join("shared-resources").join("models");
+        let before = std::fs::read(own.join("models.db")).ok();
+        let api = open(&root, &registry, Some(&drive)).await.unwrap();
+        assert_eq!(api.library_root(), library.canonicalize().unwrap());
+        assert_eq!(api.launcher_root(), &root.canonicalize().unwrap());
+        assert!(api.list_models().await.unwrap().is_empty());
+        let report = api.list_library_volumes().await.unwrap();
+        assert!(report.opened_alone.is_some());
+        api.shutdown_instance().await.unwrap();
+        drop(api);
+        assert_eq!(std::fs::read(own.join("models.db")).ok(), before);
     }
 }
 

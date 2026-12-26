@@ -1,7 +1,7 @@
 # ADR 0019: Self-contained library volumes
 
 Status: Accepted for v0.10.0 (2026-12-25, [owner decisions](#owner-decisions)).
-Being implemented in [phases](#phases); phases 1 to 3 are in the code.
+Being implemented in [phases](#phases); phases 1 to 4 are in the code.
 Issue: [#374](https://github.com/MrScripty/Pumas-Library/issues/374).
 
 This replaces [ADR 0013](0013-library-volumes.md) §1 (only weight files move)
@@ -160,6 +160,7 @@ Some copies can still disagree:
 | The volume was restored from an older backup, or is a clone that went another way | The main drive's copy may be newer, so it is not replaced. The volume is read-only until a person chooses which records to keep |
 | Two drives with the same volume ID are connected | The second is refused, naming the first |
 | A volume was added to another library | Its marker names that library, so it is offline here (`library_mismatch`, ADR 0013). Registering it again takes the home's records |
+| A move or a deletion here was interrupted, and the volume was changed elsewhere before it went on | The move is finished or undone first, and then the volume is read. A deletion that had not reached the volume keeps the model |
 | Weight files differ in size from the records | Reported. That model is not used, and nothing is changed |
 
 To detect the first case, each volume database keeps a list of random change
@@ -172,6 +173,25 @@ again under their old IDs, because their files are on the volume.
 
 A volume that could not be read, for a reason that may pass, is read again every
 ten minutes and when a person looks for drives.
+
+**Without the main drive.** Pumas can open one volume by itself (`pumas-rpc
+--library-volume <folder>`, or **Open by itself** at a found drive). Its
+`library/` is then the library, so an edit, an added model and a deletion commit
+in the database that decides, each with a change ID. When the main drive is back
+they are what this section describes.
+
+- The drive is looked through first and refused as a whole, with the reason, when
+  anything in its library is a link, another mount or a name that is no plain
+  path. A volume with only v0.9.0 weights, a network drive and a read-only drive
+  are refused too.
+- Pumas holds the lock of the volume's folder until it closes. Every other Pumas
+  takes that lock, shared, while it writes there, so both never write at once.
+- Paths in the records are kept relative to the volume. One that leads outside of
+  the model's folder is left out.
+- Downloads, moves and adding drives wait until the own library is open again, and
+  say so. App links are recorded on this computer
+  (`launcher-data/library-volumes/<volume id>/`).
+- It lasts until the next start.
 
 ### 5. The same model on two volumes
 
@@ -257,8 +277,11 @@ A found drive is untrusted and only read until the person adds it.
 - **Never loaded from a drive:** plugins, runtimes, settings or secrets. Opening
   a volume alone selects its `library/` folder as the library root, and this
   computer's own launcher folder stays in use.
-- **Adding it** copies validated values into a database this Pumas created. If
-  the marker names another library, ADR 0013's ownership rules apply.
+- **Adding it** looks through the whole drive first, as for opening it alone, and
+  copies validated values into a database this Pumas created. If the marker names
+  another library, ADR 0013's ownership rules apply: refused while that library
+  is reachable and uses it, and after a person confirms when it cannot be checked.
+  A volume with files that only its own library can name (v0.9.0) is refused.
 
 ### 9. Automatic migration from v0.9.0
 

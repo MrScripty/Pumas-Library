@@ -314,17 +314,62 @@ impl ModelLibrary {
         library_root: impl Into<PathBuf>,
         store_lifetime: crate::platform::store_lifetime::StoreLifetime,
     ) -> Result<Self> {
-        let library_root = library_root.into();
+        Self::open(library_root.into(), None, store_lifetime).await
+    }
+
+    /// Open the library on `volume` without the library it belongs to (ADR
+    /// 0019 §4). What belongs to this computer goes to `on_this_computer`.
+    pub(crate) async fn open_volume_alone(
+        volume: super::volumes::alone::AloneVolume,
+        on_this_computer: PathBuf,
+        store_lifetime: crate::platform::store_lifetime::StoreLifetime,
+    ) -> Result<Self> {
+        Self::open(
+            volume.library(),
+            Some((volume, on_this_computer)),
+            store_lifetime,
+        )
+        .await
+    }
+
+    async fn open(
+        library_root: PathBuf,
+        alone: Option<(super::volumes::alone::AloneVolume, PathBuf)>,
+        store_lifetime: crate::platform::store_lifetime::StoreLifetime,
+    ) -> Result<Self> {
         let effect_lifetime = store_lifetime.clone();
+        let link_folder = alone.as_ref().map(|(_, folder)| folder.clone());
         let (library_root, library_display_root, index, link_registry) = store_lifetime
             .spawn_blocking(move || {
-                std::fs::create_dir_all(&library_root)?;
+                match &link_folder {
+                    Some(folder) => std::fs::create_dir_all(folder)?,
+                    None => std::fs::create_dir_all(&library_root)?,
+                }
                 let library_root = library_root.canonicalize()?;
+                if link_folder.is_none()
+                    && crate::index::is_volume_index(&library_root.join(DB_FILENAME))
+                {
+                    return Err(PumasError::Validation {
+                        field: "library_volumes".into(),
+                        message: format!(
+                            "{} is one volume of a library. Pumas opens it by itself only after \
+                             checking the drive",
+                            library_root.display()
+                        ),
+                    });
+                }
                 let library_display_root =
                     PathBuf::from(crate::platform::platform_display_path(&library_root));
                 let db_path = library_root.join(DB_FILENAME);
-                let registry_path = library_root.join("link_registry.json");
+                // Links into apps are this computer's.
+                let registry_path = link_folder
+                    .as_deref()
+                    .unwrap_or(&library_root)
+                    .join("link_registry.json");
                 let index = ModelIndex::new_with_store_lifetime(&db_path, effect_lifetime.clone())?;
+                if link_folder.is_some() {
+                    index.forget_what_is_not_a_volumes()?;
+                }
                 let link_registry =
                     LinkRegistry::new_with_store_lifetime(registry_path, effect_lifetime);
                 Ok::<_, PumasError>((library_root, library_display_root, index, link_registry))
@@ -339,7 +384,10 @@ impl ModelLibrary {
 
         link_registry.load().await?;
 
-        let volumes = Arc::new(VolumeService::new(&library_root));
+        let volumes = Arc::new(match alone {
+            None => VolumeService::new(&library_root),
+            Some((volume, folder)) => VolumeService::for_alone(volume, &folder),
+        });
         index.install_home_volumes(volumes.clone());
         let library = Self {
             store_lifetime,
@@ -969,6 +1017,18 @@ impl ModelLibrary {
         };
         if claimed && metadata.is_none() {
             metadata = Some(ModelMetadata::default());
+        }
+        if let (Some(metadata), Some(_), Some(id)) = (
+            &mut metadata,
+            self.volumes.alone(),
+            self.get_model_id(model_dir),
+        ) {
+            // The file may come from another computer, or from anyone.
+            for path in [&mut metadata.source_path, &mut metadata.entry_path] {
+                *path = path
+                    .take()
+                    .and_then(|path| crate::index::located_path(&id, &path, &self.library_root));
+            }
         }
         if let Some(metadata) = &mut metadata {
             self.observe_import_readiness(model_dir, metadata)?;
@@ -7274,6 +7334,8 @@ fn is_metadata_artifact_filename(name: &str) -> bool {
         || (name.starts_with("metadata.json.") && name.ends_with(".tmp"))
         || name == "overrides.json"
         || name == ".pumas_download"
+        // In the folder of a model on a volume.
+        || name == crate::model_library::volumes::journal::PAYLOAD_RECORD
 }
 
 fn count_payload_files_in_model_dir(model_dir: &Path) -> usize {

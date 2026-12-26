@@ -165,7 +165,8 @@ impl ModelIndex {
             message: "Failed to acquire connection lock".to_string(),
             source: None,
         })?;
-        Self::effective_metadata_json_on(&conn, model_id)
+        let effective = Self::effective_metadata_json_on(&conn, model_id)?;
+        self.locate_json(&conn, model_id, effective)
     }
 
     pub(super) fn effective_metadata_json_on(
@@ -238,7 +239,7 @@ impl ModelIndex {
             )
             .optional()?;
 
-        Ok(baseline_json)
+        self.locate_json(&conn, model_id, baseline_json)
     }
 
     /// Apply a metadata overlay in one transaction (supersede current active, create new active, append history).

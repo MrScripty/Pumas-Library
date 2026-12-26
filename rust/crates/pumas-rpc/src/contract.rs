@@ -660,6 +660,9 @@ pub(crate) enum RpcCommand {
     UnregisterLibraryVolume {
         volume_id: String,
     },
+    CheckLibraryVolume {
+        path: String,
+    },
     MoveModelToVolume {
         model_id: String,
         volume_id: String,
@@ -848,6 +851,7 @@ impl RpcCommand {
             Self::ListLibraryVolumes => "list_library_volumes",
             Self::RegisterLibraryVolume { .. } => "register_library_volume",
             Self::UnregisterLibraryVolume { .. } => "unregister_library_volume",
+            Self::CheckLibraryVolume { .. } => "check_library_volume",
             Self::MoveModelToVolume { .. } => "move_model_to_volume",
             Self::CancelModelMove { .. } => "cancel_model_move",
             Self::ChooseLibraryVolumeRecords { .. } => "choose_library_volume_records",
@@ -1011,6 +1015,7 @@ pub(crate) enum RpcOutcome {
     LibraryVolumes(Box<LibraryVolumesOutcome>),
     RegisterLibraryVolume(Box<RegisterLibraryVolumeOutcome>),
     UnregisterLibraryVolume(UnregisterLibraryVolumeOutcome),
+    CheckLibraryVolume(CheckLibraryVolumeOutcome),
     OpenFoundLibraryVolume(Box<OpenFoundLibraryVolumeOutcome>),
     DismissFoundLibraryVolume(Box<DismissFoundLibraryVolumeOutcome>),
     ChooseLibraryVolumeRecords(ChooseLibraryVolumeRecordsOutcome),
@@ -1163,6 +1168,7 @@ impl RpcOutcome {
             Self::LibraryVolumes(value) => serde_json::to_value(value),
             Self::RegisterLibraryVolume(value) => serde_json::to_value(value),
             Self::UnregisterLibraryVolume(value) => serde_json::to_value(value),
+            Self::CheckLibraryVolume(value) => serde_json::to_value(value),
             Self::OpenFoundLibraryVolume(value) => serde_json::to_value(value),
             Self::DismissFoundLibraryVolume(value) => serde_json::to_value(value),
             Self::ChooseLibraryVolumeRecords(value) => serde_json::to_value(value),
@@ -9025,6 +9031,12 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
                 })
             })
         }
+        "check_library_volume" => {
+            parse_params::<CheckLibraryVolumeParams>(params).and_then(|params| {
+                validate_bounded_non_empty("path", params.path, MAX_IDENTIFIER_BYTES)
+                    .map(|path| RpcCommand::CheckLibraryVolume { path })
+            })
+        }
         "unregister_library_volume" => {
             parse_params::<LibraryVolumeIdParams>(params).and_then(|params| {
                 validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES)
@@ -11122,6 +11134,8 @@ mod tests {
             ("register_library_volume", json!({"path": "  "})),
             ("register_library_volume", json!({"path": "/a", "extra": 1})),
             ("unregister_library_volume", json!({"volume_id": ""})),
+            ("check_library_volume", json!({"path": " "})),
+            ("check_library_volume", json!({})),
             ("move_model_to_volume", json!({"model_id": "llm/a/b"})),
             (
                 "move_model_to_volume",

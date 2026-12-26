@@ -97,6 +97,7 @@ Important launcher-root paths are:
 | `shared-resources/models/models.db` | SQLite model index and durable update feed |
 | `shared-resources/models/.pumas-volumes/` | Library volume registrations, move journals and placed-payload manifests |
 | `<volume>/.pumas-volume/` | A registered volume's marker, placed payloads and copies in progress |
+| `launcher-data/library-volumes/<volume id>/` | App links made while that volume was open by itself |
 | `<top of the library's drive>/.pumas-volume/volume.json` | Where the library is on that drive, so another computer finds it |
 | `shared-resources/cache/search.sqlite` | Hugging Face search cache |
 | `launcher-data/cache/` | Download and runtime cache state |

@@ -4752,6 +4752,7 @@ pub(super) mod tests {
             &tasks,
         );
         let primary = PrimaryState {
+            launcher_root: root.to_path_buf(),
             card_media,
             _state: Arc::new(RwLock::new(crate::api::state::ApiState {
                 background_fetch_completed: false,

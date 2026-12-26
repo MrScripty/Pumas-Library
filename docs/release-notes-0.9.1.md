@@ -31,6 +31,10 @@ say who is affected and what could happen.
 
 ## Fixes
 
+- **Torch installs again on Linux and macOS.** Since 26 December 2026, new
+  installs failed at the end with "Staged wheel RECORD names a missing or linked
+  file", because of a new release of a package that Torch models need. Installed
+  versions were not affected.
 - **Your edits survive a rescan.** Rebuilding or rescanning the library no longer
   loses review edits, dependency choices or link exclusions. A model whose files
   are away, for example on an unplugged drive, stays in the list, marked **Files

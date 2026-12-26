@@ -177,7 +177,7 @@ impl Adapter for Gemini {
         Ok(Answer {
             body,
             usage,
-            images: 0,
+            images: reader.images.values().sum(),
         })
     }
 
@@ -618,6 +618,10 @@ impl Events for Stream {
 
     fn usage(&self) -> Option<Usage> {
         self.reader.usage()
+    }
+
+    fn images(&self) -> u64 {
+        self.reader.images.values().sum()
     }
 }
 

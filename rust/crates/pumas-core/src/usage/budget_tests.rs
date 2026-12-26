@@ -170,7 +170,9 @@ async fn a_request_that_ends_without_usage_stays_charged() {
     drop(send(&ledger, Principal::Owner, "0.25").await.unwrap());
     // Refused by the provider, and never sent.
     let refused = send(&ledger, Principal::Owner, "0.25").await.unwrap();
-    refused.settle(Settlement::Released);
+    refused.settle(Settlement::Released {
+        refused_with: Some(400),
+    });
     refused.finish(Outcome::Failed, Some("provider_failure"));
     let unsent = request(&ledger, from(Principal::Owner));
     unsent
@@ -315,6 +317,31 @@ async fn what_has_no_bound_fits_no_budget_in_money() {
 }
 
 #[tokio::test]
+async fn a_group_that_is_forgotten_no_longer_counts() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let caps = SpendCaps::read(|name| (name == GROUP_MAX_COST_HEADER).then_some(b"1")).unwrap();
+    let send = || async {
+        let start = RequestStart {
+            group: Label::parse("night"),
+            ..from(Principal::Owner)
+        };
+        let record = request(&ledger, start);
+        record.reserve(bound("0.90"), caps.clone(), false).await?;
+        record.may_be_charged();
+        record.finish(Outcome::Unknown, None);
+        Ok::<_, SpendRefusal>(())
+    };
+    send().await.unwrap();
+    assert!(send().await.is_err());
+    let days = |days| chrono::Local::now() + chrono::TimeDelta::days(days);
+    ledger.tidy_as_at(days(399)).await;
+    assert!(send().await.is_err());
+    ledger.tidy_as_at(days(402)).await;
+    send().await.unwrap();
+}
+
+#[tokio::test]
 async fn caps_only_tighten_and_hold_for_requests_at_once() {
     let directory = tempfile::tempdir().unwrap();
     let ledger = open(directory.path());
@@ -398,6 +425,13 @@ async fn an_overrun_is_counted_and_shown_with_both_figures() {
 
 #[tokio::test]
 async fn a_free_provider_that_charges_is_no_longer_free() {
+    // Also when no request can cost what it states.
+    for stated in ["0.02", "1000000"] {
+        a_free_provider_charges(stated).await;
+    }
+}
+
+async fn a_free_provider_charges(stated: &str) {
     let directory = tempfile::tempdir().unwrap();
     let ledger = open(directory.path());
     let limit = budget(BudgetPeriod::Day, dollars("1"));
@@ -415,7 +449,7 @@ async fn a_free_provider_that_charges_is_no_longer_free() {
     free.settle(used("0"));
     free.finish(Outcome::Completed, None);
     let charged = send().await.unwrap();
-    charged.settle(used("0.02"));
+    charged.settle(used(stated));
     charged.finish(Outcome::Completed, None);
     let refusal = send().await.unwrap_err();
     assert!(refusal.reason.contains("charges nothing"), "{refusal:?}");
@@ -766,7 +800,7 @@ async fn an_absurd_count_does_not_stop_the_ledger() {
     let tokens = BudgetLimit::Tokens { amount: u64::MAX };
     let set = budget(BudgetPeriod::Month, tokens);
     let budgets = ledger.set_budget(set).await.unwrap();
-    let all = (3 * i128::from(i64::MAX)).to_string();
+    let all = (3 * charge::MOST_COUNTED).to_string();
     assert_eq!(
         (budgets[0].spent.as_str(), &budgets[2].spent),
         ("3.00", &all)

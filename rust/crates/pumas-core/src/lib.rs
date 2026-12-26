@@ -68,6 +68,7 @@ pub mod sd_cpp_distribution;
 pub mod secret_store;
 pub mod serving;
 pub mod sha256;
+mod sqlite_space;
 pub mod strata_distribution;
 pub mod system;
 #[cfg(any(test, feature = "test-support"))]

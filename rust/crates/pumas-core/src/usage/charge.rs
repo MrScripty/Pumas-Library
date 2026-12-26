@@ -30,9 +30,12 @@ pub struct Charge {
     pub requests: u64,
 }
 
-/// The largest count a record holds, which is SQLite's largest integer. An
-/// answer can state any number.
-pub(super) const MOST_COUNTED: u64 = i64::MAX as u64;
+/// An answer can state any number. No request uses a quadrillion of anything,
+/// and thousands of that still add up within SQLite's integers.
+pub(super) const MOST_COUNTED: u64 = 1_000_000_000_000_000;
+
+/// Nor does any cost a million.
+pub(super) const MOST_COST: u64 = 1_000_000_000_000_000;
 
 /// `stated`, unless no request can have used that many.
 fn count(stated: Option<u64>) -> Option<u64> {
@@ -152,10 +155,11 @@ impl Details {
                 ..held
             },
             Some(Settlement::Used {
-                cost,
+                mut cost,
                 tokens,
                 images,
             }) => {
+                cost.amount = cost.amount.filter(|amount| amount.get() < MOST_COST);
                 let bound = held.reserved.clone().unwrap_or_default();
                 // Amounts in two currencies cannot be compared. Nothing is
                 // nothing in any.

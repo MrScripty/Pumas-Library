@@ -4,7 +4,7 @@ use super::budget::{
     fits_budget, Budget, BudgetInput, BudgetStatus, Scope, SpendCaps, SpendRefusal,
     SpendRefusalKind, Sum, Totals, UpperBound,
 };
-use super::charge::{Charge, Details, Settlement};
+use super::charge::{Charge, Details, Settlement, MOST_COST};
 use super::fold;
 use super::report::{self, millis};
 use super::{
@@ -13,9 +13,10 @@ use super::{
 };
 use crate::access::{ExecutionLocation, ModelRef, Principal};
 use crate::platform::store_lifetime::StoreLifetime;
+use crate::sqlite_space::{shrink, FileSpace};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -28,12 +29,14 @@ pub const LEDGER_FILE: &str = "ledger.db";
 
 const SCHEMA_VERSION: i64 = 1;
 
-/// How often records past the retention are looked for.
-const PRUNE_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How often records past the retention, and old ones to fold, are looked for.
+const TIDY_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// `id` is the time the request arrived in microseconds, made unique.
 /// `calls` is 1, except for totals taken over from an earlier version's
-/// counters. `ended_ms` is null while the request runs. `details` is a JSON
+/// counters and the daily totals that old records are made into ([`fold`]),
+/// which have no `provider_request_id`. `ended_ms` is null while the request
+/// runs. `details` is a JSON
 /// object for what no question here groups by: [`Details`], what a remote
 /// request reserved and cost.
 const SCHEMA: &str = "
@@ -79,6 +82,8 @@ CREATE TABLE IF NOT EXISTS settings (
 /// What the ledger's thread works on.
 struct Store {
     connection: Connection,
+    /// Where its file is.
+    directory: PathBuf,
     /// Each connector scope that was asked about, by its column and value.
     /// Every record goes through this thread, so a sum is made once and each
     /// call that ends is added to it.
@@ -115,19 +120,82 @@ impl Store {
         self.deleted.send_modify(|count| *count += 1);
     }
 
-    /// Delete the records older than the owner's retention.
-    fn prune(&mut self) -> rusqlite::Result<()> {
+    /// Delete the records older than the owner's retention, and keep what they
+    /// were charged since `budget_starts`.
+    fn prune(&mut self, budget_starts: &[i64]) -> rusqlite::Result<()> {
         if let Some(days) = read_settings(&self.connection)?.retention_days {
             let oldest = now_ms() - i64::from(days) * 24 * 60 * 60 * 1000;
-            let budget_starts = self.budget_starts();
             let transaction = self.connection.transaction()?;
-            let pruned = fold::delete_keeping_spend(&transaction, oldest, &budget_starts)?;
+            let pruned = fold::delete_keeping_spend(&transaction, oldest, budget_starts)?;
             transaction.commit()?;
             if pruned > 0 {
                 self.records_deleted();
             }
         }
         Ok(())
+    }
+
+    /// Do some of the tidying that is due. Whether there is more to do now.
+    fn tidy_now(&mut self) -> rusqlite::Result<bool> {
+        let now = chrono::Local::now();
+        let newest: Option<i64> =
+            self.connection
+                .query_row("SELECT MAX(started_ms) FROM requests", [], |row| row.get(0))?;
+        // Age is counted from the newest record, so a clock that is years
+        // ahead makes nothing old until a request is recorded then.
+        let newest = newest
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map_or(now, |time| time.with_timezone(&chrono::Local).min(now));
+        self.tidy(now, newest)
+    }
+
+    /// Delete what the owner keeps no longer, make old records into totals,
+    /// some at a time, and give the space back. Records are as old as they are
+    /// at `newest`.
+    fn tidy(
+        &mut self,
+        now: chrono::DateTime<chrono::Local>,
+        newest: chrono::DateTime<chrono::Local>,
+    ) -> rusqlite::Result<bool> {
+        let Ok(mut budgets) = self.read_budgets() else {
+            // Which periods matter, and where to split a day, is not known.
+            self.prune(&[i64::MIN])?;
+            return Ok(false);
+        };
+        // One that was made later than now, by a clock that is or was wrong,
+        // begins after all that is old here. Its start stays as it is saved.
+        let budget_starts: Vec<i64> = budgets
+            .iter_mut()
+            .map(|budget| {
+                budget.start_by(now);
+                budget.period_at(now).0.timestamp_millis()
+            })
+            .collect();
+        self.prune(&budget_starts)?;
+        for folding in &fold::FOLDINGS {
+            if folding.fold_next(&mut self.connection, newest, &budget_starts)? {
+                return Ok(true);
+            }
+        }
+        self.give_back_space(false)?;
+        Ok(false)
+    }
+
+    /// Make the file as small as its contents when most of it is empty, or
+    /// `always`.
+    fn give_back_space(&self, always: bool) -> rusqlite::Result<()> {
+        let space = FileSpace::read(&self.connection)?;
+        if !always && !space.mostly_empty() {
+            return Ok(());
+        }
+        let free = |folder: &Path| fs2::available_space(folder);
+        if let Some((reason, detail)) = space.no_room_to_shrink(&self.directory, free) {
+            tracing::warn!(
+                "The usage ledger's file stays larger than its contents: {reason} ({detail})"
+            );
+            return Ok(());
+        }
+        shrink(&self.connection)
     }
 
     /// Save a request that ended.
@@ -139,7 +207,7 @@ impl Store {
         let charged_though_free_by = state
             .reserved
             .as_ref()
-            .filter(|reserved| reserved.free && details.overrun)
+            .filter(|reserved| reserved.free && reserved.states_a_cost())
             .and(state.provider.as_deref());
         if let Some(provider) = charged_though_free_by {
             transaction.execute(
@@ -269,6 +337,13 @@ impl Store {
                     "{provider} says it charges nothing, and an answer from it stated a cost"
                 ));
             }
+        }
+        if bound
+            .cost
+            .as_ref()
+            .is_ok_and(|cost| cost.get() >= MOST_COST)
+        {
+            bound.cost = Err("it asks for more than any request can cost".into());
         }
         for budget in &covering {
             let (from, _) = budget.period_at(now);
@@ -425,7 +500,7 @@ struct Worker {
 impl Worker {
     fn start(
         mut store: Store,
-        prune_every: Duration,
+        tidy_every: Duration,
         store_lifetime: StoreLifetime,
     ) -> std::io::Result<Self> {
         let (sender, receiver) = mpsc::channel::<Work>();
@@ -433,16 +508,21 @@ impl Worker {
             .name("pumas-usage".into())
             .spawn(move || {
                 let _store_lifetime = store_lifetime;
-                let mut prune_at = Instant::now();
+                let mut tidy_at = Instant::now();
                 loop {
                     // Also while there is always work to do.
-                    if Instant::now() >= prune_at {
-                        prune_at = Instant::now() + prune_every;
-                        if let Err(error) = store.prune() {
-                            tracing::warn!("Old usage records were not deleted: {error}");
-                        }
+                    let started = Instant::now();
+                    if started >= tidy_at {
+                        let more = store.tidy_now().unwrap_or_else(|error| {
+                            tracing::warn!("The usage ledger was not made smaller: {error}");
+                            false
+                        });
+                        // Requests that wait for the ledger get as much of it
+                        // as a long tidying takes.
+                        let rest = if more { started.elapsed() } else { tidy_every };
+                        tidy_at = Instant::now() + rest;
                     }
-                    let wait = prune_at.saturating_duration_since(Instant::now());
+                    let wait = tidy_at.saturating_duration_since(Instant::now());
                     match receiver.recv_timeout(wait) {
                         Ok(work) => work(&mut store),
                         Err(RecvTimeoutError::Timeout) => {}
@@ -529,6 +609,8 @@ fn connect(directory: &Path) -> Result<Connection, String> {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        // The disk with the system's temporary files can be a full one.
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
         connection.execute_batch(SCHEMA)?;
         connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         // Requests that were running when the last Pumas was killed.
@@ -571,13 +653,13 @@ impl UsageLedger {
     /// [`Self::open`] in launcher data that `store_lifetime` holds, until the
     /// last record is written.
     pub(crate) fn open_owned(directory: &Path, store_lifetime: StoreLifetime) -> Self {
-        Self::open_pruning(directory, store_lifetime, PRUNE_EVERY)
+        Self::open_tidying(directory, store_lifetime, TIDY_EVERY)
     }
 
-    pub(super) fn open_pruning(
+    pub(super) fn open_tidying(
         directory: &Path,
         store_lifetime: StoreLifetime,
-        prune_every: Duration,
+        tidy_every: Duration,
     ) -> Self {
         let deleted = Arc::new(watch::Sender::new(0));
         let budgets = Budgets::new(RwLock::new(Ok(Vec::new())));
@@ -591,13 +673,14 @@ impl UsageLedger {
             *budgets.write().unwrap_or_else(PoisonError::into_inner) = load_budgets(&connection);
             let store = Store {
                 connection,
+                directory: directory.to_owned(),
                 totals: HashMap::new(),
                 deleted: deleted.clone(),
                 budgets: budgets.clone(),
                 spend: HashMap::new(),
                 held: HashMap::new(),
             };
-            Worker::start(store, prune_every, store_lifetime)
+            Worker::start(store, tidy_every, store_lifetime)
                 .map_err(|error| format!("the usage ledger could not start: {error}"))
         });
         if let Err(reason) = &worker {
@@ -764,9 +847,29 @@ impl UsageLedger {
                     connection.execute("DELETE FROM settings WHERE name = 'retention_days'", [])?
                 }
             };
-            Ok(store.prune()?)
+            let budget_starts = store.budget_starts();
+            Ok(store.prune(&budget_starts)?)
         })
         .await
+    }
+
+    /// Do all the tidying that is due at `now`, whenever the last request was.
+    /// How long the longest step took.
+    #[cfg(test)]
+    pub(super) async fn tidy_as_at(&self, now: chrono::DateTime<chrono::Local>) -> Duration {
+        self.ask(move |store| {
+            let mut longest = Duration::ZERO;
+            loop {
+                let started = Instant::now();
+                let more = store.tidy(now, now)?;
+                longest = longest.max(started.elapsed());
+                if !more {
+                    return Ok(longest);
+                }
+            }
+        })
+        .await
+        .unwrap()
     }
 
     /// The owner's budgets and what is left of each.
@@ -859,10 +962,7 @@ impl UsageLedger {
             store.records_deleted();
             // So that the deleted records are not left in the file. They are
             // gone also when this fails, such as on a full disk.
-            let emptied = store
-                .connection
-                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
-            if let Err(error) = emptied {
+            if let Err(error) = store.give_back_space(true) {
                 tracing::warn!("The usage ledger's file was not made smaller: {error}");
             }
             Ok(calls)
@@ -943,6 +1043,16 @@ struct Reserved {
     /// The provider may have the request.
     sent: bool,
     settlement: Option<Settlement>,
+}
+
+impl Reserved {
+    /// The provider charged for it, whether or not the figure can be right.
+    fn states_a_cost(&self) -> bool {
+        match &self.settlement {
+            Some(Settlement::Used { cost, .. }) => cost.amount.is_some_and(|cost| cost.get() > 0),
+            _ => false,
+        }
+    }
 }
 
 impl State {

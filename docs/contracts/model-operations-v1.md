@@ -914,6 +914,17 @@ their present periods. It does clear what the
 `X-Pumas-Group-Max-Cost` and `X-Pumas-App-Max-Cost` caps count, because the
 groups and apps are deleted with the records.
 
+The ledger does not grow with every request for ever. Records of days more than
+35 days ago become daily totals: one row for each combination of a day, the
+groupings above, the connector's enrolment and session, how the requests ended
+and where their cost came from. Reports, connector totals and budgets give the
+same answers from them. A total no longer has each request's route and the
+provider's request id, and a report whose `from` or `to` lies within such a day
+counts the whole day by the time of its first request. After 400 days the
+totals no longer name the `app` and the `group`, which callers choose freely; a
+group's spend cap then counts from there.
+The space this frees goes back to the disk.
+
 A request ends as `completed`, `failed`, `cancelled` (the caller left, or
 Pumas stopped it), `refused` (before a model ran, with its code) or `unknown`
 (the runtime had the request and its answer was lost or broke off, or Pumas was

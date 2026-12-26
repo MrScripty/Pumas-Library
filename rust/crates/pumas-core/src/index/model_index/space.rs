@@ -1,31 +1,18 @@
 //! Keep the index file about as large as its contents.
 //!
-//! SQLite never returns the pages of deleted rows to the disk by itself. When
-//! more of the file is empty than in use, the file is rewritten without the
-//! empty pages (`VACUUM`).
+//! When more of the file is empty than in use, the file is rewritten without
+//! the empty pages ([`crate::sqlite_space`]).
 //!
 //! It runs once the instance has started and after each full reconciliation,
 //! as work the instance owns: a start never waits for it, and shutdown does.
 //! It writes on the index's own connection, because a second writer would make
 //! SQLite refuse writes that began by reading. Other work on the index waits
 //! for the rewrite, as it does for any large write.
-//!
-//! `VACUUM` rather than incremental auto-vacuum: an existing file would need a
-//! full `VACUUM` first to enable that, every write would maintain extra
-//! pointer pages, and it leaves the remaining pages scattered. The cost of a
-//! `VACUUM` follows the live contents, which are megabytes even when the file
-//! is gigabytes.
-//!
-//! A crash is safe at any moment: the new contents are one transaction in the
-//! write-ahead log, and the file is cut only after that log is on the disk.
-//! Until then the old file is whole.
 use super::*;
+pub use crate::sqlite_space::FileSpace as IndexSpace;
+use crate::sqlite_space::{shrink, WORTH_SHRINKING_BYTES};
 use std::collections::HashSet;
 use std::sync::TryLockError;
-
-/// A file smaller than this is left alone; shrinking it would free nothing
-/// that matters.
-const WORTH_SHRINKING_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Rows looked at per step. Other work on the index runs in between, and the
 /// write-ahead log stays small.
@@ -74,34 +61,6 @@ pub struct IndexTableSpace {
     pub rows_ever_written: Option<u64>,
 }
 
-/// How much of the index file is content.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub struct IndexSpace {
-    pub file_bytes: u64,
-    pub content_bytes: u64,
-}
-
-impl IndexSpace {
-    fn read(conn: &Connection) -> Result<Self> {
-        let pragma = |name: &str| -> Result<u64> {
-            Ok(conn.pragma_query_value(None, name, |row| row.get(0))?)
-        };
-        let page = pragma("page_size")?;
-        let pages = pragma("page_count")?;
-        let free = pragma("freelist_count")?;
-        Ok(Self {
-            file_bytes: pages * page,
-            content_bytes: pages.saturating_sub(free) * page,
-        })
-    }
-
-    /// More of the file is empty than in use.
-    fn mostly_empty(self) -> bool {
-        self.file_bytes >= WORTH_SHRINKING_BYTES && self.file_bytes / 2 > self.content_bytes
-    }
-}
-
 /// What one round of maintenance did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum IndexSpaceOutcome {
@@ -131,7 +90,7 @@ pub(super) type LastPostponed = Mutex<Option<&'static str>>;
 impl ModelIndex {
     /// The size of the index file and of its contents.
     pub fn space(&self) -> Result<IndexSpace> {
-        IndexSpace::read(&*self.lock_conn()?)
+        Ok(IndexSpace::read(&*self.lock_conn()?)?)
     }
 
     /// What each table takes up, largest first.
@@ -217,8 +176,9 @@ impl ModelIndex {
             return Ok(IndexSpaceOutcome::NothingToDo);
         }
         let grew = what_grew(&table_space(&conn)?);
+        let folder = self.db_path.parent().unwrap_or(Path::new("."));
         if let Some((reason, detail)) =
-            self.no_room_to_shrink(before, |folder| fs2::available_space(folder))
+            before.no_room_to_shrink(folder, |folder| fs2::available_space(folder))
         {
             return Ok(IndexSpaceOutcome::Postponed {
                 reason,
@@ -226,10 +186,7 @@ impl ModelIndex {
                 grew,
             });
         }
-        conn.execute_batch("VACUUM")?;
-        // Something outside Pumas may hold the old contents open. The next
-        // checkpoint then cuts the file instead.
-        let _: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+        shrink(&conn)?;
         Ok(IndexSpaceOutcome::Shrunk {
             before,
             after: IndexSpace::read(&conn)?,
@@ -302,36 +259,6 @@ impl ModelIndex {
             // Whoever waits for the index gets as much of it as this work.
             std::thread::sleep(took);
         }
-    }
-
-    /// `VACUUM` builds the new contents in memory and writes them to the
-    /// write-ahead log before the file is cut, so it needs both once.
-    pub(super) fn no_room_to_shrink(
-        &self,
-        space: IndexSpace,
-        available_space: impl Fn(&Path) -> std::io::Result<u64>,
-    ) -> Option<(&'static str, String)> {
-        // Frame headers, a checkpoint and other writers' pages on top.
-        let needed = space.content_bytes.saturating_mul(2);
-        let folder = self.db_path.parent().unwrap_or(Path::new("."));
-        if let Ok(available) = available_space(folder) {
-            if available < needed {
-                return Some((
-                    "there is too little free disk space to shrink it",
-                    format!("needs {needed} bytes; {available} are free"),
-                ));
-            }
-        }
-        let mut system = sysinfo::System::new();
-        system.refresh_memory();
-        let memory = system.available_memory();
-        // 0 is how an unsupported platform reports it.
-        (memory > 0 && memory < needed).then(|| {
-            (
-                "there is too little free memory to shrink it",
-                format!("needs {needed} bytes; {memory} are available"),
-            )
-        })
     }
 }
 

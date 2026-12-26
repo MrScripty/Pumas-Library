@@ -3065,6 +3065,7 @@ mod http_discovery_tests {
         // The supervisor task runs on this current-thread runtime, so a
         // subscriber set for this thread sees its events.
         let refused = Arc::new(tokio::sync::Notify::new());
+        pumas_library::test_logs::watch_every_event();
         let _events = tracing::subscriber::set_default(
             tracing_subscriber::registry().with(StartupRefusal(refused.clone())),
         );

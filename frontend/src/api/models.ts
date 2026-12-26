@@ -192,6 +192,18 @@ class ModelsAPI {
   async cancelModelMove(modelId: string) {
     return await this.getAPI().cancel_model_move(modelId);
   }
+
+  async findLibraryVolumes() {
+    return await this.getAPI().find_library_volumes();
+  }
+
+  async openFoundLibraryVolume(foundId: string) {
+    return await this.getAPI().open_found_library_volume(foundId);
+  }
+
+  async dismissFoundLibraryVolume(foundId: string, dismissed: boolean) {
+    return await this.getAPI().dismiss_found_library_volume(foundId, dismissed);
+  }
 }
 
 export const modelsAPI = new ModelsAPI();

@@ -29,8 +29,11 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
+pub use engine_match::{
+    task_tag_serving_tasks, ModelServingTask, ModelTaskState, PrimaryFileFacts,
+    RuntimeProviderMatch,
+};
 use engine_match::{ModelArtifacts, ProviderRefusal};
-pub use engine_match::{ModelServingTask, ModelTaskState, PrimaryFileFacts, RuntimeProviderMatch};
 pub use gateway_alias::{effective_gateway_model_alias, MAX_GATEWAY_ALIAS_BYTES};
 use gateway_alias::{validate_gateway_alias_contract, validate_gateway_alias_is_unique};
 use placement::validate_provider_placement;

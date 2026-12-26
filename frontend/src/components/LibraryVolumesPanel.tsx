@@ -3,22 +3,21 @@
  * holds the library's records, and folders on other drives registered to
  * hold model files. The backend finds each by its filesystem, reports it
  * offline with a reason when it is away, and refuses registrations and
- * removals with reasons.
+ * removals with reasons. Drives it found and does not use follow below.
  */
 import { useState } from 'react';
 import { HardDrive } from 'lucide-react';
 import { modelsAPI } from '../api/models';
 import {
   offlineState,
-  refreshLibraryVolumes,
-  useLibraryVolumes,
+  refreshAfterAction,
+  useLibraryVolumesAndDrives,
   type LibraryVolume,
   type LibraryVolumeIssue,
 } from '../hooks/useLibraryVolumes';
+import { FoundLibraryVolumes } from './FoundLibraryVolumes';
 import { formatGb } from './calm/format';
 
-const BUTTON_CLASS =
-  'rounded border border-[hsl(var(--border-default))] px-2 py-1 text-xs text-[hsl(var(--text-primary))] disabled:opacity-50';
 const INPUT_CLASS =
   'rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--surface-control))] px-2 py-1 text-xs text-[hsl(var(--text-primary))]';
 
@@ -36,8 +35,9 @@ function spaceText(volume: LibraryVolume): string {
   return `${formatGb(volume.available_bytes)} free of ${formatGb(volume.total_bytes)}`;
 }
 
-export function LibraryVolumesPanel() {
-  const { report, error } = useLibraryVolumes();
+/** `isShown` is false while the panel is mounted but hidden. */
+export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
+  const { report, error } = useLibraryVolumesAndDrives(isShown);
   const [path, setPath] = useState('');
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
@@ -67,7 +67,7 @@ export function LibraryVolumesPanel() {
       setRefusal(describe(cause, 'The volume could not be added.'));
     } finally {
       setBusy(false);
-      await refreshLibraryVolumes();
+      await refreshAfterAction();
     }
   };
 
@@ -82,7 +82,7 @@ export function LibraryVolumesPanel() {
       setRefusal(describe(cause, 'The volume could not be removed.'));
     } finally {
       setBusy(false);
-      await refreshLibraryVolumes();
+      await refreshAfterAction();
     }
   };
 
@@ -97,8 +97,10 @@ export function LibraryVolumesPanel() {
         model stays in the library wherever its files are. Open a model&apos;s details to move its files to
         another volume.
       </p>
-      {error && !report && (
-        <p className="text-xs text-[hsl(var(--text-muted))]">Volumes could not be read: {error}</p>
+      {error && (
+        <p className="text-xs text-[hsl(var(--text-muted))]">
+          {report ? 'Volumes could not be read again, so this may be out of date' : 'Volumes could not be read'}: {error}
+        </p>
       )}
       {report && (
         <ul className="flex flex-col gap-1" aria-label="Library volumes">
@@ -126,7 +128,7 @@ export function LibraryVolumesPanel() {
                   </span>
                   <button
                     type="button"
-                    className={BUTTON_CLASS}
+                    className="btn"
                     aria-label={`Remove ${volume.label}`}
                     disabled={busy}
                     onClick={() => void remove(volume)}
@@ -177,7 +179,7 @@ export function LibraryVolumesPanel() {
             onChange={(event) => setLabel(event.target.value)}
           />
         </label>
-        <button type="submit" className={BUTTON_CLASS} disabled={busy || path.trim() === ''}>
+        <button type="submit" className="btn" disabled={busy || path.trim() === ''}>
           Add volume
         </button>
       </form>
@@ -189,7 +191,7 @@ export function LibraryVolumesPanel() {
       {canTakeOver && (
         <button
           type="button"
-          className={BUTTON_CLASS}
+          className="btn"
           disabled={busy}
           onClick={() => {
             void register(true);
@@ -198,6 +200,7 @@ export function LibraryVolumesPanel() {
           That library is gone: take the volume over
         </button>
       )}
+      {report && <FoundLibraryVolumes report={report} />}
     </section>
   );
 }

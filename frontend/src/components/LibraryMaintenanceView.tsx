@@ -54,7 +54,7 @@ export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImporte
         <h2 className="sr-only">Maintenance tools</h2>
         <div className="panel" style={{ display: 'grid', gap: 12 }}>
           <LinkHealthStatus activeVersion={activeVersion} />
-          <LibraryVolumesPanel />
+          <LibraryVolumesPanel isShown={isShown} />
           <MigrationReportsPanel />
           <LibraryCompanionBackfillPanel />
           <SourceLookupPanel onChanged={onModelsImported} />

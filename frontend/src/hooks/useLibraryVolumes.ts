@@ -5,11 +5,14 @@
  *
  * - when a view first subscribes and when the window regains focus;
  * - after a volume or move action;
- * - every second while a move runs (the report is pull-based, like
- *   conversion progress).
+ * - every second while a move runs (the report is pull-based, like conversion
+ *   progress);
+ * - while a person sees found drives: every second during a search, and every
+ *   few seconds otherwise, because the backend notices connected drives by
+ *   itself. Each read visits the drives in use, so it stops when nobody looks.
  */
 import { useEffect, useSyncExternalStore } from 'react';
-import type { LibraryVolumesOutcome } from '@pumas/desktop-contract';
+import type { LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import { modelsAPI } from '../api/models';
 
 export type LibraryVolumesReport = LibraryVolumesOutcome['report'];
@@ -18,8 +21,15 @@ export type ModelPlacement = LibraryVolumesReport['placements'][number];
 export type ModelMoveStatus = LibraryVolumesReport['moves'][number];
 export type LibraryVolumeIssue = LibraryVolumesReport['issues'][number];
 
+export type FoundVolume = LibraryVolumesReport['found'][number];
+export type FoundVolumeContents = Extract<
+  OpenFoundLibraryVolumeOutcome['result'],
+  { outcome: 'opened' }
+>['contents'];
+
 export const PRIMARY_VOLUME_ID = 'primary';
-const MOVE_POLL_MS = 1000;
+const RUNNING_POLL_MS = 1000;
+const DRIVES_POLL_MS = 5000;
 
 export interface LibraryVolumesSnapshot {
   report: LibraryVolumesReport | null;
@@ -28,6 +38,7 @@ export interface LibraryVolumesSnapshot {
 
 let snapshot: LibraryVolumesSnapshot = { report: null, error: null };
 const listeners = new Set<() => void>();
+let drivesViews = 0;
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
 let inFlight: Promise<void> | null = null;
 
@@ -45,11 +56,19 @@ function schedulePoll() {
     clearTimeout(pollTimer);
     pollTimer = null;
   }
-  if (listeners.size > 0 && snapshot.report?.moves.some(isMoveRunning)) {
-    pollTimer = setTimeout(() => {
-      pollTimer = null;
-      void refreshLibraryVolumes();
-    }, MOVE_POLL_MS);
+  const { report } = snapshot;
+  const moving = report?.moves.some(isMoveRunning) ?? false;
+  const searching = drivesViews > 0 && report?.found_search.state === 'searching';
+  if (listeners.size > 0 && (moving || drivesViews > 0)) {
+    pollTimer = setTimeout(
+      () => {
+        pollTimer = null;
+        // A minimised window shows no drives.
+        if (!moving && document.hidden) schedulePoll();
+        else void refreshLibraryVolumes();
+      },
+      moving || searching ? RUNNING_POLL_MS : DRIVES_POLL_MS
+    );
   }
 }
 
@@ -74,6 +93,12 @@ export function refreshLibraryVolumes(): Promise<void> {
   return inFlight;
 }
 
+/** Read the report after an action: one already being read may not show it. */
+export async function refreshAfterAction(): Promise<void> {
+  if (inFlight) await inFlight;
+  await refreshLibraryVolumes();
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {
@@ -94,6 +119,7 @@ export function resetLibraryVolumesStoreForTests() {
   if (pollTimer) clearTimeout(pollTimer);
   pollTimer = null;
   inFlight = null;
+  drivesViews = 0;
   snapshot = { report: null, error: null };
   listeners.clear();
 }
@@ -107,6 +133,23 @@ export function useLibraryVolumes(): LibraryVolumesSnapshot {
     return () => window.removeEventListener('focus', onFocus);
   }, []);
   return current;
+}
+
+/**
+ * [`useLibraryVolumes`] for a view that shows found drives as they come and
+ * go, while `isShown`: a mounted view may be hidden.
+ */
+export function useLibraryVolumesAndDrives(isShown: boolean): LibraryVolumesSnapshot {
+  useEffect(() => {
+    if (!isShown) return undefined;
+    drivesViews += 1;
+    void refreshLibraryVolumes();
+    return () => {
+      drivesViews -= 1;
+      schedulePoll();
+    };
+  }, [isShown]);
+  return useLibraryVolumes();
 }
 
 /** Where one model is, as rows and details show it. */

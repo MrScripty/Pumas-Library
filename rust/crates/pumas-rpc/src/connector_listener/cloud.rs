@@ -183,8 +183,14 @@ fn messages(value: &Value, allow_tools: bool) -> Checked<Value> {
                     let calls = value.as_array().ok_or(Unfit::Field)?;
                     Value::Array(calls.iter().map(tool_call).collect::<Checked<_>>()?)
                 }
-                // Clients send an answer back as they got it. The model does
-                // not need its earlier reasoning.
+                // Clients send an answer back as they got it. Some models take
+                // a tool call back only with the reasoning that led to it; no
+                // other request needs it.
+                "reasoning_content" | "reasoning"
+                    if allow_tools && role == "assistant" && value.is_string() =>
+                {
+                    value.clone()
+                }
                 "reasoning_content" | "reasoning" => continue,
                 _ => return Err(Unfit::Field),
             };

@@ -1477,20 +1477,6 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for CapturedLog {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     /// A plaintext-only peer. It records the first byte of the first
     /// connection and closes it, as a plain HTTP server does on a TLS
     /// ClientHello. With a `reply` it then serves one plain HTTP request and
@@ -1533,14 +1519,7 @@ mod tests {
 
     #[tokio::test]
     async fn plaintext_source_tries_tls_first_then_falls_back_with_a_redacted_warning() {
-        let log = CapturedLog::default();
-        let writer = log.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish();
-        let _trace = tracing::subscriber::set_default(subscriber);
+        let (log, _trace) = crate::test_logs::CapturedLogs::of_this_thread(tracing::Level::INFO);
         let (address, server) = plaintext_only_peer(Some(response("200 OK", "", "abcdef"))).await;
         let client =
             AcquisitionHttpClient::from(reqwest::Client::builder().no_proxy().build().unwrap())
@@ -1572,7 +1551,7 @@ mod tests {
         assert!(request
             .unwrap()
             .starts_with("GET /artifact?token=fixture-query-secret HTTP/1.1\r\n"));
-        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let log = log.text();
         assert!(log.contains("WARN"), "{log}");
         assert!(log.contains("fetching it over plaintext HTTP"), "{log}");
         assert!(

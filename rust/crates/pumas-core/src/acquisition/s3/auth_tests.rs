@@ -1,5 +1,6 @@
 //! Synthetic credentials only. Plaintext transport is private to cfg(test).
 use super::*;
+use crate::test_logs::CapturedLogs;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -11,24 +12,6 @@ pub(super) const SECRET: &str = "pumas-synthetic-secret/+=";
 pub(super) const TOKEN: &str = "pumas-synthetic-session/+=";
 const KEY: &str = "models/a b%?.bin";
 const VERSION: &str = "v+1/=";
-
-#[derive(Clone)]
-pub(super) struct MemoryLog(pub(super) Arc<std::sync::Mutex<Vec<u8>>>);
-impl std::io::Write for MemoryLog {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for MemoryLog {
-    type Writer = Self;
-    fn make_writer(&'a self) -> Self {
-        self.clone()
-    }
-}
 
 #[test]
 fn production_sdk_paths_preserve_safe_statuses_under_global_trace() {
@@ -50,14 +33,8 @@ fn production_sdk_paths_preserve_safe_statuses_under_global_trace() {
 #[tokio::test]
 #[ignore = "fresh-process global subscriber fixture; parent executes it"]
 async fn global_trace_child() {
-    let memory = MemoryLog(Arc::new(std::sync::Mutex::new(Vec::new())));
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(memory.clone())
-        .finish();
-    tracing::subscriber::set_global_default(subscriber).unwrap();
+    let memory = CapturedLogs::default();
+    tracing::subscriber::set_global_default(memory.subscriber(tracing::Level::TRACE)).unwrap();
     tracing::info!(phase = "selecting", "Pumas safe acquisition status");
     let reflected = format!(
         "<Error><Code>AccessDenied</Code><Message>{ACCESS} {SECRET} {TOKEN}</Message></Error>"
@@ -96,8 +73,7 @@ async fn global_trace_child() {
     let public = format!("{error} {error:?}");
     assert_eq!(fixture.finish().await.len(), 4);
     tracing::info!(phase = "verified", "Pumas safe acquisition status");
-    let buffer = memory.0.lock().unwrap();
-    let logs = String::from_utf8_lossy(&buffer);
+    let logs = memory.text();
     assert!(logs.contains("selecting") && logs.contains("verified"));
     for value in [ACCESS, SECRET, TOKEN] {
         assert!(

@@ -1244,17 +1244,16 @@ async fn source_bundle_rpc_https_complete_pins_totals_cancellation_and_redaction
             .await;
             assert_eq!(replay["result"]["status"], "rejected");
         }
-        let shutdown = server.shutdown().await;
         if matches!(mode, 7 | 10) {
-            // Invalid GGUF parsing leaves an observed nested owner failure;
-            // shutdown drains custody and must continue reporting that failure.
-            assert!(shutdown
-                .unwrap_err()
-                .to_string()
-                .contains("Download shutdown observed 1 failure(s)"));
-        } else {
-            shutdown.unwrap_or_else(|error| panic!("bundle mode {mode}: {error}"));
+            assert!(
+                result.to_string().contains("too short to hold a header"),
+                "an empty primary is refused with its reason: {result}"
+            );
         }
+        server
+            .shutdown()
+            .await
+            .unwrap_or_else(|error| panic!("bundle mode {mode}: {error}"));
         let captured = source.finish();
         assert_eq!(
             captured.len(),

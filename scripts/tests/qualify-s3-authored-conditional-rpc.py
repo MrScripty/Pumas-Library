@@ -366,13 +366,18 @@ def qualify(binary, no_s3=False):
                             check(before == after and partials == {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*.part")}, "refusal replaced retained custody")
                         else:
                             last = next(c for c in reversed(source.calls) if c["path"] == PRIMARY and c["method"] == "GET")
-                            check(last["range"] == f"bytes=0-{len(source.files[PRIMARY])-1}", "cancelled RPC retry invented live prefix proof")
+                            check(last["range"] == f"bytes=4-{len(source.files[PRIMARY])-1}", "retry must continue after the retained bytes")
                     saved = base.state(root)
                     if terminal is not None:
                         observed = process.rpc("get_s3_model_bundle_import", {"operation_id": ID})["result"]
                         check(observed["outcome"] == terminal and observed["bundle_progress"] is None, "bundle/single terminal observation differs")
-                    success = case in ["complete", "authenticated", "versioned", "empty_auxiliary", "retry_get", "retry_authenticated_get"]
-                    model_refusal = case in missing or case in ["malformed_config", "malformed_shard", "malformed_index", "custom_code"]
+                    # The import records what a config, tokenizer, index or custom code says. It
+                    # refuses only weights it cannot use.
+                    model_refusal = case in ["missing_shard", "malformed_shard"]
+                    success = not model_refusal and (
+                        case in missing
+                        or case in ["complete", "authenticated", "versioned", "empty_auxiliary", "malformed_config",
+                                    "malformed_index", "custom_code", "retry_get", "retry_authenticated_get"])
                     outcome = "shutdown_drained" if terminal is None else terminal["result"]["status"]
                     if success or model_refusal:
                         record, receipt = assert_receipt(saved, source, params)

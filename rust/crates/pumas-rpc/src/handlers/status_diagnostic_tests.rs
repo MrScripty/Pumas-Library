@@ -1,37 +1,7 @@
 //! Synthetic projection/transport diagnostics; no HF transfer or historical diagnosis.
 use super::*;
-use pumas_library::{models::ModelDownloadProgress, PumasError};
-use std::io::{self, Write};
-use std::sync::Mutex;
+use pumas_library::{models::ModelDownloadProgress, test_logs::CapturedLogs, PumasError};
 use tracing::instrument::WithSubscriber;
-
-#[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Capture {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
-}
-
-impl Capture {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
-}
 
 fn progress() -> ModelDownloadProgress {
     serde_json::from_value(json!({
@@ -47,15 +17,6 @@ fn progress() -> ModelDownloadProgress {
         "error":"https://private.example/file?signature=private-secret",
     }))
     .unwrap()
-}
-
-fn subscriber(capture: Capture) -> impl tracing::Subscriber + Send + Sync {
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_ansi(false)
-        .without_time()
-        .with_writer(capture)
-        .finish()
 }
 
 async fn projected_call(
@@ -92,7 +53,7 @@ fn call_id(line: &str) -> u64 {
 
 #[tokio::test]
 async fn status_diagnostics_preserve_closed_categories_and_public_errors_at_info() {
-    let capture = Capture::default();
+    let capture = CapturedLogs::default();
     let mut identity = progress();
     identity.library_model_id = Some("../private-library-root".into());
     let mut numeric = progress();
@@ -110,7 +71,7 @@ async fn status_diagnostics_preserve_closed_categories_and_public_errors_at_info
         let numeric = projected_call(json!(wire_id), Ok(Some(numeric))).await;
         [lookup, identity, numeric]
     }
-    .with_subscriber(subscriber(capture.clone()))
+    .with_subscriber(capture.subscriber(tracing::Level::INFO))
     .await;
 
     for response in responses {
@@ -164,13 +125,13 @@ async fn status_diagnostics_preserve_closed_categories_and_public_errors_at_info
 
 #[tokio::test]
 async fn status_diagnostics_missing_and_valid_results_keep_wire_and_do_not_log_failures() {
-    let capture = Capture::default();
+    let capture = CapturedLogs::default();
     let (missing, found) = async {
         let missing = projected_call(json!(81), Ok(None)).await;
         let found = projected_call(json!(82), Ok(Some(progress()))).await;
         (missing, found)
     }
-    .with_subscriber(subscriber(capture.clone()))
+    .with_subscriber(capture.subscriber(tracing::Level::INFO))
     .await;
     assert_eq!(
         missing,
@@ -187,7 +148,7 @@ async fn status_diagnostics_missing_and_valid_results_keep_wire_and_do_not_log_f
 
 #[tokio::test]
 async fn status_diagnostics_concurrent_calls_keep_distinct_numeric_correlation() {
-    let capture = Capture::default();
+    let capture = CapturedLogs::default();
     async {
         let first = projected_call(json!(91), Err(PumasError::Other("private-first".into())));
         let second = projected_call(json!(92), Err(PumasError::Other("private-second".into())));
@@ -195,7 +156,7 @@ async fn status_diagnostics_concurrent_calls_keep_distinct_numeric_correlation()
         assert_eq!(a["id"], 91);
         assert_eq!(b["id"], 92);
     }
-    .with_subscriber(subscriber(capture.clone()))
+    .with_subscriber(capture.subscriber(tracing::Level::INFO))
     .await;
     let logs = capture.text();
     let stages: Vec<_> = logs

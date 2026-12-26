@@ -3,6 +3,7 @@ use super::{
     auth_tests::{self, ACCESS, SECRET, TOKEN},
     *,
 };
+use crate::test_logs::CapturedLogs;
 use sha2::{Digest, Sha256};
 
 use super::fixture::{self, head, range_response, Fixture};
@@ -730,14 +731,8 @@ fn listing_and_head_polls_remain_redacted_under_global_trace() {
 #[tokio::test]
 #[ignore = "fresh process global subscriber fixture, executed by parent test"]
 async fn global_trace_prefix_child() {
-    let memory = auth_tests::MemoryLog(Arc::new(std::sync::Mutex::new(Vec::new())));
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(memory.clone())
-        .finish();
-    tracing::subscriber::set_global_default(subscriber).unwrap();
+    let memory = CapturedLogs::default();
+    tracing::subscriber::set_global_default(memory.subscriber(tracing::Level::TRACE)).unwrap();
     tracing::info!(phase = "discovery", "Pumas safe acquisition status");
     let fixture = Fixture::serve(vec![
         xml(&page(
@@ -765,8 +760,7 @@ async fn global_trace_prefix_child() {
     tracing::info!(phase = "discovered", "Pumas safe acquisition status");
     let public = format!("{listing:?} {:?} {error} {error:?}", listing.objects());
     assert_eq!(fixture.finish().await.len(), 3);
-    let buffer = memory.0.lock().unwrap();
-    let logs = String::from_utf8_lossy(&buffer);
+    let logs = memory.text();
     assert!(logs.contains("discovery") && logs.contains("discovered"));
     for value in [
         ACCESS,

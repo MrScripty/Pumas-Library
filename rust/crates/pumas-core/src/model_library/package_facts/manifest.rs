@@ -8,6 +8,7 @@ use crate::models::{
     PackageInspectionManifestEntry as ContractPackageInspectionManifestEntry,
     PACKAGE_FACTS_CONTRACT_VERSION,
 };
+use crate::providers::output_parsers::NAMED_TEMPLATES_DIR;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -338,17 +339,17 @@ async fn package_manifest_entries(
     paths.extend(diffusers_component_weight_paths(model_dir).await?);
     paths.extend(weight_index_declared_shard_paths(model_dir, &paths).await?);
 
-    let chat_template_dir = model_dir.join("chat_templates");
+    let chat_template_dir = model_dir.join(NAMED_TEMPLATES_DIR);
     if tokio::fs::try_exists(&chat_template_dir).await? {
         let chat_template_paths = tokio::task::spawn_blocking(move || {
             let mut paths = BTreeSet::new();
             for entry in std::fs::read_dir(chat_template_dir).map_err(|err| PumasError::Io {
-                message: "Failed to read chat_templates directory".to_string(),
+                message: format!("Failed to read the {NAMED_TEMPLATES_DIR} directory"),
                 path: None,
                 source: Some(err),
             })? {
                 let entry = entry.map_err(|err| PumasError::Io {
-                    message: "Failed to read chat_templates entry".to_string(),
+                    message: format!("Failed to read an entry of {NAMED_TEMPLATES_DIR}"),
                     path: None,
                     source: Some(err),
                 })?;
@@ -356,7 +357,7 @@ async fn package_manifest_entries(
                 if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("jinja")
                 {
                     if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                        paths.insert(format!("chat_templates/{}", name));
+                        paths.insert(format!("{NAMED_TEMPLATES_DIR}/{name}"));
                     }
                 }
             }

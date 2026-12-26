@@ -288,7 +288,7 @@ test('every native shard runs on Windows and macOS, and its cargo tests on Linux
   for (const command of [
     'cargo test --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --tests --no-fail-fast',
     'cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --no-fail-fast',
-    'cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features --no-fail-fast',
+    'cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features --features s3 --no-fail-fast',
   ]) {
     assert.ok(job('headless').includes(`run: ${command}\n`), command);
   }

@@ -292,7 +292,9 @@ jobs:
       - if: ${{ !cancelled() }}
         run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --no-fail-fast
       - if: ${{ !cancelled() }}
-        run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features --no-fail-fast
+        # With S3, as the backend without inference ships, and because the S3
+        # import tests over HTTPS only exist without the inference plugins.
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features --features s3 --no-fail-fast
       - name: Build inference-disabled release backend
         if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc --release --no-default-features --features s3

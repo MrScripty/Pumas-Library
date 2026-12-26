@@ -22,20 +22,21 @@ use pumas_library::models::{
     DiffusersComponentRole, DiffusersPackageEvidence, DownloadOption, FileGroup,
     GenerationDefaultFacts, GgufPackageEvidence, HuggingFaceModel, ImageGenerationFamilyEvidence,
     ImageGenerationFamilyEvidenceSource, ImageGenerationFamilyLabel, LinkExclusionsResponse,
-    ModelCardAsset, ModelCardAssetKind, ModelCardAssetMissing, ModelCardAssetMissingCode,
-    ModelCardAssetUse, ModelCodeFile, ModelDocument, ModelDocumentFormat, ModelDocumentsResponse,
-    ModelFactFamily, ModelHashes, ModelLibraryChangeKind, ModelLibraryRefreshScope,
-    ModelLibraryUpdateEvent, ModelLibraryUpdateFeed, ModelMetadata, ModelPackageDiagnostic,
-    ModelPackageFactsSummaryResult, ModelPackageFactsSummarySnapshot,
-    ModelPackageFactsSummarySnapshotItem, ModelPackageFactsSummaryStatus,
-    ModelPreparedFilesResponse, ModelRefMigrationDiagnostic, PackageArtifactKind,
-    PackageClassReference, PackageFactStatus, PackageFactValueSource, PackageFileSizeFact,
-    PackageInspectionManifest, PackageInspectionManifestEntry, PackageLogicalSizeFacts,
-    PackageSizeRole, PreparedFileSet, PreparedFilesPlan, PreparedFilesRefusal,
-    PreparedFilesRefusalCode, ProcessorComponentFacts, ProcessorComponentKind, PumasModelRef,
-    RemovePreparedFilesResponse, ResolvedArtifactFacts, ResolvedModelPackageFacts,
-    ResolvedModelPackageFactsSummary, RuntimeProviderId, StorageKind, TaskEvidence,
-    TransformersPackageEvidence, PACKAGE_FACTS_CONTRACT_VERSION, PUMAS_MODEL_REF_CONTRACT_VERSION,
+    LinkLeftInPlace, ModelCardAsset, ModelCardAssetKind, ModelCardAssetMissing,
+    ModelCardAssetMissingCode, ModelCardAssetUse, ModelCodeFile, ModelDocument,
+    ModelDocumentFormat, ModelDocumentsResponse, ModelFactFamily, ModelHashes,
+    ModelLibraryChangeKind, ModelLibraryRefreshScope, ModelLibraryUpdateEvent,
+    ModelLibraryUpdateFeed, ModelMetadata, ModelPackageDiagnostic, ModelPackageFactsSummaryResult,
+    ModelPackageFactsSummarySnapshot, ModelPackageFactsSummarySnapshotItem,
+    ModelPackageFactsSummaryStatus, ModelPreparedFilesResponse, ModelRefMigrationDiagnostic,
+    PackageArtifactKind, PackageClassReference, PackageFactStatus, PackageFactValueSource,
+    PackageFileSizeFact, PackageInspectionManifest, PackageInspectionManifestEntry,
+    PackageLogicalSizeFacts, PackageSizeRole, PreparedFileSet, PreparedFilesPlan,
+    PreparedFilesRefusal, PreparedFilesRefusalCode, ProcessorComponentFacts,
+    ProcessorComponentKind, PumasModelRef, RemovePreparedFilesResponse, ResolvedArtifactFacts,
+    ResolvedModelPackageFacts, ResolvedModelPackageFactsSummary, RuntimeProviderId, StorageKind,
+    TaskEvidence, TransformersPackageEvidence, PACKAGE_FACTS_CONTRACT_VERSION,
+    PUMAS_MODEL_REF_CONTRACT_VERSION,
 };
 use std::path::Path;
 
@@ -529,11 +530,15 @@ pub(super) fn fixtures(
         serde_json::to_value(CleanBrokenLinksResponse {
             success: true,
             cleaned: 2,
+            left: vec![LinkLeftInPlace {
+                path: "/fixture/apps/models/closed.gguf".into(),
+                reason: "Permission denied".into(),
+            }],
         })?,
     );
     put(
         "remove_orphaned_links",
-        serde_json::to_value(RemoveOrphanedLinksOutcome::new(2))?,
+        serde_json::to_value(RemoveOrphanedLinksOutcome::new(2, Vec::new()))?,
     );
     put(
         "set_model_link_exclusion",

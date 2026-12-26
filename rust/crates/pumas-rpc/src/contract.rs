@@ -22,8 +22,8 @@ use pumas_library::{
     models::{
         BaseResponse, CleanBrokenLinksResponse, DeleteModelResponse, DiskSpaceResponse,
         DownloadStatus, LibraryStatusResponse, LinkExclusionsResponse, LinkHealthResponse,
-        LinksForModelResponse, ModelDownloadProgress, NetworkStatusResponse, PartialDownloadAction,
-        StatusResponse, StatusTelemetrySnapshot, SystemResourcesResponse,
+        LinkLeftInPlace, LinksForModelResponse, ModelDownloadProgress, NetworkStatusResponse,
+        PartialDownloadAction, StatusResponse, StatusTelemetrySnapshot, SystemResourcesResponse,
     },
     DownloadRequest, HfAuthStatus, ModelRecord, PumasError, SystemCheckResult, UpdateApplyResult,
     UpdateCheckResult,
@@ -1641,6 +1641,9 @@ impl From<pumas_library::GitHubTokenStatus> for GitHubTokenOutcome {
 pub(crate) struct RemoveOrphanedLinksOutcome {
     success: bool,
     removed: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "export-contract", schemars(default))]
+    left: Vec<LinkLeftInPlace>,
 }
 
 /// Validated desktop projection retaining the standalone core report shape.
@@ -1673,10 +1676,11 @@ impl TryFrom<LinkHealthResponse> for LinkHealthOutcome {
 }
 
 impl RemoveOrphanedLinksOutcome {
-    pub(crate) const fn new(removed: usize) -> Self {
+    pub(crate) const fn new(removed: usize, left: Vec<LinkLeftInPlace>) -> Self {
         Self {
             success: true,
             removed,
+            left,
         }
     }
 }
@@ -9940,7 +9944,8 @@ mod tests {
 
     #[test]
     fn link_outcomes_have_typed_non_defaulting_shapes() {
-        let removed = RpcOutcome::RemoveOrphanedLinks(RemoveOrphanedLinksOutcome::new(3));
+        let removed =
+            RpcOutcome::RemoveOrphanedLinks(RemoveOrphanedLinksOutcome::new(3, Vec::new()));
         assert!(!removed.uses_response_wrapper());
         assert_eq!(
             removed.into_value().unwrap(),

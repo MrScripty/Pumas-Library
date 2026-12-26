@@ -37,6 +37,7 @@ impl PrimaryState {
                     Err(error) => return Ok(Err(error)),
                 };
                 let mut cleaned = 0;
+                let mut left = Vec::new();
                 let mut saved = Ok(());
                 for entry in broken {
                     let present = match path_exists(&entry.target).await {
@@ -53,12 +54,17 @@ impl PrimaryState {
                         continue;
                     };
                     tracing::warn!(%error, "A broken link's file was left in place");
+                    left.push(models::LinkLeftInPlace {
+                        path: entry.target.display().to_string(),
+                        reason: error.to_string(),
+                    });
                     // It stays listed as broken, and a later cleanup tries again.
                     saved = saved.and(registry.register(entry).await);
                 }
                 Ok(saved.map(|()| models::CleanBrokenLinksResponse {
                     success: true,
                     cleaned,
+                    left,
                 }))
             })
             .await?
@@ -234,11 +240,19 @@ mod tests {
         allow(0o000);
         let cleaned = api.clean_broken_links().await;
         allow(0o755);
-        assert_eq!(cleaned.unwrap().cleaned, 2);
+        let cleaned = cleaned.unwrap();
+        assert_eq!(cleaned.cleaned, 2);
+        assert_eq!(cleaned.left.len(), 1);
+        assert_eq!(
+            cleaned.left[0].path,
+            closed.join("m.gguf").display().to_string()
+        );
+        assert!(cleaned.left[0].reason.contains("denied"), "{cleaned:?}");
         for target in &readable {
             assert!(std::fs::symlink_metadata(target).is_err());
         }
-        assert_eq!(api.clean_broken_links().await.unwrap().cleaned, 1);
+        let again = api.clean_broken_links().await.unwrap();
+        assert_eq!((again.cleaned, again.left.len()), (1, 0));
         assert!(std::fs::symlink_metadata(closed.join("m.gguf")).is_err());
         api.shutdown_instance().await.unwrap();
     }

@@ -165,6 +165,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Quitting while a request is running stops the request and exits normally
   within about 20 seconds. Before, Pumas could wait without end, or exit with
   an error and keep its claim on the library, which blocked the next start.
+- Cleaning up broken links says which ones could not be removed, and why. One
+  that cannot be read no longer stops the others.
 - When Torch takes too long to start on a busy computer, Pumas says so and asks
   you to try again. It used to advise removing and reinstalling the runtime.
   The check now follows the import and gives up only when it stops moving.

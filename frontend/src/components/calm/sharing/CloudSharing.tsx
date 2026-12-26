@@ -139,10 +139,17 @@ function PickedRow({ pick, provider, busy, onAlias, onStop }: {
 }) {
   const { model_id: modelId, alias, offered, refusal } = pick;
   const detail = refusal?.reason ?? mostText(pick.most_per_request);
+  // Leaving the name field saves it, so this can be clicked while that runs.
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    if (!stopping || busy) return;
+    setStopping(false);
+    onStop();
+  }, [stopping, busy, onStop]);
   return (
     <li className="li cloud-share" data-testid={`connector-cloud-pick-${modelId}`}>
       <label className="name pick">
-        <input type="checkbox" checked disabled={busy} onChange={onStop} />
+        <input type="checkbox" checked={!stopping} onChange={(event) => setStopping(!event.target.checked)} />
         <span>
           <span className="n1">{modelId}</span>
           {detail && <span className="n2">{detail}</span>}

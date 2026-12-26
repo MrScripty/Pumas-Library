@@ -456,6 +456,20 @@ describe('SharingPage: sharing and live status', () => {
     expect(screen.getByTestId('connector-stop')).toBeDisabled();
   });
 
+  it('can be stopped while another change runs', async () => {
+    const base = status();
+    const { api } = installApi(status({ policy: { ...base.policy, sharing: true }, state: { state: 'online' } }));
+    api.set_connector_policy.mockImplementation(() => new Promise(() => undefined));
+    render(<SharingPage libraryModels={models} />);
+    fireEvent.click(await screen.findByTestId('connector-model-llm/other'));
+    expect(screen.getByTestId('connector-alias-llm/qwen')).toBeDisabled();
+    fireEvent.click(screen.getByTestId('connector-stop'));
+    fireEvent.click(screen.getByTestId('connector-stop-now'));
+    expect(api.set_connector_sharing.mock.calls).toEqual([
+      ['community-tokens', false, false], ['community-tokens', false, true],
+    ]);
+  });
+
   it('shows a stopped connector with the backend’s reason and offers to start again', async () => {
     installApi(status({ state: { state: 'stopped', reason: 'You stopped sharing.', complete: true } }));
     const { container } = render(<SharingPage libraryModels={models} />);

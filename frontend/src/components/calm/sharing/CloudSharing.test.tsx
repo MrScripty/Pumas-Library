@@ -60,13 +60,14 @@ function setup({ providers = [provider()], picked = [], busy = false, run = vi.f
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
   const policy = { picked_cloud_models: picked } as unknown as ConnectorPolicy;
-  render(<CloudSharing descriptor={descriptor} policy={policy} busy={busy} run={run} />);
+  const page = (isBusy: boolean) => <CloudSharing descriptor={descriptor} policy={policy} busy={isBusy} run={run} />;
+  const { rerender } = render(page(busy));
   const sent = async () => {
     const command = (run.mock.calls as unknown as [(client: typeof api) => Promise<unknown>][]).at(-1)?.[0];
     await command?.(api);
     return api.set_connector_policy.mock.calls.at(-1) as unknown as [unknown];
   };
-  return { api, run, sent, update: () => act(() => update?.()) };
+  return { api, run, sent, finish: () => rerender(page(false)), update: () => act(() => update?.()) };
 }
 
 afterEach(() => {
@@ -77,6 +78,17 @@ describe('CloudSharing', () => {
   it('changes no name while the list of shared models is being changed', () => {
     setup({ picked: [{ model_id: 'openai:large', alias: 'big', offered: true }], busy: true });
     expect(screen.getByTestId('connector-alias-openai:large')).toBeDisabled();
+  });
+
+  it('stops sharing a model that was clicked while another change ran', async () => {
+    const user = userEvent.setup();
+    const large = { model_id: 'openai:large', alias: 'big', offered: true };
+    const { run, sent, finish } = setup({ picked: [large, { ...large, model_id: 'openai:small', alias: 'small' }], busy: true });
+    await user.click(within(screen.getByTestId('connector-cloud-pick-openai:large')).getByRole('checkbox'));
+    expect(run).not.toHaveBeenCalled();
+    finish();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(await sent()).toEqual([expect.objectContaining({ picked_cloud_models: [{ model_id: 'openai:small', alias: 'small' }] })]);
   });
 
   it('asks to accept the notice of each provider, with its terms, before a model can be shared', async () => {

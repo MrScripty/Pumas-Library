@@ -459,7 +459,7 @@ fn drop_empty(object: &mut Map<String, Value>) {
 
 /// A field's name as a refusal shows it: a caller chose it, so it is cut
 /// short and written as text.
-fn shown(name: &str) -> String {
+pub(crate) fn shown(name: &str) -> String {
     let mut short: String = name.chars().take(64).collect();
     if short.len() < name.len() {
         short.push('…');

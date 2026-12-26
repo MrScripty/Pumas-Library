@@ -239,6 +239,10 @@ The owner can open these routes to containers and other computers
 - The number of requests at once is lower, in total and for each key: 503 with
   `Retry-After`.
 
+When a runtime refuses a chat, completion, embedding or rerank request, its own
+reason is the answer's message. For every caller but the owner, each path in it
+reads `[path]`.
+
 ### Through a connector
 
 A connector such as Community Tokens brings requests of other people for chat,

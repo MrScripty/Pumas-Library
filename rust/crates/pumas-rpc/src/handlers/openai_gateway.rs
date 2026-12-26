@@ -2366,7 +2366,7 @@ async fn proxy_response(
 ) -> Response {
     let status = response.status();
     if !status.is_success() {
-        let reason = provider_error_reason(response).await;
+        let reason = provider_error_reason(response, caller).await;
         return openai_public_error_response_with_reason(
             status,
             PublicError::unavailable_because(format!(
@@ -2475,7 +2475,7 @@ const PROVIDER_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// The provider's `error.message` (OpenAI and llama.cpp shape) or a top-level
 /// string `error`/`message`, bounded. Other provider fields are not forwarded.
-async fn provider_error_reason(response: reqwest::Response) -> Option<String> {
+async fn provider_error_reason(response: reqwest::Response, caller: &Caller) -> Option<String> {
     let mut bytes = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(Ok(chunk)) = stream.next().await {
@@ -2494,7 +2494,10 @@ async fn provider_error_reason(response: reqwest::Response) -> Option<String> {
     if reason.is_empty() {
         return None;
     }
-    Some(crate::public_text::public_reason(reason))
+    Some(match caller.is_owner() {
+        true => crate::public_text::public_reason(reason),
+        false => crate::public_text::engine_reason_for_others(reason),
+    })
 }
 
 fn openai_public_error_response(status: StatusCode, error: PublicError) -> Response {

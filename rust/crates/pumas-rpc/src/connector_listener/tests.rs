@@ -1485,6 +1485,7 @@ async fn the_production_path_serves_the_gateway_handlers_on_the_servers_state() 
 #[tokio::test]
 async fn an_image_request_that_cannot_work_is_refused_with_the_reason() {
     let fixture = Fixture::open(&[ConnectorEndpoint::Images]).await;
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/someone".into());
     let cases = [
         (json!({"prompt": "a"}), "width and height are required"),
         (
@@ -1502,11 +1503,16 @@ async fn an_image_request_that_cannot_work_is_refused_with_the_reason() {
         ),
         (
             json!({"prompt": "a", "width": "wide", "height": 64}),
-            "invalid type: string \"wide\"",
+            "width must be a whole number",
         ),
-        (json!({"width": 64, "height": 64}), "missing field `prompt`"),
+        (
+            json!({"prompt": "a", "width": home, "height": 64}),
+            "width must be a whole number",
+        ),
+        (json!({"width": 64, "height": 64}), "prompt is required"),
     ];
     let calls = cases.len() as u64;
+    let mut wrong_widths = std::collections::BTreeSet::new();
     for (mut body, reason) in cases {
         body["model"] = json!("llama");
         let request = fixture.request(reqwest::Method::POST, "/v1/images/generations");
@@ -1517,7 +1523,11 @@ async fn an_image_request_that_cannot_work_is_refused_with_the_reason() {
         let told = answer["error"]["message"].as_str().unwrap();
         assert!(told.contains(reason), "{body}: {told}");
         assert!(!told.contains("retry"), "{told}");
+        if body["width"].is_string() {
+            wrong_widths.insert(told.to_owned());
+        }
     }
+    assert_eq!(wrong_widths.len(), 1, "{wrong_widths:?}");
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
     let refused = fixture.count(ConnectorEndpoint::Images, Outcome::Refused);
     assert_eq!(refused.await, calls);

@@ -279,6 +279,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A connector's caller whose image request cannot work, for example without a
   width and height, is told why. When a model cannot take a request, the answer
   no longer advises to retry it.
+- An image request with a value of the wrong type is refused with the field's name
+  and what it must hold, such as "width must be a whole number from 1 to
+  4294967295".
 - A llama.cpp router you run yourself, used as an external preset, no longer
   needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one

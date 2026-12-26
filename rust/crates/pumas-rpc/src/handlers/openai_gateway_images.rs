@@ -55,15 +55,79 @@ pub struct PublicImageGenerationRequest {
     pub response_format: String,
 }
 
+type Fits = fn(Option<&Value>) -> bool;
+
+/// Every field of a request, what it may hold, and the reason when it holds
+/// something else. A reason names the field and never repeats the value.
+const FIELDS: &[(&str, Fits, &str)] = &[
+    ("model", is_text, "model is required and must be text"),
+    ("prompt", is_text, "prompt is required and must be text"),
+    (
+        "n",
+        |value| value.is_none_or(|value| value.as_u64().is_some_and(|n| n <= u8::MAX.into())),
+        "n must be a whole number, and only 1 is supported",
+    ),
+    (
+        "width",
+        is_u32_or_absent,
+        "width must be a whole number from 1 to 4294967295",
+    ),
+    (
+        "height",
+        is_u32_or_absent,
+        "height must be a whole number from 1 to 4294967295",
+    ),
+    (
+        "size",
+        |value| value.is_none_or(|value| value.is_null() || value.is_string()),
+        "size must be text: auto or <width>x<height>, such as 1024x1024",
+    ),
+    (
+        "response_format",
+        |value| value.is_none_or(Value::is_string),
+        "response_format must be text, and only b64_json is supported",
+    ),
+    (
+        "seed",
+        is_u32_or_absent,
+        "seed must be a whole number from 0 to 4294967295",
+    ),
+];
+
+fn is_text(value: Option<&Value>) -> bool {
+    value.is_some_and(Value::is_string)
+}
+
+fn is_u32_or_absent(value: Option<&Value>) -> bool {
+    value.is_none_or(|value| {
+        value.is_null()
+            || value
+                .as_u64()
+                .is_some_and(|number| number <= u32::MAX.into())
+    })
+}
+
 /// Decode and validate untrusted gateway JSON into the public request.
 pub(super) fn parse(body: &Value) -> Result<PublicImageGenerationRequest, Cow<'static, str>> {
-    // serde's message names the field it refused (and the fields it accepts), or
-    // repeats the value, which can be long.
-    let request: ImageRequest = serde_json::from_value(body.clone()).map_err(|error| {
-        crate::public_text::public_reason(&format!(
-            "Unsupported or invalid image request fields: {error}"
-        ))
-    })?;
+    let fields = body
+        .as_object()
+        .ok_or("the image request must be a JSON object")?;
+    for (name, fits, reason) in FIELDS {
+        if !fits(fields.get(*name)) {
+            return Err((*reason).into());
+        }
+    }
+    let known = |name: &str| FIELDS.iter().any(|(field, ..)| *field == name);
+    if let Some(name) = fields.keys().find(|name| !known(name)) {
+        return Err(format!(
+            "the field {} is not supported; an image request has model, prompt, n, width, \
+             height, size, response_format and seed",
+            crate::request_rules::shown(name)
+        )
+        .into());
+    }
+    let request: ImageRequest =
+        serde_json::from_value(body.clone()).map_err(|_| "the image request is not valid")?;
     if request.model.trim().is_empty() || request.model.chars().count() > 256 {
         return Err("model must contain 1 to 256 characters".into());
     }
@@ -355,11 +419,47 @@ mod tests {
     }
 
     #[test]
-    fn a_long_value_is_not_repeated_whole() {
-        let body = json!({"model": "image", "prompt": "a", "width": "1".repeat(100_000)});
-        let reason = parse(&body).unwrap_err();
-        assert!(reason.contains("invalid type: string \"111"), "{reason}");
-        assert!(reason.chars().count() <= crate::public_text::MAX_PUBLIC_REASON_CHARS);
+    fn a_field_of_the_wrong_kind_is_named_without_its_value() {
+        let whole = json!({"model": "image", "prompt": "a", "width": 64, "height": 64, "n": 1,
+            "size": "64x64", "response_format": "b64_json", "seed": 7});
+        parse(&whole).unwrap();
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/someone".into());
+        let reason = |name: &str, value: Value| {
+            let mut body = whole.clone();
+            body[name] = value;
+            parse(&body).unwrap_err()
+        };
+        for name in ["width", "height", "seed", "n"] {
+            let told = reason(name, json!("wide"));
+            assert!(told.starts_with(name), "{told}");
+            assert!(told.contains("must be a whole number"), "{told}");
+            for other in [
+                json!(home),
+                json!(format!("{home}/models")),
+                json!("1".repeat(100_000)),
+                json!([home]),
+                json!(-1),
+                json!(1.5),
+                json!(5_000_000_000_u64),
+            ] {
+                assert_eq!(reason(name, other), told);
+            }
+        }
+        for name in ["model", "prompt", "size", "response_format"] {
+            let told = reason(name, json!(["other"]));
+            assert!(told.starts_with(name) && told.contains("text"), "{told}");
+            assert_eq!(reason(name, json!([home])), told);
+        }
+        // Texts, but not ones that the field takes.
+        for name in ["size", "response_format"] {
+            assert_eq!(reason(name, json!(home)), reason(name, json!("other")));
+        }
+        let unknown = reason("steps", json!(home));
+        assert!(unknown.contains("\"steps\" is not supported"), "{unknown}");
+        assert_eq!(unknown, reason("steps", json!(30)));
+        assert_eq!(parse(&json!([home])), parse(&json!("other")));
+        let long = reason(&"s".repeat(100_000), json!(1));
+        assert!(long.chars().count() < 300, "{long}");
     }
 
     #[test]

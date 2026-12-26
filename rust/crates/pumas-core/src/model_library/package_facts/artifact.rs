@@ -5,6 +5,7 @@ use crate::models::{
     PackageArtifactKind, PackageClassReference, PackageFactStatus, ProcessorComponentFacts,
     ProcessorComponentKind, TransformersPackageEvidence,
 };
+use crate::providers::output_parsers::NAMED_TEMPLATES_DIR;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -523,19 +524,19 @@ async fn component_class_name(path: PathBuf, class_keys: &[&str]) -> Result<Opti
 }
 
 async fn chat_template_directory_facts(model_dir: &Path) -> Result<Vec<ProcessorComponentFacts>> {
-    let template_dir = model_dir.join("chat_templates");
+    let template_dir = model_dir.join(NAMED_TEMPLATES_DIR);
     if !tokio::fs::try_exists(&template_dir).await? {
         return Ok(Vec::new());
     }
     tokio::task::spawn_blocking(move || {
         let mut facts = Vec::new();
         for entry in std::fs::read_dir(template_dir).map_err(|err| PumasError::Io {
-            message: "Failed to read chat_templates directory".to_string(),
+            message: format!("Failed to read the {NAMED_TEMPLATES_DIR} directory"),
             path: None,
             source: Some(err),
         })? {
             let entry = entry.map_err(|err| PumasError::Io {
-                message: "Failed to read chat_templates entry".to_string(),
+                message: format!("Failed to read an entry of {NAMED_TEMPLATES_DIR}"),
                 path: None,
                 source: Some(err),
             })?;
@@ -549,7 +550,7 @@ async fn chat_template_directory_facts(model_dir: &Path) -> Result<Vec<Processor
             facts.push(ProcessorComponentFacts {
                 kind: ProcessorComponentKind::ChatTemplate,
                 status: PackageFactStatus::Present,
-                relative_path: Some(format!("chat_templates/{}", name)),
+                relative_path: Some(format!("{NAMED_TEMPLATES_DIR}/{name}")),
                 class_name: None,
                 message: None,
             });

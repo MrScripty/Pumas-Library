@@ -161,6 +161,61 @@ fn unknown_task_reason(subject: TaskSubject, tag: Option<&str>) -> String {
     }
 }
 
+/// The serving tasks a task tag names, or `None` for a tag that names none.
+///
+/// The one reading of a task tag: engine matching narrows a model's category
+/// with it, and a served model's operations are offered from it, so an
+/// operation offered has an engine that serving accepts. Takes Hugging Face
+/// tags and the library's own normalized names (`text->image`).
+pub fn task_tag_serving_tasks(tag: &str) -> Option<&'static [ServingTask]> {
+    use ServingTask::*;
+    let tag = tag.trim().to_ascii_lowercase().replace('_', "-");
+    Some(match tag.as_str() {
+        "text-generation"
+        | "text2text-generation"
+        | "text-to-text"
+        | "conversational"
+        | "question-answering"
+        | "translation"
+        | "summarization" => &[Chat, Completion],
+        // Audio-language models chat in text and take audio parts.
+        "audio-text-to-text" => &[Chat],
+        // Vision-language and omni models chat, with or without images.
+        "image-text-to-text"
+        | "text+image->text"
+        | "any-to-any"
+        | "visual-question-answering"
+        | "document-question-answering"
+        | "video-text-to-text"
+        | "text+video->text" => &[Chat, ImageToText],
+        // Plain image captioners are not chat models.
+        "image-to-text" | "image->text" => &[ImageToText],
+        "feature-extraction"
+        | "sentence-similarity"
+        | "text-embedding"
+        | "text->embedding"
+        | "image-feature-extraction"
+        | "image->embedding" => &[Embedding],
+        "text-ranking" | "text->ranking" => &[Reranking],
+        "text-classification" | "zero-shot-classification" => &[Decision],
+        "text-to-image"
+        | "text->image"
+        | "image-to-image"
+        | "image->image"
+        | "text-image-to-image"
+        | "text+image->image"
+        | "image-inpainting"
+        | "unconditional-image-generation" => &[ImageGeneration],
+        "image-to-3d" | "image->3d" | "text-to-3d" | "text->3d" => &[MeshGeneration],
+        "text-to-video" | "image-to-video" | "video-to-video" | "image-text-to-video" => {
+            &[VideoGeneration]
+        }
+        "automatic-speech-recognition" => &[SpeechRecognition],
+        "text-to-speech" | "text-to-audio" => &[SpeechGeneration],
+        _ => return None,
+    })
+}
+
 /// The serving tasks a category covers, narrowed by a declared task tag that
 /// belongs to it. Categories that span several tasks without a narrowing tag
 /// cover all of them; the answer's reason says which category it read.
@@ -173,22 +228,16 @@ fn category_serving_tasks(category: ModelType, declared_task: Option<&str>) -> V
         ModelType::Decision => vec![Decision],
         ModelType::Embedding => vec![Embedding],
         ModelType::Video => vec![VideoGeneration],
-        ModelType::Diffusion => match declared_task {
-            Some("image-to-3d" | "text-to-3d") => vec![MeshGeneration],
-            Some(_) => vec![ImageGeneration],
-            None => vec![ImageGeneration, MeshGeneration],
-        },
-        ModelType::Audio => match declared_task {
-            Some("automatic-speech-recognition") => vec![SpeechRecognition],
-            Some("text-to-speech" | "text-to-audio") => vec![SpeechGeneration],
-            None => vec![SpeechGeneration, SpeechRecognition],
-            // Audio classification, audio-to-audio, voice activity detection.
-            Some(_) => Vec::new(),
-        },
-        ModelType::Vision => match declared_task {
-            Some("image-feature-extraction") => vec![Embedding],
-            _ => Vec::new(),
-        },
+        // These span different kinds of work: the tag says which, and one no
+        // serving task covers (audio classification, segmentation) has none.
+        ModelType::Diffusion | ModelType::Audio | ModelType::Vision => {
+            match (declared_task, category) {
+                (Some(tag), _) => task_tag_serving_tasks(tag).unwrap_or_default().to_vec(),
+                (None, ModelType::Diffusion) => vec![ImageGeneration, MeshGeneration],
+                (None, ModelType::Audio) => vec![SpeechGeneration, SpeechRecognition],
+                (None, _) => Vec::new(),
+            }
+        }
         ModelType::Unknown => Vec::new(),
     }
 }

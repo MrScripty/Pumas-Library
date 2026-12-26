@@ -331,7 +331,7 @@ describe('LibraryVolumesPanel', () => {
       success: false,
       result: { outcome: 'refused', code: 'same_volume_as_primary', reason: '/home/me/x is on the same filesystem as the library' },
     });
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
 
     expect(await screen.findByRole('heading', { name: 'Library volumes' })).toBeVisible();
     expect(screen.getByText('Second drive')).toBeVisible();
@@ -355,7 +355,7 @@ describe('LibraryVolumesPanel', () => {
         reason: '/media/me/second-drive belongs to the library at /old/library, which cannot be checked',
       },
     });
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
 
     fireEvent.change(await screen.findByLabelText('Folder on another drive'), {
       target: { value: '/media/me/second-drive' },
@@ -382,7 +382,7 @@ describe('LibraryVolumesPanel', () => {
         reason: 'Second drive holds files of 1 model(s); move them to Main volume, or delete them, first',
       },
     });
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
     fireEvent.click(await screen.findByRole('button', { name: 'Remove Second drive' }));
     await waitFor(() => expect(unregisterLibraryVolume).toHaveBeenCalledWith(SECOND));
     expect(await screen.findByRole('alert')).toHaveTextContent('move them to Main volume');
@@ -402,7 +402,7 @@ describe('LibraryVolumesPanel', () => {
         },
       ],
     }));
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
     const notes = await screen.findByRole('list', { name: 'Library volume notes' });
     expect(notes).toHaveTextContent('removed when that volume is connected');
     expect(notes).toHaveTextContent('no link in this library points to');

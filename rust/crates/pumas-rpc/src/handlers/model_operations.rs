@@ -1742,29 +1742,8 @@ pub(super) fn semantic_task_evidence(metadata: &serde_json::Value) -> Option<&st
 pub(super) fn image_to_3d_task(task: &str) -> bool {
     matches!(task, "image-to-3d" | "image_to_3d" | "image->3d")
 }
-/// Hugging Face and normalized task names for rerankers.
-fn text_ranking_task(task: &str) -> bool {
-    matches!(task, "text-ranking" | "text_ranking" | "text->ranking")
-}
-fn text_embedding_task(task: &str) -> bool {
-    matches!(
-        task,
-        "feature-extraction"
-            | "feature_extraction"
-            | "text-embedding"
-            | "text_embedding"
-            | "sentence-similarity"
-            | "text->embedding"
-    )
-}
-/// Hugging Face and normalized task names for models that take text and
-/// images and produce text.
-fn vision_language_task(task: &str) -> bool {
-    matches!(
-        task,
-        "image-text-to-text" | "image_text_to_text" | "text+image->text" | "any-to-any"
-    )
-}
+/// Whether a served model with this task tag offers a capability, from the task
+/// reading engine matching uses. Without a tag, its library type decides.
 fn semantic_match(
     capability: Capability,
     task: Option<&str>,
@@ -1772,46 +1751,31 @@ fn semantic_match(
     provider: RuntimeProviderId,
 ) -> Option<bool> {
     if let Some(task) = task.filter(|task| !matches!(*task, "unknown" | "")) {
+        use pumas_library::{serving::task_tag_serving_tasks, ServingTask};
+        let named = task_tag_serving_tasks(task).unwrap_or_default();
+        let names = |work| named.contains(&work);
         return Some(match capability {
-            // Vision-language models (`image-text-to-text`) are chat models
-            // that also accept images; text-only requests are valid for them.
             Capability::ChatGeneration | Capability::TextGeneration => {
-                matches!(
-                    task,
-                    "text-generation"
-                        | "text_generation"
-                        | "text-to-text"
-                        | "text2text-generation"
-                        | "conversational"
-                        // Audio-language and omni models chat in text and
-                        // take audio (or any) parts their runtime declares.
-                        | "audio-text-to-text"
-                        | "any-to-any"
-                ) || vision_language_task(task)
+                names(ServingTask::Chat)
                     || (task == "text->text"
                         && matches!(model_type, Some("llm" | "language" | "text")))
             }
-            Capability::TextEmbedding => text_embedding_task(task),
+            Capability::TextEmbedding => {
+                // Tags of image embedders: `image-feature-extraction` and such.
+                names(ServingTask::Embedding) && !task.to_ascii_lowercase().starts_with("image")
+            }
             // Multimodal embedders (EmbeddingGemma 2) are published as
             // feature-extraction models; the loaded projector decides images.
-            Capability::MultimodalEmbedding => {
-                text_embedding_task(task)
-                    || matches!(task, "image-feature-extraction" | "image->embedding")
-            }
-            Capability::ImageGeneration => {
-                matches!(task, "text-to-image" | "text_to_image" | "text->image")
-            }
+            Capability::MultimodalEmbedding => names(ServingTask::Embedding),
+            Capability::ImageGeneration => names(ServingTask::ImageGeneration),
+            // The operation takes an image; no engine makes 3D from text.
             Capability::MeshGeneration => image_to_3d_task(task),
-            Capability::ImageToText => {
-                matches!(task, "image-to-text" | "image_to_text" | "image->text")
-                    || vision_language_task(task)
-            }
+            Capability::ImageToText => names(ServingTask::ImageToText),
             // Cross-encoder rerankers are published as text classifiers; the
             // recorded type comes from their single-logit head.
             Capability::Rerank => {
-                text_ranking_task(task)
-                    || (model_type == Some("reranker")
-                        && matches!(task, "text-classification" | "text_classification"))
+                names(ServingTask::Reranking)
+                    || (model_type == Some("reranker") && names(ServingTask::Decision))
             }
             _ => false,
         });

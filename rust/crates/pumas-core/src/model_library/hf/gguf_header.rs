@@ -243,7 +243,7 @@ fn explicit_selected_files(request: &DownloadRequest) -> Option<Vec<String>> {
 }
 
 /// The primary GGUFs a download selects, in the same priority as the
-/// download's own selection (explicit names, then the quantization substring,
+/// download's own selection (explicit names, then the quantization,
 /// then every LFS file). Only top-level files carry the evidence, as after
 /// download.
 fn primary_gguf_candidates(
@@ -260,7 +260,7 @@ fn primary_gguf_candidates(
                 request
                     .quant
                     .as_deref()
-                    .is_none_or(|quant| file.filename.contains(quant))
+                    .is_none_or(|quant| super::file_carries_quant(&file.filename, quant))
             })
             .map(|file| file.filename.clone())
             .collect(),

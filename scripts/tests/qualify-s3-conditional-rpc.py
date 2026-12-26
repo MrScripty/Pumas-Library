@@ -372,7 +372,7 @@ def qualify(binary):
                         if case in ["retry_changed", "retry_size"]:
                             check(source.calls[-1]["method"] == "HEAD" and len(source.calls) == 3, "changed selection must fail before GET")
                         else:
-                            check(source.calls[-1]["range"] == f"bytes=0-{len(source.data)-1}", "re-reserved RPC workspace must safely restart without live prefix proof")
+                            check(source.calls[-1]["range"] == f"bytes=1-{len(source.data)-1}", "retry must continue after the one retained byte")
                     outcome = "shutdown_drained" if terminal is None else terminal["result"]["status"]
                     saved = state(root)
                     records, receipts = saved["acquisitions"], saved["consumer_receipts"]

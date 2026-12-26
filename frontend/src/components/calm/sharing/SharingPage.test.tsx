@@ -515,6 +515,7 @@ describe('SharingPage: models and network options', () => {
       picked_models: [{ model_id: 'llm/qwen', alias: 'qwen' }, { model_id: 'llm/other' }],
     });
     const alias = screen.getByTestId('connector-alias-llm/qwen');
+    await waitFor(() => expect(alias).toBeEnabled());
     fireEvent.change(alias, { target: { value: 'qwen-small' } });
     fireEvent.blur(alias);
     await waitFor(() => expect(api.set_connector_policy).toHaveBeenLastCalledWith({

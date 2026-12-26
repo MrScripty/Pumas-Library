@@ -31,9 +31,10 @@ function provider(overrides: Partial<ConnectorCloudProvider> = {}): ConnectorClo
   };
 }
 
-function setup({ providers = [provider()], picked = [], run = vi.fn(() => Promise.resolve(true)) }: {
+function setup({ providers = [provider()], picked = [], busy = false, run = vi.fn(() => Promise.resolve(true)) }: {
   providers?: ConnectorCloudProvider[];
   picked?: ConnectorPickedCloudModel[];
+  busy?: boolean;
   run?: ReturnType<typeof vi.fn<Run>>;
 } = {}) {
   const outcome: ConnectorCloudModelsOutcome = {
@@ -59,7 +60,7 @@ function setup({ providers = [provider()], picked = [], run = vi.fn(() => Promis
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
   const policy = { picked_cloud_models: picked } as unknown as ConnectorPolicy;
-  render(<CloudSharing descriptor={descriptor} policy={policy} busy={false} run={run} />);
+  render(<CloudSharing descriptor={descriptor} policy={policy} busy={busy} run={run} />);
   const sent = async () => {
     const command = (run.mock.calls as unknown as [(client: typeof api) => Promise<unknown>][]).at(-1)?.[0];
     await command?.(api);
@@ -73,6 +74,11 @@ afterEach(() => {
 });
 
 describe('CloudSharing', () => {
+  it('changes no name while the list of shared models is being changed', () => {
+    setup({ picked: [{ model_id: 'openai:large', alias: 'big', offered: true }], busy: true });
+    expect(screen.getByTestId('connector-alias-openai:large')).toBeDisabled();
+  });
+
   it('asks to accept the notice of each provider, with its terms, before a model can be shared', async () => {
     const user = userEvent.setup();
     const { api, run } = setup();

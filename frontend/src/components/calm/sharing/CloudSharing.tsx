@@ -153,7 +153,7 @@ function PickedRow({ pick, provider, busy, onAlias, onStop }: {
         <i aria-hidden="true" />
         {offered ? 'Can be used' : 'Withdrawn'}
       </span>
-      <AliasInput key={alias} modelId={modelId} alias={alias} onSave={onAlias} />
+      <AliasInput key={alias} modelId={modelId} alias={alias} busy={busy} onSave={onAlias} />
     </li>
   );
 }

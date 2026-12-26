@@ -126,7 +126,7 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
                       {pick.served ? 'Served' : 'Not served'}
                     </span>
                   ) : <span />}
-                  {pick ? <AliasInput key={pick.alias} modelId={modelId} alias={pick.alias} onSave={(alias) => saveAlias(modelId, alias)} /> : <span />}
+                  {pick ? <AliasInput key={pick.alias} modelId={modelId} alias={pick.alias} busy={busy} onSave={(alias) => saveAlias(modelId, alias)} /> : <span />}
                 </li>
               );
             })}

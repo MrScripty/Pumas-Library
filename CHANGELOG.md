@@ -85,6 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   that a model, a capability or the source image cannot use is refused with
   the reason. The **Try it** panel lets you paint the mask over the image or
   load one from a file.
+- A masked image edit keeps the original pixels outside the mask, exactly, with
+  stable-diffusion.cpp and Torch models. Before, the whole picture came back
+  slightly changed. The edit starts inside the marked area over three pixels, so
+  its edge shows no line. Transparency, 16 bits per channel and the colour
+  profile of the source are kept. The answer's new `kept_area` says `exact`, or
+  `scaled` or `not_kept` with the reason, for example when the output's size is
+  not the source's.
 - Image editing with Torch models, with or without a mask. Z-Image,
   Qwen-Image, FLUX and other Diffusers packages that only made images from text
   now also take a source image, and a mask where Diffusers has an inpainting

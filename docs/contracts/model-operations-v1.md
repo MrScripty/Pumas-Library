@@ -473,7 +473,8 @@ which is proxied unchanged.
 
 A finite success has `contract_version`, the original `request_id`, and a
 tagged `result`: `text` with `text` and `finish_reason`; `embeddings` with finite
-float32 `vectors`; `image` with `png_base64` and `seed`; `decisions` as above;
+float32 `vectors`; `image` with `png_base64`, `seed` and, for a masked edit,
+[`kept_area`](#masks); `decisions` as above;
 `relevance_scores` as above; or `audio`, the [audio primitive](#speech). Only recognized text
 finish reasons (`stop`, `length`, `content_filter`) are accepted. The projection
 checks a single text choice, embedding count/index/dimension coherence, and
@@ -998,21 +999,50 @@ but every runtime cuts them at that level, so grey gives no gradual blend.
 stable-diffusion.cpp does so itself; for Torch, Pumas cuts the mask before it
 reaches the pipeline.
 
-**The kept area is close to the source, not identical.** The runtime keeps the
-source's latents there and decodes the whole image again, so its pixels drift
-slightly (measured for
-[stable-diffusion.cpp](../runtimes/stable-diffusion-cpp.md#edit-part-of-an-image)
-and [Torch](../runtimes/torch-image-editing.md#what-stays-the-same)),
-and the mask's edge follows the model's latent grid. Pumas does not paste the
-original pixels back.
+**The kept area is the source's own pixels.** Runtimes decode the whole
+picture again, so what they return is slightly off everywhere. After any
+runtime, Pumas puts the source back: where the mask is below 50% brightness, the
+answer's pixel equals the source's, bit for bit. The change begins inside the
+marked area. Its first three pixels from the edge are mixed with the source (a
+quarter, a half and three quarters of the runtime's picture), so the edge shows
+no line; from the fourth on, the pixel is the runtime's. The result says what
+became of the kept area:
+
+```json
+{"kind": "image", "png_base64": "...", "seed": 7, "kept_area": {"state": "exact"}}
+```
+
+| `kept_area.state` | The area the mask keeps |
+| --- | --- |
+| `exact` | Equals the source, pixel for pixel. A mask that is white everywhere keeps nothing: this state, and the runtime's picture as it is. |
+| `scaled` | The source, scaled to the output because their sizes differ. It has the source's colours, but not its exact pixels. |
+| `not_kept` | The runtime's pixels, slightly off. The output has more pixels than Pumas decodes (the `image_pixels` bound, 4096 on a side), or the runtime returned another size than was asked for. |
+
+`scaled` and `not_kept` come with a `reason`. `kept_area` is absent from a result
+whose request had no mask, and from versions before 0.10.0.
+
+- **Transparency** of the source is kept, and the marked area is opaque.
+- **16-bit** sources give a 16-bit PNG. **Grey** sources give a colour PNG with
+  the same greys.
+- **Colour profile.** The PNG carries the source's profile (or gamma and the
+  like), because its numbers mean what they did there. A profile for grey is
+  left out, as it cannot describe a colour picture.
+- **JPEG** pixels are those the file decodes to. **WebP** is not an accepted
+  encoding, so convert it first.
+- One request gives one image, so there is no batch to consider.
 
 **Output size.** `width` and `height` may differ from the source's. The runtime
 crops the centre of the source and of the mask to the output's shape and scales
 both alike, so they stay aligned; an output of another shape loses the edges.
-Ask for the source's own shape to keep all of it. Exif orientation tags are not
-applied to a source or a mask; both are read as their pixels are stored. An
+Ask for the source's own size to keep all of it exactly. An output that only
+crops the source, such as 1024x640 of a 1024x1024 picture, is `exact` too. An
 unmasked image that a model takes as a reference is not cropped: the model sees
 all of it.
+
+**Orientation.** Exif orientation tags are not applied to a source or a mask;
+both are read as their pixels are stored. The answer is stored the same way and
+carries no Exif, so a photo that relies on its tag comes back unrotated. Turn it
+before you send it.
 
 `strength` (0 to 1) sets how far the source may change where it may change at
 all: near 0 the masked area stays close to the source, at 1 it is redrawn from

@@ -184,6 +184,7 @@ function ResultView({ capability, result, inputs }: { capability: string; result
         <div>
           <img src={`data:image/png;base64,${result.png_base64}`} alt={result.seed === null ? 'Generated from the prompt' : `Generated from the prompt, seed ${result.seed}`} style={{ width: '100%', borderRadius: 8 }} />
           {result.seed !== null && <p className="note">seed {result.seed}</p>}
+          {result.kept_area_reason !== undefined && <p className="note">Outside the mask: {result.kept_area_reason}</p>}
         </div>
       );
     case 'mesh':

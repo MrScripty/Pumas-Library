@@ -41,8 +41,17 @@ from image_input import EncodedImage, UnusableImage, decode_image, max_image_pix
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-# Output-transport bound matching the Rust client's decoded-PNG limit.
-MAX_PNG_BYTES = 8 * 1024 * 1024
+
+
+def max_png_bytes(width: int, height: int) -> int:
+    """The largest PNG a picture of this size can need.
+
+    PNG falls back to storing pixels as they are, so four bytes a pixel, the
+    container's framing and room for metadata cover every picture. The Rust
+    client derives the same bound (``max_png_bytes`` in ``torch_client.rs``).
+    """
+    pixels = width * height * 4
+    return pixels + pixels // 64 + 64 * 1024
 
 
 class ImageRequest(BaseModel):
@@ -230,8 +239,26 @@ async def owned_generation(
         output = io.BytesIO()
         image.save(output, format="PNG")
         content = output.getvalue()
-        if image.size != (width, height) or len(content) > MAX_PNG_BYTES:
-            raise failure(502, "invalid_backend_response", "Runtime returned an invalid image")
+        if image.size != (width, height):
+            made_width, made_height = image.size
+            raise failure(
+                502,
+                "invalid_backend_response",
+                f"The model made a {made_width}x{made_height} picture"
+                f" instead of the requested {width}x{height}",
+                made_width=made_width,
+                made_height=made_height,
+            )
+        max_bytes = max_png_bytes(width, height)
+        if len(content) > max_bytes:
+            raise failure(
+                502,
+                "invalid_backend_response",
+                f"The finished {width}x{height} picture is {len(content)} bytes;"
+                f" a picture of that size takes at most {max_bytes}",
+                png_bytes=len(content),
+                max_png_bytes=max_bytes,
+            )
         result = {
             "png_base64": base64.b64encode(content).decode("ascii"),
             "seed": seed,

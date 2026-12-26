@@ -228,11 +228,26 @@ async fn controlled_stream_body(
         disconnect: None,
         shutdown: crate::server::ShutdownRequest::default(),
         session_stop,
+        engine: None,
         _permit: permits.clone().try_acquire_owned().unwrap(),
     };
     let body = gateway_stream::progressive_response(response, lifetime, max_bytes, None, caller)
         .into_body();
     (body, permits, backend, release)
+}
+
+#[test]
+fn an_event_split_between_chunks_is_known_to_be_whole() {
+    let whole = |chunks: &[&str]| {
+        let mut sent = gateway_stream::SentEnd::default();
+        chunks.iter().for_each(|chunk| sent.push(chunk.as_bytes()));
+        sent.is_whole()
+    };
+    assert!(whole(&[]));
+    assert!(whole(&["data: 1\n", "\n", ""]));
+    assert!(whole(&["data: 1\r\n", "\r", "\n"]));
+    assert!(!whole(&["data: 1\n\n", "data"]));
+    assert!(!whole(&["data: 1\r\n"]));
 }
 
 #[tokio::test]

@@ -1,6 +1,8 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { Banknote, Clock, Layers, Power, RefreshCw } from 'lucide-react';
 import type { RemoteProviderView } from '@pumas/desktop-contract';
+import { useAccessPolicy } from '../../../hooks/useAccessPolicy';
+import { useCallers } from '../../../hooks/useCallers';
 import { useRemoteProviders, type ProviderChange } from '../../../hooks/useRemoteProviders';
 import { ExternalLink } from '../../ui/ExternalLink';
 import { Tooltip } from '../../ui';
@@ -9,8 +11,10 @@ import { Fact } from '../Fact';
 import { PageHead } from '../PageHead';
 import { themedImageSrc } from '../engines';
 import type { ResolvedTheme } from '../useThemePreference';
+import { Budgets } from '../budgets/Budgets';
 import { FormResult, RefusalKeeper, useAction } from './FormResult';
 import { ProviderCatalog } from './ProviderCatalog';
+import { ProviderAccess } from './ProviderAccess';
 import { ProviderKey, ProviderNotice, ProviderSettings } from './ProviderSetup';
 import { ageText, sourceText, stateText } from './cloudText';
 
@@ -84,6 +88,10 @@ function ringState(provider: RemoteProviderView): EngineState {
 
 function ProviderPage({ provider, busy, refreshing, change: changeProvider, refresh, theme }: PageProps) {
   const { id, status } = provider;
+  const access = useAccessPolicy();
+  // How many answers the owner tried here: each can use up a budget.
+  const [tried, setTried] = useState(0);
+  const onTried = useCallback(() => setTried((count) => count + 1), []);
   const change = useCallback((wanted: ProviderChange) => changeProvider(id, wanted), [changeProvider, id]);
   // The buttons of the page head; every form shows its own result.
   const head = useAction(`${id}/head`, useCallback(
@@ -175,11 +183,27 @@ function ProviderPage({ provider, busy, refreshing, change: changeProvider, refr
           {!provider.notice.accepted && <ProviderNotice provider={provider} busy={busy} change={change} />}
           {status && <ProviderFacts provider={provider} />}
           <ProviderKey provider={provider} busy={busy} change={change} />
-          {status && <ProviderCatalog provider={provider} change={change} busy={busy} />}
+          {status && <ProviderAccess provider={provider} access={access} />}
+          {status && <ProviderBudgets provider={provider} tried={tried} />}
+          {status && <ProviderCatalog provider={provider} change={change} busy={busy} access={JSON.stringify(access.policy?.grants)} onTried={onTried} />}
           <ProviderSettings provider={provider} busy={busy} change={change} />
         </>
       )}
     </article>
+  );
+}
+
+function ProviderBudgets({ provider, tried }: { provider: RemoteProviderView; tried: number }) {
+  const callers = useCallers();
+  const providers = useMemo(() => new Map([[provider.id, provider.display_name]]), [provider.id, provider.display_name]);
+  return (
+    <section className="section" aria-labelledby="cloud-budgets-h">
+      <div className="sec-h">
+        <h2 id="cloud-budgets-h">Budgets</h2>
+        <p>A request that could pass one is refused before it is sent</p>
+      </div>
+      <Budgets providers={providers} callers={callers} provider={provider.id} version={JSON.stringify([provider.status, tried])} />
+    </section>
   );
 }
 

@@ -1,13 +1,17 @@
 import { useMemo, useRef, useState } from 'react';
 import { Ban, Copy, KeyRound, Plug, Plus, RefreshCw, User, X } from 'lucide-react';
+import type { RemoteProviderView } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import type { AccessGrant, AccessPolicyResponse, AccessPrincipal, EndpointKeyRecord } from '../../../types/api-access';
 import { useAccessPolicy } from '../../../hooks/useAccessPolicy';
+import { callersOf } from '../../../hooks/useCallers';
+import { useRemoteProviders } from '../../../hooks/useRemoteProviders';
 import { takeFocus } from '../../../utils/takeFocus';
 import { ConfirmationDialog } from '../../ConfirmationDialog';
 import { Tooltip } from '../../ui';
 import { RowAct } from '../RowAct';
-import { formatDay, operationsText, selectorText } from './accessText';
+import { Budgets } from '../budgets/Budgets';
+import { formatDay, isCloud, operationsText, selectorText } from './accessText';
 import { AddGrant } from './AddGrant';
 
 interface AccessPageProps {
@@ -69,6 +73,9 @@ interface PolicyProps extends AccessPageProps {
 }
 
 function Policy({ policy, libraryModels, busy, change, onCopy, onShowSharing }: PolicyProps) {
+  const { providers } = useRemoteProviders();
+  const cloudNames = useMemo(() => new Map((providers ?? []).map((provider) => [provider.id, provider.display_name])), [providers]);
+  const callers = useMemo(() => callersOf(policy), [policy]);
   const [making, setMaking] = useState(false);
   const [issued, setIssued] = useState<Issued | null>(null);
   // One value at a time: making another would take this one away unseen.
@@ -98,6 +105,9 @@ function Policy({ policy, libraryModels, busy, change, onCopy, onShowSharing }: 
         operations={policy.operations}
         libraryModels={libraryModels}
         models={models}
+        cloud={(providers ?? []).filter((provider) => provider.enabled)}
+        cloudNames={cloudNames}
+        callers={callers}
         busy={busy}
         canReplace={makesKeys}
         change={change}
@@ -262,6 +272,10 @@ interface PrincipalRowProps {
   operations: readonly string[];
   libraryModels: readonly ModelInfo[];
   models: ReadonlyMap<string, ModelInfo>;
+  /** The cloud providers that are on. */
+  cloud: readonly RemoteProviderView[];
+  cloudNames: ReadonlyMap<string, string>;
+  callers: ReturnType<typeof callersOf>;
   busy: boolean;
   canReplace: boolean;
   change: Change;
@@ -272,9 +286,15 @@ interface PrincipalRowProps {
 
 /** One principal: its name, what it is granted, and what can be changed. */
 function PrincipalRow({
-  principal, endpointKey, grants, operations, libraryModels, models, busy, canReplace, change, onShowSharing, onRotate, onRevoke,
+  principal, endpointKey, grants, operations, libraryModels, models, cloud, cloudNames, callers, busy, canReplace, change, onShowSharing, onRotate, onRevoke,
 }: PrincipalRowProps) {
   const [adding, setAdding] = useState(false);
+  const [pickingCloud, setPickingCloud] = useState(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
+  const stopAdding = () => {
+    setAdding(false);
+    setPickingCloud(false);
+  };
   const [asking, setAsking] = useState<'rotate' | 'revoke' | null>(null);
   // Takes focus when the grant that had it is gone.
   const granted = useRef<HTMLUListElement>(null);
@@ -301,7 +321,7 @@ function PrincipalRow({
             <GrantChip
               key={grant.id}
               grant={grant}
-              name={selectorText(grant.selector, models)}
+              name={selectorText(grant.selector, models, cloudNames)}
               removable={!grant.built_in && !principal.shares_by_name}
               busy={busy}
               onRemove={async () => {
@@ -316,22 +336,33 @@ function PrincipalRow({
             operations={operations}
             grants={grants}
             libraryModels={libraryModels}
+            cloud={cloud}
+            onlyCloud={isOwner}
             busy={busy}
-            onCancel={() => setAdding(false)}
+            budgetOpen={budgetOpen}
+            onPickCloud={setPickingCloud}
+            onCancel={stopAdding}
             onAdd={async (selector, chosen) => {
               const answer = await change((api) =>
                 api.set_access_grant({ principal: principal.principal, selector, operations: chosen }),
               );
-              if (answer) setAdding(false);
+              if (answer) stopAdding();
             }}
           />
         )}
+        {!principal.shares_by_name && (pickingCloud || budgetOpen || grants.some((grant) => isCloud(grant.selector, cloudNames))) && (
+          <div role="group" aria-label={`Budgets of ${principal.name}`}>
+            <span className="lbl">{isOwner ? 'Budgets for cloud models. You and apps that send no key may use them without one.' : 'Budgets for cloud models. They are refused without one that covers this caller.'}</span>
+            <Budgets providers={cloudNames} callers={callers} principal={principal.principal} onEditing={setBudgetOpen} />
+          </div>
+        )}
       </div>
       <div className="actions">
+        {principal.shares_by_name && cloud.length > 0 && <span className="note">Cloud models cannot be shared yet</span>}
         {principal.shares_by_name ? (
           <button type="button" className="btn quiet" onClick={onShowSharing}>Choose in Sharing</button>
         ) : (
-          !isOwner && (
+          (!isOwner || cloud.length > 0) && (
             <RowAct label={`Let ${principal.name} use a model`} disabled={busy || adding} onClick={() => setAdding(true)}>
               <Plus className="i sm" aria-hidden="true" />
             </RowAct>

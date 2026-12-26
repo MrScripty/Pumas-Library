@@ -41,7 +41,7 @@ pub(super) struct VolumeReading {
     /// The volume's database as it was then.
     database: Option<DatabaseStamp>,
     /// When to read it again, though it stays connected.
-    again_at: Option<Instant>,
+    pub(super) again_at: Option<Instant>,
 }
 
 /// Size, time and identity of a volume's database: another one means that
@@ -98,7 +98,7 @@ pub(super) fn being_switched(model_id: &str) -> VolumeRefusal {
     )
 }
 
-fn change_refusal(reason: impl Into<String>) -> PumasError {
+pub(crate) fn change_refusal(reason: impl Into<String>) -> PumasError {
     PumasError::Validation {
         field: "library_volumes".into(),
         message: reason.into(),
@@ -468,7 +468,7 @@ impl ModelLibrary {
     }
 
     /// [`Self::look_after_volumes_unless_busy`], after waiting for the library.
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     pub(crate) fn look_after_volumes(&self, control: &CopyControl) -> Result<bool> {
         loop {
             if let Some(waiting) = self.look_after_volumes_unless_busy(control)? {
@@ -720,7 +720,12 @@ impl ModelLibrary {
         if self.index.has_homes_schema().map_err(broken)? {
             self.index
                 .take_home_records(id, &library, &found, |record, stored| {
-                    self.write_details(record, stored)
+                    self.write_details(record, stored).map_err(|error| {
+                        PumasError::Other(format!(
+                            "the details of {} could not be written: {error}",
+                            record.id
+                        ))
+                    })
                 })
                 .map_err(broken)?;
         }
@@ -1099,10 +1104,22 @@ impl ModelLibrary {
             &aside,
             &self.volumes.closing,
         )?;
-        if result.home_written {
+        let mut home_written = result.home_written;
+        if let Some(payload) = payload {
+            home_written |= self.record_equal_weights(payload, &folder, &result.equal)?;
+        }
+        if home_written {
             // An older copy of the drive, put back later, is told by this.
             self.index
                 .note_volume_change(&home.volume_id, &volume_library(root))?;
+        }
+        for weight in &result.equal {
+            let relative = &weight.file.relative;
+            homes::link_unchanged(
+                &main.join(relative),
+                &folder.join(relative),
+                weight.before.as_ref(),
+            )?;
         }
         if let Some(payload) = payload.filter(|_| settled != before) {
             settled.write(&self.library_root, payload)?;
@@ -1320,15 +1337,59 @@ impl ModelLibrary {
                 self.index
                     .note_volume_change(&home.volume_id, &volume_library(&root))?;
                 self.volumes.stop("add: weight recorded")?;
-                replace_with_symlink(&source, &folder.join(relative), "home")?;
+                // Saving the records can take long enough for another version.
+                let linked =
+                    homes::link_unchanged(&source, &folder.join(relative), before.as_ref())?;
                 self.volumes.stop("add: link made")?;
-                Ok(true)
+                Ok(linked)
             });
         let _ = std::fs::remove_dir_all(&staging);
+        let at_home = homes::exists(&home_dir(&root, model_id).join(relative));
+        if at_home && !matches!(copied, Ok(true)) {
+            // Both sides have it now, and reading the volume compares them.
+            let wait = if copied.is_ok() {
+                Duration::ZERO
+            } else {
+                TRY_AGAIN
+            };
+            if let Some(reading) = lock(&self.volumes.readings).get_mut(&home.volume_id) {
+                reading.again_at = Some(Instant::now() + wait);
+            }
+        }
         if matches!(copied, Ok(true)) {
             self.report_added(home, relative, None);
         }
         copied
+    }
+
+    /// `true` when one was not recorded: the work that brought it to the home
+    /// was stopped, or a person did.
+    fn record_equal_weights(
+        &self,
+        payload_id: &str,
+        folder: &Path,
+        equal: &[homes::EqualWeight],
+    ) -> Result<bool> {
+        if equal.is_empty() {
+            return Ok(false);
+        }
+        let manifest = self.volumes.journals.read_manifest(payload_id)?;
+        let unrecorded: Vec<_> = equal
+            .iter()
+            .map(|weight| &weight.file)
+            .filter(|file| {
+                manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.file(&file.relative))
+                    .is_none_or(|known| known.sha256 != file.sha256)
+            })
+            .cloned()
+            .collect();
+        if unrecorded.is_empty() {
+            return Ok(false);
+        }
+        self.record_new_weights(payload_id, folder, &unrecorded)?;
+        Ok(true)
     }
 
     pub(super) fn record_new_weights(

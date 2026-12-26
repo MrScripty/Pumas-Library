@@ -338,12 +338,13 @@ fn an_index_that_cannot_be_shrunk_now_says_why() {
     let (index, _temp) = index_with_profile();
     bloat(&index, 20_000, false);
     let room = index.space().unwrap();
-    let (reason, detail) = index
-        .no_room_to_shrink(room, |_| Ok(room.content_bytes))
+    let folder = std::path::Path::new(".");
+    let (reason, detail) = room
+        .no_room_to_shrink(folder, |_| Ok(room.content_bytes))
         .unwrap();
     assert!(reason.contains("free disk space"), "{reason}");
     assert!(detail.contains(&room.content_bytes.to_string()), "{detail}");
-    assert!(index.no_room_to_shrink(room, |_| Ok(u64::MAX)).is_none());
+    assert!(room.no_room_to_shrink(folder, |_| Ok(u64::MAX)).is_none());
 }
 
 /// Opening an unchanged index writes nothing, not even a row number.

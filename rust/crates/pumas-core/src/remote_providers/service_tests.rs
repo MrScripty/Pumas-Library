@@ -865,6 +865,28 @@ async fn a_rate_limit_gives_its_retry_time_and_a_network_failure_its_reason() {
     assert!(provider.due().unwrap() >= retry);
     let limited = bench.service.model("anthropic:example-large-1").unwrap();
     assert_eq!(limited.unavailable().unwrap().0, "rate_limited");
+    // A request sent before that may still be answered, or be told less.
+    let generation = provider.lock().generation();
+    for (state, retry_at) in [
+        (ProviderState::Reachable, None),
+        (ProviderState::RateLimited, None),
+        (
+            ProviderState::RateLimited,
+            Some(time_text(Utc::now() + chrono::TimeDelta::seconds(5))),
+        ),
+    ] {
+        let status = ProviderStatus {
+            state,
+            reason: None,
+            retry_at,
+            observed_at: now_text(),
+        };
+        assert!(!provider.observe(generation, status.clone()));
+        let mut read = provider.lock().catalog.clone();
+        read.status = Some(status);
+        assert!(bench.service.keep(provider, read, generation).await);
+        assert_eq!(provider.lock().catalog.waits_until(), Some(retry));
+    }
     // Until then neither a refresh nor turning it off and on contacts it.
     bench.api.seen();
     let refused = bench.service.refresh("anthropic").await.unwrap_err();
@@ -877,10 +899,21 @@ async fn a_rate_limit_gives_its_retry_time_and_a_network_failure_its_reason() {
         assert!(!bench.set(change).await.unwrap().refreshing);
     }
     assert!(bench.api.seen().is_empty());
-    provider.lock().catalog.status.as_mut().unwrap().retry_at = None;
 
+    // Another key does not have to wait, also when it is saved while the
+    // provider is off and Pumas starts again before it is on.
+    let change = |enabled| RemoteProviderChange {
+        enabled: Some(enabled),
+        credential: Some(CredentialChange::Save("another-key".into())),
+        ..Default::default()
+    };
+    bench.set(change(false)).await.unwrap();
+    let again = bench.restarted();
+    let provider = again.provider("anthropic").unwrap();
+    assert_eq!(provider.lock().catalog.waits_until(), None);
     bench.api.on("/v1/models", ok("not json"));
-    let (failed, reason) = state(&bench.refreshed().await);
+    assert!(bench.set(change(true)).await.unwrap().refreshing);
+    let (failed, reason) = state(&bench.settled().await);
     assert_eq!(failed, ProviderState::ProviderError);
     assert!(reason.contains("not in a form Pumas knows"), "{reason}");
 }

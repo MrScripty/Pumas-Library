@@ -12,7 +12,7 @@
 use super::volume_homes::{is_volume_refusal, DATABASE_BYTES};
 use super::*;
 use crate::index::{ModelHome, VolumeIndex};
-use crate::model_library::volumes::filesystem::{in_use_hint, keeps_renamed_folders};
+use crate::model_library::volumes::filesystem::keeps_renamed_folders;
 use crate::model_library::volumes::homes::{complete, make_parents, rename_folder, Use};
 use crate::model_library::volumes::journal::hash_file;
 use crate::model_library::volumes::{HeldBackModel, VolumeCompletion};
@@ -525,18 +525,6 @@ impl ModelLibrary {
         if is_volume_refusal(error) {
             if let Err(refusal) = self.volumes.changeable_root(&journal.volume_id) {
                 return refusal;
-            }
-        }
-        if let PumasError::Io {
-            source: Some(source),
-            ..
-        } = error
-        {
-            if let Some(hint) = in_use_hint(source) {
-                return VolumeRefusal::new(
-                    VolumeRefusalCode::FileInUse,
-                    format!("the folder of {model_id} could not be changed ({error}); {hint}"),
-                );
             }
         }
         let (code, reason) = self.copy_failure(journal, error);

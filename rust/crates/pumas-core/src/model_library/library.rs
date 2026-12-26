@@ -28,7 +28,7 @@ mod publication_observation;
 mod retained_publication;
 pub use retained_publication::RetainedImportOutcome;
 mod volume_moves;
-pub(crate) use volume_moves::{is_volume_refusal, VolumeService};
+pub(crate) use volume_moves::{change_refusal, is_volume_refusal, VolumeService};
 #[cfg(test)]
 mod record_durability_tests;
 #[cfg(test)]
@@ -2231,10 +2231,19 @@ impl ModelLibrary {
                 };
 
             if let Some(id) = self.get_model_id(model_dir) {
-                if self
+                let moved = match self
                     .follow_moved_folder(&id, model_dir, &mut metadata)
-                    .await?
+                    .await
                 {
+                    Ok(moved) => moved,
+                    // Its volume takes no change now. The others go on.
+                    Err(error) if is_volume_refusal(&error) => {
+                        result.errors.push((model_dir.clone(), error.to_string()));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                if moved {
                     expected = self.index.get(&id)?;
                 } else if let Some(other) = self.another_models_folder(&id, model_dir, &metadata)? {
                     let error = Self::another_models_folder_error(&id, &other);
@@ -5904,15 +5913,29 @@ impl ModelLibrary {
 
                 // Before a copy is judged by its records, and before the old ID
                 // in its metadata is gone.
+                let mut waits = false;
                 for entry in entries.iter().filter(|entry| entry.model_dir.exists()) {
                     let folder = authority.root().resolve(&entry.model_dir)?;
                     if let Some(metadata) = folder.read_model_metadata()? {
-                        mutated |= self.carry_records_of_moved_folder(
+                        match self.carry_records_of_moved_folder(
                             &entry.model_id,
                             &entry.model_dir,
                             &metadata,
-                        )?;
+                        ) {
+                            Ok(carried) => mutated |= carried,
+                            Err(error) if is_volume_refusal(&error) => {
+                                tracing::info!(model_id = entry.model_id, %error, "Duplicate cleanup passes over a model that waits for its volume");
+                                waits = true;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
+                }
+                if waits {
+                    report.unresolved_duplicate_dirs += entries.len() - 1;
+                    report.unresolved_duplicate_groups += 1;
+                    mutation.finish_success()?;
+                    continue;
                 }
 
                 for duplicate in entries.iter().skip(1) {

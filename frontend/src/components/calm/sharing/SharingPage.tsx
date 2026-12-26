@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Activity, Bookmark, CircleArrowUp, Info, MessagesSquare, Power, Share2, Sigma, Square } from 'lucide-react';
 import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
@@ -261,6 +262,15 @@ function SharingActions({ id, sharing, stopping, busy, run }: {
   busy: boolean;
   run: Run;
 }) {
+  // Another change does not hold these up: a click that is lost goes on
+  // costing the owner money.
+  const [asked, setAsked] = useState<'now' | 'drain' | null>(null);
+  const stop = (how: 'now' | 'drain') => {
+    setAsked(how);
+    void run((api) => api.set_connector_sharing(id, false, how === 'now')).then(() => (
+      setAsked((current) => (current === how ? null : current))
+    ));
+  };
   if (!sharing) {
     return (
       <button
@@ -282,8 +292,8 @@ function SharingActions({ id, sharing, stopping, busy, run }: {
           type="button"
           className="btn quiet"
           data-testid="connector-stop-now"
-          disabled={busy}
-          onClick={() => void run((api) => api.set_connector_sharing(id, false, true))}
+          disabled={asked === 'now'}
+          onClick={() => stop('now')}
         >
           Stop now
         </button>
@@ -293,8 +303,8 @@ function SharingActions({ id, sharing, stopping, busy, run }: {
           type="button"
           className="btn"
           data-testid="connector-stop"
-          disabled={busy || stopping}
-          onClick={() => void run((api) => api.set_connector_sharing(id, false, false))}
+          disabled={stopping || asked !== null}
+          onClick={() => stop('drain')}
         >
           <Square className="i sm" aria-hidden="true" />
           Stop sharing
@@ -323,7 +333,10 @@ function LiveFacts({ descriptor, status, busy, run }: {
   run: Run;
 }) {
   const install = status.install;
-  const shared = status.policy.served_models.flatMap((model) => (model.shared_as ? [model.shared_as] : []));
+  const shared = [
+    ...status.policy.served_models.flatMap((model) => (model.shared_as ? [model.shared_as] : [])),
+    ...(status.policy.picked_cloud_models ?? []).filter((model) => model.offered).map((model) => model.alias),
+  ];
   const provenance =
     install.state === 'installed'
       ? (install.source === 'release'

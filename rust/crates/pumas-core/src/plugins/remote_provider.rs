@@ -64,6 +64,11 @@ pub struct Remote {
     /// Community Tokens gateway). `baseUrl` is then the default.
     #[serde(default)]
     pub base_url_override: bool,
+    /// The network whose members' computers run the models, by its id in the
+    /// connector manifest that shares models with it. A request to such a
+    /// model must not come from a connector: it could go round for ever.
+    #[serde(default)]
+    pub shared_network: Option<String>,
     /// The provider's page where the owner makes a key.
     #[serde(default)]
     pub keys_url: Option<String>,
@@ -742,6 +747,11 @@ pub struct RequestRules {
     /// request can cost unknown.
     #[serde(default)]
     pub fields: BTreeSet<String>,
+    /// Fields sent for every caller but the owner, whatever that caller gives:
+    /// what turns off something the owner's account adds to each request and
+    /// is charged for.
+    #[serde(default)]
+    pub for_others: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -930,6 +940,7 @@ impl RemoteProviderManifest {
         for (endpoint, rules) in &pipeline.request {
             let named = |name: &String| {
                 rules.defaults.contains_key(name)
+                    || rules.for_others.contains_key(name)
                     || rules.rename.contains_key(name)
                     || rules.rename.values().any(|to| to == name)
                     || rules.fields.contains(name)
@@ -943,6 +954,11 @@ impl RemoteProviderManifest {
                      the user to the provider",
                     REFUSED_FIELDS.join(", ")
                 ));
+            }
+        }
+        if let Some(network) = &self.remote.shared_network {
+            if !is_app_id(network) {
+                fail(format!("remote.sharedNetwork {network:?} is not an id"));
             }
         }
         if let Some(cap) = &self.remote.price_cap {

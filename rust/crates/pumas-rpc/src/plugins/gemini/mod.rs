@@ -26,6 +26,10 @@ impl Adapter for Gemini {
         endpoint == GatewayEndpointKey::Chat
     }
 
+    fn signs_tool_calls(&self) -> bool {
+        true
+    }
+
     fn call(&self, asked: Asked<'_>) -> Result<Call, String> {
         let asked_for = &asked.body;
         chooses_other_model(asked_for)?;

@@ -3,6 +3,8 @@
 #[cfg(feature = "inference-plugins")]
 mod access;
 #[cfg(feature = "inference-plugins")]
+pub(crate) mod cloud_sharing;
+#[cfg(feature = "inference-plugins")]
 pub(crate) mod connectors;
 mod conversion;
 #[cfg(feature = "inference-plugins")]
@@ -2366,6 +2368,10 @@ async fn dispatch_method(
         "get_connector_status" => boxed(|| connectors::get_connector_status(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "install_connector" => boxed(|| connectors::install_connector(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "list_connector_cloud_models" => {
+            boxed(|| connectors::list_connector_cloud_models(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
         "list_connector_versions" => {
             boxed(|| connectors::list_connector_versions(state, params)).await

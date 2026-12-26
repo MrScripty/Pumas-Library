@@ -908,6 +908,40 @@ async fn a_payload_shared_by_two_models_is_kept_until_neither_uses_it() {
     assert_eq!(payload_count(&fixture.drive), 0);
 }
 
+/// A copy that a move back left on its drive goes once every file is
+/// somewhere else, also in another version, and never before.
+#[tokio::test]
+async fn a_leftover_payload_stays_while_a_file_is_missing() {
+    let mut fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let files = ["a.gguf", "b.gguf"];
+    let dir = add_model(&fixture.library, MODEL, &files).await;
+    place_as_v0_9(&fixture, MODEL, &volume);
+    fixture
+        .library
+        .set_volume_crash_point(Some((JournalPhase::Cleaning, 0)));
+    let status = move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+    std::fs::write(dir.join("a.gguf"), b"another version").unwrap();
+    std::fs::remove_file(dir.join("b.gguf")).unwrap();
+    restart(&mut fixture).await;
+    assert_eq!(payload_count(&fixture.drive), 1, "the only copy of b.gguf");
+    let report = report(&fixture.library).await;
+    let pending = report
+        .issues
+        .iter()
+        .find(|issue| issue.code == LibraryVolumeIssueCode::CleanupPending)
+        .unwrap();
+    assert!(pending.reason.contains("b.gguf"), "{}", pending.reason);
+    std::fs::write(dir.join("b.gguf"), weights("b.gguf")).unwrap();
+    restart(&mut fixture).await;
+    assert_eq!(payload_count(&fixture.drive), 0);
+    assert_eq!(
+        std::fs::read(dir.join("a.gguf")).unwrap(),
+        b"another version"
+    );
+}
+
 /// A lost volume registry: registering the folder again adopts the volume
 /// under its own ID, so models placed on it are online again.
 #[tokio::test]

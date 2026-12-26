@@ -766,7 +766,7 @@ async fn an_absurd_count_does_not_stop_the_ledger() {
     let tokens = BudgetLimit::Tokens { amount: u64::MAX };
     let set = budget(BudgetPeriod::Month, tokens);
     let budgets = ledger.set_budget(set).await.unwrap();
-    let all = (3 * i128::from(i64::MAX)).to_string();
+    let all = (3 * charge::MOST_COUNTED).to_string();
     assert_eq!(
         (budgets[0].spent.as_str(), &budgets[2].spent),
         ("3.00", &all)

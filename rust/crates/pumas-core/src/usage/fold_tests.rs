@@ -294,23 +294,181 @@ async fn old_records_become_daily_totals_and_every_answer_stays_the_same() {
     assert_eq!(ledger.clear().await.unwrap(), requests);
 }
 
+fn edit(directory: &Path, sql: &str) -> usize {
+    file(directory).execute(sql, []).unwrap()
+}
+
 #[tokio::test]
-async fn amounts_too_large_to_add_up_do_not_stop_the_rest() {
+async fn a_busy_day_is_folded_in_steps() {
     let directory = tempfile::tempdir().unwrap();
     let ledger = open(directory.path());
-    for _ in 0..3 {
+    ledger.set_budget(budget(BudgetPeriod::None)).await.unwrap();
+    one_of_each(&ledger).await;
+    ledger.flush().await;
+    drop(ledger);
+    repeat(directory.path(), 150, 1);
+    let ledger = open(directory.path());
+    let before = answers(&ledger, true).await;
+    ledger.tidy_as_at(later(36)).await;
+    // Two days, or three where a clock changed.
+    assert!(rows(directory.path()) <= 3 * 33);
+    drop(ledger);
+    let ledger = open(directory.path());
+    assert_eq!(answers(&ledger, true).await, before);
+}
+
+#[tokio::test]
+async fn what_is_not_known_stays_not_known() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    ledger.set_budget(budget(BudgetPeriod::None)).await.unwrap();
+    for (amount, unit) in [
+        ("0.25", "USD"),
+        ("99999999999", "USD"),
+        // Nothing is known to be nothing in any currency.
+        ("0", "EUR"),
+        ("0.25", "EUR"),
+    ] {
         let record = remote(&ledger, RequestStart::new("rpc", Principal::Owner));
-        reserve(&record, "1").await;
-        record.settle(used(Some("9000000000"), CostSource::ProviderReported));
+        let bound = UpperBound {
+            cost: Err("it is not known".into()),
+            currency: unit.into(),
+            tokens: Ok(1_000),
+            images: Ok(0),
+        };
+        let caps = SpendCaps::default();
+        // No budget in money may stand in the way.
+        if unit == "USD" {
+            reserve(&record, "1").await;
+        } else {
+            let known = UpperBound {
+                cost: Ok(Nanos::ZERO),
+                ..bound
+            };
+            record.reserve(known, caps, false).await.unwrap();
+            record.may_be_charged();
+        }
+        record.settle(Settlement::Used {
+            cost: RequestCost {
+                amount: Nanos::parse(amount),
+                unit: unit.into(),
+                source: CostSource::ProviderReported,
+                prices: None,
+            },
+            tokens: Some(30),
+            images: None,
+        });
         record.finish(Outcome::Completed, None);
-        ledger
-            .begin(RequestStart::new("rpc", Principal::Owner))
-            .finish(Outcome::Completed, None);
     }
     let before = answers(&ledger, true).await;
     ledger.tidy_as_at(later(36)).await;
-    assert_eq!(rows(directory.path()), 4);
+    drop(ledger);
+    let ledger = open(directory.path());
     assert_eq!(answers(&ledger, true).await, before);
+}
+
+#[tokio::test]
+async fn figures_too_large_to_add_up_do_not_stop_the_rest() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    for cost in ["9000000000", "0.10"].repeat(6) {
+        let record = remote(&ledger, RequestStart::new("rpc", Principal::Owner));
+        reserve(&record, "1").await;
+        let Settlement::Used { cost, .. } = used(Some(cost), CostSource::ProviderReported) else {
+            unreachable!()
+        };
+        record.settle(Settlement::Used {
+            cost,
+            tokens: Some(9_200_000_000_000_000_000),
+            images: Some(u64::MAX),
+        });
+        record.finish(Outcome::Completed, None);
+    }
+    ledger.flush().await;
+    drop(ledger);
+    let ledger = open(directory.path());
+    let before = answers(&ledger, true).await;
+    ledger.tidy_as_at(later(36)).await;
+    // Costs that no request has are not known.
+    assert_eq!(rows(directory.path()), 2);
+    assert_eq!(answers(&ledger, true).await, before);
+    drop(ledger);
+
+    // What a record holds all the same is added up as far as it can be.
+    repeat(directory.path(), 9, 1);
+    edit(
+        directory.path(),
+        "DELETE FROM settings WHERE name = 'daily_totals_to'",
+    );
+    for (cost, which) in [("5000000000000000000", 0), ("3000000000000000000", 1)] {
+        edit(
+            directory.path(),
+            &format!(
+                "UPDATE requests SET details = json_set(details, '$.charged.cost', {cost})
+                 WHERE id % 1000000000 =
+                       (SELECT id % 1000000000 FROM requests ORDER BY id DESC LIMIT 1 OFFSET {which})"
+            ),
+        );
+    }
+    let ledger = open(directory.path());
+    let before = answers(&ledger, true).await;
+    let records = rows(directory.path());
+    ledger.tidy_as_at(later(37)).await;
+    assert!(rows(directory.path()) < records);
+    drop(ledger);
+    let ledger = open(directory.path());
+    assert_eq!(answers(&ledger, true).await, before);
+}
+
+#[tokio::test]
+async fn a_new_app_for_each_request_makes_no_more_rows_in_the_end() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    ledger
+        .begin(RequestStart::new("rpc", Principal::Owner))
+        .finish(Outcome::Completed, None);
+    ledger.flush().await;
+    drop(ledger);
+    repeat(directory.path(), 4_000, 1);
+    edit(directory.path(), "UPDATE requests SET app_label = id");
+    let ledger = open(directory.path());
+    ledger.tidy_as_at(later(36)).await;
+    assert_eq!(rows(directory.path()), 4_001);
+    ledger.tidy_as_at(later(401)).await;
+    assert!(rows(directory.path()) <= 3);
+    let report = ledger.report(UsageReportQuery::default()).await.unwrap();
+    assert_eq!(report.totals.requests, 4_001);
+}
+
+#[tokio::test]
+async fn a_clock_that_was_wrong_makes_nothing_old_and_stops_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    ledger.set_budget(budget(BudgetPeriod::None)).await.unwrap();
+    one_of_each(&ledger).await;
+    ledger.flush().await;
+    drop(ledger);
+    repeat(directory.path(), 10, 4);
+    // As if the clock were five years ahead.
+    let years = 5 * 365 * DAY_MS;
+    edit(
+        directory.path(),
+        &format!(
+            "UPDATE requests SET started_ms = started_ms - {years}, ended_ms = ended_ms - {years}"
+        ),
+    );
+    let records = rows(directory.path());
+    // Tidying comes first.
+    let ledger = open(directory.path());
+    ledger.flush().await;
+    assert_eq!(rows(directory.path()), records);
+    // How far it got then is of no use now.
+    edit(
+        directory.path(),
+        "INSERT INTO settings (name, value) VALUES ('daily_totals_to', '99999999999999')",
+    );
+    ledger.tidy_as_at(later(0)).await;
+    assert!(rows(directory.path()) < records / 2);
 }
 
 #[tokio::test]
@@ -368,12 +526,28 @@ async fn how_large_a_million_requests_are() {
         (401, "without apps and groups"),
     ] {
         let started = std::time::Instant::now();
-        ledger.tidy_as_at(later(days)).await;
+        let step = ledger.tidy_as_at(later(days)).await;
         println!(
-            "{what}: {} rows, {} bytes, after {:?}",
+            "{what}: {} rows, {} bytes, after {:?}, longest step {step:?}",
             rows(directory.path()),
             size(),
             started.elapsed()
         );
     }
+
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    ledger.set_budget(budget(BudgetPeriod::None)).await.unwrap();
+    one_of_each(&ledger).await;
+    ledger.flush().await;
+    drop(ledger);
+    repeat(directory.path(), 100_000 / 33, 1);
+    let ledger = open(directory.path());
+    let started = std::time::Instant::now();
+    let step = ledger.tidy_as_at(later(36)).await;
+    println!(
+        "100,000 of one day: {} rows, after {:?}, longest step {step:?}",
+        rows(directory.path()),
+        started.elapsed()
+    );
 }

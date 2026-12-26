@@ -29,7 +29,7 @@ pub const LEDGER_FILE: &str = "ledger.db";
 
 const SCHEMA_VERSION: i64 = 1;
 
-/// How often records past the retention, and days to fold, are looked for.
+/// How often records past the retention, and old ones to fold, are looked for.
 const TIDY_EVERY: Duration = Duration::from_secs(60 * 60);
 
 /// `id` is the time the request arrived in microseconds, made unique.
@@ -134,9 +134,28 @@ impl Store {
         Ok(())
     }
 
-    /// Delete what the owner keeps no longer, make one old day's records into
-    /// totals, and give the space back. Whether there is more to do now.
-    pub(super) fn tidy(&mut self, now: chrono::DateTime<chrono::Local>) -> rusqlite::Result<bool> {
+    /// Do some of the tidying that is due. Whether there is more to do now.
+    fn tidy_now(&mut self) -> rusqlite::Result<bool> {
+        let now = chrono::Local::now();
+        let newest: Option<i64> =
+            self.connection
+                .query_row("SELECT MAX(started_ms) FROM requests", [], |row| row.get(0))?;
+        // Age is counted from the newest record, so a clock that is years
+        // ahead for a moment makes nothing old.
+        let newest = newest
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map_or(now, |time| time.with_timezone(&chrono::Local).min(now));
+        self.tidy(now, newest)
+    }
+
+    /// Delete what the owner keeps no longer, make old records into totals,
+    /// some at a time, and give the space back. Records are as old as they are
+    /// at `newest`.
+    fn tidy(
+        &mut self,
+        now: chrono::DateTime<chrono::Local>,
+        newest: chrono::DateTime<chrono::Local>,
+    ) -> rusqlite::Result<bool> {
         self.prune()?;
         let Ok(budgets) = self.budgets_at(now) else {
             // Where to split a day is not known.
@@ -147,7 +166,7 @@ impl Store {
             .map(|budget| budget.period_at(now).0.timestamp_millis())
             .collect();
         for folding in &fold::FOLDINGS {
-            if folding.fold_next_day(&mut self.connection, now, &budget_starts)? {
+            if folding.fold_next(&mut self.connection, newest, &budget_starts)? {
                 return Ok(true);
             }
         }
@@ -480,7 +499,7 @@ impl Worker {
                     // Also while there is always work to do.
                     let started = Instant::now();
                     if started >= tidy_at {
-                        let more = store.tidy(chrono::Local::now()).unwrap_or_else(|error| {
+                        let more = store.tidy_now().unwrap_or_else(|error| {
                             tracing::warn!("The usage ledger was not made smaller: {error}");
                             false
                         });
@@ -576,6 +595,8 @@ fn connect(directory: &Path) -> Result<Connection, String> {
         connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "foreign_keys", true)?;
+        // The disk with the system's temporary files can be a full one.
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
         connection.execute_batch(SCHEMA)?;
         connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         // Requests that were running when the last Pumas was killed.
@@ -817,15 +838,23 @@ impl UsageLedger {
         .await
     }
 
-    /// Do all the tidying that is due at `now`.
+    /// Do all the tidying that is due at `now`, whenever the last request was.
+    /// How long the longest step took.
     #[cfg(test)]
-    pub(super) async fn tidy_as_at(&self, now: chrono::DateTime<chrono::Local>) {
+    pub(super) async fn tidy_as_at(&self, now: chrono::DateTime<chrono::Local>) -> Duration {
         self.ask(move |store| {
-            while store.tidy(now)? {}
-            Ok(())
+            let mut longest = Duration::ZERO;
+            loop {
+                let started = Instant::now();
+                let more = store.tidy(now, now)?;
+                longest = longest.max(started.elapsed());
+                if !more {
+                    return Ok(longest);
+                }
+            }
         })
         .await
-        .unwrap();
+        .unwrap()
     }
 
     /// The owner's budgets and what is left of each.

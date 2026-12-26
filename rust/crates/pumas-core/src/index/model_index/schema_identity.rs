@@ -13,7 +13,7 @@ use super::*;
 pub(super) const INDEX_SCHEMA_VERSION: i64 = 1;
 
 /// The `models` columns every Pumas Library release has written.
-const MODEL_COLUMNS: [&str; 9] = [
+pub(super) const MODEL_COLUMNS: [&str; 9] = [
     "id",
     "path",
     "cleaned_name",

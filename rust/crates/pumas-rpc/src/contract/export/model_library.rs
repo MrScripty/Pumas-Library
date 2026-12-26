@@ -107,6 +107,9 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
             non_blank_identifier(&mut properties["model_id"]);
             non_blank_identifier(&mut properties["volume_id"]);
         }
+        "OpenFoundLibraryVolumeParams" | "DismissFoundLibraryVolumeParams" => {
+            non_blank_identifier(&mut properties["found_id"]);
+        }
         "CancelModelMoveParams" => non_blank_identifier(&mut properties["model_id"]),
         "PruneModelMigrationReportsParams" => {
             // The handler refuses a negative count after parsing an i64.
@@ -767,6 +770,26 @@ fn request_probes(existing_file: &Path) -> Value {
             serde_json::json!({"model_id":"llm/example/model"}),
         ),
         typed("cancel_model_move", serde_json::json!({"model_id":" "})),
+        typed(
+            "open_found_library_volume",
+            serde_json::json!({"found_id":"5f1d7c2e9b8a4d3c"}),
+        ),
+        typed(
+            "open_found_library_volume",
+            serde_json::json!({"found_id":" "}),
+        ),
+        typed(
+            "dismiss_found_library_volume",
+            serde_json::json!({"found_id":"5f1d7c2e9b8a4d3c"}),
+        ),
+        typed(
+            "dismiss_found_library_volume",
+            serde_json::json!({"found_id":"5f1d7c2e9b8a4d3c","dismissed":false}),
+        ),
+        typed(
+            "dismiss_found_library_volume",
+            serde_json::json!({"dismissed":true}),
+        ),
     ]);
     Value::Array(probes)
 }

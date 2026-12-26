@@ -726,6 +726,11 @@ const electronAPI = {
   },
   cancel_model_move: (modelId: string) =>
     apiCall('cancel_model_move', { model_id: modelId }),
+  find_library_volumes: () => apiCall('find_library_volumes'),
+  open_found_library_volume: (foundId: string) =>
+    apiCall('open_found_library_volume', { found_id: foundId }),
+  dismiss_found_library_volume: (foundId: string, dismissed: boolean) =>
+    apiCall('dismiss_found_library_volume', { found_id: foundId, dismissed }),
 
   set_model_link_exclusion: (modelId: string, appId: string, excluded: boolean) =>
     apiCall('set_model_link_exclusion', { model_id: modelId, app_id: appId, excluded }),

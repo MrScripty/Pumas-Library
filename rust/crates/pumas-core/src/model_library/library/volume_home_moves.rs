@@ -186,7 +186,7 @@ impl ModelLibrary {
     }
 
     /// Every file of the move is a complete regular file on the main drive.
-    pub(super) fn require_files_on_main(&self, journal: &MoveJournal) -> Result<()> {
+    fn require_files_on_main(&self, journal: &MoveJournal) -> Result<()> {
         for file in &journal.files {
             let path = journal.model_dir.join(&file.relative);
             let complete = std::fs::symlink_metadata(&path)

@@ -585,6 +585,15 @@
 .calm .copyline.access-value { width: 100%; height: auto; min-height: 36px; margin-top: 4px; }
 .calm .copyline.access-value .mono { white-space: normal; overflow-wrap: anywhere; user-select: all; }
 
+/* Cloud models shared through a connector. */
+.calm .cloud-notice { margin-top: 8px; }
+.calm .cloud-notice .notice-points { margin-top: 0; }
+.calm .cloud-notice-links { display: flex; flex-wrap: wrap; gap: 14px; margin: 12px 0; font-size: 12.5px; }
+.calm .cloud-share-search { max-width: 260px; height: 32px; margin: 10px 0; }
+.calm .li.cloud-share { grid-template-columns: minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: auto; }
+.calm .li.cloud-share .n2 { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .calm .li.cloud-share { grid-auto-flow: row; justify-items: start; } }
+
 /* Budgets: what is left of each, in the pages that spend. */
 .calm .budgets { display: grid; justify-items: start; gap: 10px; }
 .calm .budgets > .list, .calm .budgets > .message, .calm .budgets .access-form { width: 100%; }

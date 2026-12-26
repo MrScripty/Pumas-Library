@@ -1,8 +1,9 @@
-import { useState } from 'react';
 import type { ConnectorDescriptor, ConnectorPolicy as Policy } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import type { ConnectorCommand } from '../../../hooks/useConnectors';
 import { KindIcon } from '../kinds';
+import { AliasInput } from './AliasInput';
+import { CloudSharing } from './CloudSharing';
 import { endpointText } from './connectorText';
 
 type Run = (command: ConnectorCommand) => Promise<boolean>;
@@ -20,24 +21,6 @@ type PolicyChange = { picked_models?: Pick[]; allowed_endpoints?: string[]; allo
 
 function picksOf(policy: Policy): Pick[] {
   return policy.picked_models.map((pick) => ({ model_id: pick.model_id, alias: pick.alias || undefined }));
-}
-
-function AliasInput({ modelId, alias, onSave }: { modelId: string; alias: string; onSave: (alias: string) => void }) {
-  const [draft, setDraft] = useState(alias);
-  return (
-    <input
-      className="input"
-      style={{ width: 160 }}
-      aria-label={`Name shared as for ${modelId}`}
-      data-testid={`connector-alias-${modelId}`}
-      placeholder="Name on the network"
-      value={draft}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => {
-        if (draft.trim() !== alias) onSave(draft.trim());
-      }}
-    />
-  );
 }
 
 /** One switch row in the options section; its reason, when the backend gives one, sits under the label. */
@@ -143,13 +126,15 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
                       {pick.served ? 'Served' : 'Not served'}
                     </span>
                   ) : <span />}
-                  {pick ? <AliasInput key={pick.alias} modelId={modelId} alias={pick.alias} onSave={(alias) => saveAlias(modelId, alias)} /> : <span />}
+                  {pick ? <AliasInput key={pick.alias} modelId={modelId} alias={pick.alias} busy={busy} onSave={(alias) => saveAlias(modelId, alias)} /> : <span />}
                 </li>
               );
             })}
           </ul>
         )}
       </section>
+
+      <CloudSharing descriptor={descriptor} policy={policy} busy={busy} run={run} />
 
       <section className="section" aria-labelledby="connector-options-h" data-testid="connector-controls">
         <div className="sec-h">

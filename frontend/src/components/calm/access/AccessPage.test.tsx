@@ -223,7 +223,6 @@ describe('AccessPage', () => {
     await user.click(within(laptop).getByRole('button', { name: 'Let Laptop use a model' }));
     await user.selectOptions(await within(laptop).findByLabelText('Model'), 'All Shared models');
     expect(within(laptop).queryByTestId('access-costs')).toBeNull();
-    expect(await row('Community Tokens')).toHaveTextContent('Cloud models cannot be shared yet');
   });
 
   it('changes a grant from the uses it has', async () => {

@@ -194,6 +194,10 @@ them. It never holds a model name, a fact about a model or a price.
   goes. `baseUrlOverride` lets the owner name another origin of the same
   service. `terms`, `privacyPolicy`, `keysUrl` and the `notice` lines are
   shown before the provider is turned on.
+- `remote.sharedNetwork` is for a provider whose models run on the computers
+  of a network's members: the `network.id` of the connector that shares models
+  with that network. A model of such a provider is never offered to a
+  connector, so a request cannot go round in a loop.
 - `remote.credential` names the `header` that carries the key, the `scheme`
   before it, and an `env` variable that is read when no key is saved.
   The variable may not be one that holds another secret or another
@@ -230,11 +234,14 @@ them. It never holds a model name, a fact about a model or a price.
 - `adapter.tier` is `openai_compatible` or `custom`, with the API `family`.
 - `pipeline.errors` maps the provider's statuses (and, where one status has
   several meanings, text in the body) to a state of the provider and a fixed
-  reason. `pipeline.requestErrors` says, with a `code`, what a status means for
-  one request to a model where that is not about the provider: a refused
-  prompt does not make the provider unavailable. A status neither names is
-  read as HTTP defines it. The provider's own message is shown to the owner
-  only, and only when it holds no part of the key.
+  reason. `forOthers` in the rules for a request holds the fields sent for
+  every caller but the owner, such as one that turns off what the owner's
+  account adds to each request and is charged for. `pipeline.requestErrors`
+  says, with a `code`, what a status means for one request to a model where
+  that is not about the provider: a refused prompt does not make the provider
+  unavailable. A status neither names is read as HTTP defines it. The
+  provider's own message is shown to the owner only, and only when it holds no
+  part of the key.
 - `pipeline.usage.cost` is where the `usage` of an answer says what the
   request cost. `pipeline.usage.ownAccount` is for a provider that can use the
   owner's own account with a model's host: where its `flag` is `true`, the

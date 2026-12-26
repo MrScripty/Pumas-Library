@@ -1701,7 +1701,7 @@ impl ModelLibrary {
                 // Before the old ID in the metadata of a hand-moved folder is gone.
                 if let Err(error) = migration_library.carry_records_of_moved_folder(&old_model_id, &source_dir, &metadata) {
                     mutation.finish_unstarted()?;
-                    return Err(error);
+                    return publication_preflight_outcome(error);
                 }
                 metadata.model_id = Some(target_model_id.clone());
                 apply_target_identity_to_metadata(&mut metadata, &target_model_id);

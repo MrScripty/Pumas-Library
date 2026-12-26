@@ -89,9 +89,25 @@ impl ModelLibrary {
         self.volumes.stop("move out: records copied")?;
         make_parents(&root, &model_id)?;
         rename_folder(staging, &journal.copy_dir())?;
+        self.require_home_in_place(journal, &journal.copy_dir())?;
         self.volumes.stop("move out: folder renamed")?;
         self.enter_home_of(journal, &library)?;
         self.volumes.stop("move out: home entered")
+    }
+
+    /// The folder that was just renamed to `home` is there. On Windows two
+    /// programs can rename the same folder at once and both be told that it
+    /// worked, so only looking proves it.
+    pub(super) fn require_home_in_place(&self, journal: &MoveJournal, home: &Path) -> Result<()> {
+        if self.payload_record(home).as_deref() == Some(journal.payload_id.as_str()) {
+            return Ok(());
+        }
+        Err(PumasError::Other(format!(
+            "the folder of {} is not in {}, where Pumas just put it. Another program may have \
+             moved it",
+            journal.model_id,
+            home.display()
+        )))
     }
 
     /// The folder of the journal's model is its home now.

@@ -672,6 +672,7 @@ impl ModelLibrary {
 
         let journals = self.volumes.journals.list().unwrap_or_default();
         let mut found = Vec::new();
+        let mut still_there = HashSet::new();
         for model_id in listed
             .iter()
             .chain(on_disk.iter().filter(|id| !listed.contains(*id)))
@@ -700,13 +701,22 @@ impl ModelLibrary {
                 }),
                 Ok(Belongs::No(None)) => {}
                 Ok(Belongs::No(Some(issue))) => issues.push(issue),
-                Err(error) => issues.push(self.model_issue(
-                    LibraryVolumeIssueCode::UnlistedModel,
-                    id,
-                    model_id,
-                    None,
-                    format!("{model_id} on {label} could not be added: {error}"),
-                )),
+                Err(error) => {
+                    reading.again_at = Some(Instant::now() + TRY_AGAIN);
+                    // Its files can be there under the ID it had before.
+                    if home_of_links(&self.library_root.join(model_id), root)
+                        .is_some_and(|old| home_dir(root, &old).is_dir())
+                    {
+                        still_there.insert(model_id.clone());
+                    }
+                    issues.push(self.model_issue(
+                        LibraryVolumeIssueCode::UnlistedModel,
+                        id,
+                        model_id,
+                        None,
+                        format!("{model_id} on {label} could not be used: {error}"),
+                    ));
+                }
             }
         }
         if !found.is_empty() || seen.is_some() || !homes.is_empty() {
@@ -733,30 +743,35 @@ impl ModelLibrary {
             match self.settle_home(home, root, Use::Written, true, Some(&mut *issues)) {
                 Ok(settling) => {
                     let main = self.library_root.join(&home.model_id);
-                    if settling
-                        .added
-                        .iter()
-                        .any(|file| homes::may_still_be_written(&main.join(file)))
+                    if settling.to_compare
+                        || settling
+                            .added
+                            .iter()
+                            .any(|file| homes::may_still_be_written(&main.join(file)))
                     {
                         reading.again_at = Some(Instant::now() + TRY_AGAIN);
                     }
                 }
-                Err(error) => issues.push(self.model_issue(
-                    LibraryVolumeIssueCode::NotOnVolume,
-                    id,
-                    &home.model_id,
-                    None,
-                    format!(
-                        "the files of {} in the library and on {label} could not be made the \
-                         same: {error}",
-                        home.model_id
-                    ),
-                )),
+                Err(error) => {
+                    reading.again_at = Some(Instant::now() + TRY_AGAIN);
+                    issues.push(self.model_issue(
+                        LibraryVolumeIssueCode::NotOnVolume,
+                        id,
+                        &home.model_id,
+                        None,
+                        format!(
+                            "the files of {} in the library and on {label} could not be made the \
+                             same: {error}",
+                            home.model_id
+                        ),
+                    ));
+                }
             }
         }
         // Models this library knew there and that are not there any more.
         for home in homes {
             if !found.iter().any(|other| other.model_id == home.model_id)
+                && !still_there.contains(&home.model_id)
                 && !home_dir(root, &home.model_id).is_dir()
                 && !journals
                     .iter()
@@ -1104,14 +1119,17 @@ impl ModelLibrary {
             &aside,
             &self.volumes.closing,
         )?;
-        let mut home_written = result.home_written;
-        if let Some(payload) = payload {
-            home_written |= self.record_equal_weights(payload, &folder, &result.equal)?;
-        }
-        if home_written {
+        let unrecorded = match payload {
+            Some(payload) => self.unrecorded_weights(payload, &result.equal)?,
+            None => Vec::new(),
+        };
+        if result.home_written || !unrecorded.is_empty() {
             // An older copy of the drive, put back later, is told by this.
             self.index
                 .note_volume_change(&home.volume_id, &volume_library(root))?;
+        }
+        if let Some(payload) = payload.filter(|_| !unrecorded.is_empty()) {
+            self.record_new_weights(payload, &folder, &unrecorded)?;
         }
         for weight in &result.equal {
             let relative = &weight.file.relative;
@@ -1333,9 +1351,9 @@ impl ModelLibrary {
                 homes::take_name(&copy, &folder, relative)?;
                 self.volumes.stop("add: weight at home")?;
                 copied.relative = relative.to_path_buf();
-                self.record_new_weights(payload, &folder, &[copied])?;
                 self.index
                     .note_volume_change(&home.volume_id, &volume_library(&root))?;
+                self.record_new_weights(payload, &folder, &[copied])?;
                 self.volumes.stop("add: weight recorded")?;
                 // Saving the records can take long enough for another version.
                 let linked =
@@ -1362,19 +1380,18 @@ impl ModelLibrary {
         copied
     }
 
-    /// `true` when one was not recorded: the work that brought it to the home
-    /// was stopped, or a person did.
-    fn record_equal_weights(
+    /// The ones that are not in the record of the home's files: the work that
+    /// brought them there was stopped, or a person did.
+    fn unrecorded_weights(
         &self,
         payload_id: &str,
-        folder: &Path,
         equal: &[homes::EqualWeight],
-    ) -> Result<bool> {
+    ) -> Result<Vec<crate::model_library::volumes::journal::ManifestFile>> {
         if equal.is_empty() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let manifest = self.volumes.journals.read_manifest(payload_id)?;
-        let unrecorded: Vec<_> = equal
+        Ok(equal
             .iter()
             .map(|weight| &weight.file)
             .filter(|file| {
@@ -1384,12 +1401,7 @@ impl ModelLibrary {
                     .is_none_or(|known| known.sha256 != file.sha256)
             })
             .cloned()
-            .collect();
-        if unrecorded.is_empty() {
-            return Ok(false);
-        }
-        self.record_new_weights(payload_id, folder, &unrecorded)?;
-        Ok(true)
+            .collect())
     }
 
     pub(super) fn record_new_weights(

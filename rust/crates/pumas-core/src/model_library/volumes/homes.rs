@@ -545,7 +545,11 @@ pub(crate) fn settle(
                 };
                 if settled.different.get(relative) == Some(&now) {
                     result.conflicting.push(relative.clone());
-                } else if !compare_weights {
+                } else if !compare_weights
+                    // On Windows a program has it open: it cannot become a
+                    // link now, so reading it is of no use yet.
+                    || super::filesystem::replaceable(&in_main).is_err()
+                {
                     result.to_compare = true;
                 } else {
                     let before = seen(&in_main);

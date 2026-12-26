@@ -2168,6 +2168,14 @@ impl ModelLibrary {
             if !planned_file(plan, &file.relative).is_some_and(|file| is_unchanged(plan, file)) {
                 let reason = format!("{} changed while it was moved", file.relative.display());
                 if index == 0 {
+                    // Nothing is switched. Recovery must not look for staged
+                    // files that are already discarded.
+                    journal.phase = JournalPhase::Verified;
+                    if let Err(error) = journals.write(&journal) {
+                        return MoveEnd::Interrupted(format!(
+                            "{reason}, and the move could not be stepped back ({error})"
+                        ));
+                    }
                     self.discard_unswitched(&journal);
                     return MoveEnd::Failed(VolumeRefusalCode::ChangedDuringMove, reason);
                 }

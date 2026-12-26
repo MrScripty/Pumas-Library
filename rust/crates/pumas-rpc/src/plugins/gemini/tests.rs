@@ -195,3 +195,20 @@ fn an_earlier_refusal_is_sent_as_text() {
     .unwrap();
     assert_eq!(body(call)["contents"][1]["parts"], json!([{"text": "no"}]));
 }
+
+#[test]
+fn an_image_goes_back_with_the_signature_it_came_with() {
+    let parts = json!([
+        {"text": "Here.", "thoughtSignature": "s1"},
+        {"inlineData": {"mimeType": "image/png", "data": "AAAA"}, "thoughtSignature": "s2"}]);
+    let made = answer(json!({"candidates": [{"finishReason": "STOP",
+        "content": {"parts": parts}}]}))
+    .unwrap();
+    let message = made.body["choices"][0]["message"].clone();
+    let call = chat(
+        "gemini",
+        json!({"messages": [{"role": "user", "content": "draw"},
+        message, {"role": "user", "content": "blue"}]}),
+    );
+    assert_eq!(body(call.unwrap())["contents"][1]["parts"], parts);
+}

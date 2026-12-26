@@ -105,15 +105,21 @@ impl Most {
         };
         let kinds: BTreeSet<RemoteModality> = if self.images > 0 {
             [RemoteModality::Image].into()
-        } else if let Some(stated) = &model.output_modalities {
-            stated.iter().copied().collect()
         } else {
-            // It can make what it has a price for.
-            prices
+            // It can make what it says, or else what it has a price for.
+            // Images can come unasked. Speech comes only when it is asked for,
+            // which has no bound, and at a price of its own.
+            let priced = prices
                 .filter(|price| price.unit == PriceUnit::OutputToken)
                 .filter_map(|price| price.condition.as_ref())
-                .flat_map(|condition| condition.modalities.iter().copied())
-                .chain([RemoteModality::Text])
+                .flat_map(|condition| condition.modalities.iter().copied());
+            let made: Vec<_> = match &model.output_modalities {
+                Some(stated) => stated.clone(),
+                None => priced.chain([RemoteModality::Text]).collect(),
+            };
+            let silent = self.uncounted.is_none() && made.contains(&RemoteModality::Text);
+            made.into_iter()
+                .filter(|kind| !silent || *kind != RemoteModality::Audio)
                 .collect()
         };
         let makes_images = kinds.contains(&RemoteModality::Image);

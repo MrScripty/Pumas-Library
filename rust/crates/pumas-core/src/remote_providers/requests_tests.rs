@@ -125,3 +125,20 @@ fn shares_run(key: &str, text: &str) -> bool {
     let mut runs = key.as_bytes().windows(KEY_RUN);
     runs.any(|run| text.as_bytes().windows(KEY_RUN).any(|text| text == run))
 }
+
+#[test]
+fn a_short_key_does_not_spoil_an_answer() {
+    for (key, text) in [
+        ("sk-1234", r#"{"port": 1234}"#),
+        ("ollama", "llama.cpp"),
+        (KEY, "fixture-kit"),
+    ] {
+        let clean = |text: &str| {
+            let mut answer = json!(text);
+            KeyGuard::new(key).clean(&mut answer);
+            answer
+        };
+        assert_eq!(clean(text), json!(text));
+        assert_eq!(clean(&format!("a {key} b")), json!("a [API key] b"));
+    }
+}

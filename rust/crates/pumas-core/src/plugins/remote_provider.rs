@@ -913,9 +913,12 @@ impl RemoteProviderManifest {
                 ));
             }
         }
+        let own = pipeline.usage.own_account.as_ref();
         let pointers = [&pipeline.usage.cost, &pipeline.request_id.pointer];
-        if pointers.into_iter().flatten().any(|text| !is_pointer(text)) {
-            fail("pipeline.usage.cost and pipeline.requestId.pointer must be JSON pointers".into());
+        let mut pointers = (pointers.into_iter().flatten())
+            .chain(own.into_iter().flat_map(|own| [&own.flag, &own.cost]));
+        if pointers.any(|text| !is_pointer(text)) {
+            fail("pipeline.usage and pipeline.requestId.pointer must be JSON pointers".into());
         }
         if let Some(header) = &pipeline.request_id.header {
             if !is_header_name(header) {

@@ -263,12 +263,13 @@ impl Adapter for OpenAiCompatible {
 
 /// A provider that passes requests on to several hosts states the output
 /// limit of one of them. With no limit of the caller's, that one is sent
-/// where the prompt surely leaves room for it. Otherwise no host can write
-/// more than fits the model's context.
+/// where the prompt should leave room for it: a provider refuses a request
+/// that does not fit, and charges nothing. Otherwise no host can write more
+/// than fits the model's context.
 fn limit_output(body: &mut Map<String, Value>, name: &str, model: &RemoteModel, most: &mut Most) {
     let window = model.context_length;
     let fits = |limit: &u64| {
-        let whole = limit.checked_add(text_bytes(body));
+        let whole = limit.checked_add(likely_tokens(body, most.input_images));
         window.is_none_or(|window| whole.is_some_and(|whole| whole <= window))
     };
     match model.max_output_tokens.filter(fits) {
@@ -278,6 +279,24 @@ fn limit_output(body: &mut Map<String, Value>, name: &str, model: &RemoteModel, 
         }
         None => most.output_tokens = window.max(model.max_output_tokens),
     }
+}
+
+/// About how many tokens a prompt has, rather too many. Nothing is reserved by
+/// this.
+fn likely_tokens(body: &Map<String, Value>, images: u64) -> u64 {
+    /// More than the providers' documents give for a photo.
+    const IMAGE: u64 = 6_000;
+    fn image_bytes(value: &Value) -> u64 {
+        match value {
+            Value::String(text) if text.starts_with("data:image/") => text.len() as u64,
+            Value::Array(items) => items.iter().map(image_bytes).sum(),
+            Value::Object(fields) => fields.values().map(image_bytes).sum(),
+            _ => 0,
+        }
+    }
+    let text = text_bytes(body).saturating_sub(body.values().map(image_bytes).sum());
+    // Texts have three to four bytes for each token.
+    (text / 2).saturating_add(images.saturating_mul(IMAGE))
 }
 
 /// The error a choice has in place of the rest of its answer.
@@ -313,6 +332,13 @@ fn chat(body: &Map<String, Value>, most: &mut Most) -> Result<(), String> {
                 "Pumas cannot tell what a message part of type {:?} costs",
                 kind.unwrap_or("none")
             )),
+        }
+    }
+    // Images an earlier answer made.
+    for message in messages {
+        let images = message.get("images").and_then(Value::as_array);
+        for _ in images.into_iter().flatten() {
+            most.holds(RemoteModality::Image);
         }
     }
     if (messages.iter()).any(|message| message.get("audio").is_some_and(|audio| !audio.is_null())) {

@@ -512,6 +512,7 @@ async fn what_cannot_be_bounded_is_refused_under_a_cost_budget_before_any_call()
         let (status, body) = pumas.ask(chat(&pumas.id)).await;
         assert_eq!(status, 402, "{}: {body}", case.provider);
         assert_eq!(body["error"]["code"], "budget_exceeded");
+        assert!(!body.to_string().contains("max_tokens"), "{body}");
         let reason = body["error"]["message"].as_str().unwrap();
         assert!(reason.contains("no bound"), "{}: {reason}", case.provider);
         assert!(pumas.api.posted().is_empty());
@@ -1021,7 +1022,7 @@ async fn a_key_an_answer_repeats_reaches_nobody() {
         .collect();
     let whole = answered("openrouter").pieces[0]
         .replace(ANSWER, &escaped)
-        .replace("chatcmpl-01", &KEY[..KEY.len() - 1]);
+        .replace("chatcmpl-01", KEY);
     pumas.api.answers_with(ModelAnswer {
         pieces: vec![whole],
         ..answered("openrouter")
@@ -1029,7 +1030,7 @@ async fn a_key_an_answer_repeats_reaches_nobody() {
     let (status, body) = pumas.ask(chat(&pumas.id)).await;
     assert_eq!(status, 200);
     assert_eq!(body["choices"][0]["message"]["content"], "[API key]");
-    assert!(!body.to_string().contains(&KEY[..KEY.len() - 1]), "{body}");
+    assert!(!body.to_string().contains(KEY), "{body}");
 
     let mut answer = streamed("openrouter");
     let half = ANSWER.len() / 2;
@@ -1045,7 +1046,7 @@ async fn a_key_an_answer_repeats_reaches_nobody() {
         .collect();
     assert!(said.contains("[API key]") && !said.contains(KEY), "{said}");
     pumas.report().await;
-    assert!(!holds(&pumas.files(), &KEY[..KEY.len() - 1]));
+    assert!(!holds(&pumas.files(), KEY));
 }
 
 #[tokio::test]
@@ -1143,4 +1144,55 @@ async fn quitting_ends_a_request_and_keeps_what_it_may_cost() {
         assert_eq!(pumas.budget().await.spent, budget.spent);
         assert_eq!(pumas.api.posted().len(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_text_operation_says_when_the_model_only_drew() {
+    let image = json!([{"inlineData": {"mimeType": "image/png", "data": "AAAA"}}]);
+    let answer = |stream: bool, parts: Value| {
+        let mut answer = match stream {
+            true => streamed("gemini"),
+            false => answered("gemini"),
+        };
+        let mut event: Value = serde_json::from_str(&answered("gemini").pieces[0]).unwrap();
+        event["candidates"][0]["content"] = json!({"role": "model", "parts": parts});
+        event["candidates"][0]["finishReason"] = json!("STOP");
+        event["usageMetadata"]["candidatesTokensDetails"] =
+            json!([{"modality": "IMAGE", "tokenCount": 0}]);
+        answer.pieces = vec![match stream {
+            true => format!("data: {event}\n\n"),
+            false => event.to_string(),
+        }];
+        answer
+    };
+    let pumas = Pumas::granted(&case("gemini")).await;
+    let path = "/v1/model-operations";
+    pumas.api.answers_with(answer(false, image.clone()));
+    let (status, body) = pumas.send(None, path, Some(typed(&pumas.id))).await;
+    assert_eq!(status, 502, "{body}");
+    assert!(body.to_string().contains("no text"), "{body}");
+
+    pumas.api.answers_with(answer(true, image));
+    let request = with(typed(&pumas.id), "stream", json!(true));
+    let text = pumas.stream(path, request).await;
+    assert!(text.contains("no text"), "{text}");
+    // Both were charged.
+    assert_eq!(pumas.report().await.totals.requests, 2);
+}
+
+#[tokio::test]
+async fn a_refusal_by_a_budget_says_that_no_limit_was_set() {
+    let pumas = Pumas::granted(&case("openrouter")).await;
+    pumas
+        .set_budget(json!({"limit": {"unit": "usd", "amount": "0.0000001"}}))
+        .await;
+    let asked = |request| pumas.ask(request);
+    let mut open = chat(&pumas.id);
+    open.as_object_mut().unwrap().remove("max_tokens");
+    let (status, body) = asked(open.clone()).await;
+    assert_eq!(status, 402, "{body}");
+    assert!(body.to_string().contains("sets no max_tokens"), "{body}");
+    let (status, body) = asked(with(open, "max_tokens", json!(5))).await;
+    assert_eq!(status, 402, "{body}");
+    assert!(!body.to_string().contains("max_tokens"), "{body}");
 }

@@ -35,6 +35,9 @@ const KEY_PART: usize = 4;
 /// A model may write a few characters of a key by chance. This many, or more
 /// than half of the key, are no chance.
 const KEY_RUN: usize = 20;
+/// Of a shorter key, only the whole is taken out of an answer. A server of the
+/// owner's can have a word as its key, and parts of words are everywhere.
+const WHOLE_KEY: usize = 32;
 
 /// A request that is ready to be sent, with the key as it is now.
 pub struct ProviderCall {
@@ -434,7 +437,10 @@ impl KeyGuard {
             pairs[usize::from(pair[0]) << 8 | usize::from(pair[1])] = true;
         }
         Self {
-            run: (key.len() / 2 + 1).clamp(KEY_PART, KEY_RUN).min(key.len()),
+            run: match key.len() {
+                whole if whole < WHOLE_KEY => whole,
+                long => (long / 2 + 1).min(KEY_RUN),
+            },
             key,
             pairs,
             ends: HashMap::new(),

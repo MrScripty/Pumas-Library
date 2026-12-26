@@ -196,6 +196,14 @@ pub(super) async fn answer(
     };
     let requested = body.get("model").cloned().unwrap_or_default();
     let with_usage = remote::wants_usage(&body);
+    let writes = matches!(
+        endpoint,
+        GatewayEndpointKey::Chat | GatewayEndpointKey::Completion
+    );
+    let no_limit = writes
+        && ["max_tokens", "max_completion_tokens"]
+            .iter()
+            .all(|name| body.get(*name).is_none_or(Value::is_null));
     let mut call = adapter
         .call(Asked {
             manifest,
@@ -251,7 +259,16 @@ pub(super) async fn answer(
         facts.pricing_reason.as_deref(),
     );
     let free = quote.as_ref().is_some_and(Quote::is_free);
-    record.reserve(bound, free).await?;
+    let no_limit = no_limit && bound.cost.is_ok();
+    record.reserve(bound, free).await.map_err(|refusal| {
+        let mut refusal = Refusal::from(refusal);
+        if no_limit && refusal.code == ErrorCode::BudgetExceeded {
+            refusal.message.push_str(
+                " The request sets no max_tokens, so the longest possible answer was counted.",
+            );
+        }
+        refusal
+    })?;
 
     let body = serde_json::to_vec(&call.body)
         .map_err(|_| Refusal::new(ErrorCode::InvalidRequest, "the request cannot be written"))?;
@@ -313,6 +330,7 @@ pub(super) async fn answer(
             caller: caller.clone(),
             model: requested,
             only_text,
+            kept: Kept::default(),
             read: 0,
             out: VecDeque::new(),
             over: false,
@@ -379,7 +397,10 @@ pub(super) async fn answer(
     answer.succeeded();
     body.insert("model".into(), requested);
     if only_text {
-        keep_text(&mut body, "message");
+        let kept = keep_text(&mut body, "message");
+        if kept.images && !kept.text {
+            return Err(only_images());
+        }
     }
     Ok(Reply::Whole(body))
 }
@@ -544,29 +565,49 @@ impl Meter {
     }
 }
 
+fn only_images() -> Refusal {
+    let reason = "the model answered with an image and no text. The request was charged";
+    Refusal::new(ErrorCode::InvalidProviderResult, reason).after_sending()
+}
+
+/// What an answer held before only its text was left.
+#[derive(Clone, Copy, Default)]
+struct Kept {
+    text: bool,
+    images: bool,
+    finished: bool,
+}
+
 /// Leaves only an answer's text in each choice's `field`.
-fn keep_text(body: &mut Map<String, Value>, field: &str) {
+fn keep_text(body: &mut Map<String, Value>, field: &str) -> Kept {
+    let mut kept = Kept::default();
     let choices = body.get_mut("choices").and_then(Value::as_array_mut);
     for choice in choices.into_iter().flatten() {
         let Some(message) = choice.get_mut(field).and_then(Value::as_object_mut) else {
             continue;
         };
         let refusal = message.remove("refusal").filter(Value::is_string);
+        let images = message.get("images").and_then(Value::as_array);
+        kept.images |= images.is_some_and(|images| !images.is_empty());
         message
             .retain(|name, value| matches!(name.as_str(), "role" | "content") && !value.is_null());
         if let Some(refusal) = refusal {
             message.entry("content").or_insert(refusal);
         }
+        let text = message.get("content").and_then(Value::as_str);
+        kept.text |= text.is_some_and(|text| !text.is_empty());
         if field == "message" {
             message.entry("role").or_insert_with(|| json!("assistant"));
             // An answer can end before its text began.
             message.entry("content").or_insert_with(|| json!(""));
         }
         let reason = choice.get("finish_reason").and_then(Value::as_str);
+        kept.finished |= reason.is_some();
         if reason.is_some_and(|reason| !matches!(reason, "stop" | "length" | "content_filter")) {
             choice["finish_reason"] = json!("stop");
         }
     }
+    kept
 }
 
 /// A streamed answer on its way to the caller.
@@ -583,6 +624,8 @@ struct Streaming {
     /// The name the caller asked for.
     model: Value,
     only_text: bool,
+    /// What the answer held so far, when only its text is wanted.
+    kept: Kept,
     read: usize,
     out: VecDeque<Bytes>,
     over: bool,
@@ -719,7 +762,13 @@ impl Streaming {
     fn chunk(&mut self, mut chunk: Map<String, Value>) {
         chunk.insert("model".into(), self.model.clone());
         if self.only_text {
-            keep_text(&mut chunk, "delta");
+            let kept = keep_text(&mut chunk, "delta");
+            self.kept.text |= kept.text;
+            self.kept.images |= kept.images;
+            // The end of the answer says so instead.
+            if kept.finished && self.no_text() {
+                return;
+            }
             let choices = chunk.get("choices").and_then(Value::as_array);
             if choices.is_none_or(Vec::is_empty) {
                 return;
@@ -738,8 +787,15 @@ impl Streaming {
     fn complete(&mut self) {
         self.meter.settle(self.events.usage(), 0);
         self.answer.succeeded();
-        self.out.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
         self.over = true;
+        if self.no_text() {
+            return self.push(&json!({"error": only_images().error()}));
+        }
+        self.out.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+    }
+
+    fn no_text(&self) -> bool {
+        self.kept.images && !self.kept.text
     }
 
     /// The caller is told why. The reservation stays charged.

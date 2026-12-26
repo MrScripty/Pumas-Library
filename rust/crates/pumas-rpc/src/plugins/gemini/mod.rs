@@ -3,10 +3,10 @@
 //!
 //! What the API has no place for is refused by name, never dropped, except
 //! the reasoning of an earlier answer. Images in an answer are in the
-//! message's `images`, where OpenRouter's chat API has them. A tool
-//! call's `thoughtSignature`, which the model needs back, travels in the
-//! call's `extra_content.google.thought_signature`, where Google's own
-//! OpenAI-compatible API has it.
+//! message's `images`, where OpenRouter's chat API has them, and go back from
+//! there. A `thoughtSignature`, which the model needs back, travels in the
+//! `extra_content.google.thought_signature` of its tool call, where Google's
+//! own OpenAI-compatible API has it, of its image or of the message.
 
 use super::remote::{
     chooses_other_model, count, data_url, envelope, is_neutral, refusal_words, served_tier,
@@ -216,6 +216,14 @@ fn contents(messages: &Value, most: &mut Most) -> Result<(Vec<Value>, Vec<Value>
             Some("assistant") => {
                 let refusal = refusal_words(message).map_err(|what| wrong(&what))?;
                 parts.extend(refusal.map(|words| json!({"text": words})));
+                if let Some(first) = parts.first_mut() {
+                    put_signature(first, message);
+                }
+                for image in message["images"].as_array().into_iter().flatten() {
+                    let mut part = image_part(image, most).map_err(|what| wrong(&what))?;
+                    put_signature(&mut part, image);
+                    parts.push(part);
+                }
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
                     let function = &call["function"];
                     let arguments: Value = match function["arguments"].as_str() {
@@ -229,10 +237,7 @@ fn contents(messages: &Value, most: &mut Most) -> Result<(Vec<Value>, Vec<Value>
                     let mut part = json!({
                         "functionCall": {"name": function["name"], "args": arguments},
                     });
-                    let signature = &call["extra_content"]["google"]["thought_signature"];
-                    if !signature.is_null() {
-                        part["thoughtSignature"] = signature.clone();
-                    }
+                    put_signature(&mut part, call);
                     parts.push(part);
                 }
                 "model"
@@ -276,6 +281,33 @@ fn contents(messages: &Value, most: &mut Most) -> Result<(Vec<Value>, Vec<Value>
     Ok((system, turns))
 }
 
+/// Gives a part back the signature that came with it.
+fn put_signature(part: &mut Value, from: &Value) {
+    let signature = &from["extra_content"]["google"]["thought_signature"];
+    if !signature.is_null() {
+        part["thoughtSignature"] = signature.clone();
+    }
+}
+
+fn signed(signature: &Value) -> Value {
+    json!({"google": {"thought_signature": signature}})
+}
+
+fn image_part(part: &Value, most: &mut Most) -> Result<Value, String> {
+    let (kind, data) = part["image_url"]["url"]
+        .as_str()
+        .and_then(data_url)
+        .ok_or("this provider takes an image only as a base64 data URL")?;
+    holds(most, RemoteModality::Image);
+    Ok(json!({"inlineData": {"mimeType": kind, "data": data}}))
+}
+
+fn holds(most: &mut Most, kind: RemoteModality) {
+    most.media.insert(kind);
+    most.adds_input = Some("images or audio in a prompt");
+    most.input_images += u64::from(kind == RemoteModality::Image);
+}
+
 /// A message's content as parts.
 fn parts(content: &Value, most: &mut Most) -> Result<Vec<Value>, String> {
     let parts = match content {
@@ -285,27 +317,15 @@ fn parts(content: &Value, most: &mut Most) -> Result<Vec<Value>, String> {
         Value::Array(parts) => parts,
         _ => return Err("the content must be text or a list of parts".into()),
     };
-    let mut holds = |kind| {
-        most.media.insert(kind);
-        most.adds_input = Some("images or audio in a prompt");
-        most.input_images += u64::from(kind == RemoteModality::Image);
-    };
     parts
         .iter()
         .map(|part| match part["type"].as_str() {
             Some("text") => Ok(json!({"text": part["text"]})),
-            Some("image_url") => {
-                let (kind, data) = part["image_url"]["url"]
-                    .as_str()
-                    .and_then(data_url)
-                    .ok_or("this provider takes an image only as a base64 data URL")?;
-                holds(RemoteModality::Image);
-                Ok(json!({"inlineData": {"mimeType": kind, "data": data}}))
-            }
+            Some("image_url") => image_part(part, most),
             Some("input_audio") => {
                 let audio = &part["input_audio"];
                 let format = audio["format"].as_str().ok_or("audio needs a format")?;
-                holds(RemoteModality::Audio);
+                holds(most, RemoteModality::Audio);
                 Ok(json!({"inlineData": {
                     "mimeType": format!("audio/{format}"),
                     "data": audio["data"],
@@ -410,10 +430,16 @@ impl Reader {
                 .flatten()
             {
                 self.wrote = true;
+                let signature = &part["thoughtSignature"];
                 if let Some(words) = part["text"].as_str() {
                     match part["thought"].as_bool() {
                         Some(true) => thoughts.push_str(words),
-                        _ => text.push_str(words),
+                        _ => {
+                            text.push_str(words);
+                            if !signature.is_null() && !message.contains_key("extra_content") {
+                                message.insert("extra_content".into(), signed(signature));
+                            }
+                        }
                     }
                 }
                 let data = &part["inlineData"];
@@ -426,10 +452,14 @@ impl Reader {
                         ));
                     };
                     self.pictured = true;
-                    images.push(json!({
+                    let mut image = json!({
                         "type": "image_url",
                         "image_url": {"url": format!("data:{kind};base64,{bytes}")},
-                    }));
+                    });
+                    if !signature.is_null() {
+                        image["extra_content"] = signed(signature);
+                    }
+                    images.push(image);
                 }
                 let call = &part["functionCall"];
                 if call.is_object() {
@@ -449,10 +479,8 @@ impl Reader {
                         "function": {"name": call["name"], "arguments": arguments},
                     });
                     *number += 1;
-                    let signature = &part["thoughtSignature"];
                     if !signature.is_null() {
-                        taken["extra_content"] =
-                            json!({"google": {"thought_signature": signature}});
+                        taken["extra_content"] = signed(signature);
                     }
                     calls.push(taken);
                 }

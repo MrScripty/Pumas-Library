@@ -205,11 +205,22 @@ fn a_request_without_a_limit_gets_the_one_that_is_reserved() {
     assert_eq!(ask(&model(), json!({})), (Some(json!(50)), Ok(50)));
     let own = json!({"max_tokens": 9});
     assert_eq!(ask(&model(), own), (Some(json!(9)), Ok(9)));
-    // Where the prompt may leave no room for it, another host could write
-    // more, up to what fits the model.
+    // Where the prompt leaves no room for it, another host could write more,
+    // up to what fits the model.
     let mut wide = model();
     wide.max_output_tokens = Some(1000);
     assert_eq!(ask(&wide, json!({})), (None, Ok(1000)));
+    // An image is not as long as its data, and text has fewer tokens than
+    // bytes.
+    wide.context_length = Some(100_000);
+    let data = "A".repeat(500_000);
+    let photo = json!({"messages": [{"role": "user", "content": [{"type": "image_url",
+        "image_url": {"url": format!("data:image/png;base64,{data}")}}]}]});
+    assert_eq!(ask(&wide, photo).0, Some(json!(1000)));
+    let text = |length| json!({"messages": [{"role": "user", "content": "a ".repeat(length)}]});
+    assert_eq!(ask(&wide, text(75_000)).0, Some(json!(1000)));
+    assert_eq!(ask(&wide, text(100_000)), (None, Ok(100_000)));
+    wide.context_length = Some(1000);
     wide.max_output_tokens = None;
     assert_eq!(ask(&wide, json!({})), (None, Ok(1000)));
     wide.context_length = None;
@@ -265,4 +276,39 @@ fn a_model_that_may_make_images_is_reserved_at_their_price() {
     let mut model = priced("output_image");
     model.output_modalities = Some(both.to_vec());
     assert!(most.shape(&model, 30).uncounted.is_some());
+}
+
+#[test]
+fn speech_is_priced_only_when_it_is_asked_for() {
+    let mut model = model();
+    model.pricing = serde_json::from_value(json!({
+        "source": "price_list", "currency": "USD", "observed_at": "2026-12-25T00:00:00Z",
+        "prices": [{"unit": "output_token", "per": 1_000_000, "amount": "64",
+            "condition": {"description": "speech", "modalities": ["audio"]}}],
+        "unread": [],
+    }))
+    .unwrap();
+    let kinds = |fields: Value| {
+        let shape = chat("openai", fields).unwrap().most.shape(&model, 30);
+        (shape.output.len(), shape.uncounted.is_some())
+    };
+    assert_eq!(kinds(json!({})), (1, false));
+    // Then the text's price is not taken for the whole answer.
+    assert_eq!(kinds(json!({"modalities": ["text", "audio"]})), (2, true));
+}
+
+#[test]
+fn images_of_an_earlier_answer_are_counted_or_refused() {
+    let image = json!({"type": "image_url",
+        "image_url": {"url": "data:image/png;base64,AAAA"}});
+    let earlier = json!({"messages": [{"role": "user", "content": "draw"},
+        {"role": "assistant", "content": "Here.", "images": [image]},
+        {"role": "user", "content": "blue"}]});
+    for provider in ["openrouter", "gemini"] {
+        let most = chat(provider, earlier.clone()).unwrap().most;
+        assert_eq!(most.input_images, 1, "{provider}");
+        assert!(most.media.contains(&RemoteModality::Image));
+    }
+    let refused = chat("anthropic", earlier).unwrap_err();
+    assert!(refused.contains("images"), "{refused}");
 }

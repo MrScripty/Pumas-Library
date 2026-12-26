@@ -240,6 +240,12 @@ fn messages(messages: &Value, most: &mut Most) -> Result<(Vec<Value>, Vec<Value>
             Some("user") => "user",
             Some("assistant") => {
                 let refusal = refusal_words(message).map_err(|what| wrong(&what))?;
+                if !matches!(
+                    message["images"].as_array().map(Vec::as_slice),
+                    None | Some([])
+                ) {
+                    return Err(wrong("this provider does not take a message's \"images\""));
+                }
                 blocks.extend(refusal.map(|words| json!({"type": "text", "text": words})));
                 for call in message["tool_calls"].as_array().into_iter().flatten() {
                     let function = &call["function"];

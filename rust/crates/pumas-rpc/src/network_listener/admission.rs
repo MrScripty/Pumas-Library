@@ -17,6 +17,8 @@ use tokio::sync::{watch, Notify, OwnedSemaphorePermit, Semaphore};
 /// each only until its first request is read.
 pub(super) const STRANGERS: usize = 96;
 pub(super) const STRANGERS_PER_SOURCE: usize = 24;
+/// With those that were told to close and have not yet.
+pub(super) const STRANGERS_OPEN: usize = STRANGERS + STRANGERS / 2;
 /// Connections of key holders: in total, and of one key.
 pub(super) const KEY_HOLDERS: usize = 128;
 pub(super) const KEY_HOLDERS_PER_KEY: usize = KEY_HOLDERS / 2;
@@ -27,8 +29,10 @@ pub(super) const IN_FLIGHT: usize = crate::handlers::ACTIVE_GENERATIONS / 2;
 /// One key's part of them.
 pub(super) const IN_FLIGHT_PER_KEY: usize = IN_FLIGHT / 2;
 
-/// Request bodies held in memory at once, in KiB: four of the largest.
-const BODY_KIB: usize = 4 * crate::server::MAX_REQUEST_BODY_BYTES / 1024;
+/// Request bodies held in memory at once: four of the largest, and two of
+/// one key.
+const BODY_BYTES: usize = 4 * crate::server::MAX_REQUEST_BODY_BYTES;
+const BODY_BYTES_PER_KEY: usize = BODY_BYTES / 2;
 
 /// The answer to a source's first wrong key waits this long, and to each
 /// further one twice as long, up to the maximum.
@@ -100,7 +104,7 @@ pub(super) struct Admission {
     wrong_keys: Mutex<HashMap<Source, WrongKeys>>,
     in_flight: Arc<Semaphore>,
     in_flight_by_key: Arc<Mutex<HashMap<String, usize>>>,
-    bodies: Arc<Semaphore>,
+    bodies: Arc<Mutex<Bodies>>,
     turns: Mutex<HashMap<String, Arc<Turns>>>,
 }
 
@@ -112,7 +116,7 @@ impl Default for Admission {
             wrong_keys: Mutex::default(),
             in_flight: Arc::new(Semaphore::new(IN_FLIGHT)),
             in_flight_by_key: Arc::default(),
-            bodies: Arc::new(Semaphore::new(BODY_KIB)),
+            bodies: Arc::default(),
             turns: Mutex::default(),
         }
     }
@@ -204,8 +208,9 @@ impl ConnectionControl {
 }
 
 impl Admission {
-    /// A place for a new connection, unless strangers have them all or its
-    /// source has its part.
+    /// A place for a new connection, unless its source has its part. When
+    /// strangers have every place, the source with the most gives one up, so a
+    /// few sources cannot keep the others out.
     pub(super) fn connect(self: &Arc<Self>, peer: IpAddr) -> Option<Place> {
         let source = Source::from(peer);
         let mut connections = lock(&self.connections);
@@ -213,12 +218,32 @@ impl Admission {
             return None;
         }
         let connections = &mut connections.open;
-        let strangers = connections.values().filter(|other| other.key.is_none());
-        let (total, own) = strangers.fold((0, 0), |(total, own), other| {
-            (total + 1, own + usize::from(other.source == source))
-        });
-        if total >= STRANGERS || own >= STRANGERS_PER_SOURCE {
+        let mut by_source: HashMap<Source, usize> = HashMap::new();
+        let mut closing = 0;
+        for other in connections.values().filter(|other| other.key.is_none()) {
+            if *other.ended.borrow() {
+                closing += 1;
+            } else {
+                *by_source.entry(other.source).or_default() += 1;
+            }
+        }
+        let total: usize = by_source.values().sum();
+        let own = by_source.get(&source).copied().unwrap_or_default();
+        if own >= STRANGERS_PER_SOURCE || total + closing >= STRANGERS_OPEN {
             return None;
+        }
+        if total >= STRANGERS {
+            let (most, count) = by_source.iter().max_by_key(|(_, count)| **count)?;
+            if *count <= own + 1 {
+                return None;
+            }
+            let (_, oldest) = connections
+                .iter()
+                .filter(|(_, other)| {
+                    other.source == *most && other.key.is_none() && !*other.ended.borrow()
+                })
+                .min_by_key(|(id, _)| **id)?;
+            oldest.ended.send_replace(true);
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let ended = watch::Sender::new(false);
@@ -314,10 +339,13 @@ impl Admission {
         })
     }
 
-    /// Memory for a body of at most `bytes`, or `None` while others hold it.
-    pub(super) fn body(&self, bytes: usize) -> Option<OwnedSemaphorePermit> {
-        let kib = u32::try_from(bytes.div_ceil(1024).max(1)).ok()?;
-        self.bodies.clone().try_acquire_many_owned(kib).ok()
+    /// Memory for a body of `key`, which grows as the body arrives.
+    pub(super) fn body(&self, key: &str) -> BodyMemory {
+        BodyMemory {
+            bodies: self.bodies.clone(),
+            key: key.to_owned(),
+            bytes: 0,
+        }
     }
 
     /// The turns of one served model.
@@ -344,6 +372,48 @@ fn forget_some(sources: &mut HashMap<Source, WrongKeys>, now: Instant) {
             .map(|(source, _)| *source);
         if let Some(quietest) = quietest {
             sources.remove(&quietest);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Bodies {
+    bytes: usize,
+    by_key: HashMap<String, usize>,
+}
+
+/// What one request's body takes of the memory for bodies. Only bytes that
+/// arrived count, so a slow or unfinished body takes nothing from others.
+pub(super) struct BodyMemory {
+    bodies: Arc<Mutex<Bodies>>,
+    key: String,
+    bytes: usize,
+}
+
+impl BodyMemory {
+    /// Room for `bytes` more; `false` while others, or this key, hold it.
+    pub(super) fn grow(&mut self, bytes: usize) -> bool {
+        let mut bodies = lock(&self.bodies);
+        let own = bodies.by_key.get(&self.key).copied().unwrap_or_default();
+        if bodies.bytes + bytes > BODY_BYTES || own + bytes > BODY_BYTES_PER_KEY {
+            return false;
+        }
+        bodies.bytes += bytes;
+        bodies.by_key.insert(self.key.clone(), own + bytes);
+        self.bytes += bytes;
+        true
+    }
+}
+
+impl Drop for BodyMemory {
+    fn drop(&mut self) {
+        let mut bodies = lock(&self.bodies);
+        bodies.bytes -= self.bytes;
+        if let Some(own) = bodies.by_key.get_mut(&self.key) {
+            *own -= self.bytes;
+            if *own == 0 {
+                bodies.by_key.remove(&self.key);
+            }
         }
     }
 }
@@ -392,6 +462,7 @@ struct TurnState {
     running: usize,
     /// How many may run, and when the runtime said so.
     limit: Option<(usize, Instant)>,
+    slots: bool,
 }
 
 /// The network's share of a runtime that takes `slots` requests at once: all
@@ -409,12 +480,21 @@ impl Turns {
             .is_none_or(|(_, read)| read.elapsed() > CAPACITY_KNOWN_FOR)
     }
 
+    /// Whether the runtime says how many requests it takes at once. One that
+    /// does runs each text of a list as a request of its own.
+    pub(super) fn has_slots(&self) -> bool {
+        lock(&self.state).slots
+    }
+
     pub(super) fn set_capacity(&self, slots: Option<u32>) {
-        lock(&self.state).limit = Some((share(slots), Instant::now()));
+        let mut state = lock(&self.state);
+        state.limit = Some((share(slots), Instant::now()));
+        state.slots = slots.is_some();
+        drop(state);
         self.freed.notify_waiters();
     }
 
-    fn try_take(self: &Arc<Self>) -> Option<Turn> {
+    pub(super) fn try_take(self: &Arc<Self>) -> Option<Turn> {
         let mut state = lock(&self.state);
         let limit = state.limit.map_or(1, |(limit, _)| limit);
         (state.running < limit).then(|| {
@@ -485,6 +565,48 @@ mod tests {
     }
 
     #[test]
+    fn a_few_sources_cannot_keep_the_others_out() {
+        let admission = Arc::new(Admission::default());
+        let mut held: Vec<_> = (0..STRANGERS)
+            .map(|n| admission.connect(peer((n / STRANGERS_PER_SOURCE) as u8)))
+            .map(Option::unwrap)
+            .collect();
+        let ended = |held: &[Place]| -> Vec<usize> {
+            let ended = |place: &Place| *place.control().ended.borrow();
+            (0..held.len()).filter(|n| ended(&held[*n])).collect()
+        };
+        for new in 1..=3 {
+            held.push(admission.connect(peer(100 + new)).unwrap());
+        }
+        // The oldest of those that had the most, and no newcomer.
+        let gone = ended(&held);
+        assert_eq!(gone.len(), 3);
+        assert!(
+            gone.iter().all(|n| n % STRANGERS_PER_SOURCE == 0),
+            "{gone:?}"
+        );
+        // What was told to close and does not is bounded too.
+        let more = (0..200)
+            .map_while(|n| admission.connect(peer(110 + n % 100)))
+            .collect::<Vec<_>>();
+        assert!(held.len() + more.len() <= STRANGERS_OPEN);
+    }
+
+    #[test]
+    fn body_memory_counts_what_arrived_and_leaves_other_keys_their_part() {
+        let admission = Admission::default();
+        let mut idle: Vec<_> = (0..64).map(|_| admission.body("a")).collect();
+        assert!(idle[0].grow(BODY_BYTES_PER_KEY));
+        assert!(!idle[1].grow(1));
+        let mut other = admission.body("b");
+        assert!(other.grow(BODY_BYTES_PER_KEY));
+        assert!(!admission.body("c").grow(1));
+        drop((idle, other));
+        assert_eq!(lock(&admission.bodies).bytes, 0);
+        assert!(lock(&admission.bodies).by_key.is_empty());
+    }
+
+    #[test]
     fn strangers_and_key_holders_are_bounded_apart() {
         let admission = Arc::new(Admission::default());
         let mut held = Vec::new();
@@ -505,7 +627,7 @@ mod tests {
             .map(|n| admission.connect(peer((n / STRANGERS_PER_SOURCE) as u8)))
             .collect();
         assert!(strangers.iter().all(Option::is_some));
-        assert!(admission.connect(peer(200)).is_none());
+        assert!(admission.connect(peer(0)).is_none());
     }
 
     #[tokio::test]

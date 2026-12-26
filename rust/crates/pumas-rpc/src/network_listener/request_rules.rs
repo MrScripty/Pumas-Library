@@ -1,11 +1,7 @@
 //! What a request from the network may hold.
 //!
-//! The gateway forwards OpenAI fields to a runtime as they are, and runtimes
-//! know more fields than OpenAI does: some name a file or a URL to read, some
-//! change the runtime itself. A caller on this computer could do all that
-//! without Pumas. One on another computer could not, so here a body may hold
-//! only what is listed, media must be inside the request, and anything else
-//! is refused with its name.
+//! Here a body may hold only the fields listed for its route, and media must
+//! be inside the request. Anything else is refused with its name.
 
 use serde_json::{Map, Value};
 use std::fmt::Write as _;

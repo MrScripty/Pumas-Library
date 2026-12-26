@@ -54,10 +54,16 @@ Traffic that can leave the computer always uses TLS, with one of:
 Plain HTTP must be chosen explicitly. It is accepted only for a loopback
 address or a virtual network that exists only on this computer, such as
 Docker's bridge. Pumas proves the latter from the kernel: the address belongs to
-a bridge, and every port of that bridge is one end of a `veth` pair. A caller
-must also have an address on such a network, because Linux answers for a
-bridge's address on its other interfaces too. The proof is repeated for each
-connection. Without it, plain HTTP is refused with the reason. Only Linux can
+a bridge, and every port of that bridge is one end of a `veth` pair whose other
+end is in another network namespace, as a container's is. The proof is repeated
+for each connection. Without it, plain HTTP is refused with the reason. A
+caller must also have an address on such a network, because Linux answers for a
+bridge's address on its other interfaces too; with TLS on such an address that
+holds as well, so who can connect is always what the list says.
+
+The proof ends at the other namespace. Someone with administrator rights who
+connects a container's end of the pair to a network card inside the container
+makes a way out that Pumas cannot see. Docker does not do this. Only Linux can
 give this proof; on macOS and Windows, plain HTTP is for loopback only, which is
 where Docker Desktop delivers `host.docker.internal`.
 
@@ -124,7 +130,9 @@ is an error with a reason; Pumas never picks another.
 
 **Before a key is accepted**, everything is bounded: connections in total and
 for each source, the TLS handshake, the time to send a request head, and the
-size of that head. No body is read. A source is the peer's IPv4 address or IPv6
+size of that head. When connections without a key fill every place, the source
+with the most gives one up, so a few sources cannot keep the others out. No
+body is read. A source is the peer's IPv4 address or IPv6
 `/64`, taken from the connection; headers such as `X-Forwarded-For` are never
 read. Answers to wrong keys are delayed, longer each time, for that source only.
 A right key is never delayed by someone's wrong ones. Keys are compared in
@@ -138,10 +146,18 @@ rebinding does not work.
 than the gateway's, with a share for each key. For each local model, they leave
 the owner a slot when its runtime has more than one, and run one at a time when
 it has not. Others wait their turn in the listener, not in the runtime's queue.
+A list of texts to embed or rerank is given to a runtime with slots in parts of
+that size, because it runs each text as a request of its own.
+
+**One key cannot hold up another.** Memory for bodies is counted as they
+arrive, with a share for each key. A client that takes nothing of its answer
+for 30 seconds is disconnected.
 
 **Ending access.** Revoking or replacing a key, or turning the listener off,
 closes the connections that use it at once. The request then ends as it does
-when a caller leaves.
+when a caller leaves. Turning it off does not wait for a change under way or a
+keychain that does not answer. If "off" cannot be saved, the listener is still
+closed, and the answer says that it would be on again at the next start.
 
 **What a request may contain.** The runtimes' own servers stay on loopback, and
 nothing is relayed to them except a request Pumas built or checked. On this

@@ -6,7 +6,8 @@
 //! rules of its body, and its model's turn. Only then does it reach the
 //! handler that the loopback server uses too.
 
-use super::admission::{Admission, ConnectionControl, ShownKey, Turn};
+use super::admission::{Admission, BodyMemory, ConnectionControl, ShownKey, Turns};
+use super::batches::{Batch, Broken};
 use super::request_rules::{self, BodyRules};
 use super::settings::requested_host;
 use crate::access::{refusal, Caller};
@@ -333,14 +334,17 @@ async fn check_body(
     if declared.is_some_and(|length| length > MAX_REQUEST_BODY_BYTES) {
         return closing(too_large(&path));
     }
-    let limit = declared.unwrap_or(MAX_REQUEST_BODY_BYTES);
-    let Some(memory) = shared.admission.body(limit) else {
-        return closing(at_capacity(
-            super::admission::IN_FLIGHT,
-            "requests from the network, some of them large",
-        ));
+    let Principal::EndpointKey(key) = caller.principal() else {
+        return unauthenticated(&path, NEEDS_KEY);
     };
-    let bytes = match read_body(body, limit).await {
+    let mut memory = shared.admission.body(key);
+    let bytes = match read_body(body, &mut memory).await {
+        Err(BodyFailure::NoMemory) => {
+            return closing(at_capacity(
+                super::admission::IN_FLIGHT,
+                "requests from the network, some of them large",
+            ))
+        }
         Ok(bytes) => bytes,
         Err(BodyFailure::TooLarge) => return closing(too_large(&path)),
         Err(BodyFailure::Slow) => {
@@ -358,10 +362,10 @@ async fn check_body(
             ))
         }
     };
-    let (bytes, wanted) = match rules {
+    let (bytes, wanted, batch) = match rules {
         BodyRules::Upload => {
             let wanted = uploaded_model(&parts.headers, bytes.clone()).await;
-            (bytes, wanted)
+            (bytes, wanted, None)
         }
         rules => match serde_json::from_slice::<Value>(&bytes) {
             Ok(mut body) => {
@@ -370,7 +374,7 @@ async fn check_body(
                 }
                 let wanted = Wanted::of(&body);
                 match serde_json::to_vec(&body) {
-                    Ok(checked) => (Bytes::from(checked), wanted),
+                    Ok(checked) => (Bytes::from(checked), wanted, Batch::of(rules, &body)),
                     Err(_) => {
                         return refuse(
                             StatusCode::BAD_REQUEST,
@@ -394,8 +398,14 @@ async fn check_body(
             }
         },
     };
+    let waiting = async {
+        match turns_of(&shared, &caller, wanted).await {
+            Some(turns) => Some((turns.take().await, turns)),
+            None => None,
+        }
+    };
     let turn = tokio::select! {
-        turn = turn_of(&shared, &caller, wanted) => turn,
+        turn = waiting => turn,
         () = gone => {
             caller.record(RequestRecord::stopped);
             return HttpRejection::HandlerLost.into_response();
@@ -405,12 +415,32 @@ async fn check_body(
         }
     };
     parts.headers.remove(header::TRANSFER_ENCODING);
-    parts
-        .headers
-        .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
-    let response = next
-        .run(Request::from_parts(parts, Body::from(bytes)))
-        .await;
+    let run = |bytes: Bytes| {
+        let mut parts = parts.clone();
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
+        next.clone()
+            .run(Request::from_parts(parts, Body::from(bytes)))
+    };
+    let (turn, turns) = turn.unzip();
+    if let (Some(batch), Some(turns)) = (batch, turns.filter(|turns| turns.has_slots())) {
+        let first = turn.expect("a turn comes with its turns");
+        return match batch.run(&turns, first, run).await {
+            Ok(response) | Err(Broken::Answer(response)) => response,
+            Err(Broken::TooLarge) => refuse(
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::ResponseLimit,
+                "the answer for all these texts is too large; send fewer in one request",
+            ),
+            Err(Broken::Unreadable) => refuse(
+                StatusCode::BAD_GATEWAY,
+                ErrorCode::InvalidProviderResult,
+                ErrorCode::InvalidProviderResult.default_message(),
+            ),
+        };
+    }
+    let response = run(bytes).await;
     drop(memory);
     held_until_delivered(response, turn)
 }
@@ -426,11 +456,12 @@ fn too_large(path: &str) -> Response {
 
 enum BodyFailure {
     TooLarge,
+    NoMemory,
     Slow,
     Broken,
 }
 
-async fn read_body(body: Body, limit: usize) -> Result<Bytes, BodyFailure> {
+async fn read_body(body: Body, memory: &mut BodyMemory) -> Result<Bytes, BodyFailure> {
     let read = async {
         let mut read = Vec::new();
         let mut pieces = body.into_data_stream();
@@ -440,8 +471,11 @@ async fn read_body(body: Body, limit: usize) -> Result<Bytes, BodyFailure> {
                 Ok(None) => return Ok(Bytes::from(read)),
                 Ok(Some(Err(_))) => return Err(BodyFailure::Broken),
                 Ok(Some(Ok(piece))) => {
-                    if read.len() + piece.len() > limit {
+                    if read.len() + piece.len() > MAX_REQUEST_BODY_BYTES {
                         return Err(BodyFailure::TooLarge);
+                    }
+                    if !memory.grow(piece.len()) {
+                        return Err(BodyFailure::NoMemory);
                     }
                     read.extend_from_slice(&piece);
                 }
@@ -491,10 +525,10 @@ async fn uploaded_model(headers: &HeaderMap, bytes: Bytes) -> Option<Wanted> {
     None
 }
 
-/// Wait until the served model a request names may take one more request of
-/// the network. A request that names none, or one its caller may not use, is
-/// for the handler to refuse, and does not wait.
-async fn turn_of(shared: &Shared, caller: &Caller, wanted: Option<Wanted>) -> Option<Turn> {
+/// The turns of the served model a request names. A request that names none,
+/// or one its caller may not use, is for the handler to refuse, and does not
+/// wait for one.
+async fn turns_of(shared: &Shared, caller: &Caller, wanted: Option<Wanted>) -> Option<Arc<Turns>> {
     let wanted = wanted?;
     let api = &shared.state.api;
     let served = api.get_serving_status().await.ok()?.snapshot.served_models;
@@ -531,7 +565,7 @@ async fn turn_of(shared: &Shared, caller: &Caller, wanted: Option<Wanted>) -> Op
             .and_then(|capacity| capacity.first()?.slots);
         turns.set_capacity(capacity);
     }
-    Some(turns.take().await)
+    Some(turns)
 }
 
 #[cfg(test)]

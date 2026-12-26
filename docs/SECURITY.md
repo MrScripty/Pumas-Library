@@ -175,12 +175,16 @@ listener with a router of its own (`pumas-rpc/src/network_listener/`), so
   keys are answered more and more slowly, for the source that sends them only.
 - Before a key is accepted, connections (in total and per source), the TLS
   handshake, the request head and all waiting times are bounded, and no body
-  is read.
+  is read. A few sources cannot keep the others out.
+- A key has its share of connections, requests and memory for bodies, and a
+  client that does not read its answer is disconnected.
 - Traffic that can leave the computer uses TLS. The private key of the
   certificate is in the OS keychain (`pumas-library.network-certificate-key`),
   or in the file the person names on the command line, which Pumas reads and
   does not copy. Plain HTTP is only for loopback, or for a bridge that the Linux
-  kernel shows to have nothing but `veth` ports.
+  kernel shows to have nothing but `veth` ports that lead to other network
+  namespaces. What an administrator connects inside such a namespace is not
+  visible to Pumas.
 - A request with an `Origin` header, or a `Host` that is not one of the
   listener's names, is refused.
 - A request body may hold only the fields listed for its route

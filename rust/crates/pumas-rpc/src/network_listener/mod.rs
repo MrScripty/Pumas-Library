@@ -13,6 +13,7 @@ mod accept;
 mod addresses;
 mod admission;
 mod advice;
+mod batches;
 mod certificate;
 #[cfg(target_os = "linux")]
 mod link_kind;
@@ -70,11 +71,18 @@ pub(crate) struct NetworkFlags {
     #[arg(long, value_name = "NAME", requires = "network_address")]
     network_host_name: Vec<String>,
     /// PEM file of the certificate to use, instead of one Pumas makes.
-    #[arg(long, value_name = "FILE", requires = "network_certificate_key")]
+    #[arg(long, value_name = "FILE", requires_all = ["network_certificate_key", "network_address"])]
     network_certificate: Option<PathBuf>,
     /// PEM file of its private key, read at start and not saved.
     #[arg(long, value_name = "FILE", requires = "network_certificate")]
     network_certificate_key: Option<PathBuf>,
+}
+
+impl NetworkFlags {
+    /// Whether the command line asks for network access.
+    pub(crate) fn asked(&self) -> bool {
+        self.network_address.is_some()
+    }
 }
 
 impl clap::ValueEnum for Encryption {
@@ -140,8 +148,16 @@ struct ByFlags {
     certificate: Option<(certificate::Certificate, Arc<rustls::ServerConfig>)>,
 }
 
+/// What it takes to close a listener at once.
+#[derive(Clone)]
+struct Open {
+    admission: Arc<Admission>,
+    stop: ShutdownRequest,
+}
+
 #[derive(Clone, Default)]
 struct View {
+    open: Option<Open>,
     enabled: bool,
     listening: bool,
     problem: Option<String>,
@@ -213,6 +229,7 @@ const SET_BY_FLAGS: &str =
     "network access is set by the command line of this Pumas; change it there and start again";
 const NOT_CHOSEN: &str = "choose an address and a port first";
 const QUITTING: &str = "Pumas is quitting";
+const TURNED_OFF: &str = "network access was turned off meanwhile";
 
 impl NetworkEndpoint {
     pub(crate) fn new(
@@ -226,6 +243,7 @@ impl NetworkEndpoint {
             keychain: Keychain {
                 secrets: state.api.secret_store(),
                 quitting: state.shutdown_request.clone(),
+                turned_off: Arc::default(),
             },
             http_policy,
             work: tokio::sync::Mutex::new(Work {
@@ -246,7 +264,8 @@ impl NetworkEndpoint {
     /// for this run, which must not go on without them.
     pub(crate) async fn start(&self, flags: NetworkFlags) -> Result<(), String> {
         let mut work = self.0.work.lock().await;
-        if flags.network_address.is_some() {
+        if flags.asked() {
+            self.view().set_by_flags = true;
             self.start_with_flags(&mut work, flags).await?;
         }
         self.show(&work);
@@ -352,7 +371,14 @@ impl NetworkEndpoint {
         enabled: bool,
         listen: Option<NetworkEndpointSettingsInput>,
     ) -> Result<(), String> {
+        if !enabled && !self.view().set_by_flags {
+            self.end_now();
+        }
         let mut work = self.changing().await?;
+        if !enabled {
+            // What was under way has ended; what comes now is a new choice.
+            *self.0.keychain.turned_off() = ShutdownRequest::default();
+        }
         let mut next = work.saved.current()?.clone();
         if let Some(input) = listen {
             next.listen = Some(
@@ -371,7 +397,7 @@ impl NetworkEndpoint {
         }
         next.enabled = enabled;
         if !enabled {
-            return self.apply(&mut work, next, None).await;
+            return self.turn_off(&mut work, next).await;
         }
         let listen = next.listen.clone().ok_or(NOT_CHOSEN)?;
         let new = if listen.encryption == Encryption::Tls {
@@ -458,8 +484,31 @@ impl NetworkEndpoint {
         Ok((settings, Some(made)))
     }
 
-    /// Make `next` the settings: reopen the listener as they say, then save
-    /// them. If either fails, everything is as before.
+    /// Close the listener and its connections now, also while a change waits
+    /// for a keychain, which then ends without opening one.
+    fn end_now(&self) {
+        self.0.keychain.turned_off().request();
+        if let Some(open) = &self.view().open {
+            open.stop.request();
+            open.admission.end_all();
+        }
+    }
+
+    /// Close the listener whatever else happens, then save that.
+    async fn turn_off(&self, work: &mut Work, next: Settings) -> Result<(), String> {
+        if let Some(running) = work.running.take() {
+            running.end().await;
+        }
+        let result = work.saved.save(next).map_err(|reason| {
+            format!("network access is closed for now, but would be on again at the next start: {reason}")
+        });
+        work.problem = result.clone().err().map(Problem::lasting);
+        self.show(work);
+        result
+    }
+
+    /// Make `next` the settings: save them, with the listener as they say. If
+    /// that fails, everything is as before, and open answers go on.
     async fn apply(
         &self,
         work: &mut Work,
@@ -484,29 +533,45 @@ impl NetworkEndpoint {
     }
 
     async fn reopen_and_save(&self, work: &mut Work, next: Settings) -> Result<(), String> {
-        if let Some(running) = work.running.take() {
-            running.end().await;
+        let before = work.saved.current()?.clone();
+        if next == before && (work.running.is_some() || !next.enabled) {
+            return Ok(());
         }
-        let opened = match next.listen.clone().filter(|_| next.enabled) {
-            Some(listen) => {
-                let security = self
-                    .security(work, &listen, next.certificate.as_ref())
-                    .await;
-                let running = match security {
-                    Ok(security) => self.bind(&listen, security).await,
-                    Err(problem) => Err(problem),
-                };
-                Some(running.map_err(|problem| problem.reason)?)
-            }
-            None => None,
+        let Some(listen) = next.listen.clone().filter(|_| next.enabled) else {
+            return work.saved.save(next);
         };
-        if let Err(reason) = work.saved.save(next) {
-            if let Some(running) = opened {
+        let reason = |problem: Problem| problem.reason;
+        let security = self
+            .security(work, &listen, next.certificate.as_ref())
+            .await
+            .map_err(reason)?;
+        let place = |listen: &Listen| (listen.address, listen.port);
+        let current = work.running.as_ref().map(|running| place(&running.listen));
+        if current == Some(place(&listen)) {
+            // The port has to be given up first, so all else is checked and
+            // saved by then.
+            check_address(&read_networks().await, &listen).map_err(reason)?;
+            work.saved.save(next)?;
+            if let Some(running) = work.running.take() {
                 running.end().await;
             }
-            return Err(reason);
+            match self.bind(&listen, security).await {
+                Ok(running) => work.running = Some(running),
+                Err(problem) => {
+                    work.saved.save(before)?;
+                    return Err(problem.reason);
+                }
+            }
+        } else {
+            let opened = self.bind(&listen, security).await.map_err(reason)?;
+            if let Err(reason) = work.saved.save(next) {
+                opened.end().await;
+                return Err(reason);
+            }
+            if let Some(running) = work.running.replace(opened) {
+                running.end().await;
+            }
         }
-        work.running = opened;
         work.problem = None;
         Ok(())
     }
@@ -594,10 +659,7 @@ impl NetworkEndpoint {
         certificate: Option<&certificate::Certificate>,
     ) -> Result<Security, Problem> {
         if listen.encryption == Encryption::None {
-            return Ok(Security::Plain {
-                interface: listen.interface.clone(),
-                address: listen.address,
-            });
+            return Ok(Security::Plain);
         }
         let by_flags = work
             .flags
@@ -628,6 +690,7 @@ impl NetworkEndpoint {
             .filter(|state| !state.shutdown_request.is_requested())
             .ok_or_else(|| Problem::lasting(QUITTING))?;
         check_address(&read_networks().await, listen)?;
+        let turned_off = self.0.keychain.turned_off().clone();
         let address = SocketAddr::new(listen.address, listen.port);
         let listener = tokio::net::TcpListener::bind(address)
             .await
@@ -644,6 +707,9 @@ impl NetworkEndpoint {
                     _ => format!("Pumas cannot listen at {address}: {error}"),
                 })
             })?;
+        if turned_off.is_requested() {
+            return Err(Problem::lasting(TURNED_OFF));
+        }
         let admission = Arc::new(Admission::default());
         let router = routes::router(Arc::new(routes::Shared {
             state,
@@ -653,12 +719,12 @@ impl NetworkEndpoint {
         }));
         let stop = ShutdownRequest::default();
         let serve = crate::http_transport::serve_owned_listener(
-            Incoming::new(listener, security, admission.clone()),
+            Incoming::new(listener, security, listen, admission.clone()),
             router,
             stop.clone(),
             self.0.http_policy,
             ConnectionPolicy {
-                max_connections: admission::STRANGERS + admission::KEY_HOLDERS,
+                max_connections: admission::STRANGERS_OPEN + admission::KEY_HOLDERS,
                 header_read_timeout: HEAD_WAIT,
                 max_head_bytes: Some(MAX_HEAD_BYTES),
             },
@@ -672,6 +738,15 @@ impl NetworkEndpoint {
                 never = revoked => match never {},
             }
         });
+        // From here on `end_now` finds it; what came just before is seen.
+        self.view().open = Some(Open {
+            admission: admission.clone(),
+            stop: stop.clone(),
+        });
+        if turned_off.is_requested() {
+            stop.request();
+            admission.end_all();
+        }
         tracing::info!(%address, encryption = ?listen.encryption, "Network access to the models is on");
         Ok(Running {
             listen: listen.clone(),
@@ -689,7 +764,12 @@ impl NetworkEndpoint {
     fn show(&self, work: &Work) {
         let saved = work.saved.current();
         let flags = work.flags.as_ref();
+        let open = work.running.as_ref().map(|running| Open {
+            admission: running.admission.clone(),
+            stop: running.stop.clone(),
+        });
         *self.view() = View {
+            open,
             enabled: flags.is_some() || saved.as_ref().is_ok_and(|settings| settings.enabled),
             listening: work.running.is_some(),
             problem: work

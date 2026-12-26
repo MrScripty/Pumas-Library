@@ -198,7 +198,11 @@ async fn a_library_made_on_a_drive_later_is_found_on_request() {
 
     placed_volume(&drive.top, VOLUME, "llm/acme/tiny");
     let report = library.find_library_volumes().await.unwrap();
-    assert_eq!(report.found_search.state, FoundVolumeSearchState::Searching);
+    // The look may already have ended, but then its find is in the answer.
+    assert!(
+        report.found_search.state == FoundVolumeSearchState::Searching || report.found.len() == 1,
+        "{report:?}"
+    );
     assert_eq!(finished(&library).await.found.len(), 1);
 }
 

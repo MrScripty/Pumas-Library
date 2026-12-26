@@ -1351,6 +1351,8 @@ async fn persisted_s3_inspection_cold_read_only_and_live_coexistence() {
                 .auto_create_dirs(true)
                 .with_hf_client(false)
                 .with_process_manager(false)
+                // Its passes write the index between two snapshots.
+                .with_model_library_watcher(false)
                 .build()
         })
         .await

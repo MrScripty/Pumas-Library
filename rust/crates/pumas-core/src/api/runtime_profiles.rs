@@ -118,6 +118,18 @@ impl PumasApi {
             .snapshot(profile_id)
     }
 
+    /// What became of a profile's process, for a request that lost its
+    /// connection to it: an engine that ended by itself says how.
+    pub fn owned_runtime_profile_fate(
+        &self,
+        profile_id: &RuntimeProfileId,
+    ) -> Result<crate::runtime_profiles::OwnedRuntimeFate> {
+        self.try_primary()?
+            .runtime_profile_service
+            .process_owner
+            .fate(profile_id)
+    }
+
     /// Prove that the current admitted child owns its configured loopback listener.
     pub fn owned_runtime_profile_has_listener(
         &self,

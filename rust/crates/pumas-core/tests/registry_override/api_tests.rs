@@ -548,6 +548,154 @@ async fn test_onnx_profile_without_a_host_is_refused_and_leaves_no_shutdown_work
         .all(|status| status.state != RuntimeLifecycleState::Running));
 }
 
+/// A llama.cpp version whose server runs `script`, and a router profile on it.
+#[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+async fn engine_profile(api: &PumasApi, version_dir: &Path, script: &str) -> RuntimeProfileId {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(version_dir).unwrap();
+    let server = version_dir.join("llama-server");
+    std::fs::write(&server, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let profile_id = RuntimeProfileId::parse("fake-engine").unwrap();
+    let mut profile = RuntimeProfileConfig::managed(
+        profile_id.clone(),
+        RuntimeProviderId::LlamaCpp,
+        RuntimeProviderMode::LlamaCppRouter,
+        "Fake engine",
+    );
+    profile.endpoint_url = None;
+    api.upsert_runtime_profile(profile).await.unwrap();
+    profile_id
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+async fn wait_for_failed(
+    api: &PumasApi,
+    profile_id: &RuntimeProfileId,
+) -> pumas_library::models::RuntimeProfileStatus {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let snapshot = api.get_runtime_profiles_snapshot().await.unwrap().snapshot;
+            let status = snapshot
+                .statuses
+                .into_iter()
+                .find(|status| &status.profile_id == profile_id)
+                .unwrap();
+            if status.state == RuntimeLifecycleState::Failed {
+                return status;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the engine's end is noticed")
+}
+
+#[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+fn instance_entries(root: &Path) -> usize {
+    pumas_library::registry::LibraryRegistry::open_at(&root.join("registry-test/registry.db"))
+        .unwrap()
+        .list_instances()
+        .unwrap()
+        .len()
+}
+
+/// An engine that dies by itself can be started again without a stop in
+/// between, and closing Pumas afterwards releases the instance entry: no
+/// process is left that the entry would guard.
+#[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+#[tokio::test]
+async fn a_crashed_engine_starts_again_and_does_not_block_shutdown() {
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    let version_dir = temp_dir.path().join("llama-cpp-versions/fake");
+    let profile_id = engine_profile(
+        &api,
+        &version_dir,
+        // A signal that leaves no core file, unlike the abort of a real engine.
+        "echo 'ggml-cuda.cu:128: CUDA error: out of memory' >&2; kill -USR1 $$",
+    )
+    .await;
+    for _ in 0..2 {
+        let launched = api
+            .launch_runtime_profile(profile_id.clone(), "fake", &version_dir)
+            .await
+            .unwrap();
+        assert!(launched.success, "{:?}", launched.error);
+        let status = wait_for_failed(&api, &profile_id).await;
+        let reason = status.last_error.unwrap();
+        assert!(reason.contains("ran out of GPU memory"), "{reason}");
+    }
+    api.shutdown_instance().await.unwrap();
+    assert_eq!(instance_entries(temp_dir.path()), 0);
+}
+
+/// The entry stays while a process that a launch found running still runs.
+#[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+#[tokio::test]
+async fn a_running_process_keeps_the_instance_entry() {
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    let version_dir = temp_dir.path().join("llama-cpp-versions/fake");
+    let profile_id = engine_profile(&api, &version_dir, "exit 3").await;
+    let launched = api
+        .launch_runtime_profile(profile_id.clone(), "fake", &version_dir)
+        .await
+        .unwrap();
+    let reason = wait_for_failed(&api, &profile_id).await.last_error.unwrap();
+    assert_eq!(reason, "Managed runtime exited: exit status: 3");
+    // As an engine that outlived an earlier Pumas would have left it.
+    let log_path = launched.log_path.unwrap();
+    let pid_file = Path::new(&log_path).parent().unwrap().join("runtime.pid");
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while pid_file.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    std::fs::write(&pid_file, std::process::id().to_string()).unwrap();
+    let refused = api
+        .launch_runtime_profile(profile_id, "fake", &version_dir)
+        .await
+        .unwrap();
+    assert!(!refused.success);
+    let error = api.shutdown_instance().await.unwrap_err().to_string();
+    assert!(error.contains("instance shutdown incomplete"), "{error}");
+    assert!(error.contains("not provably stale"), "{error}");
+    assert_eq!(instance_entries(temp_dir.path()), 1);
+}
+
+/// A launch that never started a process leaves nothing to stop.
+#[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+#[tokio::test]
+async fn an_engine_that_could_not_start_does_not_block_shutdown() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let api = PumasApi::builder(temp_dir.path()).build().await.unwrap();
+    let version_dir = temp_dir.path().join("llama-cpp-versions/fake");
+    let profile_id = engine_profile(&api, &version_dir, "exec sleep 30").await;
+    let server = version_dir.join("llama-server");
+    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let refused = api
+        .launch_runtime_profile(profile_id.clone(), "fake", &version_dir)
+        .await
+        .unwrap();
+    assert!(!refused.success);
+    assert!(refused.error.unwrap().contains("Runtime spawn failed"));
+    // Repaired, the same profile starts without a stop in between.
+    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let launched = api
+        .launch_runtime_profile(profile_id, "fake", &version_dir)
+        .await
+        .unwrap();
+    assert!(launched.success, "{:?}", launched.error);
+    api.shutdown_instance().await.unwrap();
+}
+
 #[tokio::test]
 async fn test_get_disk_space() {
     let temp_dir = create_test_env();

@@ -177,8 +177,8 @@ fn same_folder(left: &Path, right: &Path) -> bool {
 #[derive(Debug, Clone)]
 pub(crate) struct AddedVolume {
     pub(crate) volume: RegisteredVolume,
-    /// This library had it already and never gave it up, so it knows what the
-    /// last change on it was. The folder may be an older copy of the volume.
+    /// This library has it in its list already, so it knows what the last
+    /// change on it was. The folder may be an older copy of the volume.
     pub(crate) continues: bool,
 }
 
@@ -734,7 +734,7 @@ impl VolumeRegistry {
             let adopted = self.adopt(&mut volumes, existing, &root, &marker.volume_id, label)?;
             return Ok(adopted.map(|volume| AddedVolume {
                 volume,
-                continues: false,
+                continues: existing.is_some(),
             }));
         }
         if let Some(existing) = volumes.iter().find(|volume| volume.root == root) {
@@ -1623,7 +1623,9 @@ mod tests {
             },
             ..FilesystemProbe::SYSTEM
         });
-        let adopted = unplaceable.register(&drive, None, false).unwrap().unwrap();
+        let added = unplaceable.add(&drive, None, false).unwrap().unwrap();
+        assert!(!added.continues);
+        let adopted = added.volume;
         assert_eq!(adopted.volume_id, volume.volume_id);
         assert!(registry.resolve(&adopted).online_root().is_some());
 
@@ -1688,7 +1690,10 @@ mod tests {
         // Once the original library is gone, the copy that replaced it adopts
         // the volume, and the original's leftover registry cannot use it.
         std::fs::remove_dir_all(&records).unwrap();
-        let taken = copy.register(&drive, None, false).unwrap().unwrap();
+        let added = copy.add(&drive, None, false).unwrap().unwrap();
+        // The copy had it in its list: an older folder is asked about.
+        assert!(added.continues);
+        let taken = added.volume;
         assert_eq!(taken.volume_id, volume.volume_id);
         assert!(copy.resolve(&taken).online_root().is_some());
         assert!(matches!(

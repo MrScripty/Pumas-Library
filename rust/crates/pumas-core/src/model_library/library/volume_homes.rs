@@ -638,8 +638,6 @@ impl ModelLibrary {
     pub(super) fn read_volume_held(&self, volume: &RegisteredVolume, root: &Path) {
         // Edits are refused until this is done.
         lock(&self.volumes.readings).remove(&volume.volume_id);
-        // It points links here, which were seen to lead elsewhere.
-        lock(&self.volumes.followed).remove(&volume.volume_id);
         let mut reading = VolumeReading::default();
         if let Err(refusal) = self.take_volume(volume, root, &mut reading) {
             tracing::warn!(
@@ -1147,6 +1145,17 @@ impl ModelLibrary {
     ) -> Result<Settling> {
         let model_id = &home.model_id;
         homes::require_real_folders(&volume_library(root), Path::new(model_id))?;
+        {
+            // This points links to `root`. When they were seen to lead to
+            // another place, that is not true any more.
+            let mut followed = lock(&self.volumes.followed);
+            if followed
+                .get(&home.volume_id)
+                .is_some_and(|seen| !same_path(seen, root))
+            {
+                followed.remove(&home.volume_id);
+            }
+        }
         self.follow_renamed_home(model_id, root)?;
         let folder = home_dir(root, model_id);
         let main = self.library_root.join(model_id);

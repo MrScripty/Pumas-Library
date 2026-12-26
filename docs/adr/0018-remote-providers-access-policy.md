@@ -532,6 +532,16 @@ its time, and choose whether it overrides the source or applies only while
 the source cannot be read. It is the owner's configuration, shown as such on
 the entry and in every cost computed from it.
 
+**Work nobody asks for.** Some models do paid work by themselves, such as a web
+search before every answer, and no request can turn it off or limit it. The
+manifest says how the provider's own list shows which ones they are, never a
+model's name: on OpenRouter a price for web searches together with the
+parameter `web_search_options`, on OpenAI's price page the category `Search`. A
+price for searches alone does not mean this. On OpenRouter most models with one
+search only with a tool of the request. The entry then has the reason in
+`charges_unasked`. It is a fact about the model and not about its price, so an
+owner's price leaves it, and it stays while the source cannot be read.
+
 **Optional.** A model with no price from any source has no `pricing`, and
 section 7 says what a cost budget does then. With the sources above,
 OpenAI, Anthropic, Gemini, OpenRouter and Ollama Cloud models are all
@@ -651,7 +661,7 @@ the owner money:
   a model with a price for web searches, and one that OpenRouter lists without
   a fixed price because it passes the request on to a model of its choice. A
   web search that the owner's OpenRouter account adds to each request is turned
-  off for every caller but the owner, unless the account forbids that.
+  off (section 7), unless the account forbids that.
 - **No tools with Gemini.** Its tool calls go back only with a signature that
   Google adds, which would show callers whose model it is. A shared request
   with tools is refused for it with the reason. The same models behind
@@ -742,9 +752,16 @@ requests cannot together pass a limit:
   bound is multiplied by the answers the request asks for (`n`, `best_of`).
   A field that can multiply the work in a way the adapter cannot count makes
   the request unbounded, and a cost budget refuses it;
-- per-image, per-request, per-search and other unit prices are added for
-  what the request asks for or allows (a server tool it enables); where
-  prices are tiered by prompt length, the highest tier the bound reaches
+- per-image and per-request prices are added for what the request asks for;
+- work of the provider's own that has a price, such as a web search, a hosted
+  tool or code it runs, has no bound. Where a provider has a cap (Anthropic's
+  `max_uses`), it limits the searches and not the text they add to the prompt.
+  What only an account's setting adds is turned
+  off by a field in the manifest's `defaults`, where the provider documents one
+  (OpenRouter's web plugin), for every caller that does not send that field.
+  What the caller asks for, or the model does by itself (section 5), leaves the
+  request without a bound, so a budget in dollars or tokens refuses it;
+- where prices are tiered by prompt length, the highest tier the bound reaches
   applies, and a modifier the request selects (Anthropic's
   `inference_geo: "us"`, fast mode) is applied; a time-windowed price
   (Ollama Cloud's off-peak rows) is not relied on, so the reservation takes
@@ -797,19 +814,27 @@ and a cap never grants access or replaces a required budget.
 
 A cost budget that covers a request whose cost cannot be bounded refuses it
 with that reason. That happens only when its price source could not be read
-and no owner price applies, when a price is dynamic, or when the request uses
-a unit or modifier its source gives no price for. A usage-unit budget can
-still admit it. This is how "cost cannot go over" holds: a call is never sent
-unless its worst case fits. It works the same way for every provider: with
-the price sources of section 5, a dollar budget covers Anthropic, OpenAI,
-Gemini, OpenRouter and Ollama Cloud alike.
+and no owner price applies, when a price is dynamic, when the request uses
+a unit or modifier its source gives no price for, or when the provider can do
+paid work of its own for it. A budget in requests can still admit it. This is
+how "cost cannot go over" holds: a call is never sent unless its worst case
+fits. It works the same way for every provider: with the price sources of
+section 5, a dollar budget covers Anthropic, OpenAI, Gemini, OpenRouter and
+Ollama Cloud alike. Two settings of an account can still make a request cost
+more than was reserved, and the provider offers no certain way to turn them off
+for a request: OpenRouter's web plugin with "Prevent overrides", and US
+inference as the default of an Anthropic workspace (1.1x). The
+[guide](../cloud-models.md#web-searches) names both.
 
 **Settlement after the call.** When the response ends with usage, the record
 takes the reported cost, or the cost computed from the reported usage and
 the reserved prices, and the rest of the reservation is released. When the
 call ends without usage (a broken stream, a cancellation, an `unknown`
 outcome), the whole reservation stays charged and the record is marked
-`unsettled`, because the provider may still bill it. Where the manifest
+`unsettled`, because the provider may still bill it. The same holds when the
+answer shows that the provider did paid work of its own and does not say what
+it cost. Where that was to be expected, nothing was reserved, and the cost is
+`unknown`. Where the manifest
 declares a provider's per-request cost lookup, Pumas settles such records
 from it later. A reported cost above the reservation (a provider that
 charged more than its catalog said) is recorded as it is, counted against the

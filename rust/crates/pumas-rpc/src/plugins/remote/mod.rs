@@ -67,6 +67,8 @@ pub(crate) struct Most {
     pub(crate) tier: Option<String>,
     /// Why the cost of what is asked for cannot be bounded, if so.
     pub(crate) uncounted: Option<String>,
+    /// Why an answer's figures can leave out part of the cost, if so.
+    pub(crate) unmetered: Option<String>,
 }
 
 impl Most {
@@ -128,7 +130,9 @@ impl Most {
                 .collect()
         };
         let makes_images = kinds.contains(&RemoteModality::Image);
-        let mut uncounted = self.uncounted.clone();
+        // What the model does by itself no request can turn off.
+        let unasked = model.charges_unasked.as_ref();
+        let mut uncounted = self.uncounted.as_ref().or(unasked).cloned();
         if per_image && makes_images && self.images == 0 && !self.no_output {
             uncounted.get_or_insert_with(|| {
                 "each image has a price, and an answer can hold any number of them".to_owned()
@@ -144,11 +148,19 @@ impl Most {
             cache_writes: self.cache_writes,
             tier: self.tier.clone(),
             uncounted,
+            unmetered: self.unmetered.as_ref().or(unasked).cloned(),
         }
     }
 
     fn cannot_count(&mut self, why: String) {
         self.uncounted.get_or_insert(why);
+    }
+
+    /// The provider can do work with a price of its own, which the figures of
+    /// an answer do not show.
+    fn may_cost_more(&mut self, why: String) {
+        self.unmetered.get_or_insert_with(|| why.clone());
+        self.cannot_count(why);
     }
 }
 

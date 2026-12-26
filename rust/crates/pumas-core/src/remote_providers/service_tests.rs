@@ -270,6 +270,7 @@ impl Bench {
             cache_writes: CacheWrites::Short,
             tier: None,
             uncounted: None,
+            unmetered: None,
         };
         let quote = Quote::new(pricing.as_ref(), &shape, chrono::Utc::now());
         upper_bound(quote.as_ref(), &shape, "USD", None)
@@ -1852,4 +1853,44 @@ async fn sharing_is_accepted_for_each_provider_and_connector_and_kept() {
     let after = bench.restarted();
     assert!(sharing(&after, "one").unwrap().notice.accepted);
     assert!(bench.service.sharing("nobody", &with("one")).is_none());
+}
+
+/// A model that searches by itself is known as one until its provider's list
+/// says otherwise, whatever its price is.
+#[tokio::test]
+async fn what_a_model_is_charged_for_unasked_outlives_its_price() {
+    let bench = Bench::new(shipped!("openai")).await;
+    let list = json!({"data": [{"id": "example-search"}, {"id": "example-mini"}],
+        "has_more": false});
+    bench.api.on("/v1/models", ok(list));
+    let page = include_str!("fixtures/openai-pricing.md");
+    bench.page.on("/pricing", ok(page));
+    bench.turned_on().await;
+    let why = |id: &str| bench.entry(id).model.charges_unasked;
+    assert!(why("example-search").unwrap().contains("searches the web"));
+    assert_eq!(why("example-mini"), None);
+
+    let price = OwnerPriceInput {
+        mode: OwnerPriceMode::Override,
+        prices: vec![OwnerAmount {
+            unit: PriceUnit::InputToken,
+            amount: "3".into(),
+        }],
+    };
+    let owner_prices = BTreeMap::from([("example-search".to_string(), Some(price))]);
+    let change = RemoteProviderChange {
+        owner_prices,
+        ..Default::default()
+    };
+    bench.set(change).await.unwrap();
+    assert!(why("example-search").is_some());
+
+    // The page has moved, or no longer has the table.
+    let moved = page.replace("specialized-models", "other-models");
+    for answer in [answer(500, ""), ok(moved)] {
+        bench.page.on("/pricing", answer);
+        bench.refreshed().await;
+        assert!(why("example-search").is_some());
+        assert_eq!(why("example-mini"), None);
+    }
 }

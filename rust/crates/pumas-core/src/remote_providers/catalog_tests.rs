@@ -296,3 +296,28 @@ fn a_dynamic_missing_or_unclear_price_is_absent_with_its_reason() {
         );
     }
 }
+
+#[test]
+fn only_a_model_with_search_built_in_searches_unasked() {
+    let provider = shipped!("openrouter");
+    let PricingSource::Catalog(map) = &provider.remote.pricing else {
+        panic!("OpenRouter's prices are in its catalog");
+    };
+    let why = |price: Value, takes: Value| {
+        let entry = json!({"supported_parameters": takes,
+            "pricing": {"prompt": "0.000002", "completion": "0.000004", "web_search": price}});
+        charges_unasked(&entry, map)
+    };
+    let built_in = json!(["max_tokens", "web_search_options"]);
+    assert!(why(json!("0.005"), built_in.clone())
+        .unwrap()
+        .contains("searches the web by itself"));
+    // A price that cannot be read is still one.
+    assert!(why(json!("varies"), built_in.clone()).is_some());
+    // Most models with the price search only with a tool of the request.
+    assert_eq!(why(json!("0.01"), json!(["max_tokens", "tools"])), None);
+    assert_eq!(why(json!("0.01"), Value::Null), None);
+    // And these take the option, but have no search of their own.
+    assert_eq!(why(json!("0"), built_in.clone()), None);
+    assert_eq!(why(Value::Null, built_in), None);
+}

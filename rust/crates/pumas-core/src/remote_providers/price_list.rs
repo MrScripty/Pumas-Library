@@ -24,6 +24,8 @@ use crate::plugins::remote_provider::{
 pub(super) struct PricedRow {
     pub prices: Vec<Price>,
     pub unread: Unread,
+    /// Why the model is charged for work no request asks for, if it is.
+    pub unasked: Option<String>,
 }
 
 /// What a page gave.
@@ -370,6 +372,16 @@ impl Reader<'_> {
                 continue;
             }
             let row = reading.rows.entry(name).or_default();
+            for charge in &map.unasked {
+                let cell = at(&charge.column).map(|at| plain(&cells[at]));
+                let has_word = cell.is_some_and(|cell| {
+                    cell.split(|ch: char| !ch.is_alphanumeric())
+                        .any(|word| word.eq_ignore_ascii_case(&charge.value))
+                });
+                if has_word {
+                    row.unasked.get_or_insert_with(|| charge.reason.clone());
+                }
+            }
             let modality = match &map.modality_column {
                 None => Ok(None),
                 Some(column) => {

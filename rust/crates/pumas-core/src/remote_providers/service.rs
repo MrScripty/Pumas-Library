@@ -20,7 +20,9 @@ use serde_json::Value;
 use tokio::sync::{watch, Notify};
 use url::Url;
 
-use super::catalog::{read_entry, read_prices, PriceReading, RemoteModel, LIFECYCLE_RETIRED};
+use super::catalog::{
+    charges_unasked, read_entry, read_prices, PriceReading, RemoteModel, LIFECYCLE_RETIRED,
+};
 use super::gemini;
 use super::price_list::{self, PriceListReading, PricedRow};
 use super::pricing::{
@@ -2084,7 +2086,10 @@ fn priced(
     };
     let mut failure: Option<String> = None;
     let mut missing: BTreeMap<Slot, Missing> = BTreeMap::new();
-    let (origin, readings): (PriceOrigin, Vec<PriceReading>) = match &manifest.remote.pricing {
+    // Each with why the model is charged for work no request asks for, if it
+    // is.
+    type Reading = (PriceReading, Option<String>);
+    let (origin, readings): (PriceOrigin, Vec<Reading>) = match &manifest.remote.pricing {
         PricingSource::Free(_) => {
             let models = entries
                 .into_iter()
@@ -2104,7 +2109,7 @@ fn priced(
             PriceOrigin::Catalog,
             entries
                 .iter()
-                .map(|(_, entry)| read_prices(entry, map))
+                .map(|(_, entry)| (read_prices(entry, map), charges_unasked(entry, map)))
                 .collect(),
         ),
         PricingSource::PriceList(list) => {
@@ -2113,7 +2118,7 @@ fn priced(
                 Err(reason) => {
                     let reason = clipped(&format!("the price list could not be read: {reason}"));
                     failure = Some(reason.clone());
-                    vec![PriceReading::Unreadable(reason); entries.len()]
+                    vec![(PriceReading::Unreadable(reason), None); entries.len()]
                 }
                 Ok(reading) => {
                     failure = (!reading.problems.is_empty()).then(|| reading.problems.join("; "));
@@ -2126,15 +2131,21 @@ fn priced(
         }
     };
     let today = Utc::now().date_naive();
-    let last: HashMap<&str, &ModelPricing> = previous
+    let last: HashMap<&str, &RemoteModel> = previous
         .iter()
-        .filter_map(|model| Some((model.id.as_str(), model.pricing.as_ref()?)))
+        .map(|model| (model.id.as_str(), model))
         .collect();
     let models = entries
         .into_iter()
         .zip(readings)
-        .map(|((mut model, _), reading)| {
+        .map(|((mut model, _), (reading, unasked))| {
             let last = last.get(model.id.as_str()).copied();
+            // What it was charged for still holds while not all was read again.
+            let kept = last
+                .filter(|_| matches!(reading, PriceReading::Unreadable(_)) || !missing.is_empty());
+            model.charges_unasked =
+                unasked.or_else(|| kept.and_then(|last| last.charges_unasked.clone()));
+            let last = last.and_then(|last| last.pricing.as_ref());
             (model.pricing, model.pricing_reason) = match (reading, last) {
                 (PriceReading::None(reason), _) | (PriceReading::Unreadable(reason), None) => {
                     (None, Some(reason))
@@ -2211,7 +2222,7 @@ fn join_rows(
     reading: &PriceListReading,
     list: &PriceListSource,
     entries: &[(RemoteModel, Value)],
-) -> Vec<PriceReading> {
+) -> Vec<(PriceReading, Option<String>)> {
     // A family adapter names its rows by model id.
     let by_id = RowJoin {
         field: JoinField::Id,
@@ -2224,19 +2235,23 @@ fn join_rows(
         .collect();
     price_list::join(reading, by, &keys)
         .into_iter()
-        .map(|row| match row {
-            Err(reason) => PriceReading::Unreadable(reason),
-            Ok(PricedRow { prices, unread }) if prices.is_empty() => {
-                if unread.is_empty() {
-                    PriceReading::None("the price list states no price for it".to_string())
-                } else {
-                    PriceReading::Unreadable(unread.notes.join("; "))
+        .map(|row| {
+            let row = match row {
+                Err(reason) => return (PriceReading::Unreadable(reason), None),
+                Ok(row) => row,
+            };
+            let PricedRow { prices, unread, .. } = row;
+            let reading = if !prices.is_empty() {
+                PriceReading::Prices {
+                    prices: prices.clone(),
+                    unread: unread.clone(),
                 }
-            }
-            Ok(row) => PriceReading::Prices {
-                prices: row.prices.clone(),
-                unread: row.unread.clone(),
-            },
+            } else if unread.is_empty() {
+                PriceReading::None("the price list states no price for it".to_string())
+            } else {
+                PriceReading::Unreadable(unread.notes.join("; "))
+            };
+            (reading, row.unasked.clone())
         })
         .collect()
 }

@@ -182,7 +182,7 @@ fn a_stream_always_asks_for_its_figures() {
 }
 
 #[test]
-fn what_the_owners_account_adds_is_turned_off_for_others() {
+fn a_search_that_the_owners_account_adds_is_turned_off() {
     let manifest = manifest("openrouter");
     for endpoint in [GatewayEndpointKey::Chat, GatewayEndpointKey::Completion] {
         for is_owner in [true, false] {
@@ -203,9 +203,38 @@ fn what_the_owners_account_adds_is_turned_off_for_others() {
             });
             let sent = call.unwrap().body.get("plugins").cloned();
             let off = json!([{"id": "web", "enabled": false}]);
-            assert_eq!(sent, (!is_owner).then_some(off));
+            assert_eq!(sent, Some(off));
         }
     }
+    // The owner may ask for one, at a cost with no bound, and nobody else.
+    let endpoint = GatewayEndpointKey::Chat;
+    let web = json!([{"id": "web", "max_results": 1}]);
+    let ask = |plugins: &Value, is_owner| {
+        let messages = json!([{"role": "user", "content": "hi"}]);
+        let body = json!({"messages": messages, "plugins": plugins});
+        sent("openrouter", endpoint, body, is_owner)
+    };
+    let call = ask(&web, true).unwrap();
+    let shape = call.most.shape(&model(), 30);
+    assert!(shape.uncounted.is_some() && shape.unmetered.is_some());
+    assert_eq!(body(call)["plugins"], web);
+    assert!(ask(&web, false).is_err());
+    // No list at all is no wish for a search.
+    let call = ask(&Value::Null, false).unwrap();
+    assert!(call.most.uncounted.is_none());
+    assert_eq!(body(call)["plugins"][0]["enabled"], false);
+}
+
+#[test]
+fn a_model_that_searches_by_itself_has_no_bound_whatever_is_asked() {
+    let mut model = model();
+    let most = chat("openrouter", json!({"max_tokens": 7})).unwrap().most;
+    assert_eq!(most.shape(&model, 30).uncounted, None);
+    model.charges_unasked = Some("it searches".into());
+    let shape = most.shape(&model, 30);
+    assert_eq!(shape.uncounted.as_deref(), Some("it searches"));
+    assert_eq!(shape.unmetered, shape.uncounted);
+    assert!(longest_chat().shape(&model, 30).uncounted.is_some());
 }
 
 #[test]

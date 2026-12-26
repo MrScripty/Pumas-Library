@@ -226,6 +226,11 @@ them. It never holds a model name, a fact about a model or a price.
   `exceptions` names kinds of models (a `value` in one of the entry's lists)
   whose prices, or some `fields` of them, are in another unit, such as speech
   models priced per character; those are left unread too.
+  `unasked` finds the models that do paid work no request asks for or can turn
+  off, such as a web search before every answer, with the `reason` a caller is
+  told. In a catalog they are the entries that have a price in `field` and the
+  `value` in one of their lists; in a table of `rows`, those with the word
+  `value` in one of its `ignoreColumns`. Such a request has no upper bound.
 - `remote.dataControls` are the provider's request fields that limit how it
   handles data, offered as owner settings.
 - `remote.priceCap` is the request `field` that makes the provider refuse to
@@ -234,9 +239,7 @@ them. It never holds a model name, a fact about a model or a price.
 - `adapter.tier` is `openai_compatible` or `custom`, with the API `family`.
 - `pipeline.errors` maps the provider's statuses (and, where one status has
   several meanings, text in the body) to a state of the provider and a fixed
-  reason. `forOthers` in the rules for a request holds the fields sent for
-  every caller but the owner, such as one that turns off what the owner's
-  account adds to each request and is charged for. `pipeline.requestErrors`
+  reason. `pipeline.requestErrors`
   says, with a `code`, what a status means for one request to a model where
   that is not about the provider: a refused prompt does not make the provider
   unavailable. A status neither names is read as HTTP defines it. The
@@ -249,7 +252,9 @@ them. It never holds a model name, a fact about a model or a price.
   `pipeline.requestId` is the response `header` or the
   `pointer` in the answer that holds the provider's id of the request.
 - `pipeline.request` says, by endpoint, how requests differ from the family's:
-  `defaults` for fields the caller left out, fields to `rename`, and `fields`
+  `defaults` for fields the caller left out, such as one that turns off what
+  the owner's account adds to each request and is charged for (they must cost
+  nothing by themselves), fields to `rename`, and `fields`
   the provider takes beyond the family's that cost nothing by themselves and
   select no other model. A field that is in neither list can be sent by the
   owner only, and makes the cost of the request unbounded, so it cannot be

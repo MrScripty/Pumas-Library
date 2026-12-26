@@ -342,12 +342,14 @@ impl Pumas {
     }
 
     /// The provider's model list is `list` from now on.
+    #[cfg(unix)] // As the tests of connectors, which use it.
     pub(crate) async fn lists(&self, path: &'static str, list: Value) {
         self.api.on(path, list);
         self.lists_again().await;
     }
 
     /// Read the provider's list anew.
+    #[cfg(unix)] // As the tests of connectors, which use it.
     pub(crate) async fn lists_again(&self) {
         let providers = &self.state.remote_providers;
         providers.refresh(self.provider()).await.unwrap();

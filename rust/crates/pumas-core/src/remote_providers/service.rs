@@ -687,6 +687,7 @@ impl RemoteProviders {
                     .await?;
             }
         }
+        let mut without_wait = None;
         let read_again = {
             let mut state = provider.lock();
             let moved = base_url(&manifest, &before) != base_url(&manifest, &settings);
@@ -699,8 +700,9 @@ impl RemoteProviders {
             if moved || new_key {
                 state.credential = None;
                 // Another key or gateway has no such wait.
-                if let Some(status) = &mut state.catalog.status {
-                    status.retry_at = None;
+                let status = state.catalog.status.as_mut();
+                if status.is_some_and(|status| status.retry_at.take().is_some()) {
+                    without_wait = Some(state.catalog.clone());
                 }
             }
             // Turning a provider on does not cut a wait it asked for short.
@@ -713,6 +715,10 @@ impl RemoteProviders {
             state.settings = Ok(settings);
             read_again
         };
+        // A provider that is off is not read again, which would save this.
+        if let Some(catalog) = without_wait {
+            provider.save_catalog(catalog).await;
+        }
         self.start(provider, read_again);
         // Showing the key's state can wait for the keychain.
         drop(turn);
@@ -1109,19 +1115,23 @@ impl RemoteProviders {
             }
             state.catalog = catalog.clone();
         }
-        let path = provider.dir.join("catalog.json");
-        let saved = blocking(move || {
-            atomic_write_json(&path, &catalog, false).map_err(|error| error.to_string())
-        })
-        .await;
-        if let Err(error) = saved {
-            tracing::warn!(provider = %provider.manifest.id, %error, "Remote catalog not saved");
-        }
+        provider.save_catalog(catalog).await;
         true
     }
 }
 
 impl Provider {
+    async fn save_catalog(&self, catalog: StoredCatalog) {
+        let path = self.dir.join("catalog.json");
+        let saved = blocking(move || {
+            atomic_write_json(&path, &catalog, false).map_err(|error| error.to_string())
+        })
+        .await;
+        if let Err(error) = saved {
+            tracing::warn!(provider = %self.manifest.id, %error, "Remote catalog not saved");
+        }
+    }
+
     fn open(manifest: Arc<RemoteProviderManifest>, dir: PathBuf) -> Self {
         let settings = load(&dir).and_then(|mut settings| {
             // The file may have been edited by hand.

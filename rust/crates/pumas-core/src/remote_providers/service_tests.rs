@@ -900,13 +900,19 @@ async fn a_rate_limit_gives_its_retry_time_and_a_network_failure_its_reason() {
     }
     assert!(bench.api.seen().is_empty());
 
-    // Another key does not have to wait.
-    bench.api.on("/v1/models", ok("not json"));
-    let change = RemoteProviderChange {
+    // Another key does not have to wait, also when it is saved while the
+    // provider is off and Pumas starts again before it is on.
+    let change = |enabled| RemoteProviderChange {
+        enabled: Some(enabled),
         credential: Some(CredentialChange::Save("another-key".into())),
         ..Default::default()
     };
-    assert!(bench.set(change).await.unwrap().refreshing);
+    bench.set(change(false)).await.unwrap();
+    let again = bench.restarted();
+    let provider = again.provider("anthropic").unwrap();
+    assert_eq!(provider.lock().catalog.waits_until(), None);
+    bench.api.on("/v1/models", ok("not json"));
+    assert!(bench.set(change(true)).await.unwrap().refreshing);
     let (failed, reason) = state(&bench.settled().await);
     assert_eq!(failed, ProviderState::ProviderError);
     assert!(reason.contains("not in a form Pumas knows"), "{reason}");

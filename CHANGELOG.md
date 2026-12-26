@@ -249,6 +249,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Several copies of Pumas that mark one drive at the same moment no longer
+  replace each other's marker: one at a time reads and writes it.
+- When moving a model back to the main drive stopped half way, background work
+  could write the library's older details over ones that another computer had
+  changed on the drive. Nothing changes them now until the move is finished.
+- **Library volumes** and `list_library_volumes` say in advance when a model
+  that is on the main drive again takes no changes, because its former copy is
+  not removed yet. Removing its volume no longer says to move that model to the
+  main drive, where it already is.
 - An additional library drive on Windows or macOS that comes back at another
   drive letter or mount point is online without registering it again, and the
   links to its models follow it. Before, only Linux knew a drive by itself. A

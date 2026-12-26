@@ -1068,7 +1068,7 @@ mod killed {
                 .env(PLACE, lost.fixture._temp.path())
                 .env(VOLUME, &lost.volume);
             if !step.is_empty() {
-                command.env("PUMAS_TEST_ABORT_AT", step);
+                command.env("PUMAS_TEST_KILL_AT", step);
             }
             let output = command.output().unwrap();
             let error = String::from_utf8_lossy(&output.stderr);
@@ -1076,7 +1076,7 @@ mod killed {
                 assert!(output.status.success(), "{error}");
                 restart(&mut lost.fixture).await;
             } else {
-                assert_eq!(output.status.signal(), Some(6), "{step}: {error}");
+                assert_eq!(output.status.signal(), Some(9), "{step}: {error}");
                 if comes_back {
                     lost.plug_in().await;
                     lost.library().read_volumes(true).unwrap();

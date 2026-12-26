@@ -221,6 +221,11 @@ fn failure(error: TorchOperationError) -> (StatusCode, Rejection, bool) {
             ErrorCode::InvalidProviderResult.into(),
             true,
         ),
+        E::ModelFailure(reason) => (
+            StatusCode::BAD_GATEWAY,
+            Rejection::new(ErrorCode::ProviderFailure, reason),
+            true,
+        ),
         failure @ (E::OutOfMemory | E::BackendFailure) => (
             StatusCode::BAD_GATEWAY,
             Rejection::new(

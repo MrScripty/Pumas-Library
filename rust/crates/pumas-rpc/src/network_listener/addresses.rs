@@ -25,6 +25,37 @@ impl LocalAddress {
     }
 }
 
+/// The addresses of every interface.
+#[cfg(not(windows))]
+fn every_address() -> Vec<LocalAddress> {
+    sysinfo::Networks::new_with_refreshed_list()
+        .iter()
+        .flat_map(|(interface, network)| {
+            network.ip_networks().iter().map(|network| LocalAddress {
+                interface: interface.clone(),
+                address: network.addr,
+                prefix: network.prefix,
+            })
+        })
+        .collect()
+}
+
+/// The addresses of every adapter that is up. `sysinfo` leaves out loopback
+/// and most VPNs on Windows.
+#[cfg(windows)]
+fn every_address() -> Vec<LocalAddress> {
+    pumas_library::platform::windows_adapters::adapter_addresses()
+        .inspect_err(|error| tracing::warn!("Windows did not list its network adapters: {error}"))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|entry| LocalAddress {
+            interface: entry.adapter,
+            address: entry.address,
+            prefix: entry.prefix,
+        })
+        .collect()
+}
+
 /// This computer's networks at one moment.
 pub(super) struct LocalNetworks {
     addresses: Vec<LocalAddress>,
@@ -36,17 +67,8 @@ pub(super) struct LocalNetworks {
 impl LocalNetworks {
     /// Read them from the system.
     pub(super) fn read() -> Self {
-        let mut addresses: Vec<_> = sysinfo::Networks::new_with_refreshed_list()
-            .iter()
-            .flat_map(|(interface, network)| {
-                network.ip_networks().iter().map(|network| LocalAddress {
-                    interface: interface.clone(),
-                    address: network.addr,
-                    prefix: network.prefix,
-                })
-            })
-            .filter(|entry| usable(entry.address))
-            .collect();
+        let mut addresses = every_address();
+        addresses.retain(|entry| usable(entry.address));
         addresses.sort_by_key(|entry| {
             (
                 !entry.address.is_loopback(),
@@ -179,6 +201,17 @@ mod tests {
             address: address.parse().unwrap(),
             prefix,
         }
+    }
+
+    #[test]
+    fn this_computers_loopback_address_is_always_offered() {
+        let networks = LocalNetworks::read();
+        let loopback = networks
+            .addresses()
+            .iter()
+            .find(|entry| entry.address == IpAddr::from([127, 0, 0, 1]))
+            .unwrap_or_else(|| panic!("{:?}", networks.addresses()));
+        assert_eq!(networks.reach(loopback), Reach::ThisComputer);
     }
 
     #[test]

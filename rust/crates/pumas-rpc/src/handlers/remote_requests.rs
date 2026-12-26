@@ -226,6 +226,7 @@ pub(super) async fn answer(
         disconnect,
         shutdown: state.shutdown_request.clone(),
         session_stop: None,
+        engine: None,
         _permit: permit,
     };
     let ready = tokio::select! {

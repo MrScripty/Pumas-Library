@@ -321,9 +321,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Repairing a llama.cpp CUDA install stops with the reason when the system
   cannot supply random numbers. Before, it carried on with a predictable
   directory name.
-- Closing Pumas works while a library scan runs, and after one failed. It ended
+- Torch returns large finished pictures. A picture over 8 MiB, such as a detailed
+  2048x2048 one, was made and then refused. The limit now follows from the size
+  asked for, and a refusal says what is wrong with the picture.
+- When an engine stops by itself during a request, the caller is told so, and
+  that it ran out of GPU memory if the engine's output says it. Before, the
+  caller only learned that the connection was lost.
+- A model whose engine crashed can be loaded again without first stopping its
+  profile.
+- Closing Pumas after an engine crashed or could not start works again. It ended
   with "instance shutdown incomplete" and left an instance entry that blocked
-  the next start.
+  the next start. While an older engine process may still run, its profile
+  cannot be edited or deleted; the refusal says why.
+- The same happened when Pumas was closed while a library scan ran, or after one
+  had failed. Closing works in both cases now.
 
 ### Documentation
 

@@ -427,7 +427,7 @@ impl Unread {
 
     /// What there is no bound without, for a model with the prices `read`.
     /// `missing` is what a part of the source lacks.
-    pub fn prices(&self, missing: &BTreeMap<Slot, String>, read: &[Price]) -> Vec<UnreadPrice> {
+    pub fn prices(&self, missing: &BTreeMap<Slot, Missing>, read: &[Price]) -> Vec<UnreadPrice> {
         let unknown = [(&self.unknown, false), (&self.media, true)];
         let unknown = unknown.into_iter().filter_map(|(reason, only_media)| {
             Some(UnreadPrice {
@@ -443,13 +443,13 @@ impl Unread {
             .map(|(slot, reason)| (slot, reason, false));
         let missing = (missing.iter())
             .filter(|(slot, _)| !self.slots.contains_key(slot))
-            .filter_map(|(slot, reason)| {
-                let only_media = match place_in_missing(slot, read) {
+            .filter_map(|(slot, missing)| {
+                let only_media = match missing.holds(slot, read) {
                     InMissing::No => return None,
                     InMissing::Media => true,
                     InMissing::All => false,
                 };
-                Some((slot, reason, only_media))
+                Some((slot, &missing.reason, only_media))
             });
         let known = own.chain(missing);
         unknown
@@ -463,6 +463,14 @@ impl Unread {
     }
 }
 
+/// A part of the source that has prices for something and could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Missing {
+    pub reason: String,
+    /// It has rows or columns for modalities.
+    pub by_modality: bool,
+}
+
 /// What of a model can be in a part of the source that could not be read.
 enum InMissing {
     No,
@@ -471,22 +479,21 @@ enum InMissing {
     All,
 }
 
-/// A row states all prices of a model in one tier, so a model whose row was
-/// read is in no other table. One with a row for each modality can be.
-fn place_in_missing(slot: &Slot, read: &[Price]) -> InMissing {
-    let mut own = read
-        .iter()
-        .filter(|price| price.old.is_none() && price.slot().1 == slot.1)
-        .peekable();
-    let has_modalities = |price: &Price| {
-        (price.condition.as_ref()).is_some_and(|condition| !condition.modalities.is_empty())
-    };
-    if own.peek().is_none() {
-        InMissing::All
-    } else if own.any(has_modalities) {
-        InMissing::Media
-    } else {
-        InMissing::No
+impl Missing {
+    /// A row states all prices of a model in one tier, so a model whose row
+    /// was read is in no other table, except that prices for more than text
+    /// can be in a table of their own.
+    fn holds(&self, slot: &Slot, read: &[Price]) -> InMissing {
+        let mut own = read
+            .iter()
+            .filter(|price| price.old.is_none() && price.slot().1 == slot.1);
+        if own.next().is_none() {
+            InMissing::All
+        } else if self.by_modality {
+            InMissing::Media
+        } else {
+            InMissing::No
+        }
     }
 }
 
@@ -498,7 +505,7 @@ pub(super) fn with_unreadable(
     mut read: Vec<Price>,
     last: &ModelPricing,
     unread: &Unread,
-    missing: &BTreeMap<Slot, String>,
+    missing: &BTreeMap<Slot, Missing>,
     today: NaiveDate,
 ) -> Vec<Price> {
     let known: BTreeSet<_> = read.iter().map(Price::key).collect();
@@ -511,7 +518,8 @@ pub(super) fn with_unreadable(
             let slot = price.slot();
             let missing = missing
                 .get(&slot)
-                .filter(|_| !matches!(place_in_missing(&slot, &read), InMissing::No));
+                .filter(|missing| !matches!(missing.holds(&slot, &read), InMissing::No))
+                .map(|missing| &missing.reason);
             let reason = unread.slots.get(&slot).or(missing)?;
             let observed_at = price
                 .old
@@ -964,7 +972,13 @@ mod tests {
         let read = with_unreadable(new_input(), &later, &unread, &none, day);
         assert_eq!(read[1].old.as_ref().unwrap().observed_at, last.observed_at);
         // A table that is gone keeps only what it priced.
-        let batch = BTreeMap::from([((OutputToken, Some("batch".into())), "no table".into())]);
+        let batch = BTreeMap::from([(
+            (OutputToken, Some("batch".into())),
+            Missing {
+                reason: "no table".into(),
+                by_modality: false,
+            },
+        )]);
         let both = vec![price(InputToken, "3", None), price(OutputToken, "5", None)];
         let read = with_unreadable(both, &last, &Unread::default(), &batch, day);
         assert_eq!(

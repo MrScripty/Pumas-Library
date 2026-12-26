@@ -121,7 +121,13 @@ fn add_unread(unread: &mut Unread, text: &str, feature: &str, tier: &Option<Pric
         // Only a request that uses Google's own search or maps meets it, and
         // such a request has no bound anyway.
         None if feature.to_lowercase().starts_with("grounding with ") => unread.add(text, []),
-        None => unread.add_media(text),
+        None if ["image", "audio", "video"]
+            .iter()
+            .any(|kind| feature.to_lowercase().contains(kind)) =>
+        {
+            unread.add_media(text)
+        }
+        None => unread.add_unknown(text),
     }
 }
 

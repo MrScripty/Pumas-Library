@@ -24,8 +24,8 @@ use super::catalog::{read_entry, read_prices, PriceReading, RemoteModel, LIFECYC
 use super::gemini;
 use super::price_list::{self, PriceListReading, PricedRow};
 use super::pricing::{
-    clipped, with_unreadable, Amount, HeadlinePrice, ModelPricing, Price, PriceOrigin, Slot,
-    Unread, PER_MILLION,
+    clipped, with_unreadable, Amount, HeadlinePrice, Missing, ModelPricing, Price, PriceOrigin,
+    Slot, Unread, PER_MILLION,
 };
 use super::settings::{
     effective_pricing, load, notice_lines, notice_version, save, OwnerPrice, OwnerPriceMode,
@@ -2027,7 +2027,7 @@ fn priced(
     let pricing = |source: PriceOrigin,
                    prices: Vec<Price>,
                    unread: Unread,
-                   missing: &BTreeMap<Slot, String>| ModelPricing {
+                   missing: &BTreeMap<Slot, Missing>| ModelPricing {
         source,
         source_url: Some(source_url.to_string()),
         currency: manifest.remote.currency.clone(),
@@ -2038,7 +2038,7 @@ fn priced(
         stale_reason: None,
     };
     let mut failure: Option<String> = None;
-    let mut missing: BTreeMap<Slot, String> = BTreeMap::new();
+    let mut missing: BTreeMap<Slot, Missing> = BTreeMap::new();
     let (origin, readings): (PriceOrigin, Vec<PriceReading>) = match &manifest.remote.pricing {
         PricingSource::Free(_) => {
             let models = entries

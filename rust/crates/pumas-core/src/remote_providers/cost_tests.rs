@@ -1,5 +1,6 @@
-use super::super::pricing::{OldPrice, PriceCondition, Unread, UnreadPrice, UtcWindow};
+use super::super::pricing::{Missing, OldPrice, PriceCondition, Unread, UnreadPrice, UtcWindow};
 use super::*;
+use std::collections::BTreeMap;
 
 fn price(unit: PriceUnit, amount: &str, condition: Option<PriceCondition>) -> Price {
     Price {
@@ -649,17 +650,29 @@ fn an_image_price_that_a_tier_lacks_is_not_left_out() {
 
 #[test]
 fn a_part_of_the_page_that_is_missing_counts_for_models_that_can_be_in_it() {
-    let missing = [
-        ((PriceUnit::InputToken, None), "no table".to_owned()),
-        ((PriceUnit::CacheWriteToken, None), "no table".to_owned()),
-        (
-            (PriceUnit::InputToken, Some("Fast mode".to_owned())),
-            "no fast table".to_owned(),
-        ),
-    ]
-    .into();
-    let with = |prices: Vec<Price>| ModelPricing {
-        unread_prices: Unread::default().prices(&missing, &prices),
+    let lacks = |by_modality: bool| {
+        let missing = |reason: &str, by_modality| Missing {
+            reason: reason.into(),
+            by_modality,
+        };
+        let fast = Some("Fast mode".to_owned());
+        BTreeMap::from([
+            (
+                (PriceUnit::InputToken, None),
+                missing("no table", by_modality),
+            ),
+            (
+                (PriceUnit::CacheWriteToken, None),
+                missing("no table", false),
+            ),
+            (
+                (PriceUnit::InputToken, fast),
+                missing("no fast table", false),
+            ),
+        ])
+    };
+    let with = |by_modality: bool, prices: Vec<Price>| ModelPricing {
+        unread_prices: Unread::default().prices(&lacks(by_modality), &prices),
         ..pricing(prices)
     };
     let request = |tier: Option<&str>, media: &[RemoteModality]| RequestShape {
@@ -669,25 +682,18 @@ fn a_part_of_the_page_that_is_missing_counts_for_models_that_can_be_in_it() {
         ..shape(1_000, 0)
     };
     // The row of this one was read, so it is in no other table of the tier.
-    let own = with(vec![
+    let row = vec![
         price(PriceUnit::InputToken, "3", None),
         price(PriceUnit::OutputToken, "15", None),
-    ]);
+    ];
+    let own = with(false, row.clone());
     assert!(bound(&own, &request(None, &[])).is_ok());
     assert!(bound(&own, &request(None, &[RemoteModality::Image])).is_ok());
     let fast = bound(&own, &request(Some("fast"), &[])).unwrap_err();
     assert!(fast.contains("no fast table"), "{fast}");
-    // This one has a row for each kind of input, and one may be missing.
-    let text = PriceCondition {
-        description: "text".into(),
-        modalities: vec![RemoteModality::Text],
-        ..Default::default()
-    };
-    let by_kind = with(vec![
-        price(PriceUnit::InputToken, "3", Some(text.clone())),
-        price(PriceUnit::OutputToken, "15", Some(text)),
-    ]);
-    assert!(bound(&by_kind, &request(None, &[])).is_ok());
-    let audio = bound(&by_kind, &request(None, &[RemoteModality::Audio])).unwrap_err();
+    // Its prices for audio can be in a table of their own.
+    let own = with(true, row);
+    assert!(bound(&own, &request(None, &[])).is_ok());
+    let audio = bound(&own, &request(None, &[RemoteModality::Audio])).unwrap_err();
     assert!(audio.contains("no table"), "{audio}");
 }

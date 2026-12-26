@@ -157,21 +157,19 @@ impl Store {
         now: chrono::DateTime<chrono::Local>,
         newest: chrono::DateTime<chrono::Local>,
     ) -> rusqlite::Result<bool> {
-        let budgets = self.read_budgets();
-        let mut set = budgets.iter().flatten();
-        if set.any(|budget| budget.clone().start_by(now)) {
-            // The clock is wrong now, or was. What a budget counts is not
-            // changed for a tidying that can wait.
-            return Ok(false);
-        }
-        let Ok(budgets) = budgets else {
+        let Ok(mut budgets) = self.read_budgets() else {
             // Which periods matter, and where to split a day, is not known.
             self.prune(&[i64::MIN])?;
             return Ok(false);
         };
+        // One that was made later than now, by a clock that is or was wrong,
+        // begins after all that is old here. Its start stays as it is saved.
         let budget_starts: Vec<i64> = budgets
-            .iter()
-            .map(|budget| budget.period_at(now).0.timestamp_millis())
+            .iter_mut()
+            .map(|budget| {
+                budget.start_by(now);
+                budget.period_at(now).0.timestamp_millis()
+            })
             .collect();
         self.prune(&budget_starts)?;
         for folding in &fold::FOLDINGS {

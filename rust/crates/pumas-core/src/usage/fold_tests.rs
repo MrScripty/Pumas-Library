@@ -497,6 +497,47 @@ async fn a_clock_that_is_behind_does_not_change_what_a_budget_counts() {
 }
 
 #[tokio::test]
+async fn a_budget_made_by_a_clock_that_was_ahead_stops_no_tidying() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    ledger.set_budget(budget(BudgetPeriod::None)).await.unwrap();
+    one_of_each(&ledger).await;
+    ledger.flush().await;
+    drop(ledger);
+    repeat(directory.path(), 10, 4);
+    // The settings move its start, so it is put there each time.
+    let made_in_five_years = || {
+        let then = later(5 * 365).to_rfc3339();
+        edit(
+            directory.path(),
+            &format!(
+                "UPDATE settings SET value = json_replace(value, '$[0].created_at', '{then}')
+                 WHERE name = 'budgets'"
+            ),
+        );
+    };
+    made_in_five_years();
+    let records = rows(directory.path());
+    let ledger = open(directory.path());
+    ledger.tidy_as_at(later(50)).await;
+    assert!(rows(directory.path()) < records / 2);
+
+    let month = UsageSettings {
+        retention_days: Some(30),
+    };
+    ledger.set_settings(month).await.unwrap();
+    drop(ledger);
+    made_in_five_years();
+    let shift = 90 * DAY_MS;
+    let old = "UPDATE requests SET started_ms = started_ms - ?1, ended_ms = ended_ms - ?1";
+    file(directory.path()).execute(old, [shift]).unwrap();
+    assert!(rows(directory.path()) > 0);
+    let ledger = open(directory.path());
+    ledger.tidy_as_at(later(0)).await;
+    assert_eq!(rows(directory.path()), 0);
+}
+
+#[tokio::test]
 async fn a_clock_that_was_wrong_makes_nothing_old_and_stops_nothing() {
     let directory = tempfile::tempdir().unwrap();
     let ledger = open(directory.path());

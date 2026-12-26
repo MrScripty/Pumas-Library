@@ -1,5 +1,6 @@
 //! The listener's routes, key check and shared-call admission.
 
+use super::cloud::{self, CloudOffer, Retold, Unfit};
 use super::usage::{shared_answer, CallRecord, CallUsage, InFlight, BUSY_CODE, LISTENER_REFUSALS};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared, SharedModel};
 use crate::access::Caller;
@@ -10,6 +11,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use pumas_library::access::ModelRef;
 use pumas_library::usage::Outcome;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +27,9 @@ const MAX_ERROR_BYTES: usize = 64 * 1024;
 const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
 /// Server-side integrations, always refused.
 const INTEGRATION_FIELDS: [&str; 2] = ["integrations", "mcp_servers"];
+
+/// Counts the calls to all cloud models together. No model has this id.
+const CLOUD_CALLS: &str = "cloud models";
 
 const BUSY: &str = "This box is busy; retry later.";
 /// A shared model no profile serves now.
@@ -200,6 +205,16 @@ async fn models(shared: &Shared, config: &ConnectorListenerConfig) -> Response {
     };
     let mut data = Vec::new();
     for model in &config.shared_models {
+        if model.is_cloud {
+            let offer = shared
+                .deps
+                .cloud
+                .offer(&config.connector_id, &model.model_id);
+            if let Ok(offer) = offer.await {
+                data.extend(cloud_entry(model, config, &offer));
+            }
+            continue;
+        }
         let Some(entry) = served
             .iter()
             .find(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
@@ -230,6 +245,31 @@ async fn models(shared: &Shared, config: &ConnectorListenerConfig) -> Response {
         data.push(listed);
     }
     Json(json!({ "object": "list", "data": data })).into_response()
+}
+
+/// What the network is told of a cloud model: nothing of whose it is.
+fn cloud_entry(
+    model: &SharedModel,
+    config: &ConnectorListenerConfig,
+    offer: &CloudOffer,
+) -> Option<Value> {
+    let chat = ConnectorEndpoint::Chat;
+    if !config.endpoints.contains(&chat) || !model.endpoints.contains(&chat) {
+        return None;
+    }
+    let mut listed = json!({
+        "id": model.alias,
+        "object": "model",
+        "created": 0,
+        "owned_by": "pumas",
+        "capabilities": [chat.name()],
+        // Prompts leave this machine for a provider.
+        "execution_location": "remote",
+    });
+    if let Some(context) = offer.context_length {
+        listed["context_length"] = json!(context);
+    }
+    Some(listed)
 }
 
 /// A decoded request body, with its model rewritten for the pipeline.
@@ -397,6 +437,57 @@ async fn watch_owner(
     }
 }
 
+/// Watches while a call to a cloud model runs and says when it has to end:
+/// the owner turned sharing off, or took back something the call needs.
+async fn watch_cloud(
+    shared: Arc<Shared>,
+    connector_id: String,
+    model_id: String,
+    preempted: Arc<AtomicBool>,
+    tell: watch::Sender<bool>,
+    mut changes: crate::handlers::cloud_sharing::Changes,
+) {
+    let mut ended = shared.cloud_ended.subscribe();
+    loop {
+        let goes_on = !*ended.borrow_and_update()
+            && shared.deps.cloud.may_go_on(&connector_id, &model_id).await;
+        if !goes_on {
+            preempted.store(true, Ordering::SeqCst);
+            tell.send_replace(true);
+            return;
+        }
+        tokio::select! {
+            () = changes.next() => {}
+            // The sender lives as long as `shared`.
+            _ = ended.changed() => {}
+        }
+    }
+}
+
+/// What a caller is told when a cloud model did not answer. The pipeline's
+/// own words and codes say how the owner stands with the provider.
+fn cloud_failure(status: StatusCode) -> Response {
+    match status {
+        StatusCode::BAD_REQUEST => error(
+            StatusCode::BAD_REQUEST,
+            "call_failed",
+            "The model could not take this request. A long prompt may need a lower max_tokens.",
+        ),
+        // What is held for other calls, or the provider's rate limit.
+        StatusCode::PAYMENT_REQUIRED | StatusCode::TOO_MANY_REQUESTS => busy(),
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "model_unavailable",
+            UNSERVED,
+        ),
+        _ => error(
+            StatusCode::BAD_GATEWAY,
+            "call_failed",
+            "The model could not answer this call; retry later.",
+        ),
+    }
+}
+
 async fn shared_call(
     shared: Arc<Shared>,
     config: Arc<ConnectorListenerConfig>,
@@ -468,7 +559,10 @@ async fn shared_call(
         .cloned()
     else {
         if let Some(model_id) = config.unserved_aliases.get(&alias) {
-            usage.record.set_meant_model(model_id);
+            // A cloud model is asked about below: it is never in this list.
+            usage
+                .record
+                .set_meant_model(ModelRef::Local(model_id.clone()));
             return unserved();
         }
         return refuse(
@@ -477,29 +571,78 @@ async fn shared_call(
             "That model is not offered on this box; see /v1/models.",
         );
     };
-    usage.record.set_meant_model(&model.model_id);
-    if !model.endpoints.contains(&endpoint) {
+    match model.model_id.parse() {
+        Ok(cloud) if model.is_cloud => usage.record.set_meant_model(cloud),
+        _ => usage
+            .record
+            .set_meant_model(ModelRef::Local(model.model_id.clone())),
+    }
+    // Only the cost of a chat is counted, so a cloud model does nothing else.
+    let fits = !model.is_cloud || endpoint == ConnectorEndpoint::Chat;
+    if !fits || !model.endpoints.contains(&endpoint) {
         return refuse(
             StatusCode::FORBIDDEN,
             "access_denied",
             "That model is not offered for this endpoint; see /v1/models.",
         );
     }
-    let served = shared
-        .deps
-        .serving
-        .served_models()
-        .await
-        .unwrap_or_default();
-    if !served
-        .iter()
-        .any(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
-    {
-        return unserved();
+    // Before the model is looked at, so no change in between is missed.
+    let cloud_changes = model.is_cloud.then(|| shared.deps.cloud.changes());
+    if model.is_cloud {
+        let offer = shared
+            .deps
+            .cloud
+            .offer(&config.connector_id, &model.model_id);
+        let Ok(offer) = offer.await else {
+            return unserved();
+        };
+        let Decoded::Json(object) = &mut decoded else {
+            return unserved();
+        };
+        match cloud::request(object, &offer, config.allow_tools) {
+            Ok(request) => *object = request,
+            Err(Unfit::Tools) => {
+                return refuse(
+                    StatusCode::BAD_REQUEST,
+                    "tools_not_allowed",
+                    "Tool calls are not offered for this model.",
+                )
+            }
+            Err(Unfit::Length) => {
+                return refuse(
+                    StatusCode::BAD_REQUEST,
+                    "max_tokens_required",
+                    "This prompt is long: say with max_tokens how long the answer may be.",
+                )
+            }
+            Err(Unfit::Field) => {
+                return refuse(
+                    StatusCode::BAD_REQUEST,
+                    "field_not_allowed",
+                    cloud::FIELD_REASON,
+                )
+            }
+        }
+    } else {
+        let served = shared
+            .deps
+            .serving
+            .served_models()
+            .await
+            .unwrap_or_default();
+        if !served
+            .iter()
+            .any(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
+        {
+            return unserved();
+        }
     }
-    // Admission: lower priority than the owner. Nothing is admitted while
-    // an owner generation is in flight, or after admission closed.
-    if !shared.admission_open.load(Ordering::SeqCst) || shared.deps.owner_activity.is_active() {
+    // Admission: lower priority than the owner. Nothing is admitted after
+    // admission closed, nor on this machine's own engines while an owner
+    // generation is in flight. A cloud model takes nothing from that one.
+    if !shared.admission_open.load(Ordering::SeqCst)
+        || (!model.is_cloud && shared.deps.owner_activity.is_active())
+    {
         usage.finish(Outcome::Refused, Some(BUSY_CODE));
         return busy();
     }
@@ -507,14 +650,23 @@ async fn shared_call(
     // another only when its profile reports a free slot; unknown capacity
     // means one shared call at a time. The slot is reserved before the check
     // so calls arriving together each see the ones ahead of them.
-    let (in_flight, ahead) = InFlight::enter(shared.clone(), model.served_id.clone());
-    if ahead > 0
-        && !shared
-            .deps
-            .serving
-            .runs_beside(&model.served_id, ahead)
-            .await
-    {
+    let counted = match model.is_cloud {
+        true => CLOUD_CALLS.to_owned(),
+        false => model.served_id.clone(),
+    };
+    let (in_flight, ahead) = InFlight::enter(shared.clone(), counted);
+    let has_room = match (ahead, model.is_cloud) {
+        (0, _) => true,
+        (ahead, true) => ahead < config.cloud_calls,
+        (ahead, false) => {
+            shared
+                .deps
+                .serving
+                .runs_beside(&model.served_id, ahead)
+                .await
+        }
+    };
+    if !has_room {
         // Recorded before the slot is released, as every call is, so a
         // status that sees the count drop sees the call.
         usage.finish(Outcome::Refused, Some(BUSY_CODE));
@@ -523,7 +675,8 @@ async fn shared_call(
     }
 
     // The generation lifetime's disconnect path: the caller leaving, or the
-    // owner's generation that cannot run beside this one.
+    // owner: a generation that cannot run beside this one or, for a cloud
+    // model, a setting that no longer allows it.
     let (tell, preempt) = watch::channel(false);
     let preempted = Arc::new(AtomicBool::new(false));
     let (signal, disconnect) = watch::channel(false);
@@ -531,16 +684,25 @@ async fn shared_call(
     let watcher = tokio::spawn({
         let shared = shared.clone();
         let served_id = model.served_id.clone();
+        let connector_id = config.connector_id.clone();
         let preempted = preempted.clone();
         let mut preempt = preempt.clone();
         async move {
-            let owner = tokio::spawn(watch_owner(shared, served_id, preempted, tell));
-            let owner_abort = owner.abort_handle();
+            // Dropped with this task: a call that ended is not watched on.
+            let owner = async {
+                match cloud_changes {
+                    Some(changes) => {
+                        watch_cloud(shared, connector_id, served_id, preempted, tell, changes).await
+                    }
+                    None => watch_owner(shared, served_id, preempted, tell).await,
+                }
+                std::future::pending::<()>().await;
+            };
             tokio::select! {
                 () = async { match caller { Some(caller) => caller.disconnected().await, None => std::future::pending().await } } => {}
                 _ = preempt.wait_for(|preempted| *preempted) => {}
+                () = owner => {}
             }
-            owner_abort.abort();
             signal.send_replace(true);
             std::future::pending::<()>().await;
         }
@@ -548,6 +710,7 @@ async fn shared_call(
     let record = CallRecord {
         usage: usage.clone(),
         alias: model.alias.clone(),
+        retold: model.is_cloud.then(|| Retold::new(model.alias.clone())),
         preempted: preempted.clone(),
         ending: Ending::new(
             Some(RequestDisconnect::from_signal(disconnect.clone())),
@@ -598,6 +761,9 @@ async fn shared_call(
         watcher.abort();
         usage.finish_with_error(answer.get("error"), parts.status, gone);
         drop(in_flight);
+        if model.is_cloud {
+            return cloud_failure(parts.status);
+        }
         let mut neutral = error(
             parts.status,
             "call_failed",
@@ -611,6 +777,14 @@ async fn shared_call(
         return neutral;
     }
     parts.headers.remove(header::CONTENT_LENGTH);
+    if model.is_cloud {
+        let kind = parts.headers.remove(header::CONTENT_TYPE);
+        parts.headers.clear();
+        parts.extensions.clear();
+        if let Some(kind) = kind {
+            parts.headers.insert(header::CONTENT_TYPE, kind);
+        }
+    }
     let body = shared_answer(&parts.headers, body, record, in_flight);
     Response::from_parts(parts, body)
 }

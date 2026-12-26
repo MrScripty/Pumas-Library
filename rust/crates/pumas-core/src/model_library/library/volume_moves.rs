@@ -955,10 +955,13 @@ impl ModelLibrary {
                         "an unfinished copy of {} in the library is removed by the next recovery",
                         journal.model_id
                     ),
-                    Some(volume) => format!(
-                        "leftover files of {} on {} are removed when that volume is connected",
-                        journal.model_id, volume.label
-                    ),
+                    Some(volume) => match self.why_copy_is_kept(journal)? {
+                        Some(reason) => reason,
+                        None => format!(
+                            "leftover files of {} on {} are removed when that volume is connected",
+                            journal.model_id, volume.label
+                        ),
+                    },
                     None => format!(
                         "leftover files of {} are on volume {}, which is not registered; \
                          the journal is kept, and the files are removed if that volume is added \
@@ -2533,6 +2536,29 @@ impl ModelLibrary {
         self.volumes.journals.remove(&journal.move_id)
     }
 
+    /// Why the copy that a move back left on its volume cannot go yet: the
+    /// model has no other one of a file. A file that was replaced or moved
+    /// elsewhere since is fine, and of a deleted model nothing is kept.
+    fn why_copy_is_kept(&self, journal: &MoveJournal) -> Result<Option<String>> {
+        if journal.kind != JournalKind::ToPrimary || self.index.get(&journal.model_id)?.is_none() {
+            return Ok(None);
+        }
+        Ok(journal
+            .files
+            .iter()
+            .map(|file| journal.model_dir.join(&file.relative))
+            .find(|path| !std::fs::metadata(path).is_ok_and(|now| now.is_file()))
+            .map(|path| {
+                format!(
+                    "the copy of {} on its former volume, in {}, is kept because {} is missing. \
+                     Copy the file back from there, or delete the model",
+                    journal.model_id,
+                    journal.copy_dir().display(),
+                    path.display()
+                )
+            }))
+    }
+
     fn clean_moved_back(&self, journal: &MoveJournal) -> Result<()> {
         let registry = self.volumes.registry();
         let root = registry.find(&journal.volume_id)?.and_then(|volume| {
@@ -2557,9 +2583,8 @@ impl ModelLibrary {
                 "A placed copy is kept because another model links to it"
             );
         } else if let PlacedCopy::Payload(_) = journal.copy() {
-            // Of a model that was deleted since, nothing is left to keep.
-            if self.index.get(&journal.model_id)?.is_some() {
-                self.require_files_on_main(journal)?;
+            if let Some(reason) = self.why_copy_is_kept(journal)? {
+                return Err(PumasError::Other(reason));
             }
             remove_dir_if_present(&journal.copy().dir(&root))?;
             sync_dir(&payloads_root(&root))?;

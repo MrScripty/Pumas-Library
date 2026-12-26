@@ -31,7 +31,7 @@ pub use router_observer::ROUTER_OBSERVATION_RETRY_AFTER;
 mod route_config;
 #[path = "runtime_profiles/torch_sidecar.rs"]
 pub mod torch_sidecar;
-pub use engine_exit::{EngineExit, OwnedRuntimeFate};
+pub use engine_exit::{EngineExit, OwnedRuntimeFate, OwnedRuntimeLaunch};
 pub(crate) use process_owner::RuntimeProfileProcessOwner;
 pub use process_owner::{OwnedRuntimeProfileLaunchReceipt, OwnedRuntimeProfileObservation};
 

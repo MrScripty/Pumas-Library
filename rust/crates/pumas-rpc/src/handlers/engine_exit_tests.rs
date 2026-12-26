@@ -6,8 +6,8 @@ use crate::handlers::model_operations::tests::operation;
 use crate::handlers::openai_gateway::handle_openai_proxy;
 use pumas_library::index::ModelRecord;
 use pumas_library::models::{
-    RuntimeDeviceMode, RuntimeLifecycleState, RuntimePort, RuntimeProfileConfig, RuntimeProviderId,
-    RuntimeProviderMode, ServedModelLoadState,
+    RuntimeDeviceMode, RuntimeLifecycleState, RuntimePort, RuntimeProfileConfig, RuntimeProfileId,
+    RuntimeProviderId, RuntimeProviderMode, ServedModelLoadState,
 };
 use serde_json::json;
 use std::io::{Read, Write};
@@ -104,11 +104,11 @@ impl FakeEngine {
             .api
             .model_library()
             .library_root()
-            .join("models/llama");
+            .join("llm/test/llama");
         std::fs::create_dir_all(&model_root).unwrap();
         std::fs::write(model_root.join("llama.gguf"), b"GGUF\x03\0\0\0").unwrap();
         let record = ModelRecord {
-            id: "models/llama".into(),
+            id: "llm/test/llama".into(),
             path: model_root.display().to_string(),
             cleaned_name: "llama".into(),
             official_name: "llama".into(),
@@ -142,7 +142,7 @@ impl FakeEngine {
         );
         profile.endpoint_url = None;
         let served = ServedModelStatus {
-            model_id: "models/llama".into(),
+            model_id: "llm/test/llama".into(),
             model_alias: Some("llama".into()),
             provider: RuntimeProviderId::LlamaCpp,
             profile_id,
@@ -193,7 +193,7 @@ impl FakeEngine {
                 profile_id.clone(),
                 "fake",
                 &self.root.path().join("llama-cpp-versions/fake"),
-                Some("models/llama"),
+                Some("llm/test/llama"),
             )
             .await
             .unwrap();
@@ -282,6 +282,8 @@ async fn json_body(response: Response) -> Value {
 async fn a_request_learns_that_its_engine_ran_out_of_gpu_memory_and_a_new_load_works() {
     let mut engine = FakeEngine::start().await;
     for _ in 0..2 {
+        // A slow caller asks only after the model was loaded again.
+        let slow = EngineWatch::new(&engine.state, &engine.served);
         let response = engine.chat("huge", false).await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
         let body = json_body(response).await;
@@ -294,6 +296,7 @@ async fn a_request_learns_that_its_engine_ran_out_of_gpu_memory_and_a_new_load_w
             StatusCode::NOT_FOUND
         );
         engine.load().await;
+        assert_out_of_gpu_memory(&slow.exit_reason().await.unwrap());
     }
     // What the engine survived earlier is not why it ends now.
     let endpoint = engine.served.endpoint_url.clone().unwrap();
@@ -307,7 +310,6 @@ async fn a_request_learns_that_its_engine_ran_out_of_gpu_memory_and_a_new_load_w
         "{message}"
     );
     assert_private(message);
-    engine.state.api.shutdown_instance().await.unwrap();
 }
 
 #[tokio::test]

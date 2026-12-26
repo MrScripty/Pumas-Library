@@ -1,9 +1,11 @@
 //! How a managed engine ended by itself, and what a request that was talking
 //! to it may be told.
 
+use crate::models::RuntimeProfileId;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::ExitStatus;
+use std::sync::{Arc, OnceLock};
 
 /// How much of the end of an engine's output is searched for its last words.
 const LAST_WORDS: u64 = 16 * 1024;
@@ -36,10 +38,16 @@ impl EngineExit {
     }
 
     /// Whether the engine said that it ran out of GPU memory after its output
-    /// was `output_length` bytes long. An engine can survive such a failure,
-    /// so what it said before a request does not explain that request's end.
-    pub fn out_of_gpu_memory_since(&self, output_length: u64) -> bool {
+    /// was `output_length` bytes long.
+    fn out_of_gpu_memory_since(&self, output_length: u64) -> bool {
         self.gpu_memory_at.is_some_and(|at| at >= output_length)
+    }
+
+    /// Whether the engine said that it ran out of GPU memory after the request
+    /// that noted `launch` began. An engine can survive such a failure, so
+    /// what it said before does not explain that request's end.
+    pub fn out_of_gpu_memory_during(&self, launch: &OwnedRuntimeLaunch) -> bool {
+        self.out_of_gpu_memory_since(launch.output_length)
     }
 }
 
@@ -53,13 +61,21 @@ impl std::fmt::Display for EngineExit {
     }
 }
 
-/// What became of a profile's process, for a request that lost its connection
-/// to it.
+/// One launch of a profile's process, noted by a request before it begins.
+#[derive(Debug, Clone)]
+pub struct OwnedRuntimeLaunch {
+    pub(super) profile_id: RuntimeProfileId,
+    pub(super) generation: u64,
+    /// How much the process had written when the request began.
+    pub(super) output_length: u64,
+    /// Shared with the launch's session, so it outlasts that session.
+    pub(super) exit: Arc<OnceLock<EngineExit>>,
+}
+
+/// What became of a launch, for a request that lost its connection to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OwnedRuntimeFate {
-    /// Pumas runs no process for the profile.
-    NotOwned,
     /// The process runs and still listens on its endpoint.
     Running,
     /// The process no longer listens, but its end is not seen yet.

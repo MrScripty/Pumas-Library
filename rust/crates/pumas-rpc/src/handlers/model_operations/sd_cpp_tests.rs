@@ -806,7 +806,7 @@ async fn image_generation(
             bytes: max_job_bytes,
             from_store: true,
         },
-        engine: EngineWatch::of_profile(&state, "sd-cpp-default"),
+        engine: EngineWatch::external(&state),
         events,
     };
     (generation, state, received)

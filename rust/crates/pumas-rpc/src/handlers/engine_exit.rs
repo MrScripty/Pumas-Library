@@ -10,8 +10,8 @@ use crate::server::{AppState, ShutdownRequest};
 use axum::body::{to_bytes, Body};
 use axum::http::{header, StatusCode};
 use axum::response::Response;
-use pumas_library::models::{RuntimeEndpointUrl, RuntimeProfileId, ServedModelStatus};
-use pumas_library::runtime_profiles::OwnedRuntimeFate;
+use pumas_library::models::ServedModelStatus;
+use pumas_library::runtime_profiles::{OwnedRuntimeFate, OwnedRuntimeLaunch};
 use pumas_library::PumasApi;
 use serde_json::Value;
 use std::sync::Arc;
@@ -27,10 +27,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 pub(super) struct EngineWatch {
     api: Arc<PumasApi>,
     shutdown: ShutdownRequest,
-    profile_id: RuntimeProfileId,
-    endpoint: Option<RuntimeEndpointUrl>,
-    /// How much the engine had said when the request began.
-    output_length: u64,
+    /// The launch that serves the request; `None` when it is not Pumas' own.
+    launch: Option<OwnedRuntimeLaunch>,
     name: String,
 }
 
@@ -43,28 +41,29 @@ impl EngineWatch {
             .map(|behavior| behavior.display_name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "The engine".into());
+        let launch = served.endpoint_url.as_ref().and_then(|endpoint| {
+            let api = &state.api;
+            api.owned_runtime_profile_launch(&served.profile_id, endpoint)
+                .unwrap_or_else(|error| {
+                    tracing::warn!(%error, "The engine of a request is unknown");
+                    None
+                })
+        });
         Self {
             api: state.api.clone(),
             shutdown: state.shutdown_request.clone(),
-            profile_id: served.profile_id.clone(),
-            endpoint: served.endpoint_url.clone(),
-            output_length: state
-                .api
-                .owned_runtime_profile_output_length(&served.profile_id)
-                .unwrap_or(0),
+            launch,
             name,
         }
     }
 
-    /// The engine of a profile that no served model stands for.
+    /// An engine that is not Pumas' own.
     #[cfg(test)]
-    pub(super) fn of_profile(state: &AppState, profile_id: &str) -> Self {
+    pub(super) fn external(state: &AppState) -> Self {
         Self {
             api: state.api.clone(),
             shutdown: state.shutdown_request.clone(),
-            profile_id: RuntimeProfileId::parse(profile_id).unwrap(),
-            endpoint: None,
-            output_length: 0,
+            launch: None,
             name: "The engine".into(),
         }
     }
@@ -72,14 +71,11 @@ impl EngineWatch {
     /// Why the engine is gone, when it ended by itself. `None` when it runs,
     /// when Pumas stopped it, and when it is not Pumas' own.
     pub(super) async fn exit_reason(&self) -> Option<String> {
-        let endpoint = self.endpoint.as_ref()?;
+        let launch = self.launch.as_ref()?;
         let exit = async {
             let mut running = false;
             loop {
-                match self
-                    .api
-                    .owned_runtime_profile_fate(&self.profile_id, endpoint)
-                {
+                match self.api.owned_runtime_launch_fate(launch) {
                     Ok(OwnedRuntimeFate::Exited(exit)) => return Some(exit),
                     // An engine that dies may still listen for an instant.
                     Ok(OwnedRuntimeFate::Running) if !running => running = true,
@@ -99,7 +95,7 @@ impl EngineWatch {
             exit = tokio::time::timeout(EXIT_WAIT, exit) => exit.ok().flatten(),
         }?;
         let name = &self.name;
-        Some(if exit.out_of_gpu_memory_since(self.output_length) {
+        Some(if exit.out_of_gpu_memory_during(launch) {
             format!(
                 "{name} ran out of GPU memory and stopped before it finished this request. \
                  Load the model again before the next request, and send a smaller one or free \

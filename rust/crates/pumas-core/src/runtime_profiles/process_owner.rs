@@ -11,7 +11,7 @@
 //! kill-on-close, and on macOS a watcher in its process group ends the group
 //! (see `ManagedChild::spawn_bound_to_thread`).
 
-use super::engine_exit::{EngineExit, OwnedRuntimeFate};
+use super::engine_exit::{EngineExit, OwnedRuntimeFate, OwnedRuntimeLaunch};
 use super::router_model_operation::{OwnedRouterModelOperation, RouterModelState};
 use super::{
     RuntimeProfileLaunchSpec, RuntimeProfileOperationGuard, RuntimeProfileStatusPublisher,
@@ -27,7 +27,7 @@ use futures::future::{BoxFuture, FutureExt, Shared};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
@@ -90,6 +90,9 @@ struct Session {
     context_size: Option<u32>,
     router_models: Option<Arc<Mutex<RouterModelState>>>,
     stop: AtomicBool,
+    /// The process ended by itself: seen before its descendants are drained,
+    /// so a request it was working on learns why without waiting for that.
+    exit: Arc<OnceLock<EngineExit>>,
     child_custody: Arc<crate::platform::managed_child::ManagedChildCustodySlot>,
     state: Mutex<SessionState>,
     observer_stop: tokio::sync::watch::Sender<bool>,
@@ -127,9 +130,6 @@ impl Session {
 struct SessionState {
     status: RuntimeProfileStatus,
     launch: Option<std::result::Result<OwnedRuntimeProfileObservation, String>>,
-    /// The process ended by itself: seen before its descendants are drained,
-    /// so a request it was working on learns why without waiting for that.
-    exit: Option<EngineExit>,
     /// Whether nothing of the launch is left running (`Ok(true)` when there
     /// was a process), or why that is not known. Why a process ended belongs
     /// in `status.last_error`: an engine that crashed has still stopped.
@@ -361,7 +361,7 @@ impl RuntimeProfileProcessOwner {
                 .state
                 .lock()
                 .map_err(|_| failure("Runtime process session poisoned"))?;
-            state.exit.is_some() || state.terminal.is_some()
+            session.exit.get().is_some() || state.terminal.is_some()
         };
         if ended {
             if let Err(error) = drain_session(&session).await {
@@ -398,50 +398,60 @@ impl RuntimeProfileProcessOwner {
         }
     }
 
-    /// How much output the profile's process has written.
-    pub(crate) fn output_length(&self, id: &RuntimeProfileId) -> Result<u64> {
-        let log_file = self
+    /// The profile's current launch on `endpoint`, as a request sees it that
+    /// is about to begin; `None` when Pumas runs no process there.
+    pub(crate) fn current_launch(
+        &self,
+        id: &RuntimeProfileId,
+        endpoint: &RuntimeEndpointUrl,
+    ) -> Result<Option<OwnedRuntimeLaunch>> {
+        let session = self
             .registry
             .lock()
             .map_err(|_| failure("Runtime process registry poisoned"))?
             .sessions
             .get(id)
-            .map(|session| session.spec.log_file.clone());
-        Ok(log_file
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map_or(0, |metadata| metadata.len()))
+            .filter(|session| &session.spec.endpoint_url == endpoint)
+            .cloned();
+        Ok(session.map(|session| OwnedRuntimeLaunch {
+            profile_id: id.clone(),
+            generation: session.generation,
+            output_length: std::fs::metadata(&session.spec.log_file)
+                .map_or(0, |metadata| metadata.len()),
+            exit: session.exit.clone(),
+        }))
     }
 
-    /// What became of the profile's process on `endpoint`, for a request that
-    /// lost its connection to it.
-    pub(crate) fn fate(
-        &self,
-        id: &RuntimeProfileId,
-        endpoint: &RuntimeEndpointUrl,
-    ) -> Result<OwnedRuntimeFate> {
-        let observation = match self.snapshot(id)? {
-            Some(observation) if &observation.endpoint_url == endpoint => observation,
-            _ => return Ok(OwnedRuntimeFate::NotOwned),
-        };
-        {
+    /// What became of a launch, for a request that lost its connection to it.
+    /// How it ended stays known when a later launch has taken its place.
+    pub(crate) fn fate(&self, launch: &OwnedRuntimeLaunch) -> Result<OwnedRuntimeFate> {
+        let id = &launch.profile_id;
+        let observation = self
+            .snapshot(id)?
+            .filter(|observation| observation.generation == launch.generation);
+        let gone = {
             let registry = self
                 .registry
                 .lock()
                 .map_err(|_| failure("Runtime process registry poisoned"))?;
-            let Some(session) = registry.sessions.get(id) else {
-                return Ok(OwnedRuntimeFate::NotOwned);
-            };
-            let state = session
-                .state
-                .lock()
-                .map_err(|_| failure("Runtime process session poisoned"))?;
-            if let Some(exit) = &state.exit {
-                return Ok(OwnedRuntimeFate::Exited(exit.clone()));
+            match registry.sessions.get(id) {
+                Some(session) if session.generation == launch.generation => {
+                    let state = session
+                        .state
+                        .lock()
+                        .map_err(|_| failure("Runtime process session poisoned"))?;
+                    session.stop.load(Ordering::Acquire) || state.terminal.is_some()
+                }
+                _ => true,
             }
-            if session.stop.load(Ordering::Acquire) || state.terminal.is_some() {
-                return Ok(OwnedRuntimeFate::Stopped);
-            }
+        };
+        // Read after `gone`: an exit is recorded before what follows from it.
+        if let Some(exit) = launch.exit.get() {
+            return Ok(OwnedRuntimeFate::Exited(exit.clone()));
         }
+        let Some(observation) = observation.filter(|_| !gone) else {
+            return Ok(OwnedRuntimeFate::Stopped);
+        };
         // A process on its way out closes its listener before it is reaped.
         Ok(match self.owns_current_listener(id, &observation) {
             Ok(true) => OwnedRuntimeFate::Running,
@@ -525,6 +535,7 @@ impl RuntimeProfileProcessOwner {
                     model_path,
                     context_size,
                     stop: AtomicBool::new(false),
+                    exit: Arc::default(),
                     child_custody: crate::platform::managed_child::ManagedChildCustodySlot::new(),
                     state: Mutex::new(SessionState {
                         status: RuntimeProfileStatus {
@@ -540,7 +551,6 @@ impl RuntimeProfileProcessOwner {
                             runtime_version: Some(config.tag.clone()),
                         },
                         launch: None,
-                        exit: None,
                         terminal: None,
                         worker: None,
                         joined: false,
@@ -1399,11 +1409,8 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
             {
                 let exit = EngineExit::observe(status, config.log_file.as_deref());
                 let reason = exit.to_string();
-                session
-                    .state
-                    .lock()
-                    .map_err(|_| failure("Runtime process session poisoned"))?
-                    .exit = Some(exit);
+                // One worker observes one exit.
+                let _ = session.exit.set(exit);
                 return Err(failure(reason));
             }
             std::thread::sleep(OBSERVATION_INTERVAL);
@@ -2150,8 +2157,8 @@ mod tests {
         let fixture = Fixture::new();
         let id = RuntimeProfileId::parse("controlled-fixture").unwrap();
         let endpoint = RuntimeEndpointUrl::parse("http://127.0.0.1:39123").unwrap();
-        let fate = || fixture.owner.fate(&id, &endpoint).unwrap();
-        assert_eq!(fate(), OwnedRuntimeFate::NotOwned);
+        let current = || fixture.owner.current_launch(&id, &endpoint).unwrap();
+        assert!(current().is_none());
         fixture.owner.settle_ended(&id).await.unwrap();
         let (config, spec, guard) = fixture.launch(
             // A signal that leaves no core file.
@@ -2163,6 +2170,8 @@ mod tests {
             .launch(config, spec, None, None, guard)
             .await
             .unwrap();
+        let crashed = current().unwrap();
+        let fate = || fixture.owner.fate(&crashed).unwrap();
         // It runs, but nothing listens on its endpoint.
         assert_eq!(fate(), OwnedRuntimeFate::Ending);
         fixture.owner.settle_ended(&id).await.unwrap();
@@ -2179,13 +2188,13 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(exit.out_of_gpu_memory_since(0));
-        // The profile now stands for another server; its end is not this one.
+        assert!(exit.out_of_gpu_memory_during(&OwnedRuntimeLaunch {
+            output_length: 0,
+            ..crashed.clone()
+        }));
+        // The profile may come to stand for another server.
         let other = RuntimeEndpointUrl::parse("http://127.0.0.1:39124").unwrap();
-        assert_eq!(
-            fixture.owner.fate(&id, &other).unwrap(),
-            OwnedRuntimeFate::NotOwned
-        );
+        assert!(fixture.owner.current_launch(&id, &other).unwrap().is_none());
         assert!(exit.status.contains("SIGUSR1"), "{}", exit.status);
 
         fixture.owner.settle_ended(&id).await.unwrap();
@@ -2200,8 +2209,16 @@ mod tests {
                 .response
                 .success
         );
+        // The next launch has a fate of its own.
+        let next = current().unwrap();
+        assert_eq!(fixture.owner.fate(&next).unwrap(), OwnedRuntimeFate::Ending);
+        assert_eq!(fate(), OwnedRuntimeFate::Exited(exit.clone()));
         assert!(fixture.owner.stop(&id).await.unwrap());
-        assert_eq!(fate(), OwnedRuntimeFate::Stopped);
+        assert_eq!(
+            fixture.owner.fate(&next).unwrap(),
+            OwnedRuntimeFate::Stopped
+        );
+        assert_eq!(fate(), OwnedRuntimeFate::Exited(exit));
     }
 
     #[tokio::test]

@@ -114,6 +114,7 @@ impl Plan {
     ) -> Result<(Vec<u8>, f64), String> {
         let mut image = self.read(file)?;
         let read = (image.width(), image.height());
+        ratio = ratio.min(self.ratio);
         loop {
             let size = scaled(read, ratio / self.ratio);
             if size != (image.width(), image.height()) {

@@ -673,10 +673,12 @@ fn content(content: &mut Value, from: Sender) -> Result<(), Refusal> {
                     return Err("audio must be inside the request, as base64 \"data\"; audio at an address or in a file is not accepted".into());
                 }
             }
-            _ => return Err(format!(
+            _ => {
+                return Err(format!(
                 "a message part of type {} is not accepted; send text, image_url or input_audio",
                 shown(&kind)
-            )),
+            ))
+            }
         }
     }
     Ok(())

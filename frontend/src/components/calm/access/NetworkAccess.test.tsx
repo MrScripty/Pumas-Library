@@ -159,6 +159,36 @@ describe('NetworkAccess', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
+  it('takes back turning on while it runs', async () => {
+    const { api, user } = open(on({ enabled: false, listening: false, base_url: null }));
+    api.set_network_endpoint.mockReturnValueOnce(new Promise(() => {}));
+    await user.click(await onSwitch());
+    expect(await onSwitch()).toBeChecked();
+    api.set_network_endpoint.mockResolvedValue({ success: true, reason: null, status: off() });
+    await user.click(await onSwitch());
+    expect(api.set_network_endpoint).toHaveBeenLastCalledWith({ enabled: false });
+    expect(await onSwitch()).not.toBeChecked();
+  });
+
+  it('shows the switch as off again when turning on is refused', async () => {
+    const status = on({ enabled: false, listening: false, base_url: null });
+    const { user } = open(status, { success: false, reason: 'No keychain.', status });
+    await user.click(await onSwitch());
+    expect(await screen.findByRole('alert')).toHaveTextContent('No keychain.');
+    expect(await onSwitch()).not.toBeChecked();
+  });
+
+  it('takes your own certificate before the first use', async () => {
+    const { api, user } = open(off());
+    await user.click(await screen.findByText('Certificate', { exact: false, selector: 'summary' }));
+    expect(screen.queryByRole('button', { name: 'Make a new one' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Use your own' }));
+    await user.type(screen.getByLabelText('Certificate (PEM)'), 'CERT');
+    await user.type(screen.getByLabelText('Private key (PEM)'), 'KEY');
+    await user.click(screen.getByRole('button', { name: 'Use it' }));
+    expect(api.use_network_certificate).toHaveBeenCalledWith({ certificate_pem: 'CERT', private_key_pem: 'KEY' });
+  });
+
   it('looks again by itself, and stops when it is closed', async () => {
     vi.useFakeTimers();
     try {

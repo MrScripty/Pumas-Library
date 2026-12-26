@@ -18,16 +18,24 @@ type Copies = (text: string, what: string) => void;
 export function NetworkAccess({ onCopy }: { onCopy: Copies }) {
   const { status, refusal, busy, change } = useNetworkEndpoint();
   const [editing, setEditing] = useState(false);
+  /** What the switch was last asked for, until the backend has answered. */
+  const [wanted, setWanted] = useState<boolean | null>(null);
   if (!status) {
     return refusal && <p className="message error" role="alert">{refusal}</p>;
   }
   const { settings } = status;
+  const isOn = wanted ?? status.enabled;
+  // The switch works while a change runs: "off" ends it in the backend.
+  const turn = async (enabled: boolean, next?: NetworkEndpointSettingsInput) => {
+    setWanted(enabled);
+    const made = await change((api) => api.set_network_endpoint(next ? { enabled, settings: next } : { enabled }));
+    // Another click since then has its own answer to wait for.
+    setWanted((now) => (now === enabled ? null : now));
+    return made;
+  };
   const toggle = async () => {
-    // Disabling the switch while it saves would take the focus from it. "Off"
-    // never waits: the backend then ends what is under way.
-    if (busy && !status.enabled) return;
-    if (!status.enabled && !settings) setEditing(true);
-    else await change((api) => api.set_network_endpoint({ enabled: !status.enabled }));
+    if (!isOn && !settings) setEditing(true);
+    else await turn(!isOn);
   };
   return (
     <section className="section" aria-labelledby="access-network-h" data-testid="access-network">
@@ -53,7 +61,7 @@ export function NetworkAccess({ onCopy }: { onCopy: Copies }) {
           type="button"
           className="switch"
           role="switch"
-          aria-checked={status.enabled}
+          aria-checked={isOn}
           aria-labelledby="access-network-on"
           disabled={status.set_by_flags}
           onClick={() => void toggle()}
@@ -65,14 +73,14 @@ export function NetworkAccess({ onCopy }: { onCopy: Copies }) {
           busy={busy}
           onCancel={() => setEditing(false)}
           onSave={async (next) => {
-            if (await change((api) => api.set_network_endpoint({ enabled: true, settings: next }))) setEditing(false);
+            if (await turn(true, next)) setEditing(false);
           }}
         />
       ) : (
         settings && status.enabled && <Connecting status={status} onCopy={onCopy} />
       )}
-      {/* Also while it is off: a certificate that has ended keeps it from being turned on. */}
-      {!editing && settings?.encryption === 'tls' && status.certificate && (
+      {/* Also while it is off: to replace one that has ended, or bring your own first. */}
+      {!editing && settings?.encryption !== 'none' && (status.certificate ?? !status.set_by_flags) && (
         <Certificate certificate={status.certificate} busy={busy || status.set_by_flags} change={change} onCopy={onCopy} />
       )}
     </section>
@@ -202,7 +210,7 @@ function CopyLine({ text, label, what, onCopy, block = false }: {
 }
 
 function Certificate({ certificate, busy, change, onCopy }: {
-  certificate: NonNullable<NetworkEndpointStatus['certificate']>;
+  certificate: NetworkEndpointStatus['certificate'];
   busy: boolean;
   change: Change;
   onCopy: Copies;
@@ -210,13 +218,19 @@ function Certificate({ certificate, busy, change, onCopy }: {
   const [asking, setAsking] = useState(false);
   const [own, setOwn] = useState(false);
   return (
-    <details className="adv" open={Boolean(certificate.problem)}>
+    <details className="adv" open={Boolean(certificate?.problem)}>
       <summary>
-        Certificate <span className="note">until {formatDay(certificate.expires_at)}</span>
+        Certificate {certificate && <span className="note">until {formatDay(certificate.expires_at)}</span>}
       </summary>
-      {certificate.problem && <p className="message error" role="alert">{certificate.problem}</p>}
-      <p className="note">SHA-256 fingerprint. A client must show the same one.</p>
-      <CopyLine text={certificate.fingerprint_sha256} label="Copy the fingerprint" what="Fingerprint" onCopy={onCopy} />
+      {certificate?.problem && <p className="message error" role="alert">{certificate.problem}</p>}
+      {certificate ? (
+        <>
+          <p className="note">SHA-256 fingerprint. A client must show the same one.</p>
+          <CopyLine text={certificate.fingerprint_sha256} label="Copy the fingerprint" what="Fingerprint" onCopy={onCopy} />
+        </>
+      ) : (
+        <p className="note">Pumas makes one when encrypted access is first turned on.</p>
+      )}
       {own ? (
         <OwnCertificate
           busy={busy}
@@ -227,8 +241,12 @@ function Certificate({ certificate, busy, change, onCopy }: {
         />
       ) : (
         <div className="confirm-actions">
-          <button type="button" className="btn" onClick={() => onCopy(certificate.pem, 'Certificate')}>Copy the certificate</button>
-          <button type="button" className="btn quiet" disabled={busy} onClick={() => setAsking(true)}>Make a new one</button>
+          {certificate && (
+            <>
+              <button type="button" className="btn" onClick={() => onCopy(certificate.pem, 'Certificate')}>Copy the certificate</button>
+              <button type="button" className="btn quiet" disabled={busy} onClick={() => setAsking(true)}>Make a new one</button>
+            </>
+          )}
           <button type="button" className="btn quiet" disabled={busy} onClick={() => setOwn(true)}>Use your own</button>
         </div>
       )}

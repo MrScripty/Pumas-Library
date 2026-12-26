@@ -34,9 +34,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
-pub(crate) use fresh_media::rewrite_files;
 #[cfg(test)]
 pub(crate) use fresh_media::samples;
+pub(crate) use fresh_media::{rewrite_files, Readers};
 use pumas_library::{
     models::{RuntimeProviderId, ServedModelStatus},
     OpenAiGatewayEndpoint,

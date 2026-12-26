@@ -402,8 +402,8 @@ are accepted in user messages only.
 Any audio input, part or clip may instead be an audio file:
 `{"kind":"audio","encoding":"file","data_base64":"..."}` with no
 `sample_rate_hz`, `channels` or `sample_count`. The file is a WAV,
-MP3, AAC, FLAC, Ogg, M4A or MP4, WebM or Matroska, AIFF, CAF, AMR or WMA file,
-known by its first bytes. Playlists, manifests and anything else are refused:
+MP3, AAC, AC-3, FLAC, WavPack, Ogg, M4A or MP4, WebM or Matroska, AIFF, AU, CAF,
+W64, AMR or WMA file, known by its first bytes. A conversion may take 60 seconds. Playlists, manifests and anything else are refused:
 they can name other files and addresses. Once the model is found to take the
 request, Pumas decodes the file to `pcm_s16le` at its own sample rate, so every
 runtime receives PCM; more than two channels are averaged to one, and the

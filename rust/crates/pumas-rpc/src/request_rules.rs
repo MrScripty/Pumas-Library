@@ -82,7 +82,62 @@ const CHAT: Fields = &[
     ("reasoning_format", Shape::Plain),
     ("grammar", Shape::Plain),
     ("samplers", Shape::Texts),
+    ("typical_p", Shape::Plain),
+    ("min_keep", Shape::Plain),
+    ("repeat_last_n", Shape::Plain),
+    ("dynatemp_range", Shape::Plain),
+    ("dynatemp_exponent", Shape::Plain),
+    ("xtc_probability", Shape::Plain),
+    ("xtc_threshold", Shape::Plain),
+    ("mirostat", Shape::Plain),
+    ("mirostat_tau", Shape::Plain),
+    ("mirostat_eta", Shape::Plain),
+    ("dry_multiplier", Shape::Plain),
+    ("dry_base", Shape::Plain),
+    ("dry_allowed_length", Shape::Plain),
+    ("dry_penalty_last_n", Shape::Plain),
     ("dry_sequence_breakers", Shape::Texts),
+];
+
+/// What clients and engines call media outside a message.
+const MEDIA: &[&str] = &[
+    "attachments",
+    "audio",
+    "audio_file",
+    "audio_url",
+    "control_image",
+    "file",
+    "file_id",
+    "file_url",
+    "files",
+    "image",
+    "image_data",
+    "image_embeds",
+    "image_url",
+    "image_urls",
+    "images",
+    "init_image",
+    "init_images",
+    "input_audio",
+    "input_file",
+    "input_image",
+    "input_reference",
+    "input_video",
+    "mask",
+    "mask_image",
+    "mask_url",
+    "media",
+    "multi_modal_data",
+    "multimodal_data",
+    "ref_audio",
+    "ref_image",
+    "ref_images",
+    "reference_audio",
+    "reference_image",
+    "reference_images",
+    "video",
+    "video_url",
+    "videos",
 ];
 
 const IMAGE: Fields = &[
@@ -118,8 +173,8 @@ pub(crate) enum BodyRules {
 type Refusal = String;
 
 /// Check `body` for a route with `rules`. Clients add fields of their own, so
-/// one that cannot name a file or an address passes, and what is unknown inside
-/// a known object is left out.
+/// one that is not listed is left out, unless it holds media: the answer would be
+/// about something else. What is unknown inside a known object is left out too.
 pub(crate) fn check(rules: BodyRules, body: &mut Map<String, Value>) -> Result<(), Refusal> {
     let fields = match rules {
         BodyRules::Chat => CHAT,
@@ -129,14 +184,26 @@ pub(crate) fn check(rules: BodyRules, body: &mut Map<String, Value>) -> Result<(
     };
     drop_empty(body);
     body.retain(|_, value| value.as_object().is_none_or(|object| !object.is_empty()));
+    let shape_of = |name: &str| {
+        let mut fields = fields.iter();
+        fields
+            .find(|(field, _)| *field == name)
+            .map(|(_, shape)| *shape)
+    };
     for (name, value) in body.iter_mut() {
-        match fields.iter().find(|(field, _)| field == name) {
-            Some((_, shape)) => check_shape(*shape, &shown(name), value)?,
-            None if names_nothing(value) => {}
+        match shape_of(name) {
+            Some(shape) => check_shape(shape, &shown(name), value)?,
+            None if !is_media(name, value) => {}
             None => return Err(format!("the field {} is not accepted", shown(name))),
         }
     }
+    body.retain(|name, _| shape_of(name).is_some());
     Ok(())
+}
+
+/// Whether a field that is not listed holds a file, or says where one is.
+fn is_media(name: &str, value: &Value) -> bool {
+    MEDIA.contains(&name) && has_text(value)
 }
 
 /// Clients send answers back with fields that hold nothing. Those say
@@ -161,12 +228,11 @@ fn shown(name: &str) -> String {
     quoted
 }
 
-/// Whether a value has no text, and so cannot name anything.
-fn names_nothing(value: &Value) -> bool {
+fn has_text(value: &Value) -> bool {
     match value {
-        Value::Array(items) => items.iter().all(names_nothing),
-        Value::String(_) | Value::Object(_) => false,
-        _ => true,
+        Value::Array(items) => items.iter().any(has_text),
+        Value::Object(object) => object.values().any(has_text),
+        _ => value.is_string(),
     }
 }
 
@@ -587,11 +653,70 @@ mod tests {
         }
     }
 
+    fn whole(change: Value) -> Value {
+        checked(change).unwrap()
+    }
+
+    #[test]
+    fn a_connectors_callers_have_fields_that_are_not_listed_left_out() {
+        for (rules, body) in [
+            (BodyRules::Chat, whole(json!({}))),
+            (BodyRules::Image, json!({"model": "m", "prompt": "a"})),
+            (BodyRules::Speech, json!({"model": "m", "input": "a"})),
+        ] {
+            let mut more = body.clone();
+            for (name, value) in [
+                ("session_id", json!("a")),
+                ("lora_path", json!("/a")),
+                ("some", json!({"thing": ["http://127.0.0.1"]})),
+                // Other names of a limit that is listed.
+                ("n_cmpl", json!(4)),
+                ("num_return_sequences", json!(4)),
+                ("n_predict", json!(-1)),
+                ("max_new_tokens", json!(9)),
+                ("Model", json!("a")),
+                ("n ", json!(4)),
+                // A name of media, but none is there.
+                ("image", json!([1, 2])),
+                ("audio", json!(false)),
+            ] {
+                more[name] = value;
+            }
+            check(rules, more.as_object_mut().unwrap()).unwrap();
+            assert_eq!(more, body);
+        }
+        let mut best = whole(json!({"best_of": 4}));
+        check(BodyRules::Chat, best.as_object_mut().unwrap()).unwrap();
+        assert_eq!(best, whole(json!({})));
+    }
+
+    #[test]
+    fn a_connectors_callers_are_told_when_media_would_be_left_out() {
+        for (name, value) in [
+            ("image", json!("http://127.0.0.1/a.png")),
+            ("images", json!(["AAAA"])),
+            ("input_image", json!({"url": "file:///a"})),
+            ("ref_audio", json!("a.wav")),
+            ("multi_modal_data", json!({"image": ["/a"]})),
+        ] {
+            for body in [json!({"input": "a"}), whole(json!({}))] {
+                let mut body = body;
+                body[name] = value.clone();
+                let rules = match body.get("input") {
+                    Some(_) => BodyRules::Speech,
+                    None => BodyRules::Chat,
+                };
+                let reason = check(rules, body.as_object_mut().unwrap()).unwrap_err();
+                assert_eq!(reason, format!("the field \"{name}\" is not accepted"));
+            }
+        }
+    }
+
     #[test]
     fn what_a_runtime_could_open_or_run_is_refused() {
         let part = |part: Value| json!({"messages": [{"role": "user", "content": [part]}]});
         for change in [
-            json!({"lora_path": "x"}),
+            json!({"image": "a.png"}),
             json!({"n": 2}),
             json!({"logit_bias": {"a": {"b": 1}}}),
             json!({"options": {"images": ["a"]}}),

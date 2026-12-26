@@ -38,7 +38,11 @@ fn at(file: &[u8], offset: usize, magic: &[u8]) -> bool {
 
 /// The audio formats [`audio_container`] knows.
 pub(super) const AUDIO_FORMATS: &str =
-    "a WAV, MP3, AAC, FLAC, Ogg, M4A or MP4, WebM or Matroska, AIFF, CAF, AMR or WMA file";
+    "a WAV, MP3, AAC, AC-3, FLAC, WavPack, Ogg, M4A or MP4, WebM or Matroska, AIFF, AU, CAF, W64, \
+     AMR or WMA file";
+
+/// How many empty bytes some programs leave before an MP3's first frame.
+const MOST_PADDING: usize = 4096;
 
 /// FFmpeg's name for the container `file` begins as, one that holds its own
 /// sound. Of a file with an ID3 tag, `file` must reach past the tag.
@@ -58,6 +62,12 @@ fn audio_container(file: &[u8]) -> Option<&'static str> {
     Some(match file {
         _ if at(file, 0, b"RIFF") && at(file, 8, b"WAVE") => "wav",
         _ if at(file, 0, b"RF64") && at(file, 8, b"WAVE") => "wav",
+        _ if at(file, 0, b"riff\x2e\x91\xcf\x11\xa5\xd6\x28\xdb") => "w64",
+        _ if at(file, 0, b".snd") => "au",
+        _ if at(file, 0, b"wvpk") => "wv",
+        // The sixth byte begins with the version; above 10 it is E-AC-3.
+        [0x0b, 0x77, _, _, _, version, ..] if version >> 3 <= 10 => "ac3",
+        [0x0b, 0x77, _, _, _, version, ..] if version >> 3 <= 16 => "eac3",
         _ if at(file, 0, b"fLaC") => "flac",
         _ if at(file, 0, b"OggS") => "ogg",
         // QuickTime files from before `ftyp` begin with another box.
@@ -75,6 +85,13 @@ fn audio_container(file: &[u8]) -> Option<&'static str> {
         // An MPEG audio frame: layer 0 is AAC in ADTS.
         [0xff, second, ..] if second & 0xf6 == 0xf0 => "aac",
         [0xff, second, ..] if second & 0xe0 == 0xe0 && second & 0x06 != 0 => "mp3",
+        [0, ..] => {
+            let start = file
+                .iter()
+                .take(MOST_PADDING + 1)
+                .position(|byte| *byte != 0)?;
+            return audio_container(&file[start..]).filter(|container| *container == "mp3");
+        }
         _ => return None,
     })
 }
@@ -564,11 +581,22 @@ mod tests {
             ("a.caf", "pcm_s16le"),
             ("a.wma", "wmav2"),
             ("a.wav", "pcm_s24le"),
+            ("a.w64", "pcm_s16le"),
+            ("a.au", "pcm_s16be"),
+            ("a.wv", "wavpack"),
+            ("a.ac3", "ac3"),
+            ("a.eac3", "eac3"),
+            ("padded.mp3", "libmp3lame"),
         ] {
-            let Some(file) = recorded(name, codec).await else {
+            let Some(mut file) = recorded(name, codec).await else {
                 eprintln!("skipping: no ffmpeg on PATH");
                 return;
             };
+            if name == "padded.mp3" {
+                // Without the tag that FFmpeg writes first.
+                let tag = tag_length(&file).unwrap_or_default();
+                file.splice(..tag, [0; 600]);
+            }
             let decoded = decode(&file).await.unwrap();
             assert_eq!(decoded.encoding, DECODED_ENCODING, "{name}");
             let seconds = decoded.frames() as f64 / f64::from(decoded.sample_rate_hz);

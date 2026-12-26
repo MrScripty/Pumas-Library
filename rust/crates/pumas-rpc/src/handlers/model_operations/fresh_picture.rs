@@ -18,6 +18,9 @@ use turbojpeg::{DecompressHeader, Decompressor, PixelFormat, ScalingFactor, Subs
 /// together. A photo of 50 megapixels takes less.
 pub(super) const MEMORY: u64 = 512 * 1024 * 1024;
 
+/// What a file may say beside its pixels, such as a profile or a text.
+const METADATA: u64 = 16 * 1024 * 1024;
+
 /// A picture is not made smaller than this to save room.
 const SMALLEST_SIDE: u32 = 64;
 
@@ -40,8 +43,10 @@ fn pixels((width, height): Size) -> u64 {
 /// How a picture is going to be read, from what its file says about itself.
 pub(super) struct Plan {
     format: ImageFormat,
-    /// The size to pass on, before the picture is turned.
+    /// The size to pass on, before the picture is turned, and how much smaller
+    /// than the picture that is.
     to: Size,
+    pub(super) ratio: f64,
     /// The bytes that reading and writing it may take.
     pub(super) memory: u64,
 }
@@ -60,21 +65,37 @@ impl Plan {
         } else {
             let (decoder, own) = open(format, file).map_err(unreadable)?;
             let size = decoder.dimensions();
-            (size, memory(&*decoder, own))
+            let reading = METADATA.saturating_add(memory(&*decoder, own));
+            drop(decoder);
+            if !frames_fit(format, file, size).ok_or(UNREADABLE)? {
+                return Err(
+                    "an image holds a frame that is larger than the image; send it as PNG or JPEG"
+                        .to_owned(),
+                );
+            }
+            (size, reading)
         };
         if pixels(size) == 0 {
             return Err(UNREADABLE.to_owned());
         }
-        let to = fitted(size);
-        // The picture, turned, and its file.
-        let memory = reading.saturating_add(3 * 4 * pixels(to));
+        let ratio = fitting(size);
+        let to = scaled(size, ratio);
+        // The picture, turned, and its new file; or the picture, scaled down
+        // once more to save room.
+        let writing = reading.saturating_add(3 * 4 * pixels(to));
+        let memory = writing.max((4 + 16 + 4) * pixels(to)) + file.len() as u64;
         if memory > MEMORY {
             return Err(format!(
                 "an image is {}x{} pixels, more than can be read here; send a smaller one",
                 size.0, size.1
             ));
         }
-        Ok(Self { format, to, memory })
+        Ok(Self {
+            format,
+            to,
+            ratio,
+            memory,
+        })
     }
 
     /// The pixels that are passed on, unless there is no room for them.
@@ -83,19 +104,29 @@ impl Plan {
     }
 
     /// The PNG: upright, 8 bits per channel, one frame and no metadata. It is
-    /// scaled down until it has at most `room` bytes.
-    pub(super) fn png(&self, file: &[u8], room: usize) -> Result<Vec<u8>, String> {
+    /// scaled down by `ratio`, and further until it has at most `room` bytes.
+    /// Says by how much it was.
+    pub(super) fn png(
+        &self,
+        file: &[u8],
+        room: usize,
+        mut ratio: f64,
+    ) -> Result<(Vec<u8>, f64), String> {
         let mut image = self.read(file)?;
+        let read = (image.width(), image.height());
+        ratio = ratio.min(self.ratio);
         loop {
-            let png = encode(&image).map_err(unreadable)?;
-            let largest = image.width().max(image.height());
-            if png.len() <= room || largest <= SMALLEST_SIDE {
-                return Ok(png);
+            let size = scaled(read, ratio / self.ratio);
+            if size != (image.width(), image.height()) {
+                image = image.resize_exact(size.0, size.1, FilterType::Triangle);
             }
-            let ratio = (room as f64 / png.len() as f64).sqrt() * 0.95;
-            let ratio = ratio.max(f64::from(SMALLEST_SIDE) / f64::from(largest));
-            let (width, height) = scaled((image.width(), image.height()), ratio);
-            image = image.resize_exact(width, height, FilterType::Triangle);
+            let png = encode(&image).map_err(unreadable)?;
+            let largest = size.0.max(size.1);
+            if png.len() <= room || largest <= SMALLEST_SIDE {
+                return Ok((png, ratio));
+            }
+            let less = (room as f64 / png.len() as f64).sqrt() * 0.95;
+            ratio *= less.max(f64::from(SMALLEST_SIDE) / f64::from(largest));
         }
     }
 
@@ -105,8 +136,14 @@ impl Plan {
             (image, jpeg_orientation(file))
         } else {
             let (mut decoder, _) = open(self.format, file).map_err(unreadable)?;
-            decoder.set_limits(limits()).map_err(unreadable)?;
-            let orientation = decoder.orientation().ok();
+            decoder
+                .set_limits(limits(self.memory))
+                .map_err(unreadable)?;
+            // This one would make room for as much as the file says it has.
+            let orientation = match self.format {
+                ImageFormat::WebP => webp_orientation(file),
+                _ => decoder.orientation().ok(),
+            };
             let image = DynamicImage::from_decoder(decoder).map_err(unreadable)?;
             (image, orientation)
         };
@@ -125,14 +162,16 @@ impl Plan {
     }
 }
 
-/// `size`, scaled down to what Pumas passes on where it is larger.
-fn fitted(size: Size) -> Size {
+/// How much smaller Pumas passes on a picture of `size`; 1 for one that is
+/// small enough.
+fn fitting(size: Size) -> f64 {
     let side = f64::from(MAX_DIMENSION) / f64::from(size.0.max(size.1));
     let area = (MAX_PIXELS as f64 / pixels(size) as f64).sqrt();
-    match side.min(area) {
-        ratio if ratio < 1.0 => scaled(size, ratio),
-        _ => size,
-    }
+    side.min(area).min(1.0)
+}
+
+fn fitted(size: Size) -> Size {
+    scaled(size, fitting(size))
 }
 
 fn scaled((width, height): Size, ratio: f64) -> Size {
@@ -140,9 +179,9 @@ fn scaled((width, height): Size, ratio: f64) -> Size {
     (side(width), side(height))
 }
 
-fn limits() -> Limits {
+fn limits(memory: u64) -> Limits {
     let mut limits = Limits::default();
-    limits.max_alloc = Some(MEMORY);
+    limits.max_alloc = Some(memory);
     limits
 }
 
@@ -151,7 +190,10 @@ fn limits() -> Limits {
 fn open(format: ImageFormat, file: &[u8]) -> ImageResult<(Box<dyn ImageDecoder + '_>, u64)> {
     let file = Cursor::new(file);
     Ok(match format {
-        ImageFormat::Png => (Box::new(png::PngDecoder::with_limits(file, limits())?), 0),
+        ImageFormat::Png => {
+            let decoder = png::PngDecoder::with_limits(file, limits(METADATA))?;
+            (Box::new(decoder), 0)
+        }
         ImageFormat::WebP => {
             let decoder = WebPDecoder::new(file)?;
             // A frame, and the picture it is put into; or alpha beside colour.
@@ -166,6 +208,84 @@ fn open(format: ImageFormat, file: &[u8]) -> ImageResult<(Box<dyn ImageDecoder +
             ))
         }
     })
+}
+
+/// Whether no frame is larger than the picture of `size` that it belongs to.
+/// The decoders make room for a frame by what it says itself.
+fn frames_fit(format: ImageFormat, file: &[u8], size: Size) -> Option<bool> {
+    let fits = |frame: Size| frame.0 <= size.0 && frame.1 <= size.1;
+    match format {
+        ImageFormat::Gif => gif_frame(file).map(fits),
+        ImageFormat::WebP => Some(webp_frames(file).all(fits)),
+        _ => Some(true),
+    }
+}
+
+fn sizes(file: &[u8], at: usize) -> Option<Size> {
+    let bytes = file.get(at..at + 4)?;
+    let side = |low: usize| u32::from(u16::from_le_bytes([bytes[low], bytes[low + 1]]));
+    Some((side(0), side(2)))
+}
+
+/// The size of the first frame, the one that is read.
+fn gif_frame(file: &[u8]) -> Option<Size> {
+    let colors = match file.get(10)? {
+        flags if flags & 0x80 != 0 => 3 << ((flags & 7) + 1),
+        _ => 0,
+    };
+    let mut at = 13 + colors;
+    loop {
+        match file.get(at)? {
+            // An extension: its label, and parts up to an empty one.
+            0x21 => {
+                at += 2;
+                while let length @ 1.. = usize::from(*file.get(at)?) {
+                    at += 1 + length;
+                }
+                at += 1;
+            }
+            // Its place comes before its size.
+            0x2c => return sizes(file, at + 5),
+            _ => return None,
+        }
+    }
+}
+
+/// The name and the content of each block of a WebP file, from `rest` on. Of
+/// one that says it is longer than the file, what there is.
+fn webp_blocks(mut rest: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    std::iter::from_fn(move || {
+        let (name, after) = rest.split_at_checked(4)?;
+        let (length, after) = after.split_first_chunk::<4>()?;
+        let length = u32::from_le_bytes(*length) as usize;
+        let block = &after[..length.min(after.len())];
+        rest = after.get(length + length % 2..).unwrap_or_default();
+        Some((name, block))
+    })
+}
+
+/// The sizes of the lossy frames. The decoder compares the others itself
+/// before it makes room for them.
+fn webp_frames(file: &[u8]) -> impl Iterator<Item = Size> + '_ {
+    webp_blocks(file.get(12..).unwrap_or_default())
+        .flat_map(|(name, block)| {
+            // A frame of an animation: its place and size, then its blocks.
+            let within = match name {
+                b"ANMF" => block.get(16..),
+                _ => None,
+            };
+            std::iter::once((name, block)).chain(webp_blocks(within.unwrap_or_default()))
+        })
+        .filter(|(name, _)| *name == b"VP8 ")
+        .filter_map(|(_, frame)| sizes(frame, 6))
+        // Their upper two bits say how to show the frame.
+        .map(|(width, height)| (width & 0x3fff, height & 0x3fff))
+}
+
+fn webp_orientation(file: &[u8]) -> Option<Orientation> {
+    let (_, exif) = webp_blocks(file.get(12..)?).find(|(name, _)| *name == b"EXIF")?;
+    // Some programs write it as a JPEG has it.
+    Orientation::from_exif_chunk(exif.strip_prefix(b"Exif\0\0").unwrap_or(exif))
 }
 
 /// The memory for reading a picture that `decoder` opened and scaling it.
@@ -270,4 +390,100 @@ fn encode(image: &DynamicImage) -> ImageResult<Vec<u8>> {
         image.color().into(),
     )?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fresh_media::samples::{encoded, is_upright, picture, TURNED};
+    use super::*;
+
+    fn reason(file: &[u8]) -> String {
+        Plan::of(file).err().unwrap()
+    }
+
+    #[test]
+    fn what_reading_takes_covers_the_file_and_scaling_it_down_again() {
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+            let file = encoded(&RgbImage::new(2000, 2000), format);
+            let plan = Plan::of(&file).unwrap();
+            let again = 24 * pixels((2000, 2000)) + file.len() as u64;
+            assert!((again..MEMORY).contains(&plan.memory), "{format:?}");
+            let (png, ratio) = plan.png(&file, 1 << 20, 0.5).unwrap();
+            let size = image::load_from_memory(&png).unwrap().into_rgb8();
+            assert_eq!((size.dimensions(), ratio), ((1000, 1000), 0.5));
+        }
+    }
+
+    #[test]
+    fn what_a_png_says_beside_its_pixels_has_a_limit() {
+        let png = encoded(&picture(), ImageFormat::Png);
+        let with_text = |length: u64| {
+            let text = [&b"tEXta\0"[..], &vec![b'a'; length as usize]].concat();
+            let sum = crc32fast::hash(&text).to_be_bytes();
+            let length = (text.len() as u32 - 4).to_be_bytes();
+            [&png[..33], &length, &text, &sum, &png[33..]].concat()
+        };
+        assert!(Plan::of(&with_text(1 << 20)).is_ok());
+        assert_eq!(reason(&with_text(METADATA)), UNREADABLE);
+    }
+
+    /// A WebP file in the extended form, which has a size of its own.
+    fn webp(flags: u8, size: Size, blocks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let side = |side: u32| (side - 1).to_le_bytes();
+        let about = [&[flags, 0, 0, 0], &side(size.0)[..3], &side(size.1)[..3]].concat();
+        let mut file = b"WEBP".to_vec();
+        for (name, block) in [&[(b"VP8X", &about[..])], blocks].concat() {
+            file.extend_from_slice(name);
+            file.extend_from_slice(&(block.len() as u32).to_le_bytes());
+            file.extend_from_slice(block);
+            file.resize(file.len().next_multiple_of(2), 0);
+        }
+        [&b"RIFF"[..], &(file.len() as u32).to_le_bytes(), &file].concat()
+    }
+
+    #[test]
+    fn a_frame_larger_than_its_picture_is_refused_before_it_is_read() {
+        let mut gif = encoded(&picture(), ImageFormat::Gif);
+        assert_eq!(gif_frame(&gif), Some((24, 16)));
+        assert!(Plan::of(&gif).is_ok());
+        gif[6..10].copy_from_slice(&[24, 0, 8, 0]);
+        assert!(reason(&gif).contains("larger than the image"));
+
+        let frame = b"\0\0\0\x9d\x01\x2a\x18\0\x10\0";
+        let place = [0; 16];
+        let animated = [&place[..], b"VP8 \x0a\0\0\0", frame].concat();
+        for (flags, blocks) in [
+            (0, &[(b"VP8 ", &frame[..])][..]),
+            (2, &[(b"ANIM", &[0; 6][..]), (b"ANMF", &animated)]),
+        ] {
+            assert!(Plan::of(&webp(flags, (24, 16), blocks)).is_ok());
+            let refused = reason(&webp(flags, (24, 8), blocks));
+            assert!(refused.contains("larger than the image"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_webp_photo_is_turned_by_its_own_bytes() {
+        let picture = RgbImage::from_fn(240, 160, |x, _| match x {
+            ..120 => image::Rgb([255, 0, 0]),
+            _ => image::Rgb([0, 0, 255]),
+        });
+        let simple = encoded(&picture, ImageFormat::WebP);
+        assert_eq!(&simple[12..16], b"VP8L");
+        let length = u32::from_le_bytes(simple[16..20].try_into().unwrap()) as usize;
+        let pixels = &simple[20..20 + length];
+        for exif in [TURNED, &TURNED[6..]] {
+            let mut photo = webp(8, (240, 160), &[(b"VP8L", pixels), (b"EXIF", exif)]);
+            let read = |photo: &[u8]| {
+                let (png, _) = Plan::of(photo).unwrap().png(photo, 1 << 20, 1.0).unwrap();
+                image::load_from_memory(&png).unwrap().into_rgb8()
+            };
+            assert_eq!(read(&photo).dimensions(), (160, 240));
+            assert!(is_upright(&read(&photo)));
+            // One that says it is longer than the file gives what is there.
+            let length = photo.len() - exif.len() - 4;
+            photo[length..length + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            assert!(is_upright(&read(&photo)));
+        }
+    }
 }

@@ -26,16 +26,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   base64, and the runtime never gets it as it was sent: Pumas reads each PNG,
   JPEG, WebP, GIF or BMP picture and each recording, and passes on a PNG or a WAV
   of its own. It scales a picture down to 4096 pixels on a side and 4,194,304 in
-  all, and further when the request would get too large. Video and files that
-  cannot be read are refused with the reason. Your own apps can still send
-  addresses.
-- A connector's callers can send only the fields Pumas knows for a route, and `n`
-  above 1 is refused. A field it does not know is refused when it holds text.
-  When an answer is an error or breaks off, such a caller no longer gets the
-  runtime's own words, which can hold a local path.
+  all, and further when the request would get too large. Video, files that cannot
+  be read, and files that take more than 60 seconds to read are refused with the
+  reason.
+  Your own apps on this computer can still send addresses.
+- A connector's callers can use only the fields Pumas knows for a route. Any other
+  field is left out before the runtime gets the request, and the caller is not
+  told. That includes other names for a limit, such as `n_predict` for
+  `max_tokens` or `n_cmpl` for `n`. A request is refused when leaving something
+  out would change what it asks for: media in a field where the route takes none,
+  or `n` above 1.
+- When a shared answer is an error or breaks off, a connector's caller no longer
+  gets the runtime's own words, which can hold a local path.
 - An audio file is decoded only when it is one of the known containers and the
-  model takes it, and FFmpeg is told which container it reads. This applies to
-  your own apps too.
+  model takes it, and FFmpeg is told which container it reads. The known ones are
+  WAV, MP3, AAC, AC-3, FLAC, WavPack, Ogg, M4A or MP4, WebM or Matroska, AIFF, AU,
+  CAF, W64, AMR and WMA. A conversion that takes more than 60 seconds is ended.
+  This applies to your own apps too.
 
 ## [0.9.0] - 2026-12-23
 

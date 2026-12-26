@@ -1373,6 +1373,17 @@ impl DownloadRecoveryDestination {
         }
     }
 
+    /// After a failed move to `target`: whether the disk is as before it. The
+    /// folder moves as a whole, so that is so while the held folder is still in
+    /// its place with its `record`, and nothing is at `target`. In doubt, no.
+    pub(crate) fn move_changed_nothing(&self, target: &Self, record: &Value) -> bool {
+        matches!(target.directory_if_present(false), Ok(None))
+            && matches!(
+                self.read_model_metadata(),
+                Ok(Some(held)) if serde_json::to_value(&held).is_ok_and(|held| held == *record)
+            )
+    }
+
     /// An Err guarantees rename was not observed successful. Once the syscall
     /// succeeds, every later failure is a published outcome, never rollback authority.
     pub(crate) fn publish_model_directory_noreplace(
@@ -3050,6 +3061,64 @@ mod tests {
             std::fs::read(target_path.join("family/model/weights")).unwrap(),
             b"original"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_move_changed_nothing_only_if_the_disk_says_so() {
+        let record = serde_json::to_value(crate::models::ModelMetadata {
+            model_id: Some("old/model".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let unchanged = |change: &dyn Fn(&std::path::Path)| {
+            let temp = tempfile::TempDir::new().unwrap();
+            let folder = temp.path().join("old/model");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("metadata.json"), record.to_string()).unwrap();
+            let root = super::DownloadDestinationRoot::open(temp.path()).unwrap();
+            let source = root.resolve(std::path::Path::new("old/model")).unwrap();
+            let target = root.resolve(std::path::Path::new("new/model")).unwrap();
+            source.read_model_metadata().unwrap().unwrap();
+            change(temp.path());
+            source.move_changed_nothing(&target, &record)
+        };
+        let copy = |root: &std::path::Path| {
+            std::fs::create_dir_all(root.join("copy")).unwrap();
+            std::fs::copy(
+                root.join("old/model/metadata.json"),
+                root.join("copy/metadata.json"),
+            )
+            .unwrap();
+        };
+        assert!(unchanged(&|_| {}));
+        // The move makes the folder above the new place first.
+        assert!(unchanged(
+            &|root| std::fs::create_dir(root.join("new")).unwrap()
+        ));
+        // Moved.
+        assert!(!unchanged(&|root| {
+            std::fs::create_dir(root.join("new")).unwrap();
+            std::fs::rename(root.join("old/model"), root.join("new/model")).unwrap();
+        }));
+        // Something is at the new place, although the model is in the old one.
+        assert!(!unchanged(&|root| {
+            std::fs::create_dir_all(root.join("new/model")).unwrap()
+        }));
+        // Gone from the old place.
+        assert!(!unchanged(&|root| {
+            std::fs::remove_dir_all(root.join("old/model")).unwrap()
+        }));
+        // Another folder with the same record.
+        assert!(!unchanged(&|root| {
+            copy(root);
+            std::fs::remove_dir_all(root.join("old/model")).unwrap();
+            std::fs::rename(root.join("copy"), root.join("old/model")).unwrap();
+        }));
+        // Another record.
+        assert!(!unchanged(&|root| {
+            std::fs::write(root.join("old/model/metadata.json"), "{}").unwrap()
+        }));
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -205,7 +205,7 @@ async fn resolve_model_type_with_rules_async(
 ) -> Result<crate::model_library::ModelTypeResolution> {
     let index = library.index().clone();
     library
-        .run_import_blocking("resolve imported model type", move || {
+        .run_import_read("resolve imported model type", move || {
             resolve_model_type_with_rules(
                 &index,
                 &model_dir,
@@ -286,7 +286,7 @@ async fn record_stored_companions(
     let source = companion_source(repo_id, revision);
     let model_dir = model_dir.to_path_buf();
     library
-        .run_import_blocking("record stored companion files", move || {
+        .run_import_read("record stored companion files", move || {
             record_stored_companions_blocking(&model_dir, metadata, source.as_ref())
         })
         .await
@@ -1565,7 +1565,7 @@ impl ModelImporter {
         let library = self.library.clone();
         let model_dir = model_dir.to_path_buf();
         self.library
-            .run_import_blocking("observe in-place publication readiness", move || {
+            .run_import_read("observe in-place publication readiness", move || {
                 let metadata_path = model_dir.join("metadata.json");
                 if metadata_path
                     .try_exists()
@@ -1635,7 +1635,7 @@ impl ModelImporter {
         let bundle_validation_dir = model_dir.to_path_buf();
         let bundle_validation = self
             .library
-            .run_import_blocking("importer blocking effect", move || {
+            .run_import_read("read model to import", move || {
                 validate_diffusers_directory_for_import(&bundle_validation_dir)
             })
             .await
@@ -1662,7 +1662,7 @@ impl ModelImporter {
         let model_dir_for_primary = model_dir.to_path_buf();
         let primary_file = self
             .library
-            .run_import_blocking("importer blocking effect", move || {
+            .run_import_read("read model to import", move || {
                 importer.choose_primary_file(&model_dir_for_primary)
             })
             .await
@@ -1688,7 +1688,7 @@ impl ModelImporter {
         let primary_file_for_type = primary_file.clone();
         let type_info = self
             .library
-            .run_import_blocking("importer blocking effect", move || {
+            .run_import_read("read model to import", move || {
                 identify_model_type(&primary_file_for_type)
             })
             .await
@@ -1715,7 +1715,7 @@ impl ModelImporter {
             let model_dir_for_subtype = model_dir.to_path_buf();
             let is_dllm = self
                 .library
-                .run_import_blocking("importer blocking effect", move || {
+                .run_import_read("read model to import", move || {
                     detect_dllm_from_config_json(&model_dir_for_subtype)
                 })
                 .await
@@ -1739,7 +1739,7 @@ impl ModelImporter {
         let model_dir_for_enumeration = model_dir.to_path_buf();
         let files = self
             .library
-            .run_import_blocking("importer blocking effect", move || {
+            .run_import_read("read model to import", move || {
                 importer.enumerate_model_files(&model_dir_for_enumeration)
             })
             .await
@@ -1773,7 +1773,7 @@ impl ModelImporter {
             let primary_file_for_hash = primary_file.clone();
             Some(
                 self.library
-                    .run_import_blocking("importer blocking effect", move || {
+                    .run_import_read("read model to import", move || {
                         compute_dual_hash(&primary_file_for_hash)
                     })
                     .await

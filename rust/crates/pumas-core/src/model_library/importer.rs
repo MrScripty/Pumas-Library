@@ -1458,14 +1458,19 @@ impl ModelImporter {
                     }
                     .await,
                 );
+                // The record is written in one step and before the index:
+                // without it, nothing was changed.
+                let unchanged = !changing.load(Ordering::Acquire)
+                    || matches!(
+                        path_exists(&model_dir.join("metadata.json")).await,
+                        Ok(false)
+                    );
                 match outcome {
                     // Nothing is half done, so this must not fail shutdown. A
-                    // scan reads whatever a user puts into the library, such
-                    // as a model that is still being copied.
-                    Err(error)
-                        if mode == InPlaceImportMode::PreserveExisting
-                            && !changing.load(Ordering::Acquire) =>
-                    {
+                    // scan meets whatever a user puts into the library, such
+                    // as a model that is still being copied, or a folder that
+                    // it cannot write to.
+                    Err(error) if mode == InPlaceImportMode::PreserveExisting && unchanged => {
                         tracing::warn!(
                             "Could not register the model in {}: {error}",
                             model_dir.display()

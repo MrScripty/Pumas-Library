@@ -3272,6 +3272,8 @@ mod tests {
             .with_hf_client(false)
             .with_process_manager(false)
             .with_connectivity_probe(false)
+            // Only the scans that a test starts.
+            .with_model_library_watcher(false)
             .build()
             .await
             .unwrap();
@@ -3344,6 +3346,22 @@ mod tests {
         let scan = start_scan(&api, ReconcileScope::Model("llm/test/copied".into()));
         assert!(scan.await.await.unwrap().is_err());
         assert!(!copied.join("metadata.json").exists());
+        // A model in a folder that Pumas cannot write to.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = copied.with_file_name("locked");
+            std::fs::create_dir_all(&locked).unwrap();
+            std::fs::write(locked.join("model.onnx"), b"data").unwrap();
+            let access = |mode| {
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            access(0o555);
+            let scan = start_scan(&api, ReconcileScope::Model("llm/test/locked".into()));
+            let failed = scan.await.await.unwrap().is_err();
+            access(0o755);
+            assert!(failed && !locked.join("metadata.json").exists());
+        }
         let _ = start_scan(&api, ReconcileScope::AllModels).await.await;
         api.shutdown_instance().await.unwrap();
         assert!(registry.list_instances().unwrap().is_empty());

@@ -156,7 +156,7 @@ if it is connected again it is offered as a found drive (§7).
 - A move that waited for the drive is settled with what is on the main drive.
   Files that a move back had already copied may be the last ones, so they are
   kept, also when the move stopped while copying. Finished copies take their
-  places in the model. One whose place another file has taken, or that cannot be
+  places in the model. One whose place another file or link has taken, or that cannot be
   confirmed, is kept in `.pumas-volumes/replaced/<model_id>/`, and the answer
   names that folder. Until then such copies wait for the drive: when it comes
   back, the move is undone and they are removed.
@@ -169,7 +169,8 @@ if it is connected again it is offered as a found drive (§7).
   then says how many models already left and where their details are, one folder
   for each.
 - The models that stay lose their links last, right before the registration goes.
-  So a forgetting that was interrupted is repeated, or undone by connecting the
+  If the drive is connected meanwhile, or the registration cannot go, they get
+  their links back. So a forgetting that was interrupted is repeated, or undone by connecting the
   drive. Only when Pumas was stopped between these two is the drive's copy of
   such a model reported as a second one. A model that v0.9.0 placed on the drive
   and that was never completed (§9) has no records there. If it was already

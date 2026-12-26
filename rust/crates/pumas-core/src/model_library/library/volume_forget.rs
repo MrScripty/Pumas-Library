@@ -10,7 +10,7 @@
 //!    are saved under `.pumas-volumes/forgotten/`. Then each is deleted here,
 //!    after what was written since was saved too.
 //! 3. Models that have files elsewhere stay with those, without their links
-//!    into the volume.
+//!    into the volume. They get these back when the volume does not leave.
 //! 4. The registration is removed.
 //!
 //! The volume stays registered until the last step, so an interrupted
@@ -24,6 +24,7 @@
 
 use super::volume_homes::{being_switched, change_refusal};
 use super::*;
+use crate::index::ModelHome;
 use crate::model_library::volumes::homes::{self, exists, replaced_dir, take_name};
 use crate::model_library::volumes::{
     ForgetVolumeOutcome, ForgottenVolume, KeptModel, VolumeOfflineCategory, VolumeOfflineCode,
@@ -43,6 +44,14 @@ struct Forgetting {
     kept: Vec<KeptModel>,
     /// Where the removed models are saved.
     saved: PathBuf,
+}
+
+/// What the models that stay had of the volume.
+#[derive(Default)]
+struct LetGo {
+    /// Links and where they led.
+    links: Vec<(PathBuf, PathBuf)>,
+    homes: Vec<ModelHome>,
 }
 
 /// The volume, the models that go with it and the ones that stay.
@@ -316,19 +325,15 @@ impl ModelLibrary {
                 }
                 Err(refused) => return Ok(Err(refused)),
             };
-            for model in &kept_now {
-                self.keep_without_volume(&model.model_id, &volume.volume_id)?;
-                self.volumes.stop("forget: model kept")?;
+            let mut undo = LetGo::default();
+            let done = self.let_go(&volume.volume_id, &kept_now, &mut undo);
+            if !matches!(done, Ok(Ok(()))) {
+                self.undo_letting_go(&undo);
             }
-            // It refuses when a model came to use the volume meanwhile.
-            Ok(
-                match self.unregister_library_volume_sync(&volume.volume_id)? {
-                    UnregisterVolumeOutcome::Refused { code, reason } => {
-                        Err(VolumeRefusal::new(code, reason))
-                    }
-                    UnregisterVolumeOutcome::Unregistered { .. } => Ok(()),
-                },
-            )
+            for model in &kept_now {
+                self.after_switch(&model.model_id);
+            }
+            done
         });
         match let_go {
             Ok(Ok(())) => {}
@@ -531,9 +536,10 @@ impl ModelLibrary {
                 "{weights} of its model files are on {PRIMARY_VOLUME_LABEL}"
             )));
         }
-        let elsewhere = files.placed.iter().any(|(relative, target)| {
-            self.volume_of_copy(target, relative, registered).as_deref() != Some(volume_id)
-        });
+        let elsewhere = files
+            .placed
+            .iter()
+            .any(|(relative, target)| !self.leads_to_lost(target, relative, volume_id, registered));
         if elsewhere || !files.foreign.is_empty() {
             return Ok(Some("it links to files in other places".into()));
         }
@@ -609,6 +615,17 @@ impl ModelLibrary {
         let mut told = Vec::new();
         let (mut finished, unsure) = self.copied_back(journal, staging)?;
         let manifest = self.volumes.journals.read_manifest(&journal.payload_id)?;
+        // Where the links to the files it copied lead. The volume may have been
+        // connected at another place since the move.
+        let mut roots = vec![journal.volume_root.clone()];
+        if let Some(volume) = self.volumes.registry().find(&journal.volume_id)? {
+            roots.push(volume.root);
+        }
+        let is_original = |target: &PlacedTarget, file: &ManifestFile| {
+            roots
+                .iter()
+                .any(|root| same_path(&target.path(), &journal.copy().dir(root).join(file.there())))
+        };
         let mut in_doubt = Vec::new();
         for file in unsure {
             let known = manifest
@@ -639,7 +656,8 @@ impl ModelLibrary {
             let place = journal.model_dir.join(&file.relative);
             let free = std::fs::symlink_metadata(&place).map_or_else(
                 |error| error.kind() == std::io::ErrorKind::NotFound,
-                |metadata| metadata.is_symlink() && placed_payload(&place).is_some(),
+                // A person may have linked another file there since.
+                |_| placed_payload(&place).is_some_and(|target| is_original(&target, file)),
             );
             if whole && free && journal.model_dir.is_dir() {
                 homes::require_real_folders(
@@ -692,37 +710,100 @@ impl ModelLibrary {
         Ok(told)
     }
 
-    /// The main drive becomes the home of a model that has files elsewhere.
-    /// Its links go first: while the volume can still come back, a model that
-    /// links into it is at home there.
-    fn keep_without_volume(&self, model_id: &str, volume_id: &str) -> Result<()> {
-        let registered = self.volumes.registry().load()?;
-        let main = self.library_root.join(model_id);
-        for (relative, target) in placed_links(&main) {
-            if self
-                .volume_of_copy(&target, &relative, &registered)
-                .as_deref()
-                != Some(volume_id)
-            {
-                continue;
+    /// Cut the models that stay loose from the volume and remove it from the
+    /// list. The caller holds the library, and undoes what `undo` names unless
+    /// all of it succeeded.
+    fn let_go(
+        &self,
+        volume_id: &str,
+        kept: &[KeptModel],
+        undo: &mut LetGo,
+    ) -> Result<std::result::Result<(), VolumeRefusal>> {
+        // While its home is named here, a model gets its links again when the
+        // volume is read.
+        for model in kept {
+            if let Some(refusal) = self.forget_refusal(volume_id)? {
+                return Ok(Err(refusal));
             }
-            let link = main.join(&relative);
-            if std::fs::symlink_metadata(&link).is_ok_and(|metadata| metadata.is_symlink()) {
-                remove_file_if_present(&link)?;
-                if let Some(parent) = link.parent() {
-                    sync_dir(parent)?;
+            self.cut_links(&model.model_id, volume_id, undo)?;
+            self.volumes.stop("forget: model kept")?;
+        }
+        if let Some(refusal) = self.forget_refusal(volume_id)? {
+            return Ok(Err(refusal));
+        }
+        for model in kept {
+            if let Some(home) = self.index.home_of(&model.model_id)? {
+                if home.volume_id == volume_id {
+                    self.index.leave_home(&model.model_id)?;
+                    undo.homes.push(home);
                 }
             }
         }
-        if self
-            .index
-            .home_of(model_id)?
-            .is_some_and(|home| home.volume_id == volume_id)
-        {
-            self.index.leave_home(model_id)?;
+        // It refuses when a model came to use the volume meanwhile.
+        Ok(match self.unregister_library_volume_sync(volume_id)? {
+            UnregisterVolumeOutcome::Refused { code, reason } => {
+                Err(VolumeRefusal::new(code, reason))
+            }
+            UnregisterVolumeOutcome::Unregistered { .. } => Ok(()),
+        })
+    }
+
+    /// Remove the links of a model into the volume.
+    fn cut_links(&self, model_id: &str, volume_id: &str, undo: &mut LetGo) -> Result<()> {
+        let registered = self.volumes.registry().load()?;
+        let main = self.library_root.join(model_id);
+        for (relative, target) in placed_links(&main) {
+            if !self.leads_to_lost(&target, &relative, volume_id, &registered) {
+                continue;
+            }
+            let link = main.join(&relative);
+            let to = std::fs::read_link(&link)
+                .map_err(|error| PumasError::io_with_path(error, &link))?;
+            undo.links.push((link.clone(), to));
+            remove_file_if_present(&link)?;
+            if let Some(parent) = link.parent() {
+                sync_dir(parent)?;
+            }
         }
-        self.after_switch(model_id);
         Ok(())
+    }
+
+    /// Put back what [`Self::let_go`] took away: the volume stays in the list.
+    fn undo_letting_go(&self, undo: &LetGo) {
+        for home in &undo.homes {
+            if let Err(error) = self.index.return_home(home) {
+                tracing::error!(model_id = home.model_id, %error, "Could not enter a home again");
+            }
+        }
+        for (link, to) in &undo.links {
+            if exists(link) {
+                continue;
+            }
+            if let Err(error) = replace_with_symlink(link, to, "forget") {
+                tracing::error!(link = %link.display(), %error, "Could not put a link back");
+            }
+        }
+    }
+
+    /// Whether the link at `link`, relative to its model, leads to the volume
+    /// that is gone. One that works, or that names the place of another volume,
+    /// was put there by a person.
+    fn leads_to_lost(
+        &self,
+        target: &PlacedTarget,
+        link: &Path,
+        volume_id: &str,
+        registered: &[RegisteredVolume],
+    ) -> bool {
+        let at_its_place = |lost: bool| {
+            registered.iter().any(|volume| {
+                (volume.volume_id == volume_id) == lost
+                    && same_path(&volume.root, &target.volume_root)
+            })
+        };
+        !target.path().exists()
+            && (at_its_place(true) || !at_its_place(false))
+            && self.volume_of_copy(target, link, registered).as_deref() == Some(volume_id)
     }
 
     /// Save the records and small files of a model that goes, laid out as on

@@ -453,6 +453,43 @@ async fn a_finished_copy_whose_place_is_taken_is_kept_beside_the_model() {
     );
 }
 
+/// A person linked another file in the place of one that came back: the link
+/// stays, and the copy is kept beside the model.
+#[tokio::test]
+async fn a_link_that_a_person_changed_is_not_replaced_by_an_older_copy() {
+    let Some(mut lost) = Lost::homed().await else {
+        return;
+    };
+    let third = lost.fixture.drive.with_file_name("third");
+    std::fs::create_dir(&third).unwrap();
+    lost.library()
+        .register_library_volume(&third, Some("Third drive".into()), false)
+        .await
+        .unwrap();
+    lost.library()
+        .set_volume_crash_point(Some((JournalPhase::Verified, 0)));
+    move_and_wait(lost.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    lost.unplug().await;
+    let chosen = home_dir(&third, MODEL).join(FILES[0]);
+    std::fs::create_dir_all(chosen.parent().unwrap()).unwrap();
+    std::fs::write(&chosen, b"the version of a person").unwrap();
+    let place = lost.dir.join(FILES[0]);
+    std::fs::remove_file(&place).unwrap();
+    crate::model_library::volumes::filesystem::create_file_symlink(&chosen, &place).unwrap();
+    let (removed, kept, _) = lost.confirmed().await;
+    assert!(removed.is_empty(), "{removed:?}");
+    let aside = homes::replaced_dir(lost.library().library_root(), MODEL);
+    let told = crate::platform::platform_display_path(&aside.join(FILES[0]));
+    assert!(kept[0].reason.contains(&told), "{kept:?}");
+    let registry = lost.library().volumes.registry();
+    assert!(registry.find(&lost.volume).unwrap().is_none());
+    assert!(is_link(&place));
+    assert_eq!(std::fs::read(&place).unwrap(), b"the version of a person");
+    for (name, folder) in [(FILES[0], &aside), (FILES[1], &lost.dir)] {
+        assert_eq!(std::fs::read(folder.join(name)).unwrap(), weights(name));
+    }
+}
+
 /// A move back that stopped while copying, and then the drive is gone for
 /// good: what was copied can be the last of it.
 #[tokio::test]
@@ -618,17 +655,6 @@ async fn a_stopped_forgetting_is_repeated_or_undone_by_the_drive() {
                 for (model_id, name) in names {
                     let file = lost.fixture.library_root.join(model_id).join(name);
                     let reads = std::fs::read(&file);
-                    // Only at the last step before the volume leaves the list:
-                    // the model that stays was cut loose, and the drive's copy
-                    // is a second one, which Pumas reports.
-                    if reads.is_err()
-                        && model_id == "llm/acme/kept"
-                        && *step == "forget: model kept"
-                    {
-                        let there = home_dir(&lost.fixture.drive, model_id).join(name);
-                        assert!(there.is_file(), "{when}: {name}");
-                        continue;
-                    }
                     assert!(reads.is_ok(), "{when}: {}", file.display());
                 }
                 let row = lost.library().index().get(MODEL).unwrap().unwrap();
@@ -655,8 +681,8 @@ async fn a_stopped_forgetting_is_repeated_or_undone_by_the_drive() {
 /// the volume stays, and nothing is lost. What had left is added again.
 #[tokio::test]
 async fn a_drive_that_returns_while_it_is_forgotten_stops_it() {
-    // The last one is after all models left: only letting go is to come.
-    for (step, time) in [(0, 1), (1, 1), (2, 1), (2, 2)] {
+    // From the second time of the third step, only letting go is to come.
+    for (step, time) in [(0, 1), (1, 1), (2, 1), (2, 2), (3, 1), (3, 2)] {
         let step = &STEPS[step];
         let Some(mut lost) = with_everything().await else {
             return;
@@ -685,6 +711,11 @@ async fn a_drive_that_returns_while_it_is_forgotten_stops_it() {
             }
             other => panic!("{step}: {other:?}"),
         }
+        // The model that stays has its link and its home as before.
+        let link = lost.fixture.library_root.join("llm/acme/kept/kept.gguf");
+        assert!(is_link(&link), "{step} {time}");
+        let home = lost.library().index().home_of("llm/acme/kept").unwrap();
+        assert_eq!(home.unwrap().volume_id, lost.volume, "{step} {time}");
         restart(&mut lost.fixture).await;
         lost.library().read_volumes(true).unwrap();
         for (model_id, name) in [
@@ -979,7 +1010,8 @@ mod killed {
 
     #[tokio::test]
     async fn a_killed_forgetting_is_repeated() {
-        for step in STEPS {
+        let runs = STEPS.iter().map(|step| (*step, false));
+        for (step, comes_back) in runs.chain([("forget: model kept", true)]) {
             let mut lost = with_everything().await.unwrap();
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
             command
@@ -996,6 +1028,14 @@ mod killed {
                 restart(&mut lost.fixture).await;
             } else {
                 assert_eq!(output.status.signal(), Some(6), "{step}: {error}");
+                if comes_back {
+                    lost.plug_in().await;
+                    lost.library().read_volumes(true).unwrap();
+                    let kept = lost.fixture.library_root.join("llm/acme/kept");
+                    assert!(is_link(&kept.join("kept.gguf")));
+                    assert!(std::fs::read(kept.join("kept.gguf")).is_ok());
+                    continue;
+                }
                 restart(&mut lost.fixture).await;
                 lost.confirmed().await;
             }

@@ -880,6 +880,11 @@ impl ModelIndex {
         Ok(())
     }
 
+    /// Enter `home` again as it was before [`Self::leave_home`].
+    pub(crate) fn return_home(&self, home: &ModelHome) -> Result<()> {
+        Self::name_home(&*self.lock_conn()?, home)
+    }
+
     fn name_home(conn: &Connection, home: &ModelHome) -> Result<()> {
         conn.execute(
             "INSERT INTO model_homes (model_id, volume_id, payload_id) VALUES (?1, ?2, ?3)

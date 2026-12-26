@@ -112,6 +112,10 @@ function installApi(
     set_connector_sharing: vi.fn(() => ok()),
     set_connector_policy: vi.fn(() => ok()),
     remove_connector_enrollment: vi.fn(() => ok()),
+    list_connector_cloud_models: vi.fn(() => Promise.resolve({ success: true, providers: [], models: [] })),
+    get_access_policy: vi.fn(() => Promise.resolve({ success: true, policy: null })),
+    get_budgets: vi.fn(() => Promise.resolve({ success: true, reason: null, budgets: [] })),
+    onRemoteProviderUpdate: vi.fn(() => () => undefined),
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
   return { api, push: (next: ConnectorStatus) => act(() => push?.(next)) };
@@ -408,6 +412,10 @@ describe('SharingPage: sharing and live status', () => {
           { model_id: 'llm/qwen', shared_as: 'qwen', endpoints: ['chat'] },
           { model_id: 'llm/other', endpoints: ['chat'] },
         ],
+        picked_cloud_models: [
+          { model_id: 'openai:small', alias: 'small', offered: true, most_per_request: '0.01' },
+          { model_id: 'openai:large', alias: 'large', offered: false, refusal: { code: 'budget_spent', reason: 'Spent.' } },
+        ],
       },
       session: { calls: [{ endpoint: 'chat', outcome: 'ok', count: 5 }], refused_by_connector: [], tokens_in: 40, tokens_out: 90 },
       // The totals include the running session.
@@ -418,7 +426,7 @@ describe('SharingPage: sharing and live status', () => {
     expect(container.querySelector('.p-head .state i')).toHaveClass('on');
     expect(container.querySelector('.p-head .engine')).toHaveAttribute('data-state', 'running');
     // The network sees the alias, never the library id.
-    expect(screen.getByTestId('connector-shared-served')).toHaveTextContent(/^qwen$/);
+    expect(screen.getByTestId('connector-shared-served')).toHaveTextContent(/^qwen, small$/);
     expect(screen.getByTestId('connector-in-flight')).toHaveTextContent('2');
     const session = screen.getByTestId('connector-session');
     expect(session).toHaveTextContent('5');

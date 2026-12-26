@@ -247,7 +247,7 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
         <>
           {!policy.notice_current && <ConnectorNotice descriptor={descriptor} busy={busy} run={run} />}
           <ConnectorEnrolment descriptor={descriptor} status={status} busy={busy} run={run} />
-          <ConnectorPolicy descriptor={descriptor} policy={policy} libraryModels={libraryModels} busy={busy} run={run} />
+          <ConnectorPolicy descriptor={descriptor} policy={policy} libraryModels={libraryModels} busy={busy} refusal={refusal} run={run} />
         </>
       )}
     </article>
@@ -323,7 +323,10 @@ function LiveFacts({ descriptor, status, busy, run }: {
   run: Run;
 }) {
   const install = status.install;
-  const shared = status.policy.served_models.flatMap((model) => (model.shared_as ? [model.shared_as] : []));
+  const shared = [
+    ...status.policy.served_models.flatMap((model) => (model.shared_as ? [model.shared_as] : [])),
+    ...(status.policy.picked_cloud_models ?? []).filter((model) => model.offered).map((model) => model.alias),
+  ];
   const provenance =
     install.state === 'installed'
       ? (install.source === 'release'

@@ -1,8 +1,9 @@
-import { useState } from 'react';
 import type { ConnectorDescriptor, ConnectorPolicy as Policy } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import type { ConnectorCommand } from '../../../hooks/useConnectors';
 import { KindIcon } from '../kinds';
+import { AliasInput } from './AliasInput';
+import { CloudSharing } from './CloudSharing';
 import { endpointText } from './connectorText';
 
 type Run = (command: ConnectorCommand) => Promise<boolean>;
@@ -12,6 +13,7 @@ interface PolicyProps {
   policy: Policy;
   libraryModels: readonly ModelInfo[];
   busy: boolean;
+  refusal: string | null;
   run: Run;
 }
 
@@ -20,24 +22,6 @@ type PolicyChange = { picked_models?: Pick[]; allowed_endpoints?: string[]; allo
 
 function picksOf(policy: Policy): Pick[] {
   return policy.picked_models.map((pick) => ({ model_id: pick.model_id, alias: pick.alias || undefined }));
-}
-
-function AliasInput({ modelId, alias, onSave }: { modelId: string; alias: string; onSave: (alias: string) => void }) {
-  const [draft, setDraft] = useState(alias);
-  return (
-    <input
-      className="input"
-      style={{ width: 160 }}
-      aria-label={`Name shared as for ${modelId}`}
-      data-testid={`connector-alias-${modelId}`}
-      placeholder="Name on the network"
-      value={draft}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => {
-        if (draft.trim() !== alias) onSave(draft.trim());
-      }}
-    />
-  );
 }
 
 /** One switch row in the options section; its reason, when the backend gives one, sits under the label. */
@@ -70,7 +54,7 @@ function SwitchField({ id, label, hint, checked, disabled, onToggle }: {
 }
 
 /** Model picks, then the network options. Eligibility and every reason are the backend's. */
-export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }: PolicyProps) {
+export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, refusal, run }: PolicyProps) {
   const id = descriptor.id;
   const setPolicy = (change: PolicyChange) =>
     run((api) => api.set_connector_policy({ connector_id: id, ...change }));
@@ -150,6 +134,8 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
           </ul>
         )}
       </section>
+
+      <CloudSharing descriptor={descriptor} policy={policy} busy={busy} refusal={refusal} run={run} />
 
       <section className="section" aria-labelledby="connector-options-h" data-testid="connector-controls">
         <div className="sec-h">

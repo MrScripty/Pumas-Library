@@ -12,7 +12,7 @@ mod atomicity_tests;
 mod governance;
 mod homes;
 pub(crate) use homes::{
-    portable_metadata, volume_index_problem, HomeVolumes, ModelHome, VolumeIndex,
+    portable_metadata, volume_index_problem, HomeVolumes, ModelHome, ModelRecords, VolumeIndex,
 };
 mod intent_declarations;
 mod metadata_overlays;

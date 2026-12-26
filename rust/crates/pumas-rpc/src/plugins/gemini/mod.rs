@@ -392,6 +392,8 @@ struct Reader {
     wrote: bool,
     /// An answer holds an image.
     pictured: bool,
+    /// An answer rests on a search, which has a price of its own.
+    searched: bool,
     /// Tool calls so far, by answer.
     calls: HashMap<u64, u64>,
     /// Images so far, by answer.
@@ -430,6 +432,8 @@ impl Reader {
             .enumerate()
         {
             let index = candidate["index"].as_u64().unwrap_or(position as u64);
+            self.searched |= (candidate["groundingMetadata"].as_object())
+                .is_some_and(|grounds| !grounds.is_empty());
             let mut message = Map::new();
             let (mut text, mut thoughts, mut calls) = (String::new(), String::new(), Vec::new());
             let mut images = Vec::new();
@@ -557,6 +561,7 @@ impl Reader {
             output_tokens: figure("candidatesTokenCount")?.checked_add(thoughts)?,
             reasoning_tokens: thoughts,
             tier: served_tier(self.usage["serviceTier"].as_str()),
+            uncounted: (self.searched).then(|| "the provider searched the web".to_owned()),
             ..Used::default()
         };
         let agree = used.input_tokens > 0

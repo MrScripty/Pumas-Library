@@ -1087,10 +1087,14 @@ impl Generation {
                 if !png.starts_with(PNG_SIGNATURE) {
                     return Err(invalid("the image is not a PNG"));
                 }
-                Ok(OperationResult::Image {
+                let made = OperationResult::Image {
                     png_base64: STANDARD.encode(&png),
                     seed: Some(self.prepared.seed),
-                })
+                    kept_area: None,
+                };
+                super::kept_area::restore(&self.request, made)
+                    .await
+                    .map_err(|rejection| Failure::Report(rejection, true))
             }
             Mode::Video => {
                 let (artifact_id, staging) = self

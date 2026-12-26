@@ -7,7 +7,7 @@
 //! where the folder is tells recovery which way to go.
 use super::volume_homes::is_volume_refusal;
 use super::*;
-use crate::index::{ModelHome, VolumeIndex};
+use crate::index::{ModelHome, ModelRecords, VolumeIndex};
 use crate::model_library::volumes::homes::{
     complete, copy_file, make_parents, rename_folder, replaced_dir, same_content, settle,
     InPlaceOf, Use,
@@ -185,59 +185,65 @@ impl ModelLibrary {
         Ok(true)
     }
 
-    /// Every file of the move is a complete regular file on the main drive.
-    fn require_files_on_main(&self, journal: &MoveJournal) -> Result<()> {
-        for file in &journal.files {
-            let path = journal.model_dir.join(&file.relative);
-            let complete = std::fs::symlink_metadata(&path)
-                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size);
-            if !complete {
-                return Err(PumasError::Other(format!(
-                    "{} is not complete in the library; the copy on the volume is kept",
-                    path.display()
-                )));
-            }
-        }
-        Ok(())
-    }
-
     /// Before the weights of a model return to the main drive: its records
     /// here are the ones its home holds now.
     pub(super) fn read_home_again(&self, journal: &MoveJournal) -> std::result::Result<(), String> {
-        let read = || -> Result<()> {
-            let library = volume_library(&journal.volume_root);
-            let last = VolumeIndex::open_to_read(&library)?.last_change()?;
-            if last != self.index.last_seen_change(&journal.volume_id)? {
-                let volume = self
-                    .volumes
-                    .registry()
-                    .find(&journal.volume_id)?
-                    .ok_or_else(|| {
-                        PumasError::Other("the volume is no longer registered".into())
-                    })?;
-                self.read_volume_held(&volume, &journal.volume_root);
-            }
-            self.volumes
-                .changeable_root(&journal.volume_id)
-                .map_err(|refusal| PumasError::Other(refusal.reason))?;
-            let there = VolumeIndex::open_to_read(&library)?.records(&journal.model_id)?;
-            if !there.present() || !there.same(&self.index.records(&journal.model_id)?) {
-                return Err(PumasError::Other(
-                    "its records on the volume and in the library differ".into(),
-                ));
-            }
-            Ok(())
-        };
-        read().map_err(|error| format!("{error}; the model was not changed"))
+        self.read_changed_home(journal, ModelRecords::same)
+            .and_then(|()| {
+                self.volumes
+                    .changeable_root(&journal.volume_id)
+                    .map(|_| ())
+                    .map_err(|refusal| PumasError::Other(refusal.reason))
+            })
+            .map_err(|error| format!("{error}; the model was not changed"))
+    }
+
+    /// Read the volume when it changed since, and fail unless the library's
+    /// records of the model then are `enough` for the ones there.
+    fn read_changed_home(
+        &self,
+        journal: &MoveJournal,
+        enough: impl Fn(&ModelRecords, &ModelRecords) -> bool,
+    ) -> Result<()> {
+        let library = volume_library(&journal.volume_root);
+        let last = VolumeIndex::open_to_read(&library)?.last_change()?;
+        if last != self.index.last_seen_change(&journal.volume_id)? {
+            let volume = self
+                .volumes
+                .registry()
+                .find(&journal.volume_id)?
+                .ok_or_else(|| PumasError::Other("the volume is no longer registered".into()))?;
+            self.read_volume_held(&volume, &journal.volume_root);
+        }
+        let there = VolumeIndex::open_to_read(&library)?.records(&journal.model_id)?;
+        if !there.present() || !enough(&self.index.records(&journal.model_id)?, &there) {
+            return Err(PumasError::Other(
+                "its records on the volume and in the library differ".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// The weights of the journal's model are on the main drive again. Bring
     /// over whatever else its home holds, then remove the home.
     pub(super) fn leave_volume(&self, journal: &MoveJournal, root: &Path) -> Result<()> {
-        self.require_files_on_main(journal)?;
         let main = &journal.model_dir;
         let folder = home_dir(root, &journal.model_id);
+        // Without the folder, a person has finished this.
         if folder.is_dir() {
+            self.require_moved_back(journal, &folder)?;
+            // The drive may have been elsewhere since the switch.
+            let here = MoveJournal {
+                volume_root: root.to_path_buf(),
+                ..journal.clone()
+            };
+            self.read_changed_home(&here, ModelRecords::holds)
+                .map_err(|error| {
+                    PumasError::Other(format!(
+                        "{error}. Delete {} to keep the ones of the library",
+                        folder.display()
+                    ))
+                })?;
             let users = self.users_of_home(&journal.model_id)?;
             if !users.is_empty() {
                 return Err(PumasError::Other(format!(
@@ -275,7 +281,10 @@ impl ModelLibrary {
                     std::fs::symlink_metadata(&here).is_ok_and(|metadata| metadata.is_file());
                 if !regular {
                     copy_file(&folder, main, relative, InPlaceOf::Link)?;
-                } else if !journal.files.iter().any(|file| &file.relative == relative)
+                } else if !journal
+                    .files
+                    .iter()
+                    .any(|file| &file.relative == relative && file.copied_from.is_none())
                     && !same_content(&here, &folder.join(relative), &self.volumes.closing)?
                 {
                     return Err(PumasError::Other(two_versions(relative, &journal.model_id)));

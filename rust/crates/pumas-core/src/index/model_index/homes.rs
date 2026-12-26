@@ -26,6 +26,11 @@ pub(crate) trait HomeVolumes: Send + Sync {
     /// now; the error says why not.
     fn writable_library(&self, volume_id: &str) -> Result<PathBuf>;
 
+    /// Fail while the records of `model_id` must stay as they are there.
+    fn may_change(&self, _model_id: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// Told how far a change is; tests stop there.
     fn reached(&self, _step: &str) -> Result<()> {
         Ok(())
@@ -88,6 +93,13 @@ const RECORD_TABLES: [RecordTable; 7] = [
         columns: "model_id, token, requested_at",
         order: "model_id",
     },
+];
+
+/// The tables that only say how a model came to be as it is.
+const PAST: [&str; 3] = [
+    "model_metadata_baselines",
+    "model_metadata_history",
+    "dependency_binding_history",
 ];
 
 const PROFILE_COLUMNS: &str =
@@ -162,6 +174,20 @@ impl ModelRecords {
     /// The same content. A time alone is not content.
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.same_row(other) && self.same_tables(other)
+    }
+
+    /// Whether nothing of `other`, a home, is missing here. What describes the
+    /// model's past may be longer here: the library adds to it at its start,
+    /// before it has read the volume. Every choice must be the same.
+    pub(crate) fn holds(&self, other: &Self) -> bool {
+        let empty = Vec::new();
+        self.same_row(other)
+            && RECORD_TABLES.iter().enumerate().all(|(index, table)| {
+                let own = self.tables.get(index).unwrap_or(&empty);
+                let there = other.tables.get(index).unwrap_or(&empty);
+                own == there
+                    || (PAST.contains(&table.name) && there.iter().all(|row| own.contains(row)))
+            })
     }
 
     fn same_tables(&self, other: &Self) -> bool {
@@ -705,6 +731,11 @@ impl ModelIndex {
                 )
             })?;
             let library = volumes.writable_library(&volume_id)?;
+            for (id, records) in &changes {
+                if records.present() {
+                    volumes.may_change(id)?;
+                }
+            }
             let seen = Self::last_seen_on(&tx, &volume_id)?
                 .ok_or_else(|| home_refusal(&volume_id, "its records have not been read yet"))?;
             let change = VolumeIndex::open(&library)

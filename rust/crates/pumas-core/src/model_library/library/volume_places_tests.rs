@@ -83,7 +83,7 @@ fn assert_works(library: &ModelLibrary, root: &Path) {
         assert!(is_link(&dir.join(name)), "{name}");
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), weights(name));
         let target = std::fs::read_link(dir.join(name)).unwrap();
-        assert!(target.starts_with(root), "{} -> {root:?}", target.display());
+        assert!(is_within(&target, root), "{target:?} -> {root:?}");
     }
 }
 
@@ -187,6 +187,24 @@ async fn a_drive_that_was_named_anew_is_known_by_its_marker() {
 /// Seen only at another place since 0.9.0: a person adds the folder again.
 #[tokio::test]
 async fn a_volume_registered_by_its_path_can_be_added_where_it_is_now() {
+    added_where_it_is_now(|registry, _| {
+        let mut old: Value = serde_json::from_slice(&std::fs::read(registry).unwrap()).unwrap();
+        let entry = old["volumes"][0].as_object_mut().unwrap();
+        entry.remove("volume_identity");
+        entry.remove("mount_relative");
+        std::fs::write(registry, serde_json::to_vec(&old).unwrap()).unwrap();
+    })
+    .await;
+}
+
+/// Windows was installed again, and the drive has another letter there too.
+#[tokio::test]
+async fn a_drive_with_another_name_and_place_can_be_added_where_it_is_now() {
+    added_where_it_is_now(|_, drive| std::fs::write(drive.join(NAME), "9").unwrap()).await;
+}
+
+/// `change` gets the registrations and the drive at its new place.
+async fn added_where_it_is_now(change: fn(&Path, &Path)) {
     let Some((mut fixture, place)) = on_a_drive().await else {
         return;
     };
@@ -197,13 +215,9 @@ async fn a_volume_registered_by_its_path_can_be_added_where_it_is_now() {
         .library_root
         .join(crate::model_library::volumes::LIBRARY_STATE_DIR)
         .join("volumes.json");
-    let mut old: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
-    let entry = old["volumes"][0].as_object_mut().unwrap();
-    entry.remove("volume_identity");
-    entry.remove("mount_relative");
-    std::fs::write(&registry, serde_json::to_vec(&old).unwrap()).unwrap();
     let elsewhere = place.with_file_name("elsewhere");
     std::fs::rename(&place, &elsewhere).unwrap();
+    change(&registry, &elsewhere);
     mount(&fixture, &[&elsewhere]);
     assert_eq!(
         volume(&fixture.library).await.state,
@@ -224,6 +238,27 @@ async fn a_volume_registered_by_its_path_can_be_added_where_it_is_now() {
             ..
         }
     ));
+}
+
+/// Pumas was killed, or the drive pulled, after the links were pointed to its
+/// new place and before that was recorded. The drive is then back at the old one.
+#[tokio::test]
+async fn links_lead_back_when_following_a_drive_did_not_finish() {
+    let Some((fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    let id = register(&fixture).await;
+    add_model(&fixture.library, MODEL, &FILES).await;
+    move_and_wait(&fixture.library, MODEL, &id).await;
+    let library = &fixture.library;
+    let registered = library.volumes.registry().load().unwrap();
+    let links = library.links_into_volumes(&registered).unwrap();
+    let elsewhere = place.with_file_name("elsewhere").join("pumas");
+    assert_eq!(library.repoint_volume_links(links.iter(), &elsewhere), 0);
+    lock(&library.volumes.followed).clear();
+
+    library.recover_volume_moves().await.unwrap();
+    assert_works(library, &place.join("pumas"));
 }
 
 /// Two drives that swapped letters, or of which one got the other's place
@@ -257,7 +292,7 @@ async fn drives_that_changed_places_keep_their_own_links() {
         for name in FILES {
             let link = fixture.library_root.join(model).join(name);
             let target = std::fs::read_link(&link).unwrap();
-            assert!(target.starts_with(drive), "{model}: {target:?}");
+            assert!(is_within(&target, drive), "{model}: {target:?}");
             assert_eq!(std::fs::read(&link).unwrap(), weights(name));
         }
     };

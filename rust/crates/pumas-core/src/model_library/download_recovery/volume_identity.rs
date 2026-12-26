@@ -116,8 +116,8 @@ fn checked_volume(
             volume: volume_from_uuid(&name.uuid),
             proof: Some(name.proof),
         },
-        // Nothing else has the number: files still held open on the drive
-        // that had it keep their identity.
+        // Files still held open on the drive that had the number keep their
+        // identity. A new drive without a UUID cannot be told from it.
         (None, Some(known)) => return known.volume,
         (None, None) if !in_use => return device,
         (None, None) => KnownVolume {

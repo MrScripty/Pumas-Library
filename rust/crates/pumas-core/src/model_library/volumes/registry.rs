@@ -11,6 +11,7 @@
 
 use super::filesystem::{admit_volume, FilesystemProbe};
 use super::mounts::{MountList, MountSource};
+use super::placement::same_path;
 use super::types::{
     LibraryVolume, LibraryVolumeKind, LibraryVolumeState, VolumeOfflineCode, VolumeRefusal,
     VolumeRefusalCode,
@@ -144,6 +145,21 @@ pub(crate) fn library_identity(_root: &Path) -> Option<LibraryIdentity> {
     None
 }
 
+/// Whether the folder at `path` has the file number of `identity`. Linux names
+/// only one drive of an original and its copy, so the filesystem's name does not
+/// show that both are there.
+fn is_numbered(path: &Path, identity: LibraryIdentity) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).is_ok_and(|folder| folder.ino() == identity.inode)
+    }
+    #[cfg(not(unix))]
+    {
+        library_identity(path) == Some(identity)
+    }
+}
+
 /// Whether two paths lead to one folder now, also when a copy of its drive is
 /// connected, on which it has the same [`LibraryIdentity`].
 fn same_folder(left: &Path, right: &Path) -> bool {
@@ -234,7 +250,7 @@ impl VolumeRegistry {
         self
     }
 
-    fn identity_of(&self, path: &Path) -> Option<u64> {
+    pub(crate) fn identity_of(&self, path: &Path) -> Option<u64> {
         (self.probe.identity)(path)
     }
 
@@ -306,11 +322,20 @@ impl VolumeRegistry {
     /// one is on a copy of its drive. A library that is only at another place
     /// is not there any more.
     fn is_a_copy(&self, marker: &VolumeMarker) -> bool {
-        marker.library_root.as_deref().is_some_and(|owner| {
-            owner != self.library_root
-                && library_identity(owner).is_some_and(|there| Some(there) == self.identity)
-                && !same_folder(owner, &self.library_root)
-        })
+        let Some(owner) = marker.library_root.as_deref() else {
+            return false;
+        };
+        if owner == self.library_root
+            || !marker
+                .library_identity
+                .is_some_and(|identity| is_numbered(owner, identity))
+            || same_folder(owner, &self.library_root)
+        {
+            return false;
+        }
+        // Another library's folder there can have the number by chance.
+        let ids = [owner, &self.library_root].map(crate::model_library::library_id_at);
+        !matches!(ids, [Some(there), Some(here)] if there != here)
     }
 
     /// Whether the other library that owns `marker`'s volume still uses it.
@@ -587,13 +612,12 @@ impl VolumeRegistry {
             let recorded_owner = marker.library_root.is_some() || marker.library_identity.is_some();
             let owned_here = recorded_owner && self.owns(&marker);
             if let (Some(index), true) = (existing, owned_here) {
-                // v0.9.0 registered it by its path, and it is somewhere else
-                // now: from here on it is known by its filesystem's name. The
-                // links into it are pointed here the next time the volumes are
-                // looked at.
-                if volumes[index].volume_identity.is_none()
-                    && self.resolve(&volumes[index]).online_root().is_none()
-                {
+                // It is not found where it was: v0.9.0 registered it by its
+                // path, or its filesystem has another name now (Windows
+                // installed again, restored to another drive). From here on it
+                // is known by the name it has. The links into it are pointed
+                // here the next time the volumes are looked at.
+                if self.resolve(&volumes[index]).online_root().is_none() {
                     let place = mount_relative(&self.mounted(), &root);
                     if let (Some(identity), Some(relative)) = (self.identity_of(&root), place) {
                         let volume = &mut volumes[index];
@@ -837,7 +861,7 @@ impl VolumeRegistry {
     /// made before its platform had a stable identity, or a Windows that was
     /// installed again and named the volume anew.
     pub(crate) fn place_is_outdated(&self, volume: &RegisteredVolume, root: &Path) -> bool {
-        volume.root != root
+        !same_path(&volume.root, root)
             || self.identity_of(root).is_some_and(|identity| {
                 volume.volume_identity != Some(identity)
                     || (volume.mount_relative.is_none()
@@ -1421,6 +1445,16 @@ mod tests {
         let on_copy = VolumeRegistry::with_identity(&copy, true, registry.identity);
         assert!(!on_copy.owns(&marker));
         assert!(registry.owns(&marker));
+        // Linux gives only one of the two drives its name, so the original's
+        // folder has none while the copy has it.
+        #[cfg(unix)]
+        {
+            let mut renamed = marker.clone();
+            let named = renamed.library_identity.as_mut().unwrap();
+            named.volume ^= 1;
+            let on_copy = VolumeRegistry::with_identity(&copy, true, renamed.library_identity);
+            assert!(!on_copy.owns(&renamed));
+        }
         // The library itself at another place has left the old one.
         std::fs::rename(&library, temp.path().join("moved")).unwrap();
         assert!(on_copy.owns(&marker));

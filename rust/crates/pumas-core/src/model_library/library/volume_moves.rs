@@ -22,8 +22,8 @@ use crate::model_library::volumes::journal::{
 };
 use crate::model_library::volumes::look::LookRefusal;
 use crate::model_library::volumes::placement::{
-    home_dir, payloads_root, placed_payload, same_path, scan_model_payload, volume_library,
-    PayloadEntry, PlacedCopy, PlacedTarget,
+    home_dir, is_within, payloads_root, placed_payload, same_path, scan_model_payload,
+    volume_library, PayloadEntry, PlacedCopy, PlacedTarget,
 };
 use crate::model_library::volumes::registry::{
     library_identity, lock_registry, space, LibraryIdentity, RegisteredVolume, VolumeRegistry,
@@ -80,6 +80,9 @@ pub(crate) struct VolumeService {
     changed: Arc<tokio::sync::Notify>,
     /// Written to while the links of a model change to its renamed folder.
     loads: std::sync::RwLock<()>,
+    /// Where the links into each volume were last seen to lead, in this
+    /// process. An earlier one can have stopped after it changed some.
+    followed: StdMutex<HashMap<String, PathBuf>>,
     /// How far the models of v0.9.0 on each volume are completed.
     completing: StdMutex<HashMap<String, crate::model_library::volumes::VolumeCompletion>>,
     /// Told when files wait to be hashed.
@@ -102,6 +105,8 @@ pub(crate) struct VolumeService {
 struct MoveEntry {
     status: Arc<StdMutex<ModelMoveStatus>>,
     control: Arc<CopyControl>,
+    /// The name of the volume's filesystem when the move began.
+    filesystem: Option<u64>,
 }
 
 impl MoveEntry {
@@ -156,6 +161,7 @@ impl VolumeService {
             homes_lock: StdMutex::new(()),
             closing: CopyControl::default(),
             loads: std::sync::RwLock::new(()),
+            followed: StdMutex::new(HashMap::new()),
             completing: StdMutex::new(HashMap::new()),
             unhashed: tokio::sync::Notify::new(),
             readings: StdMutex::new(HashMap::new()),
@@ -223,6 +229,7 @@ impl VolumeService {
 
     /// Admit a move, or refuse when one already holds the model.
     fn begin(&self, plan: &MovePlan) -> std::result::Result<MoveEntry, VolumeRefusal> {
+        let filesystem = self.registry().identity_of(&plan.journal.volume_root);
         let mut moves = lock(&self.moves);
         if moves
             .get(&plan.journal.model_id)
@@ -248,6 +255,7 @@ impl VolumeService {
                 finished_at: None,
             })),
             control: Arc::new(CopyControl::default()),
+            filesystem,
         };
         moves.insert(plan.journal.model_id.clone(), entry.clone());
         Ok(entry)
@@ -2552,7 +2560,7 @@ impl ModelLibrary {
         let on_primary = match error {
             PumasError::Io {
                 path: Some(path), ..
-            } => path.starts_with(&self.library_root),
+            } => is_within(path, &self.library_root),
             _ => false,
         };
         let target = match journal.kind {
@@ -2759,9 +2767,13 @@ impl ModelLibrary {
                     ..*copied
                 } == now
             }
-            // Windows records none. The drive did not change under a move
-            // that is still running.
-            (None, None) => self.volumes.running_move(&journal.model_id).is_some(),
+            // Windows records none. A move that is still running read it from
+            // the drive that is there, unless that is another one now.
+            (None, None) => self
+                .volumes
+                .running_move(&journal.model_id)
+                .and_then(|entry| entry.filesystem)
+                .is_some_and(|read| self.volumes.registry().identity_of(there) == Some(read)),
             _ => false,
         };
         if known {
@@ -3163,19 +3175,55 @@ impl ModelLibrary {
         Ok(())
     }
 
+    /// Whether a volume is at another place than recorded, or links into it
+    /// lead to another one. Links are read once in a process for each place.
     fn a_volume_has_moved(&self) -> Result<bool> {
         let registry = self.volumes.registry();
-        Ok(registry.load()?.iter().any(|volume| {
-            registry
+        let volumes = registry.load()?;
+        let mut moved = false;
+        let mut unread = Vec::new();
+        for volume in &volumes {
+            let Some(root) = registry
                 .resolve(volume)
                 .online_root()
-                .is_some_and(|root| registry.place_is_outdated(volume, root))
-        }))
+                .map(Path::to_path_buf)
+            else {
+                continue;
+            };
+            moved |= registry.place_is_outdated(volume, &root);
+            if !self.links_lead_to(volume, &root) {
+                unread.push((volume, root));
+            }
+        }
+        if moved || unread.is_empty() {
+            return Ok(moved);
+        }
+        let links = self.links_into_volumes(&volumes)?;
+        for (volume, root) in unread {
+            let elsewhere = links.iter().any(|link| {
+                link.volume_id == volume.volume_id && !same_path(&link.target.volume_root, &root)
+            });
+            if elsewhere {
+                moved = true;
+            } else {
+                lock(&self.volumes.followed).insert(volume.volume_id.clone(), root);
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Whether the links into `volume` were seen to lead to `root`.
+    fn links_lead_to(&self, volume: &RegisteredVolume, root: &Path) -> bool {
+        lock(&self.volumes.followed)
+            .get(&volume.volume_id)
+            .is_some_and(|seen| same_path(seen, root))
     }
 
     /// A volume found at a new mount point, or whose filesystem got a name it
     /// can be found by: record that, and re-point the links into a new root,
-    /// one atomic replacement each. A link that
+    /// one atomic replacement each. Links are also looked at when the place is
+    /// the recorded one: a drive can come back there after an attempt to follow
+    /// it elsewhere stopped. A link that
     /// cannot be re-pointed is logged; the root is recorded only once every
     /// link follows it, so the next pass retries the rest.
     fn follow_moved_volumes(&self) {
@@ -3198,7 +3246,8 @@ impl ModelLibrary {
             else {
                 continue;
             };
-            if !registry.place_is_outdated(volume, &root) {
+            let outdated = registry.place_is_outdated(volume, &root);
+            if !outdated && self.links_lead_to(volume, &root) {
                 continue;
             }
             if root != volume.root {
@@ -3208,6 +3257,9 @@ impl ModelLibrary {
                     to = %root.display(),
                     "Library volume found at a new mount point"
                 );
+            }
+            if !self.links_lead_to(volume, &root) {
+                lock(&self.volumes.followed).remove(&volume.volume_id);
                 if links.is_none() {
                     match self.links_into_volumes(&volumes) {
                         Ok(found) => links = Some(found),
@@ -3231,9 +3283,14 @@ impl ModelLibrary {
                     continue;
                 }
             }
-            if let Err(error) = registry.record_place(&volume.volume_id, &root) {
-                tracing::warn!(volume_id = volume.volume_id, %error, "Could not record where a volume is");
+            if outdated {
+                if let Err(error) = registry.record_place(&volume.volume_id, &root) {
+                    tracing::warn!(volume_id = volume.volume_id, %error, "Could not record where a volume is");
+                    lock(&self.volumes.followed).remove(&volume.volume_id);
+                    continue;
+                }
             }
+            lock(&self.volumes.followed).insert(volume.volume_id.clone(), root);
         }
     }
 

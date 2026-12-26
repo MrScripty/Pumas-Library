@@ -25,7 +25,9 @@ On Windows and macOS, 0.9.0 knew an additional drive only by its drive letter
 or mount point. Newer versions know the drive itself, so it may come back at
 another one. They learn that the first time they see the drive at its old
 place. A drive that is already somewhere else then has to be registered once
-more, or connected at its old place once.
+more, or connected at its old place once. The same holds on Windows for a drive
+that has another letter after Windows was installed again, or on another
+computer.
 
 ## The download database
 

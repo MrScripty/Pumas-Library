@@ -23,6 +23,7 @@ mod video_tests;
 pub(super) mod vision;
 #[cfg(test)]
 mod vision_tests;
+mod webp_codes;
 
 use self::types::*;
 use super::openai_gateway::{self, OpenAiServedModelLookup};

@@ -4,6 +4,7 @@
 //! what it is scaled down to when it is larger than Pumas passes on.
 
 use super::parts::{MAX_DIMENSION, MAX_PIXELS};
+use super::webp_codes;
 use image::{
     codecs::{bmp::BmpDecoder, gif::GifDecoder, png, webp::WebPDecoder},
     imageops::FilterType,
@@ -34,7 +35,7 @@ fn unreadable<E>(_: E) -> String {
     UNREADABLE.to_owned()
 }
 
-type Size = (u32, u32);
+pub(super) type Size = (u32, u32);
 
 fn pixels((width, height): Size) -> u64 {
     u64::from(width) * u64::from(height)
@@ -75,6 +76,12 @@ impl Plan {
             }
             (size, reading)
         };
+        let codes = match format {
+            ImageFormat::WebP if reading <= MEMORY => {
+                webp_codes::memory(file, size, MEMORY).ok_or(UNREADABLE)?
+            }
+            _ => 0,
+        };
         if pixels(size) == 0 {
             return Err(UNREADABLE.to_owned());
         }
@@ -84,6 +91,14 @@ impl Plan {
         // once more to save room.
         let writing = reading.saturating_add(3 * 4 * pixels(to));
         let memory = writing.max((4 + 16 + 4) * pixels(to)) + file.len() as u64;
+        let with_codes = memory.saturating_add(codes);
+        if memory <= MEMORY && with_codes > MEMORY {
+            return Err(
+                "a lossless WebP image takes more memory to read than there is here; send it as \
+                 PNG or JPEG"
+                    .to_owned(),
+            );
+        }
         if memory > MEMORY {
             return Err(format!(
                 "an image is {}x{} pixels, more than can be read here; send a smaller one",
@@ -94,7 +109,7 @@ impl Plan {
             format,
             to,
             ratio,
-            memory,
+            memory: with_codes,
         })
     }
 
@@ -198,7 +213,8 @@ fn open(format: ImageFormat, file: &[u8]) -> ImageResult<(Box<dyn ImageDecoder +
             let decoder = WebPDecoder::new(file)?;
             // A frame, and the picture it is put into; or alpha beside colour.
             let twice = decoder.has_animation() || decoder.color_type().has_alpha();
-            (Box::new(decoder), if twice { 8 } else { 4 })
+            // And one for what a lossless one says of each part of the picture.
+            (Box::new(decoder), if twice { 9 } else { 5 })
         }
         ImageFormat::Gif => (Box::new(GifDecoder::new(file)?), 4),
         ImageFormat::Bmp => (Box::new(BmpDecoder::new(file)?), 0),
@@ -253,7 +269,7 @@ fn gif_frame(file: &[u8]) -> Option<Size> {
 
 /// The name and the content of each block of a WebP file, from `rest` on. Of
 /// one that says it is longer than the file, what there is.
-fn webp_blocks(mut rest: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+pub(super) fn webp_blocks(mut rest: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     std::iter::from_fn(move || {
         let (name, after) = rest.split_at_checked(4)?;
         let (length, after) = after.split_first_chunk::<4>()?;
@@ -460,6 +476,19 @@ mod tests {
             let refused = reason(&webp(flags, (24, 8), blocks));
             assert!(refused.contains("larger than the image"), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_code_tables_of_a_lossless_webp_are_counted() {
+        let size = (256, 256);
+        let plan = |parts| Plan::of(&webp_codes::tests::with_tables(size, parts));
+        let few = plan(1).unwrap().memory;
+        let many = webp_codes::tests::with_tables(size, 2000);
+        let plan_of_many = plan(2000).unwrap();
+        assert!(plan_of_many.memory - few > 2000 * 5 * 2048);
+        assert!(plan_of_many.png(&many, 1 << 20, 1.0).is_ok());
+        let refused = plan(1 << 16).err().unwrap();
+        assert!(refused.contains("send it as PNG or JPEG"), "{refused}");
     }
 
     #[test]

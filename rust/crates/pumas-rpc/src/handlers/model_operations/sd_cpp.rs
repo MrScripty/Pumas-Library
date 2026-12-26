@@ -14,6 +14,7 @@ use super::parts::{check_images, checked_strength, image_prompt, ImagePrompt};
 use super::{error, reject, stream, types::*};
 use crate::artifacts::{retention::Limit, ArtifactStore, PublishError};
 use crate::handlers::artifacts::store;
+use crate::handlers::engine_exit::EngineWatch;
 use crate::sd_cpp_runtime::{Mode, RuntimeError, ServedFacts};
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
@@ -725,6 +726,7 @@ pub(super) async fn dispatch(
         store,
         staged,
         job_bound: JobBound::of(max_bytes),
+        engine: EngineWatch::new(&state, served),
         events,
     };
     // The task owns the job until its terminal state, including the cancel
@@ -818,6 +820,7 @@ struct Generation {
     store: ArtifactStore,
     staged: Option<(String, std::path::PathBuf)>,
     job_bound: JobBound,
+    engine: EngineWatch,
     events: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
 }
 
@@ -970,7 +973,7 @@ impl Generation {
                     Failure::CallerLeft => return,
                     Failure::Shutdown => OperationError::new(ErrorCode::TransportLost.into(), true),
                     Failure::Report(rejection, admitted) => {
-                        OperationError::new(rejection, admitted)
+                        OperationError::new(self.engine.explain(rejection).await, admitted)
                     }
                 };
                 let _ = self.events.send(StreamEvent::Failed { request_id, error });

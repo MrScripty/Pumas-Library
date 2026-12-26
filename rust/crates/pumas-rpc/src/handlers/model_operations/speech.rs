@@ -324,6 +324,7 @@ async fn llama_cpp_result(
         disconnect: disconnect.map(|Extension(signal)| signal),
         shutdown: state.shutdown_request.clone(),
         session_stop,
+        engine: None,
         _permit: permit,
     };
     let lost = || Failure::Admitted(ErrorCode::TransportLost.into());

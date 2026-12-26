@@ -41,6 +41,8 @@ mod s3_inspection;
 mod s3_models;
 #[cfg(feature = "s3")]
 mod s3_sources;
+#[cfg(test)]
+mod volume_download_tests;
 #[cfg(feature = "s3")]
 pub use s3_inspection::{
     S3PersistedImport, S3PersistedImports, S3PersistedPhase, S3RecordedModelBinding,

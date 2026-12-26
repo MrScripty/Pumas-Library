@@ -172,7 +172,7 @@ describe('ModelStorageControl', () => {
       result: {
         outcome: 'refused',
         code: 'insufficient_space',
-        reason: 'Second drive has 1.0 GB free; the move needs 2.0 GB',
+        reason: 'Second drive has 1.0 GB free, and 2.0 GB is needed',
       },
     });
     render(<ModelStorageControl modelId={MODEL} modelName="Test Model" />);
@@ -182,7 +182,7 @@ describe('ModelStorageControl', () => {
     fireEvent.click(move);
     await waitFor(() => expect(moveModelToVolume).toHaveBeenCalledWith(MODEL, SECOND));
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Not moved: Second drive has 1.0 GB free; the move needs 2.0 GB',
+      'Not moved: Second drive has 1.0 GB free, and 2.0 GB is needed',
     );
   });
 

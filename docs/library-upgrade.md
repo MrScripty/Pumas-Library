@@ -19,7 +19,8 @@ Pumas does not complete models on a drive formatted with FAT or exFAT, or with a
 filesystem it does not recognise, because pulling out such a drive at the wrong
 moment can lose a folder. Those models work as before, but their details cannot
 be changed while the drive is away. Moving one to the main volume and back
-completes it.
+completes it. A model that you download to such a drive is complete at once,
+because it can be downloaded again if the drive loses it.
 
 On Windows and macOS, 0.9.0 knew an additional drive only by its drive letter
 or mount point. Newer versions know the drive itself, so it may come back at

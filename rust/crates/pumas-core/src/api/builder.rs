@@ -119,6 +119,10 @@ fn start_primary_background_work(
     super::start_index_upkeep(&runtime_tasks, &primary_state.model_library);
     // Not before here: it uses the library for moments at a time, and a step of
     // the startup that finds it busy fails the startup.
+    if let Some(client) = primary_state.hf_client.clone() {
+        let library = primary_state.model_library.clone();
+        runtime_tasks.spawn(async move { client.keep_volume_downloads(library).await });
+    }
     runtime_tasks.spawn(primary_state.model_library.as_ref().clone().keep_volumes());
     let model_watcher = if watch_model_library {
         match start_model_library_watcher(primary_state.clone()) {

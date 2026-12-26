@@ -553,6 +553,13 @@ coming back. Without the confirmation it changes nothing and says which models
 go and which stay with files they have elsewhere. It is refused while the drive
 is connected, settles moves that wait for it, and writes nothing on it.
 
+`start_hf_download_to(request, volume_id)` downloads straight to a volume, through
+the same pipeline. It is refused before anything is downloaded when the volume
+cannot take the model, or when the library has it already, with
+`PumasError::VolumeRefused` and its code. The download waits
+while its drive is away (`waiting_for_volume` in its progress) and goes on by
+itself. The model is listed when all of its files are verified.
+
 `start_library_volume_search(source)` looks for library drives this library
 does not use, now and whenever a drive is connected, and writes the marker at
 the top of the library's own drive. It is off until it is called.

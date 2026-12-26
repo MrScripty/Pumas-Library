@@ -427,6 +427,9 @@ export function FindModelRow({
           ))}
         </div>
       )}
+      {downloadStatus?.waitingForVolume && (
+        <div className="row-extra note" role="status">Waiting for its drive: {downloadStatus.waitingForVolume}</div>
+      )}
       {retryHint && <div className="row-extra warn" role="status">{retryHint}</div>}
       {modelError && (
         <div role="alert" className="row-extra error">

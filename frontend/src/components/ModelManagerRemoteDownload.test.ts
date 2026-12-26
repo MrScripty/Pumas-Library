@@ -63,7 +63,8 @@ describe('startRemoteModelDownload', () => {
       '2026-01-01T00:00:00Z',
       'https://huggingface.co/org/model',
       'Q4_K_M',
-      ['model.gguf']
+      ['model.gguf'],
+      null
     );
     expect(startDownload).toHaveBeenCalledWith('org/model::Q4_K_M', 'download-1', {
       repoId: 'org/model',

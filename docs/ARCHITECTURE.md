@@ -149,6 +149,8 @@ each weight file, so the model's ID, links and runtime routes do not change.
 A change is stored in the home first, and refused with the reason while the
 home is away; the model stays listed. `ModelIndex::commit_records` is the one
 place that writes records. Moves are journaled and recovered at startup.
+A download can go straight to a volume: the download pipeline writes into a
+folder there, and the finished model gets its home by a rename.
 A drive that is gone for good is forgotten on request: its models leave the list
 and their details are saved on the primary volume.
 v0.9.0 kept only the weights on a volume; Pumas completes those models by

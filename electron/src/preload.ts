@@ -464,7 +464,8 @@ const electronAPI = {
     releaseDate?: string | null,
     downloadUrl?: string | null,
     quant?: string | null,
-    filenames?: string[] | null
+    filenames?: string[] | null,
+    volumeId?: string | null
   ) =>
     apiCall('start_model_download_from_hf', {
       repo_id: repoId,
@@ -476,6 +477,7 @@ const electronAPI = {
       download_url: downloadUrl,
       quant,
       filenames,
+      volume_id: volumeId,
     }),
   cancel_model_download: (downloadId: string) =>
     apiCall('cancel_model_download', { download_id: downloadId }),

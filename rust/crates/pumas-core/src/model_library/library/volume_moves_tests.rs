@@ -189,7 +189,7 @@ async fn moves_refuse_with_codes_and_reasons() {
     // Free space is checked against the bytes to copy, with both numbers.
     let refusal = insufficient_space(&fixture.drive, u64::MAX, "Second drive").unwrap();
     assert_eq!(refusal.code, VolumeRefusalCode::InsufficientSpace);
-    assert!(refusal.reason.contains("free") && refusal.reason.contains("needs"));
+    assert!(refusal.reason.contains("free") && refusal.reason.contains("needed"));
     assert!(insufficient_space(&fixture.drive, 1, "Second drive").is_none());
 
     // An offline volume is refused with its reason.

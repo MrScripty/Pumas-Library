@@ -284,6 +284,13 @@ pub struct VolumeRefusal {
 }
 
 impl VolumeRefusal {
+    pub(crate) fn into_error(self) -> crate::PumasError {
+        crate::PumasError::VolumeRefused {
+            code: self.code,
+            reason: self.reason,
+        }
+    }
+
     pub fn new(code: VolumeRefusalCode, reason: impl Into<String>) -> Self {
         Self {
             code,

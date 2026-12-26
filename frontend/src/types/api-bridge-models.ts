@@ -103,7 +103,8 @@ export interface DesktopBridgeModelAPI {
     releaseDate?: string | null,
     downloadUrl?: string | null,
     quant?: string | null,
-    filenames?: string[] | null
+    filenames?: string[] | null,
+    volumeId?: string | null
   ): Promise<ModelDownloadResponse>;
   cancel_model_download(downloadId: string): Promise<BaseResponse>;
   pause_model_download(downloadId: string): Promise<BaseResponse>;

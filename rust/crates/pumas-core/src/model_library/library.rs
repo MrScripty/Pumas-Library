@@ -28,7 +28,10 @@ mod publication_observation;
 mod retained_publication;
 pub use retained_publication::RetainedImportOutcome;
 mod volume_moves;
-pub(crate) use volume_moves::{change_refusal, is_volume_refusal, VolumeService};
+pub(crate) use volume_moves::{
+    change_refusal, is_volume_refusal, DownloadedHome, ExpectedFile, FreshDownload,
+    PendingVolumeDownload, VolumeDownloadStage, VolumeService,
+};
 #[cfg(test)]
 mod record_durability_tests;
 #[cfg(test)]

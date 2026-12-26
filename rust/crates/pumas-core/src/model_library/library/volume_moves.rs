@@ -79,6 +79,8 @@ pub(crate) struct VolumeService {
     /// Told when the volumes need another look: a drive came or left, or a
     /// volume was registered.
     changed: Arc<tokio::sync::Notify>,
+    /// Counts the looks at the volumes that are done.
+    looked: tokio::sync::watch::Sender<u64>,
     /// Written to while the links of a model change to its renamed folder.
     loads: std::sync::RwLock<()>,
     /// Where the links into each volume were last seen to lead, in this
@@ -164,6 +166,7 @@ impl VolumeService {
             loads: std::sync::RwLock::new(()),
             followed: StdMutex::new(HashMap::new()),
             completing: StdMutex::new(HashMap::new()),
+            looked: tokio::sync::watch::Sender::new(0),
             unhashed: tokio::sync::Notify::new(),
             readings: StdMutex::new(HashMap::new()),
             #[cfg(test)]
@@ -529,6 +532,18 @@ impl ModelLibrary {
         *lock(&self.volumes.crash_point) = point;
     }
 
+    /// Stop work on volumes at `step`, as if the process ended there.
+    #[cfg(test)]
+    pub(crate) fn stop_volume_work_at(&self, step: Option<&str>) {
+        *lock(&self.volumes.stop_at) = step.map(str::to_string);
+    }
+
+    /// Run `hook` at each step of work on volumes.
+    #[cfg(test)]
+    pub(crate) fn at_volume_steps(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        *lock(&self.volumes.at_step) = Some(Arc::new(hook));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_before_switch(&self, hook: SwitchHook) {
         *lock(&self.volumes.before_switch) = Some(hook);
@@ -536,8 +551,9 @@ impl ModelLibrary {
 
     /// Whether a library volume move holds `model_id` so that it must not be
     /// relocated (reclassified or migrated) now: a move is running, stopped
-    /// while switching or has yet to remove the copy it left, its placed files are unreadable (their volume is
-    /// offline), which would leave no evidence to classify it by, or its
+    /// while switching or has yet to remove the copy it left, a download that
+    /// brings it is not finished, its placed files are unreadable (their volume
+    /// is offline), which would leave no evidence to classify it by, or its
     /// volume takes no change now.
     pub(crate) fn volume_move_holds(&self, model_id: &str, model_dir: &Path) -> bool {
         if self.volumes.running_move(model_id).is_some() {
@@ -550,9 +566,15 @@ impl ModelLibrary {
         }) {
             return true;
         }
-        placed_links(model_dir)
-            .iter()
-            .any(|(relative, _)| !model_dir.join(relative).exists())
+        let links = placed_links(model_dir);
+        let of_download = !links.is_empty()
+            && self.pending_volume_downloads().map_or(true, |pending| {
+                pending.iter().any(|pending| pending.model_id == model_id)
+            });
+        of_download
+            || links
+                .iter()
+                .any(|(relative, _)| !model_dir.join(relative).exists())
             || self.require_changeable_sync(model_id).is_err()
     }
 
@@ -1187,6 +1209,16 @@ impl ModelLibrary {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
+        let downloading: HashSet<String> = match self.pending_volume_downloads() {
+            Ok(pending) => pending
+                .into_iter()
+                .map(|download| download.folder)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "Could not read the downloads to volumes");
+                return Vec::new();
+            }
+        };
         // Copies of these weights go on, or start again, by themselves.
         let taking_in: HashSet<String> = self
             .index
@@ -1206,7 +1238,7 @@ impl ModelLibrary {
                 let id = name(&payload);
                 // The index may not list every model directory: confirm with
                 // the links on disk before calling the payload unreferenced.
-                if referenced.contains(&id) || journaled(&id) {
+                if referenced.contains(&id) || journaled(&id) || downloading.contains(&id) {
                     continue;
                 }
                 let linked = on_disk
@@ -1507,6 +1539,9 @@ impl ModelLibrary {
                 ),
             )
             .into());
+        }
+        if let Some(refusal) = self.downloads_to(&volume)? {
+            return Ok(refusal.into());
         }
         let registered = registry.load()?;
         let mut users = match lost {
@@ -3788,7 +3823,7 @@ fn insufficient_space(root: &Path, needed: u64, label: &str) -> Option<VolumeRef
         VolumeRefusal::new(
             VolumeRefusalCode::InsufficientSpace,
             format!(
-                "{label} has {} free; the move needs {}",
+                "{label} has {} free, and {} is needed",
                 bytes_text(available),
                 bytes_text(needed)
             ),
@@ -3931,6 +3966,12 @@ mod volume_forget;
 
 #[path = "volume_migration.rs"]
 mod volume_migration;
+
+#[path = "volume_downloads.rs"]
+mod volume_downloads;
+pub(crate) use volume_downloads::{
+    DownloadedHome, ExpectedFile, FreshDownload, PendingVolumeDownload, VolumeDownloadStage,
+};
 
 #[cfg(test)]
 #[path = "volume_test_fixture.rs"]

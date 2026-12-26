@@ -193,6 +193,7 @@ export interface ModelDownloadSnapshotEntry {
   error?: string;
   /** Non-fatal events the backend reports; never a failure. */
   notices?: string[];
+  waitingForVolume?: string;
 }
 
 // Declared once by the backend (`/events/model-download-updates`) and generated.

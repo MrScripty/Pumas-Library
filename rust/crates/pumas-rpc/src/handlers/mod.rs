@@ -1305,13 +1305,13 @@ async fn dispatch_admitted_command(
         RpcCommand::OpenUrl { url } => boxed(|| process::open_url(state, url))
             .await
             .map(RpcOutcome::OperationStatus),
-        RpcCommand::DownloadModelFromHf { request } => {
-            boxed(|| models::download_model_from_hf(state, request))
+        RpcCommand::DownloadModelFromHf { request, volume_id } => {
+            boxed(|| models::download_model_from_hf(state, request, volume_id))
                 .await
                 .map(RpcOutcome::DownloadStarted)
         }
-        RpcCommand::StartModelDownloadFromHf { request } => {
-            boxed(|| models::start_model_download_from_hf(state, request))
+        RpcCommand::StartModelDownloadFromHf { request, volume_id } => {
+            boxed(|| models::start_model_download_from_hf(state, request, volume_id))
                 .await
                 .map(RpcOutcome::DownloadStarted)
         }

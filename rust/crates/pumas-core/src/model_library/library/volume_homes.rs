@@ -500,6 +500,7 @@ impl ModelLibrary {
                     tracing::warn!(%error, "The library volumes could not be looked after");
                     true
                 });
+                self.volumes.looked.send_modify(|passes| *passes += 1);
                 let changed = self.volumes.changed.notified();
                 if waiting {
                     let _ = tokio::time::timeout(TRY_AGAIN, changed).await;
@@ -1094,7 +1095,7 @@ impl ModelLibrary {
 
     /// Make the main drive's folder of a model that is new on a volume. It
     /// appears whole, under its name, or not at all.
-    fn add_folder(&self, model_id: &str, home: &Path) -> Result<()> {
+    pub(super) fn add_folder(&self, model_id: &str, home: &Path) -> Result<()> {
         let staging = self
             .volumes
             .journals

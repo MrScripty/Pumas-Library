@@ -401,7 +401,7 @@ impl ModelLibrary {
     }
 
     /// Where the details of forgotten models are saved.
-    fn forgotten_dir(&self) -> PathBuf {
+    pub(super) fn forgotten_dir(&self) -> PathBuf {
         self.library_root
             .join(LIBRARY_STATE_DIR)
             .join(FORGOTTEN_DIR)
@@ -445,6 +445,9 @@ impl ModelLibrary {
                     volume.label
                 ),
             );
+        }
+        if let Some(refusal) = self.downloads_to(volume)? {
+            return Ok(Err(refusal));
         }
         let journals = self.volumes.journals.list()?;
         let mut models = self.models_on_volume(volume_id, &registered)?;

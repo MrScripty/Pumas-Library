@@ -10,8 +10,10 @@ use super::lifecycle::{
 };
 use super::types::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,
-    DownloadCompletionInfo, DownloadDestination, DownloadState, FileToDownload, HF_HUB_BASE,
+    DownloadCompletionInfo, DownloadDestination, DownloadState, FileToDownload, VolumeDestination,
+    HF_HUB_BASE,
 };
+use super::volume_downloads::{files_seen, Verified, VolumeTarget};
 use super::HuggingFaceClient;
 use crate::error::{PumasError, Result};
 use crate::model_library::artifact_identity::DownloadRevision;
@@ -20,6 +22,7 @@ use crate::model_library::download_store::{
     DownloadPersistence, LifecycleCleanupDisposition, LifecycleQuarantine,
     LifecycleQuarantineDomain, PersistedDownload, PersistedDownloadInventory,
 };
+use crate::model_library::library::{ExpectedFile, FreshDownload, VolumeDownloadStage};
 use crate::model_library::mutation_authority::{
     DownloadCancellation, ModelFinalImportCapability, ModelPartialImportCapability,
 };
@@ -28,9 +31,7 @@ use crate::model_library::SelectedArtifactIdentity;
 use crate::model_library::{RecoveryDownloadAdmission, VerifiedDownloadRecovery};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -148,7 +149,7 @@ impl DownloadPublicationOwner {
         }
     }
 
-    async fn publish(&self) {
+    pub(super) async fn publish(&self) {
         let (snapshot, completed, becomes_drainer) = {
             let capture = self.capture.lock().await;
             let next_revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
@@ -833,6 +834,9 @@ struct PreparedDownloadTask {
     start_setup: Option<DownloadStartSetup>,
     persist_queued_status: bool,
     restore_finalization: Option<DownloadStatus>,
+    /// Set for a download to a library volume; `destination` is its folder,
+    /// opened for this run.
+    volume: Option<VolumeTarget>,
 }
 
 fn validate_pinned_execution_tree(
@@ -1379,7 +1383,7 @@ impl PreparedDownloadTask {
             state.status = DownloadStatus::Downloading;
             attempt
         };
-        let provenance_destination = self.destination.capability().clone();
+        let provenance_destination = self.destination.capability()?.clone();
         let provenance_revision = self.revision.clone();
         context
             .run_fallible_blocking_named(
@@ -1398,7 +1402,7 @@ impl PreparedDownloadTask {
                 )
             })??;
         self.acquisition.require_schema(context).await?;
-        let destination = self.destination.capability().clone();
+        let destination = self.destination.capability()?.clone();
         let execution_lease = context.held_execution_lease()?;
         let workspace = context
             .run_fallible_blocking_named("capture restored acquisition workspace", move || {
@@ -1600,7 +1604,8 @@ impl PreparedDownloadTask {
                 // a failed background mutation. Panics remain owned failures.
                 Ok::<_, std::convert::Infallible>(super::package_selection::validate_acquired(
                     &package_workspace,
-                    &package_record,
+                    &package_record.manifest,
+                    &package_record.files,
                     diffusers,
                 ))
             })
@@ -1808,10 +1813,15 @@ impl PreparedDownloadTask {
             if let Some(root) = self.configured_root.clone() {
                 task_context = task_context.with_root_grant(root).await?;
             }
+            let destination = self.destination.capability()?;
             task_context = task_context
-                .with_root_grant(self.destination.capability().execution_root())
+                .with_root_grant(destination.execution_root())
                 .await?;
-            assert_no_intent_deletion_claim(&task_context, self.destination.capability()).await?;
+            // A volume's folder is no model's until it is finished, so no
+            // model that goes can claim it.
+            if self.volume.is_none() {
+                assert_no_intent_deletion_claim(&task_context, destination).await?;
+            }
             if acquired == Some(true) {
                 self.validate_execution(&task_context).await?;
             }
@@ -1830,9 +1840,29 @@ impl PreparedDownloadTask {
             .await;
             return Err(error);
         }
+        let stage = match &self.volume {
+            Some(volume) if acquired == Some(true) => {
+                volume
+                    .stage(
+                        &task_context,
+                        &self.cancel_flag,
+                        &self.download_publications,
+                    )
+                    .await
+            }
+            _ => Ok(VolumeDownloadStage::Transferring),
+        };
+        let finished_before = matches!(stage, Ok(VolumeDownloadStage::Finished));
+        if let Ok(VolumeDownloadStage::Lost(reason)) = &stage {
+            self.note(&task_context, reason).await;
+        }
         // A pause before execution does not need upstream evidence. Observation
         // refusals enter the ordinary owned error settlement, preserving custody.
-        let evidence_result = if acquired == Some(true) && self.restore_finalization.is_none() {
+        let evidence_result = if let Err(error) = stage {
+            Err(error)
+        } else if finished_before {
+            Ok(())
+        } else if acquired == Some(true) && self.restore_finalization.is_none() {
             match self.revalidate_pinned_execution_tree(&task_context).await {
                 Ok(Some((files, total_bytes))) => match self
                     .install_validated_pinned_files(&task_context, &files, total_bytes)
@@ -1853,6 +1883,8 @@ impl PreparedDownloadTask {
         let mut restore_import_failed = false;
         let outcome = if let Err(error) = evidence_result {
             Ok(Err(error))
+        } else if let (true, Some(volume)) = (finished_before, &self.volume) {
+            Ok(volume.settle(&task_context, &self.download_id).await)
         } else if let (Some(true), Some(initial_status)) = (acquired, self.restore_finalization) {
             match AssertUnwindSafe(self.finalize_restored(&task_context, initial_status))
                 .catch_unwind()
@@ -1870,7 +1902,7 @@ impl PreparedDownloadTask {
             }
         } else if acquired == Some(true) {
             AssertUnwindSafe(HuggingFaceClient::run_download(
-                self.client,
+                self.client.clone(),
                 self.acquisition.clone(),
                 self.downloads.clone(),
                 self.download_publications.clone(),
@@ -1879,19 +1911,20 @@ impl PreparedDownloadTask {
                 &self.revision,
                 &self.files,
                 &self.destination,
-                self.cancel_flag,
-                self.pause_flag,
+                self.cancel_flag.clone(),
+                self.pause_flag.clone(),
                 self.persistence.clone(),
                 self.terminal_cleanup_persistence.clone(),
-                self.aux_complete_callback,
-                self.download_importer,
-                self.auth_header,
+                self.aux_complete_callback.clone(),
+                self.download_importer.clone(),
+                self.auth_header.clone(),
                 task_context.clone(),
-                self.destination_lock,
-                self.start_setup,
+                self.destination_lock.clone(),
+                self.start_setup.take(),
                 self.persist_queued_status,
+                self.volume.clone(),
                 #[cfg(any(test, feature = "test-support"))]
-                self.download_base_url,
+                self.download_base_url.clone(),
             ))
             .catch_unwind()
             .await
@@ -1906,13 +1939,29 @@ impl PreparedDownloadTask {
             Ok(result) => result,
             Err(payload) => std::panic::resume_unwind(payload),
         };
+        if let Some(volume) = &self.volume {
+            if result.is_ok() {
+                result = volume
+                    .project_completed(
+                        &task_context,
+                        &self.download_id,
+                        &self.download_publications,
+                    )
+                    .await;
+            } else if let Err(error) = &result {
+                if let Some(reason) = volume.away(&task_context, &self.download_id, error).await {
+                    result = self.wait_for_volume(&task_context, error, reason).await;
+                }
+                self.allow_cancelling(&task_context).await;
+            }
+        }
         if matches!(result, Err(PumasError::DownloadPaused)) {
             let pause_still_needs_settlement = {
                 let states = self.downloads.read().await;
-                states
-                    .get(&self.download_id)
-                    .is_some_and(|state| state.status == DownloadStatus::Pausing)
-                    && task_context.is_current_role(TaskRole::Worker)
+                states.get(&self.download_id).is_some_and(|state| {
+                    state.status == DownloadStatus::Pausing
+                        || (self.volume.is_some() && state.status == DownloadStatus::Downloading)
+                }) && task_context.is_current_role(TaskRole::Worker)
             };
             if pause_still_needs_settlement {
                 let mut no_destination_guard = None;
@@ -2099,6 +2148,88 @@ impl PreparedDownloadTask {
         result.map(|()| true)
     }
 
+    /// Tell something about this download that is not an error. It is kept
+    /// with the saved download.
+    async fn note(&self, context: &TaskContext, notice: &str) {
+        let attempt = {
+            let mut states = self.downloads.write().await;
+            let Some(state) = states.get_mut(&self.download_id) else {
+                return;
+            };
+            if !state.notices.iter().any(|known| known == notice) {
+                state.notices.push(notice.to_string());
+            }
+            state
+                .admission
+                .as_ref()
+                .map(|admission| admission.attempt_id.clone())
+        };
+        if let (Some(store), Some(attempt)) = (self.persistence.clone(), attempt) {
+            let (id, notice) = (self.download_id.clone(), notice.to_string());
+            let kept = context
+                .run_fallible_blocking_named("keep download notice", move || {
+                    store.record_admitted_notice(&id, &attempt, &notice)
+                })
+                .await;
+            if !matches!(kept, Ok(Ok(true))) {
+                warn!(
+                    "A notice for download {} could not be saved",
+                    self.download_id
+                );
+            }
+        }
+    }
+
+    /// Pause a download whose volume went away, until it is back.
+    async fn wait_for_volume(
+        &self,
+        context: &TaskContext,
+        error: &PumasError,
+        reason: String,
+    ) -> Result<()> {
+        info!(
+            "Download {} waits for its volume ({reason}): {error}",
+            self.download_id
+        );
+        {
+            let mut states = self.downloads.write().await;
+            let state = current_worker_state(
+                &mut states,
+                &self.download_id,
+                context,
+                &[
+                    DownloadStatus::Queued,
+                    DownloadStatus::Downloading,
+                    DownloadStatus::Pausing,
+                ],
+            )?;
+            state.waits_for_volume = Some(reason);
+            state.status = DownloadStatus::Downloading;
+        }
+        if let Some(volume) = &self.volume {
+            volume.waits.began();
+        }
+        HuggingFaceClient::settle_worker_pause(
+            &self.downloads,
+            &self.download_publications,
+            &self.download_id,
+            context,
+            self.persistence.as_ref(),
+            &mut None,
+        )
+        .await
+    }
+
+    /// A download that stopped while it was finishing can be cancelled again.
+    async fn allow_cancelling(&self, context: &TaskContext) {
+        let mut states = self.downloads.write().await;
+        if let Some(state) = states.get_mut(&self.download_id) {
+            if context.is_current_role(TaskRole::Worker) && !state.cancel_flag.is_cancelled() {
+                state.cancel_flag = Arc::new(DownloadCancellation::new());
+            }
+        }
+    }
+
     async fn validate_execution(&self, context: &TaskContext) -> Result<()> {
         let Some(store) = self.terminal_cleanup_persistence.clone() else {
             return Ok(());
@@ -2153,6 +2284,7 @@ impl PreparedDownloadTask {
 impl DownloadDestination {
     async fn prepare(&self, task_context: &TaskContext) -> Result<()> {
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Managed(destination) => {
                 let destination = destination.clone();
                 recovery_filesystem_operation(
@@ -2175,6 +2307,7 @@ impl DownloadDestination {
     #[cfg(test)]
     async fn prepare_file(&self, task_context: &TaskContext, filename: &str) -> Result<()> {
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Recovery(destination) | Self::Managed(destination) => {
                 let destination = destination.clone();
                 let filename = filename.to_string();
@@ -2188,6 +2321,7 @@ impl DownloadDestination {
 
     async fn file_len(&self, task_context: &TaskContext, filename: &str) -> Result<Option<u64>> {
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Recovery(destination) | Self::Managed(destination) => {
                 let destination = destination.clone();
                 let filename = filename.to_string();
@@ -2201,6 +2335,7 @@ impl DownloadDestination {
 
     async fn part_len(&self, task_context: &TaskContext, filename: &str) -> Result<Option<u64>> {
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Recovery(destination) | Self::Managed(destination) => {
                 let destination = destination.clone();
                 let filename = filename.to_string();
@@ -2221,6 +2356,7 @@ impl DownloadDestination {
         is_partial: bool,
     ) -> Result<()> {
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Recovery(destination) | Self::Managed(destination) => {
                 let destination = destination.clone();
                 let filename = file.filename.clone();
@@ -2244,6 +2380,7 @@ impl DownloadDestination {
             "remove ambient partial download file"
         };
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Recovery(destination) | Self::Managed(destination) => {
                 let destination = destination.clone();
                 let filename = filename.to_string();
@@ -2266,6 +2403,7 @@ impl DownloadDestination {
     #[cfg(test)]
     async fn rename_part_to_file(&self, task_context: &TaskContext, filename: &str) -> Result<()> {
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Recovery(destination) | Self::Managed(destination) => {
                 let destination = destination.clone();
                 let filename = filename.to_string();
@@ -2287,6 +2425,7 @@ impl DownloadDestination {
         append: bool,
     ) -> Result<DownloadFile> {
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Recovery(destination) | Self::Managed(destination) => {
                 let destination = destination.clone();
                 let filename = filename.to_string();
@@ -2308,6 +2447,7 @@ impl DownloadDestination {
             "remove download marker"
         };
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Recovery(destination) | Self::Managed(destination) => {
                 let destination = destination.clone();
                 recovery_filesystem_operation(task_context, operation, move || {
@@ -2320,6 +2460,7 @@ impl DownloadDestination {
 
     async fn write_marker(&self, task_context: &TaskContext, contents: String) -> Result<()> {
         match self {
+            Self::Volume(value) => Err(value.not_open()),
             Self::Managed(destination) => {
                 let destination = destination.clone();
                 let marker =
@@ -2563,10 +2704,46 @@ where
             ))
         })?
         .map_err(|error| {
-            PumasError::Other(format!(
+            let message = format!(
                 "download recovery filesystem capability unavailable during {operation}: {error}"
-            ))
+            );
+            if super::volume_downloads::is_device_gone(&error) {
+                return PumasError::Io {
+                    message,
+                    path: None,
+                    source: Some(error),
+                };
+            }
+            PumasError::Other(message)
         })
+}
+
+/// Where a new download goes.
+pub(crate) enum DownloadPlace<'a> {
+    /// The model's folder on the main drive.
+    Folder(&'a Path),
+    /// A folder of its own on a library volume, which becomes the model's.
+    Volume {
+        volume_id: &'a str,
+        model_id: &'a str,
+    },
+}
+
+/// Remove `folder` of a cancelled download when no file is left in it.
+async fn remove_empty_folders(context: &TaskContext, folder: &Path) {
+    let folder = folder.to_path_buf();
+    let _ = context
+        .run_fallible_blocking_named("remove the empty folder of a download", move || {
+            for entry in walkdir::WalkDir::new(&folder).contents_first(true) {
+                let Ok(entry) = entry else { break };
+                // A folder with something in it is not removed.
+                if entry.file_type().is_dir() {
+                    let _ = std::fs::remove_dir(entry.path());
+                }
+            }
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .await;
 }
 
 /// Domain refusal is an observed result, not an unobserved lifecycle effect.
@@ -2609,7 +2786,7 @@ fn interrupted_state_matches(
         || state.admission.is_none()
         || state.pause_flag.load(Ordering::Acquire)
         || state.cancel_flag.is_cancelled()
-        || destination.capability().library_model_id() != expected.model_id
+        || destination.library_model_id() != expected.model_id
         || state.revision.as_persisted() != Some(commit)
     {
         return false;
@@ -2799,7 +2976,7 @@ fn progress_from_state(state: &DownloadState) -> ModelDownloadProgress {
         library_model_id: state
             .destination
             .as_ref()
-            .map(|destination| destination.capability().library_model_id())
+            .map(|destination| destination.library_model_id())
             .or_else(|| state.published_model_id.clone()),
         repo_id: Some(state.repo_id.clone()),
         selected_artifact_id: selected_artifact_id_for_state(state),
@@ -2838,6 +3015,8 @@ fn progress_from_state(state: &DownloadState) -> ModelDownloadProgress {
         next_retry_delay_seconds: state.next_retry_delay_seconds,
         error: state.displayed_error(),
         notices: state.notices.clone(),
+        volume_id: state.volume.as_ref().map(|volume| volume.volume_id.clone()),
+        waiting_for_volume: state.goes_on_with_volume().cloned(),
     }
 }
 
@@ -2991,6 +3170,23 @@ fn download_failure_message(error: &PumasError) -> String {
 }
 
 impl HuggingFaceClient {
+    /// End a cancel that could not begin. A person cancelled the download, so
+    /// it does not go on by itself when its drive is back.
+    async fn refuse_cancel(
+        downloads: &Arc<RwLock<HashMap<String, DownloadState>>>,
+        publications: &Arc<DownloadPublicationOwner>,
+        download_id: &str,
+        context: &TaskContext,
+        error: &PumasError,
+    ) {
+        if let Some(state) = downloads.write().await.get_mut(download_id) {
+            state.waits_for_volume = None;
+        }
+        let role = TaskRole::CancelFinalizer;
+        Self::project_execution_refusal(downloads, publications, download_id, context, role, error)
+            .await;
+    }
+
     async fn project_execution_refusal(
         downloads: &Arc<RwLock<HashMap<String, DownloadState>>>,
         publications: &Arc<DownloadPublicationOwner>,
@@ -3143,6 +3339,8 @@ impl HuggingFaceClient {
                     DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Pausing
                 );
             let unreported_lifecycle_failure = failed
+                // The effects failed because the drive was gone.
+                && state.waits_for_volume.is_none()
                 && !matches!(
                     state.status,
                     DownloadStatus::Completed | DownloadStatus::Cancelled
@@ -3583,6 +3781,26 @@ impl HuggingFaceClient {
 
         for (entry, admission) in entries {
             let revision = DownloadRevision::from_persisted(entry.revision.as_deref())?;
+            if let Some(volume) = entry.volume.clone() {
+                let destination = DownloadDestination::Volume(VolumeDestination::new(
+                    volume,
+                    admission.destination.clone(),
+                    entry.dest_dir.clone(),
+                )?);
+                let bytes = self
+                    .retained_volume_bytes(context, &destination, &admission.execution_files)
+                    .await;
+                restored_entries.push((
+                    entry,
+                    bytes,
+                    Some(super::types::AdmittedDownload {
+                        attempt_id: admission.attempt_id.clone(),
+                    }),
+                    destination,
+                    revision,
+                ));
+                continue;
+            }
             let root = self
                 .destination_root
                 .clone()
@@ -3659,6 +3877,8 @@ impl HuggingFaceClient {
         info!("Restoring {} persisted downloads", restored_entries.len());
         let restored_ids = restored_entries
             .iter()
+            // One on a volume goes on, or ends, when its drive is there.
+            .filter(|(entry, ..)| entry.volume.is_none())
             .map(|(entry, _, _, _, _)| entry.download_id.clone())
             .collect::<Vec<_>>();
         let mut downloads = self.downloads.write().await;
@@ -3841,7 +4061,11 @@ impl HuggingFaceClient {
         let destination_exists = protected_context
             .run_fallible_blocking_named(
                 "inspect restored download destination presence",
-                move || inspection_destination.capability().model_directory_exists(),
+                move || -> Result<bool> {
+                    Ok(inspection_destination
+                        .capability()?
+                        .model_directory_exists()?)
+                },
             )
             .await
             .map_err(|error| error.into_pumas_error("Download restore presence owner failed"))??;
@@ -4057,8 +4281,13 @@ impl HuggingFaceClient {
         let selection = self
             .resolve_download_selection_in_context(&protected_context, request, revision)
             .await?;
-        self.start_download_admitted_with_selection(&protected_context, selection, dest_dir, None)
-            .await
+        self.start_download_admitted_with_selection(
+            &protected_context,
+            selection,
+            DownloadPlace::Folder(dest_dir),
+            None,
+        )
+        .await
     }
 
     pub(crate) async fn resolve_download_selection_in_invocation(
@@ -4075,10 +4304,10 @@ impl HuggingFaceClient {
         &self,
         context: &TaskContext,
         selection: ResolvedDownloadSelection,
-        dest_dir: &Path,
+        place: DownloadPlace<'_>,
         remote_evidence: Option<crate::models::HuggingFaceEvidence>,
     ) -> Result<String> {
-        self.start_download_admitted_with_selection(context, selection, dest_dir, remote_evidence)
+        self.start_download_admitted_with_selection(context, selection, place, remote_evidence)
             .await
     }
 
@@ -4122,7 +4351,7 @@ impl HuggingFaceClient {
         self.start_download_admitted_with_selection(
             &protected_context,
             selection,
-            dest_dir,
+            DownloadPlace::Folder(dest_dir),
             remote_evidence,
         )
         .await
@@ -4158,11 +4387,87 @@ impl HuggingFaceClient {
         Ok((protected_context, destination, persistence))
     }
 
+    /// Refuse a download to the main drive of a model that one to a volume is
+    /// bringing.
+    async fn require_no_volume_download(
+        &self,
+        context: &TaskContext,
+        dest_dir: &Path,
+    ) -> Result<()> {
+        let Some(importer) = self.download_importer.as_ref() else {
+            return Ok(());
+        };
+        let library = importer.library().clone();
+        let Some(model_id) = library.get_model_id(dest_dir) else {
+            return Ok(());
+        };
+        context
+            .run_fallible_blocking_named("look for a download to a volume", move || {
+                Ok::<_, std::convert::Infallible>(library.require_no_volume_download(&model_id))
+            })
+            .await
+            .map_err(|error| error.into_pumas_error("Volume downloads were not observed"))?
+            .unwrap_or_else(|never| match never {})
+    }
+
+    /// Everything that can refuse a download to a volume, before anything is
+    /// downloaded, and its new folder there.
+    async fn preflight_volume_download(
+        &self,
+        context: &TaskContext,
+        volume_id: &str,
+        model_id: &str,
+        files: &[FileToDownload],
+        tree: &crate::model_library::RepoFileTree,
+    ) -> Result<(
+        TaskContext,
+        crate::model_library::DownloadRecoveryDestination,
+        Arc<DownloadPersistence>,
+    )> {
+        let protected_context = self.protect_download_mutation(context).await?;
+        let persistence = self.persistence.clone().ok_or_else(|| PumasError::Config {
+            message: "Durable download admission is unavailable".into(),
+        })?;
+        let library = self
+            .download_importer
+            .as_ref()
+            .map(|importer| importer.library().clone())
+            .ok_or_else(|| PumasError::Config {
+                message: "A download to a library volume needs the model library".into(),
+            })?;
+        let sizes = files
+            .iter()
+            .map(|file| {
+                let size = file
+                    .size
+                    .or_else(|| published_file_size(tree, &file.filename));
+                (PathBuf::from(&file.filename), size)
+            })
+            .collect::<Vec<_>>();
+        let (volume_id, model_id) = (volume_id.to_string(), model_id.to_string());
+        let destination = protected_context
+            .run_fallible_blocking_named("plan a volume download", move || {
+                Ok::<_, std::convert::Infallible>((|| {
+                    let plan = library
+                        .plan_volume_download(&volume_id, &model_id, &sizes)?
+                        .map_err(|refused| PumasError::VolumeRefused {
+                            code: refused.code,
+                            reason: refused.reason,
+                        })?;
+                    Ok::<_, PumasError>(plan.root.resolve_on_volume(&plan.folder, plan.volume)?)
+                })())
+            })
+            .await
+            .map_err(|error| error.into_pumas_error("Volume download planning failed"))?
+            .unwrap_or_else(|never| match never {})?;
+        Ok((protected_context, destination, persistence))
+    }
+
     async fn start_download_admitted_with_selection(
         &self,
         context: &TaskContext,
         selection: ResolvedDownloadSelection,
-        dest_dir: &Path,
+        place: DownloadPlace<'_>,
         remote_evidence: Option<crate::models::HuggingFaceEvidence>,
     ) -> Result<String> {
         let ResolvedDownloadSelection {
@@ -4174,9 +4479,27 @@ impl HuggingFaceClient {
             manifest,
         } = selection;
         let request = &request;
-        let (protected_context, destination, persistence) = self
-            .preflight_download_destination(context, dest_dir)
-            .await?;
+        // Two starts for one model on two drives are told apart by the first
+        // one's record, so the second waits for that.
+        let context = &self.protect_download_mutation(context).await?;
+        let _one_at_a_time = self.volume_starts.clone().lock_owned().await;
+        let (protected_context, destination, persistence) = match place {
+            DownloadPlace::Folder(dest_dir) => {
+                self.require_no_volume_download(context, dest_dir).await?;
+                self.preflight_download_destination(context, dest_dir)
+                    .await?
+            }
+            DownloadPlace::Volume {
+                volume_id,
+                model_id,
+            } => {
+                self.preflight_volume_download(context, volume_id, model_id, &files, &tree)
+                    .await?
+            }
+        };
+        let resting = DownloadDestination::resting(&destination)?;
+        let volume_target = self.volume_target(&resting)?;
+        let volume = resting.on_volume().map(|target| target.volume.clone());
         let context = &protected_context;
         let dest_dir = destination.display_path();
         let provenance_destination = destination.clone();
@@ -4340,6 +4663,7 @@ impl HuggingFaceClient {
                 huggingface_evidence: huggingface_evidence.clone(),
                 error: None,
                 notices: Vec::new(),
+                volume: volume.clone(),
             });
             let marker_contents = serialize_download_marker(
                 request,
@@ -4370,7 +4694,11 @@ impl HuggingFaceClient {
                 completion_callback: self.completion_callback.clone(),
                 aux_complete_callback: self.aux_complete_callback.clone(),
                 download_importer: self.download_importer.clone(),
-                configured_root: self.destination_root.clone(),
+                // The library is free for other work while a volume is written.
+                configured_root: self
+                    .destination_root
+                    .clone()
+                    .filter(|_| volume_target.is_none()),
                 persistence: self.persistence.clone(),
                 terminal_cleanup_persistence: self.persistence.clone(),
                 auth_header,
@@ -4378,6 +4706,7 @@ impl HuggingFaceClient {
                 start_setup: Some(DownloadStartSetup { marker_contents }),
                 persist_queued_status: false,
                 restore_finalization: None,
+                volume: volume_target,
             };
             let state = DownloadState {
                 download_id: download_id.clone(),
@@ -4402,7 +4731,7 @@ impl HuggingFaceClient {
                 admission: None,
                 revoked_snapshot: None,
                 published_model_id: None,
-                destination: Some(DownloadDestination::Managed(destination.clone())),
+                destination: Some(resting),
                 filename: first_filename,
                 files: files.clone(),
                 files_completed: 0,
@@ -4411,6 +4740,8 @@ impl HuggingFaceClient {
                 huggingface_evidence,
                 restored_failure: None,
                 notices: Vec::new(),
+                volume,
+                waits_for_volume: None,
             };
             let owner = self.download_tasks.clone();
             let states = self.downloads.clone();
@@ -4711,6 +5042,7 @@ impl HuggingFaceClient {
             start_setup: None,
             persist_queued_status: false,
             restore_finalization: None,
+            volume: None,
         }
     }
 
@@ -4929,6 +5261,7 @@ impl HuggingFaceClient {
         destination_lock: Arc<TokioMutex<()>>,
         start_setup: Option<DownloadStartSetup>,
         persist_queued_status: bool,
+        volume: Option<VolumeTarget>,
         #[cfg(any(test, feature = "test-support"))] download_base_url: Option<String>,
     ) -> Result<()> {
         use crate::config::NetworkConfig;
@@ -4982,7 +5315,7 @@ impl HuggingFaceClient {
             )
             .await;
         }
-        let provenance_destination = destination.capability().clone();
+        let provenance_destination = destination.capability()?.clone();
         let provenance_revision = revision.clone();
         task_context
             .run_fallible_blocking_named("revalidate download revision provenance", move || {
@@ -5003,7 +5336,7 @@ impl HuggingFaceClient {
         .await?;
 
         destination.prepare(&task_context).await?;
-        let granted = destination.capability().clone();
+        let granted = destination.capability()?.clone();
         let execution_lease = task_context.held_execution_lease()?;
         let workspace = task_context
             .run_fallible_blocking_named("capture acquisition workspace", move || {
@@ -5216,7 +5549,10 @@ impl HuggingFaceClient {
             // Auxiliary files have size: None (non-LFS), weight files have size: Some (LFS).
             if !aux_callback_fired && file_info.size.is_some() {
                 aux_callback_fired = true;
-                if aux_complete_callback.is_some() || download_importer.is_some() {
+                // A model on a volume gets its records when it is finished.
+                if volume.is_none()
+                    && (aux_complete_callback.is_some() || download_importer.is_some())
+                {
                     let info = {
                         let downloads = downloads.read().await;
                         downloads.get(download_id).and_then(|state| {
@@ -5519,6 +5855,68 @@ impl HuggingFaceClient {
             info.download_request.bundle_format
                 == Some(crate::models::BundleFormat::DiffusersDirectory)
         });
+        if let Some(volume) = volume {
+            // Its files are not handed over before the model is at home, so
+            // that a drive that goes meanwhile finds a download to resume.
+            drop(operation);
+            let info = completion_info.ok_or_else(|| PumasError::Config {
+                message: "Download import requires completion metadata".into(),
+            })?;
+            let folder = destination.display_path().to_path_buf();
+            let selected = files.to_vec();
+            let fresh = task_context
+                .run_fallible_blocking_named("verify a volume download", move || {
+                    let before = files_seen(&folder, &selected);
+                    Ok::<_, std::convert::Infallible>((|| {
+                        let verified = workspace.seal(&artifact_manifest)?;
+                        super::package_selection::validate_acquired(
+                            &workspace,
+                            &artifact_manifest,
+                            &verified,
+                            diffusers,
+                        )?;
+                        let verified = verified
+                            .into_iter()
+                            .map(|file| (PathBuf::from(file.path), file.bytes, file.sha256))
+                            .collect();
+                        let not_compared = selected
+                            .iter()
+                            .filter(|file| file.sha256.is_none())
+                            .map(|file| PathBuf::from(&file.filename))
+                            .collect();
+                        FreshDownload::new(&folder, &before, verified, &not_compared).map_err(
+                            |changed| PumasError::Validation {
+                                field: "library_volumes".into(),
+                                message: format!(
+                                    "{} was changed after it was downloaded, or cannot be read. \
+                                     If you changed it, move it to another \
+                                     place to keep that version, then resume the download",
+                                    folder.join(changed).display()
+                                ),
+                            },
+                        )
+                    })())
+                })
+                .await
+                .map_err(|error| error.into_pumas_error("Download verification failed"))?
+                .unwrap_or_else(|never| match never {})?;
+            destination.remove_marker(&task_context).await?;
+            drop(destination_guard.take());
+            let revision = revision.clone();
+            volume
+                .finish(
+                    &task_context,
+                    &cancel_flag,
+                    &download_publications,
+                    Verified {
+                        fresh,
+                        info,
+                        revision,
+                    },
+                )
+                .await?;
+            return volume.settle(&task_context, download_id).await;
+        }
         let package_workspace = workspace.clone();
         let use_lease = acquisition
             .files_ready(&task_context, operation, workspace)
@@ -5530,7 +5928,8 @@ impl HuggingFaceClient {
                 // a failed background mutation. Panics remain owned failures.
                 Ok::<_, std::convert::Infallible>(super::package_selection::validate_acquired(
                     &package_workspace,
-                    &package_record,
+                    &package_record.manifest,
+                    &package_record.files,
                     diffusers,
                 ))
             })
@@ -5741,7 +6140,7 @@ impl HuggingFaceClient {
             // Completion releases the destination; the model it published
             // stays named on the completed download.
             if let Some(destination) = state.destination.take() {
-                state.published_model_id = Some(destination.capability().library_model_id());
+                state.published_model_id = Some(destination.library_model_id());
             }
             state.lifecycle_failure_unverified = false;
         }
@@ -5857,6 +6256,16 @@ impl HuggingFaceClient {
                 DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Pausing
             );
             let unverified_lifecycle_failure = state.lifecycle_failure_unverified;
+            let waited_for_volume = state.waits_for_volume.is_some();
+            let expected_files = state
+                .files
+                .iter()
+                .map(|file| ExpectedFile {
+                    relative: PathBuf::from(&file.filename),
+                    sha256: file.sha256.clone(),
+                    git_oid: file.git_oid.clone(),
+                })
+                .collect::<Vec<_>>();
             let admission_attempt = state
                 .admission
                 .as_ref()
@@ -5868,6 +6277,7 @@ impl HuggingFaceClient {
                     .ok_or_else(|| PumasError::Config {
                         message: "Download cancellation authority is unavailable".into(),
                     })?;
+            let volume_target = self.volume_target(&cleanup_destination)?;
             let cleanup_identity = cleanup_destination.identity();
             let cleanup_domain = cleanup_destination.domain();
             let cleanup_files = state
@@ -5892,7 +6302,10 @@ impl HuggingFaceClient {
                 revoked_snapshot: state.revoked_snapshot.clone(),
             });
             let protected_context = context.clone();
-            let configured_root = self.destination_root.clone();
+            let configured_root = self
+                .destination_root
+                .clone()
+                .filter(|_| volume_target.is_none());
             let Some(cancel_prepared) = state.cancel_flag.prepare_cancel() else {
                 return Ok(false);
             };
@@ -5925,31 +6338,59 @@ impl HuggingFaceClient {
                     if !acquired {
                         return;
                     }
+                    // A volume that is away keeps what is on it. That is told
+                    // when it is back.
+                    let mut opened = None;
+                    if let Some(target) = &volume_target {
+                        // Other work goes on while its files are read.
+                        task_context = task_context.without_root_grant();
+                        match target.open(&task_context).await {
+                            Ok(folder) => opened = Some(DownloadDestination::Managed(folder)),
+                            Err(error) => info!(
+                                "Download {finalizer_id} is cancelled without its volume: {error}"
+                            ),
+                        }
+                    }
+                    let out_of_reach = volume_target.is_some() && opened.is_none();
+                    let cleanup_destination = opened.unwrap_or(cleanup_destination);
                     let protected = async {
+                        if out_of_reach {
+                            return Ok(task_context.without_root_grant());
+                        }
                         if let Some(root) = configured_root {
                             task_context = task_context.with_root_grant(root).await?;
                         }
-                        task_context.with_root_grant(cleanup_destination.capability().execution_root()).await
+                        task_context.with_root_grant(cleanup_destination.capability()?.execution_root()).await
                     }.await;
                     let task_context = match protected {
                         Ok(context) => context,
                         Err(error) => {
-                            Self::project_execution_refusal(
-                                &downloads, &download_publications, &finalizer_id,
-                                &task_context, TaskRole::CancelFinalizer, &error,
-                            ).await;
+                            Self::refuse_cancel(&downloads, &download_publications, &finalizer_id, &task_context, &error).await;
                             return;
                         }
                     };
-                    if let Err(error) = assert_no_intent_deletion_claim(
-                        &task_context,
-                        cleanup_destination.capability(),
-                    ).await {
-                        Self::project_execution_refusal(
-                            &downloads, &download_publications, &finalizer_id,
-                            &task_context, TaskRole::CancelFinalizer, &error,
-                        ).await;
+                    let claimed = match cleanup_destination.capability() {
+                        Ok(folder) if volume_target.is_none() => {
+                            assert_no_intent_deletion_claim(&task_context, folder).await
+                        }
+                        _ => Ok(()),
+                    };
+                    if let Err(error) = claimed {
+                        Self::refuse_cancel(&downloads, &download_publications, &finalizer_id, &task_context, &error).await;
                         return;
+                    }
+                    // Before the quarantine below, which holds the library. If
+                    // it fails, or Pumas stops here, the download is still
+                    // recorded, and can go on or be cancelled after a restart.
+                    if let Some(target) = &volume_target {
+                        let folder = (!out_of_reach)
+                            .then(|| cleanup_destination.display_path().to_path_buf());
+                        if let Err(error) =
+                            target.withdraw(&task_context, folder, expected_files).await
+                        {
+                            Self::refuse_cancel(&downloads, &download_publications, &finalizer_id, &task_context, &error).await;
+                            return;
+                        }
                     }
                     let destination_identity = cleanup_destination.identity();
                     let finalizer_generation = task_context.generation().clone();
@@ -5962,7 +6403,10 @@ impl HuggingFaceClient {
                                         && observation.outer_finished_before_replacement
                                         && worker_requires_terminal_projection)
                                     || observation.terminal == TaskTerminal::Panicked
-                                    || observation.nested_failures > 0
+                                    // They failed because the drive was gone.
+                                    || (observation.nested_failures > 0
+                                        && !waited_for_volume
+                                        && !out_of_reach)
                         );
                         let quarantine = if let Some(persistence) = cancellation_persistence.as_ref() {
                             let persistence = persistence.clone();
@@ -5974,7 +6418,7 @@ impl HuggingFaceClient {
                         let already_verified = quarantine.as_ref().is_some_and(|quarantine| quarantine.disposition == LifecycleCleanupDisposition::Verified);
                         let sticky_failure = unverified_lifecycle_failure || predecessor_failed || quarantine.as_ref().is_some_and(|quarantine| quarantine.sticky_failure);
                         let mut filesystem_cleanup_failed = false;
-                        if !quarantine_failed && !already_verified {
+                        if !quarantine_failed && !already_verified && !out_of_reach {
                         for filename in &cleanup_files {
                             if cleanup_destination
                                 .remove_part(&task_context, filename)
@@ -5990,6 +6434,9 @@ impl HuggingFaceClient {
                             .is_err()
                         {
                             filesystem_cleanup_failed = true;
+                        }
+                        if volume_target.is_some() {
+                            remove_empty_folders(&task_context, cleanup_destination.display_path()).await;
                         }
                         }
 
@@ -6020,8 +6467,8 @@ impl HuggingFaceClient {
                             }
                         }
                         if !quarantine_failed && !filesystem_cleanup_failed && !effect_drain_failed && !persistence_cleanup_failed {
-                            let capability = cleanup_destination.capability().clone();
-                            let identity = task_context.run_fallible_blocking_named("observe cancelled acquisition workspace", move || capability.persisted_identity()).await;
+                            let cancelled = cleanup_destination.clone();
+                            let identity = task_context.run_fallible_blocking_named("observe cancelled acquisition workspace", move || cancelled.persisted_identity()).await;
                             if let Ok(Ok(identity)) = identity {
                                 let receipt = cancellation_persistence.as_ref().and_then(|persistence| persistence.admission_attempt.clone()).unwrap_or_else(|| finalizer_id.clone());
                                 if acquisition.withdraw(&task_context,
@@ -6054,6 +6501,7 @@ impl HuggingFaceClient {
                                         DownloadStatus::Cancelled
                                     };
                                     state.task_registered = false;
+                                    state.waits_for_volume = None;
                                     if failed {
                                         state.lifecycle_failure_unverified = true;
                                         state.error = Some(
@@ -6807,6 +7255,8 @@ impl HuggingFaceClient {
                             huggingface_evidence: None,
                             restored_failure: None,
                             notices: Vec::new(),
+                            volume: None,
+                            waits_for_volume: None,
                         },
                     );
                     Some(installed)
@@ -6851,6 +7301,7 @@ impl HuggingFaceClient {
         // Restored active work is displayed as Paused. An explicit user pause
         // must durably distinguish it from interrupted work eligible for intent
         // replay. The flag also wins against an already-inspected auto resume.
+        let mut waited = false;
         let dormant_attempt = {
             let mut downloads = self.downloads.write().await;
             downloads.get_mut(download_id).and_then(|state| {
@@ -6859,6 +7310,7 @@ impl HuggingFaceClient {
                     && !state.ambient_authority_blocked
                     && state.recovery_destination().is_none()
                 {
+                    waited = state.goes_on_with_volume().is_some();
                     state.pause_flag.store(true, Ordering::Release);
                     state
                         .admission
@@ -6890,10 +7342,10 @@ impl HuggingFaceClient {
                 )
                 .await
                 .map_err(|error| error.into_pumas_error("Explicit pause observation failed"))??;
-            if changed {
+            if changed || waited {
                 self.publish_download_snapshot().await;
             }
-            return Ok(changed);
+            return Ok(changed || waited);
         }
         let generation = {
             let mut downloads = self.downloads.write().await;
@@ -6906,7 +7358,9 @@ impl HuggingFaceClient {
             if !matches!(
                 state.status,
                 DownloadStatus::Downloading | DownloadStatus::Queued
-            ) || state.files_completed >= state.files.len()
+            ) || (state.files_completed >= state.files.len()
+                // It has its files, and waits for the drive's records.
+                && state.waits_for_volume.is_none())
             {
                 return Ok(false);
             }
@@ -7260,7 +7714,6 @@ impl HuggingFaceClient {
                     .destination
                     .as_ref()
                     .expect("checked destination")
-                    .capability()
                     .clone(),
                 state.download_request.clone().expect("checked request"),
                 state.revision.clone(),
@@ -7380,13 +7833,24 @@ impl HuggingFaceClient {
             .read()
             .await
             .get(download_id)
-            .and_then(|state| state.destination.as_ref())
-            .map(|destination| destination.capability().clone());
-        if let Some(destination) = destination {
+            .and_then(|state| state.destination.clone());
+        let volume_target = match &destination {
+            Some(destination) => self.volume_target(destination)?,
+            None => None,
+        };
+        let mut opened_volume = None;
+        if let Some(target) = &volume_target {
+            let opened = target.open(&protected_context).await?;
+            protected_context = protected_context
+                .with_root_grant(opened.execution_root())
+                .await?;
+            opened_volume = Some(opened);
+        } else if let Some(destination) = &destination {
+            let destination = destination.capability()?;
             protected_context = protected_context
                 .with_root_grant(destination.execution_root())
                 .await?;
-            assert_no_intent_deletion_claim(&protected_context, &destination).await?;
+            assert_no_intent_deletion_claim(&protected_context, destination).await?;
         }
         let context = &protected_context;
         if let Some(expected_ref) = interrupted_ref {
@@ -7562,6 +8026,14 @@ impl HuggingFaceClient {
             )
             .await;
         prepared_download.persist_queued_status = self.persistence.is_some();
+        let mut resting = None;
+        if let Some(opened) = opened_volume {
+            prepared_download.configured_root = None;
+            prepared_download.volume = volume_target;
+            // Where it is now, which can be another place than before.
+            resting = Some(DownloadDestination::resting(&opened)?);
+            prepared_download.destination = DownloadDestination::Managed(opened);
+        }
         let installed = {
             let mut downloads = self.downloads.write().await;
             let Some(state) = downloads.get_mut(download_id) else {
@@ -7609,6 +8081,11 @@ impl HuggingFaceClient {
                         state.error = None;
                         state.speed = 0.0;
                         state.task_registered = true;
+                        state.waits_for_volume = None;
+                        if let Some(resting) = resting {
+                            state.dest_dir = resting.display_path().to_path_buf();
+                            state.destination = Some(resting);
+                        }
                         Some(installed)
                     }
                     Err(rejected) => {
@@ -7838,7 +8315,7 @@ mod tests {
         let attempt_id = admit_snapshot_fixture(
             store,
             &persisted_recovery_test_state(state),
-            state.destination.as_ref().unwrap().capability(),
+            state.destination.as_ref().unwrap().capability().unwrap(),
         );
         state.admission = Some(super::super::types::AdmittedDownload { attempt_id });
     }
@@ -7914,6 +8391,7 @@ mod tests {
                 huggingface_evidence: None,
                 error: None,
                 notices: Vec::new(),
+                volume: None,
             },
             &root,
         );
@@ -8586,6 +9064,7 @@ mod tests {
                 huggingface_evidence: None,
                 error: None,
                 notices: Vec::new(),
+                volume: None,
             },
             temp.path(),
         );
@@ -9668,6 +10147,7 @@ mod tests {
                 huggingface_evidence: None,
                 error: None,
                 notices: Vec::new(),
+                volume: None,
             },
             domain: DownloadAdmissionDomain::Ambient,
             destination: client
@@ -10154,6 +10634,7 @@ mod tests {
                 huggingface_evidence: None,
                 error: None,
                 notices: Vec::new(),
+                volume: None,
             };
             let attempt = admit_snapshot_at_root(persistence, &snapshot, temp.path());
             let before = std::fs::read(temp.path().join("downloads.json")).unwrap();
@@ -10354,7 +10835,7 @@ mod tests {
             .unwrap();
         let token = crate::model_library::DownloadRecoveryToken::parse(ticket.token()).unwrap();
         match verify_download_recovery_ticket(library_root, &record, &token).unwrap() {
-            DownloadRecoveryVerification::Verified(verified) => verified,
+            DownloadRecoveryVerification::Verified(verified) => *verified,
             _ => panic!("recovery fixture must verify"),
         }
     }
@@ -10794,6 +11275,8 @@ mod tests {
             huggingface_evidence: None,
             restored_failure: None,
             notices: Vec::new(),
+            volume: None,
+            waits_for_volume: None,
         }
     }
 
@@ -10861,7 +11344,7 @@ mod tests {
         );
         // Completion releases the destination and keeps the model it published.
         let destination = state.destination.take().unwrap();
-        state.published_model_id = Some(destination.capability().library_model_id());
+        state.published_model_id = Some(destination.library_model_id());
         assert_eq!(
             progress_from_state(&state).library_model_id.as_deref(),
             Some("llm/acme/model")
@@ -10910,6 +11393,7 @@ mod tests {
             huggingface_evidence: None,
             error: None,
             notices: Vec::new(),
+            volume: None,
         }
     }
 
@@ -14045,6 +14529,7 @@ mod tests {
             huggingface_evidence: None,
             error: None,
             notices: Vec::new(),
+            volume: None,
         };
         admit_snapshot_fixture(&persistence, &original, &verified.destination);
         let mut client = HuggingFaceClient::new(temp.path().join("cache")).unwrap();
@@ -15141,6 +15626,7 @@ mod tests {
             huggingface_evidence: None,
             error: None,
             notices: Vec::new(),
+            volume: None,
         };
         let attempt = admit_snapshot_at_root(&persistence, &snapshot, &library_root);
         std::fs::write(
@@ -15188,7 +15674,7 @@ mod tests {
                     })??;
                 let managed = DownloadDestination::Managed(destination);
                 managed.prepare(&context).await?;
-                let capability = managed.capability().clone();
+                let capability = managed.capability().unwrap().clone();
                 let execution_lease = context.held_execution_lease()?;
                 let workspace = context
                     .run_fallible_blocking_named(
@@ -15404,6 +15890,7 @@ mod tests {
             huggingface_evidence: None,
             error: None,
             notices: Vec::new(),
+            volume: None,
         };
         let attempt = admit_snapshot_at_root(&persistence, &snapshot, &library_root);
         std::fs::write(
@@ -15447,7 +15934,7 @@ mod tests {
                     })??;
                 let managed = DownloadDestination::Managed(destination);
                 managed.prepare(&context).await?;
-                let capability = managed.capability().clone();
+                let capability = managed.capability().unwrap().clone();
                 let execution_lease = context.held_execution_lease()?;
                 let workspace = context
                     .run_fallible_blocking_named(
@@ -21273,6 +21760,8 @@ mod tests {
                 huggingface_evidence: None,
                 restored_failure: None,
                 notices: Vec::new(),
+                volume: None,
+                waits_for_volume: None,
             },
         );
 
@@ -21364,6 +21853,8 @@ mod tests {
                 huggingface_evidence: None,
                 restored_failure: None,
                 notices: Vec::new(),
+                volume: None,
+                waits_for_volume: None,
             },
         );
         assert!(matches!(
@@ -21402,6 +21893,7 @@ mod tests {
                 huggingface_evidence: None,
                 error: None,
                 notices: Vec::new(),
+                volume: None,
             },
             root,
         );
@@ -22071,6 +22563,7 @@ mod tests {
             huggingface_evidence: None,
             error: None,
             notices: Vec::new(),
+            volume: None,
         };
         let mut follower = head.clone();
         follower.download_id = "verified-cleanup-follower".into();
@@ -22389,6 +22882,8 @@ mod tests {
                     huggingface_evidence: None,
                     restored_failure: None,
                     notices: Vec::new(),
+                    volume: None,
+                    waits_for_volume: None,
                 },
             );
         }
@@ -22481,6 +22976,8 @@ mod tests {
                     huggingface_evidence: None,
                     restored_failure: None,
                     notices: Vec::new(),
+                    volume: None,
+                    waits_for_volume: None,
                 },
             );
         }
@@ -22570,6 +23067,8 @@ mod tests {
                     huggingface_evidence: None,
                     restored_failure: None,
                     notices: Vec::new(),
+                    volume: None,
+                    waits_for_volume: None,
                 },
             );
         }
@@ -22632,6 +23131,7 @@ mod tests {
                 huggingface_evidence: None,
                 error: None,
                 notices: Vec::new(),
+                volume: None,
             },
             tmp.path(),
         );
@@ -22684,6 +23184,8 @@ mod tests {
                     huggingface_evidence: None,
                     restored_failure: None,
                     notices: Vec::new(),
+                    volume: None,
+                    waits_for_volume: None,
                 },
             );
         }
@@ -22977,6 +23479,7 @@ mod tests {
                 huggingface_evidence: None,
                 error: None,
                 notices: Vec::new(),
+                volume: None,
             },
             tmp.path(),
         );
@@ -23042,6 +23545,7 @@ mod tests {
                 huggingface_evidence: None,
                 error: None,
                 notices: Vec::new(),
+                volume: None,
             },
             tmp.path(),
         );
@@ -23235,6 +23739,7 @@ mod tests {
                     huggingface_evidence: None,
                     error: None,
                     notices: Vec::new(),
+                    volume: None,
                 },
                 temp.path(),
             );
@@ -23336,6 +23841,8 @@ mod tests {
                     huggingface_evidence: None,
                     restored_failure: None,
                     notices: Vec::new(),
+                    volume: None,
+                    waits_for_volume: None,
                 },
             );
         }

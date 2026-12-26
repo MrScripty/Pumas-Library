@@ -9,18 +9,20 @@
 //! One model is done at a time, under the library's lock. Where its folder is
 //! tells recovery what is left: under `payloads/` the model is started again,
 //! under `library/` the links of the main drive are finished.
+use super::volume_downloads::FreshDownload;
 use super::volume_homes::{is_volume_refusal, DATABASE_BYTES};
 use super::*;
 use crate::index::{ModelHome, VolumeIndex};
+use crate::model_library::download_recovery::RootExecutionGrant;
 use crate::model_library::volumes::filesystem::keeps_renamed_folders;
 use crate::model_library::volumes::homes::{complete, make_parents, rename_folder, Use};
 use crate::model_library::volumes::journal::hash_file;
 use crate::model_library::volumes::{HeldBackModel, VolumeCompletion};
 
-type Attempt<T> = std::result::Result<T, NotNow>;
+pub(super) type Attempt<T> = std::result::Result<T, NotNow>;
 
 /// Why a model was not completed.
-enum NotNow {
+pub(super) enum NotNow {
     /// It works as before, and is tried again later.
     HeldBack(VolumeRefusal),
     /// Pumas is closing, or stopped part way: recovery goes on.
@@ -90,7 +92,7 @@ impl ModelLibrary {
             progress.current = Some(model_id.clone());
             self.report_completion(volume, &progress);
             let started = Instant::now();
-            match self.complete_model(volume, root, &model_id, &payload_id, control) {
+            match self.complete_model(volume, root, &model_id, &payload_id, None, control) {
                 Ok(()) => {
                     if control.gentle {
                         // The library was held for this model. Let whoever
@@ -169,15 +171,32 @@ impl ModelLibrary {
         Ok(models)
     }
 
-    fn complete_model(
+    /// `fresh` is a model that a download has just brought, with the
+    /// download's grant of the library. It can be fetched again, so it gets its
+    /// home on every filesystem, unless something else is among its files.
+    pub(super) fn complete_model(
         &self,
         volume: &RegisteredVolume,
         root: &Path,
         model_id: &str,
         payload_id: &str,
+        fresh: Option<(&FreshDownload, &Arc<RootExecutionGrant>)>,
         control: &CopyControl,
     ) -> Attempt<()> {
-        self.volume_can_be_completed(volume, root)?;
+        let unsafe_rename = match self.volume_can_be_completed(volume, root) {
+            Err(NotNow::HeldBack(refusal))
+                if fresh.is_some() && refusal.code == VolumeRefusalCode::UnsafeRename =>
+            {
+                Some(refusal)
+            }
+            other => {
+                other?;
+                None
+            }
+        };
+        let only = fresh
+            .filter(|_| unsafe_rename.is_some())
+            .map(|(fresh, _)| fresh);
         let model_dir = self.library_root.join(model_id);
         let authority = self
             .mutation_authority()
@@ -187,7 +206,13 @@ impl ModelLibrary {
             if control.cancelled() {
                 return Err(NotNow::Stopped("Pumas is closing".into()));
             }
-            match authority.protect_metadata(&targets) {
+            let held = match fresh {
+                Some((_, grant)) => {
+                    authority.protect_metadata_under_grant(&targets, Arc::clone(grant))
+                }
+                None => authority.protect_metadata(&targets),
+            };
+            match held {
                 Ok(mut guard) => {
                     guard.mark_started();
                     break guard;
@@ -203,6 +228,13 @@ impl ModelLibrary {
         };
         let _homes = lock(&self.volumes.homes_lock);
         let manifest = self.check_model_of_v0_9(volume, root, model_id, &model_dir, payload_id)?;
+        if let (Some(refusal), Some((fresh, _))) = (unsafe_rename, fresh) {
+            // The folder may be the only copy of whatever else is in it.
+            let folder = PlacedCopy::Payload(payload_id.to_string()).dir(root);
+            if !fresh.is_all_of(&model_dir, &folder).unwrap_or(false) {
+                return Err(refusal.into());
+            }
+        }
         let mut journal = MoveJournal {
             files: manifest.files,
             ..new_journal(
@@ -216,14 +248,17 @@ impl ModelLibrary {
             )
         };
         let folder = PlacedCopy::Payload(payload_id.to_string()).dir(root);
-        let Err(error) = self.complete_checked(volume, &mut journal) else {
+        let Err(error) = self.complete_checked(volume, &mut journal, only) else {
             self.after_switch(model_id);
             return Ok(());
         };
         if cfg!(test) && error.to_string().contains("stopped at: ") {
             return Err(NotNow::Stopped(error.to_string()));
         }
-        let refusal = self.why_not_completed(&journal, &error);
+        let refusal = match &error {
+            PumasError::VolumeRefused { code, reason } => VolumeRefusal::new(*code, reason.clone()),
+            _ => self.why_not_completed(&journal, &error),
+        };
         if folder.is_dir() {
             // Nothing changed for the model: start again another time. If the
             // folder is out of sight, recovery sees where it is.
@@ -402,7 +437,14 @@ impl ModelLibrary {
     }
 
     /// The five steps of ADR 0019 §9. Each can be repeated.
-    fn complete_checked(&self, volume: &RegisteredVolume, journal: &mut MoveJournal) -> Result<()> {
+    /// The folder is renamed only while it has nothing but the files of
+    /// `only`, when that is given.
+    fn complete_checked(
+        &self,
+        volume: &RegisteredVolume,
+        journal: &mut MoveJournal,
+        only: Option<&FreshDownload>,
+    ) -> Result<()> {
         let model_id = journal.model_id.clone();
         let root = journal.volume_root.clone();
         let folder = PlacedCopy::Payload(journal.payload_id.clone()).dir(&root);
@@ -430,6 +472,21 @@ impl ModelLibrary {
             // New loads wait until the links are right again.
             let _loads = self.volumes.hold_loads();
             let home = home_dir(&root, &model_id);
+            if let Some(fresh) = only {
+                if !fresh
+                    .is_all_of(&journal.model_dir, &folder)
+                    .unwrap_or(false)
+                {
+                    return Err(PumasError::VolumeRefused {
+                        code: VolumeRefusalCode::UnsafeRename,
+                        reason: format!(
+                            "a file of {model_id} was written or added while it was given its \
+                             home, and {} can lose a folder that is renamed",
+                            volume.label
+                        ),
+                    });
+                }
+            }
             rename_folder(&folder, &home)?;
             self.require_home_in_place(journal, &home)?;
             self.volumes.stop("migrate: folder renamed")?;

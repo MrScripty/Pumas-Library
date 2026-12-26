@@ -459,7 +459,7 @@ pub(crate) fn library_volumes_fixtures(
             "move_model_to_volume_refused",
             serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
                 code: VolumeRefusalCode::InsufficientSpace,
-                reason: "Second drive has 1.0 GiB free; the move needs 7.5 GiB".into(),
+                reason: "Second drive has 1.0 GiB free, and 7.5 GiB is needed".into(),
             }))?,
         ),
         (

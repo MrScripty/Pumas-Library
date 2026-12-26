@@ -35,6 +35,7 @@ thiserror = { workspace = true }
 
 # Logging
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true, optional = true }
 
 # System information
 sysinfo = { workspace = true }
@@ -190,7 +191,7 @@ onnx-runtime = ["dep:half", "dep:ort", "dep:libloading", "dep:tokenizers", "nvid
 # Read the host NVIDIA driver's CUDA support (it is never installed by Pumas).
 nvidia-driver = ["dep:libloading"]
 hf-client = []       # HuggingFace model search & download
-test-support = ["hf-client", "isolated-secrets"] # Explicit integration-fixture admission; not a runtime importer
+test-support = ["hf-client", "isolated-secrets", "dep:tracing-subscriber"] # Explicit integration-fixture admission; not a runtime importer
 # Test builds only: secrets go to an in-memory store that reports no keychain,
 # and the Hugging Face client reads no token file or variable of the developer
 # (ADR 0016). Enabled for this crate's own tests below and by test-support.

@@ -11,6 +11,7 @@
 //! `trust_remote_code=False` and `local_files_only=True`.
 
 use crate::models::{MetadataArtifactRef, ModelDocumentFormat, ModelMetadata};
+use crate::providers::output_parsers::NAMED_TEMPLATES_DIR;
 use crate::{PumasError, Result};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -168,6 +169,7 @@ impl CompanionScope {
         }
         let directory = parent_dir(path);
         self.directories.contains(directory)
+            || directory == NAMED_TEMPLATES_DIR
             || directory == CUSTOM_GENERATE_DIR
             || directory.starts_with("custom_generate/")
     }
@@ -788,6 +790,7 @@ mod tests {
         assert!(scope.contains("README.md"));
         assert!(scope.contains("onnx/README.md"));
         assert!(scope.contains("custom_generate/generate.py"));
+        assert!(scope.contains("additional_chat_templates/tool_use.jinja"));
         assert!(!scope.contains("other/README.md"));
         assert!(CompanionScope::whole_repository().contains("other/README.md"));
     }

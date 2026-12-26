@@ -536,6 +536,38 @@ async fn a_weight_of_another_size_is_reported_and_not_used() {
     );
 }
 
+/// As on Windows while a program has one of its files open.
+#[tokio::test]
+async fn a_renamed_model_whose_folder_cannot_follow_yet_is_not_called_gone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let homed = Homed::new().await;
+    let new_id = "llm/acme/renamed";
+    let new_dir = homed.fixture.library_root.join(new_id);
+    let parent = homed.home().parent().unwrap().to_path_buf();
+    let allow = |mode| {
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    if std::fs::write(parent.join("probe"), b"").is_ok() {
+        return; // This user may write anywhere.
+    }
+    std::fs::rename(&homed.dir, &new_dir).unwrap();
+    let _ = homed.library().index_model_dir(&new_dir).await;
+    read_again(&homed);
+    let codes = homed.codes().await;
+    allow(0o755);
+    assert!(
+        !codes.contains(&LibraryVolumeIssueCode::ModelGone),
+        "{codes:?}"
+    );
+    assert!(!codes.is_empty(), "it says what is wrong");
+    reads_whole(&new_dir, "through the links");
+    read_again(&homed);
+    both_agree(homed.library(), &homed.root(), new_id);
+    assert!(homed.codes().await.is_empty());
+}
+
 #[tokio::test]
 async fn a_renamed_model_keeps_its_home_under_its_new_name() {
     let homed = Homed::new().await;

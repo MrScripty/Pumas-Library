@@ -545,6 +545,30 @@ async fn a_folder_copied_with_its_links_holds_the_model_back_unlisted_or_not() {
 }
 
 #[tokio::test]
+async fn a_folder_another_program_takes_away_keeps_its_links_and_is_found_again() {
+    let old = Old::new().await;
+    let link = old.fixture.library_root.join(MODEL).join(FILES[0]);
+    let before = std::fs::read_link(&link).unwrap();
+    let aside = old.fixture.drive.with_file_name("aside");
+    let (from, to) = (old.payload_dir(), aside.clone());
+    *lock(&old.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+        if step == "migrate: records copied" && from.exists() {
+            std::fs::rename(&from, &to).unwrap();
+        }
+    }));
+    assert!(old.pass(), "tried again later");
+    *lock(&old.library().volumes.at_step) = None;
+    assert_eq!(std::fs::read_link(&link).unwrap(), before);
+    let held = &old.progress().held_back[0];
+    assert_eq!(held.model_id, MODEL, "{}", held.reason);
+    std::fs::rename(&aside, old.payload_dir()).unwrap();
+    let mut old = old;
+    old.restart().await;
+    old.pass();
+    old.done(&[MODEL, OTHER]);
+}
+
+#[tokio::test]
 async fn a_weight_added_after_the_move_goes_along() {
     let old = Old::new().await;
     let added = old.fixture.library_root.join(MODEL).join("late.gguf");

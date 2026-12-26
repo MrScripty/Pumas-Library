@@ -429,7 +429,9 @@ impl ModelLibrary {
         {
             // New loads wait until the links are right again.
             let _loads = self.volumes.hold_loads();
-            rename_folder(&folder, &home_dir(&root, &model_id))?;
+            let home = home_dir(&root, &model_id);
+            rename_folder(&folder, &home)?;
+            self.require_home_in_place(journal, &home)?;
             self.volumes.stop("migrate: folder renamed")?;
             self.finish_links(journal)?;
         }

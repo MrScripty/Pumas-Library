@@ -18,8 +18,10 @@ enum Shape {
     Texts,
     /// An object of plain values.
     PlainObject,
-    /// The same, with a text or a list of texts in its "stop".
+    /// Those of [`OPTIONS`], with a text or a list of texts in "stop".
     Options,
+    /// Few texts, or one of as few letters: an engine does some work for each.
+    Names,
     /// How likely each token is: an object, or llama.cpp's list of pairs.
     LogitBias,
     /// One text, or one list of tokens: a runtime runs several at once.
@@ -99,7 +101,6 @@ const CONNECTOR_CHAT: Fields = &[
     ("think", Shape::Plain),
     ("thinking", Shape::PlainObject),
     ("options", Shape::Options),
-    ("keep_alive", Shape::Plain),
     ("metadata", Shape::PlainObject),
     ("modalities", Shape::Texts),
     ("prompt_cache_key", Shape::Plain),
@@ -109,7 +110,7 @@ const CONNECTOR_CHAT: Fields = &[
     ("verbosity", Shape::Plain),
     ("reasoning_format", Shape::Plain),
     ("grammar", Shape::Plain),
-    ("samplers", Shape::Texts),
+    ("samplers", Shape::Names),
     ("typical_p", Shape::Plain),
     ("min_keep", Shape::Plain),
     ("repeat_last_n", Shape::Plain),
@@ -124,8 +125,76 @@ const CONNECTOR_CHAT: Fields = &[
     ("dry_base", Shape::Plain),
     ("dry_allowed_length", Shape::Plain),
     ("dry_penalty_last_n", Shape::Plain),
-    ("dry_sequence_breakers", Shape::Texts),
+    ("dry_sequence_breakers", Shape::Names),
 ];
+
+/// What clients call a wish for another answer that nothing here fulfils, and
+/// what to send instead, if there is something. A caller learns of these; any
+/// other field that is not listed is left out without a word.
+type Wishes = &'static [(&'static str, &'static str)];
+
+const CHAT_WISHES: Wishes = &[
+    ("format", "send \"response_format\" instead"),
+    ("guided_choice", "send \"grammar\" instead"),
+    ("guided_grammar", "send \"grammar\" instead"),
+    ("guided_json", "send \"response_format\" instead"),
+    ("guided_regex", "send \"grammar\" instead"),
+    ("json_schema", "send \"response_format\" instead"),
+    ("structured_outputs", "send \"response_format\" instead"),
+];
+
+const IMAGE_WISHES: Wishes = &[
+    ("cfg_scale", ""),
+    ("guidance", ""),
+    ("guidance_scale", ""),
+    ("negative_prompt", ""),
+    ("num_inference_steps", ""),
+    ("quality", ""),
+    ("sampler", ""),
+    ("scheduler", ""),
+    ("size", "send \"width\" and \"height\" instead"),
+    ("steps", ""),
+    ("strength", ""),
+    ("style", ""),
+];
+
+const SPEECH_WISHES: Wishes = &[("instructions", ""), ("language", "")];
+
+/// The options of Ollama that a chat may hold. Others say how its engine loads
+/// a model, such as "num_ctx", or what this list has under another name.
+const OPTIONS: &[&str] = &[
+    "frequency_penalty",
+    "min_p",
+    "mirostat",
+    "mirostat_eta",
+    "mirostat_tau",
+    "num_predict",
+    "penalize_newline",
+    "presence_penalty",
+    "repeat_last_n",
+    "repeat_penalty",
+    "seed",
+    "stop",
+    "temperature",
+    "tfs_z",
+    "top_k",
+    "top_p",
+    "typical_p",
+];
+
+/// How many of the last tokens a penalty looks at. An engine makes room for as
+/// many, and -1 stands for its whole context.
+const LOOKS_BACK: &[&str] = &["dry_penalty_last_n", "repeat_last_n"];
+
+/// The same for a model whose context is not known.
+const MOST_TOKENS_BACK: u64 = 128 * 1024;
+
+/// How many other tokens a runtime lists for each of the answer, as OpenAI has
+/// it.
+const MOST_LOGPROBS: u64 = 20;
+
+/// The names in a list for which an engine does some work each.
+const MOST_NAMES: usize = 32;
 
 /// What clients and engines call media outside a message.
 const MEDIA: &[&str] = &[
@@ -264,6 +333,15 @@ pub(crate) fn check_fields(
     };
     drop_empty(body);
     body.retain(|_, value| value.as_object().is_none_or(|object| !object.is_empty()));
+    if from == Sender::Connector {
+        let wishes = match rules {
+            BodyRules::Chat => CHAT_WISHES,
+            BodyRules::Image => IMAGE_WISHES,
+            BodyRules::Speech => SPEECH_WISHES,
+            _ => &[],
+        };
+        check_wishes(wishes, body)?;
+    }
     let shape_of = |name: &str| {
         let mut fields = lists.iter().copied().flatten();
         fields
@@ -278,6 +356,75 @@ pub(crate) fn check_fields(
         }
     }
     body.retain(|name, _| shape_of(name).is_some());
+    Ok(())
+}
+
+/// Hold the numbers by which an engine makes room, in a chat that a connector
+/// brings and that was checked, to what the model can use: `context` tokens, if
+/// that is known.
+pub(crate) fn bound_numbers(
+    body: &mut Map<String, Value>,
+    context: Option<u64>,
+) -> Result<(), Refusal> {
+    let most = context
+        .filter(|tokens| *tokens > 0)
+        .unwrap_or(MOST_TOKENS_BACK);
+    look_back_at_most(body, most)?;
+    if let Some(Value::Object(options)) = body.get_mut("options") {
+        look_back_at_most(options, most)?;
+    }
+    for name in ["logprobs", "top_logprobs"] {
+        let fits = |value: &Value| match value {
+            Value::Bool(_) => true,
+            value => value.as_u64().is_some_and(|count| count <= MOST_LOGPROBS),
+        };
+        if !body.get(name).is_none_or(fits) {
+            return Err(format!(
+                "\"{name}\" must be a whole number up to {MOST_LOGPROBS}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Looking back further than the context has the same effect as all of it.
+fn look_back_at_most(object: &mut Map<String, Value>, most: u64) -> Result<(), Refusal> {
+    for name in LOOKS_BACK {
+        let Some(value) = object.get_mut(*name) else {
+            continue;
+        };
+        match (value.as_i64(), value.as_u64()) {
+            (Some(-1), _) => {}
+            (_, Some(tokens)) if tokens <= most => {}
+            (_, Some(_)) => *value = json!(most),
+            _ => {
+                return Err(format!(
+                    "\"{name}\" must be a whole number of tokens, or -1 for the whole context"
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a wish that would be left out. One that holds nothing, or leaves it to
+/// the model, is no wish.
+fn check_wishes(wishes: Wishes, body: &mut Map<String, Value>) -> Result<(), Refusal> {
+    for (name, instead) in wishes {
+        let Some(value) = body.remove(*name) else {
+            continue;
+        };
+        if value != "" && value != "auto" {
+            let instead = match *instead {
+                "" => "leave it out",
+                instead => instead,
+            };
+            return Err(format!(
+                "the field \"{name}\" is not accepted, and the answer would be another one \
+                 without it; {instead}"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -348,13 +495,34 @@ fn check_shape(shape: Shape, from: Sender, name: &str, value: &mut Value) -> Res
                 .is_some_and(|object| object.values().all(is_plain)),
             "an object of plain values",
         ),
-        Shape::Options => must(
-            value.as_object().is_some_and(|object| {
-                object.iter().all(|(name, value)| {
-                    is_plain(value) || (name == "stop" && all(value, Value::is_string))
-                })
-            }),
-            "an object of plain values, or a list of texts in \"stop\"",
+        Shape::Options => {
+            let options = value
+                .as_object_mut()
+                .ok_or_else(|| format!("{name} must be an object"))?;
+            if let Some((media, _)) = options.iter().find(|(key, value)| is_media(key, value)) {
+                return Err(format!(
+                    "the field {} is not accepted in {name}",
+                    shown(media)
+                ));
+            }
+            options.retain(|key, _| OPTIONS.contains(&key.as_str()));
+            let holds = options.iter().all(|(key, value)| {
+                is_plain(value) || (key == "stop" && all(value, Value::is_string))
+            });
+            must(
+                holds,
+                "an object of plain values, or a list of texts in \"stop\"",
+            )
+        }
+        Shape::Names => must(
+            match value {
+                Value::String(names) => names.chars().count() <= MOST_NAMES,
+                Value::Array(names) => {
+                    names.len() <= MOST_NAMES && names.iter().all(Value::is_string)
+                }
+                _ => false,
+            },
+            &format!("a list of at most {MOST_NAMES} texts"),
         ),
         Shape::LogitBias => must(
             all(value, |pair| all(pair, is_plain))
@@ -1019,6 +1187,130 @@ mod tests {
         let mut best = chat(json!({"best_of": 4}));
         check(BodyRules::Chat, Sender::Connector, &mut best).unwrap();
         assert_eq!(best, chat(json!({})));
+    }
+
+    #[test]
+    fn a_wish_that_would_be_left_out_is_refused_by_name() {
+        for (rules, name, value, instead) in [
+            (
+                BodyRules::Image,
+                "negative_prompt",
+                json!("rain"),
+                "leave it out",
+            ),
+            (BodyRules::Image, "steps", json!(30), "leave it out"),
+            (BodyRules::Image, "size", json!("64x64"), "\"width\""),
+            (
+                BodyRules::Speech,
+                "instructions",
+                json!("slow"),
+                "leave it out",
+            ),
+            (
+                BodyRules::Chat,
+                "json_schema",
+                json!({"type": "object"}),
+                "\"response_format\"",
+            ),
+            (
+                BodyRules::Chat,
+                "format",
+                json!("json"),
+                "\"response_format\"",
+            ),
+            (BodyRules::Chat, "guided_grammar", json!("a"), "\"grammar\""),
+        ] {
+            let with = |value: Value| json!({"model": "m", name: value});
+            let reason = check(rules, Sender::Connector, &mut with(value)).unwrap_err();
+            assert!(
+                reason.contains(&format!("the field \"{name}\" is not accepted")),
+                "{reason}"
+            );
+            assert!(reason.contains(instead), "{reason}");
+            // Nothing is wished for here.
+            for value in [json!(null), json!(""), json!("auto"), json!({})] {
+                let mut body = with(value);
+                check(rules, Sender::Connector, &mut body).unwrap();
+                assert_eq!(body, json!({"model": "m"}));
+            }
+        }
+        // A grammar is passed on.
+        let mut body = chat(json!({"grammar": "root ::= \"a\""}));
+        let sent = body.clone();
+        let rules = BodyRules::Chat;
+        check(rules, Sender::Connector, &mut body).unwrap();
+        assert_eq!(body, sent);
+    }
+
+    #[test]
+    fn numbers_by_which_an_engine_makes_room_are_held_to_the_context() {
+        let bounded = |body: Value, context| {
+            let mut body = body;
+            bound_numbers(body.as_object_mut().unwrap(), context).map(|()| body)
+        };
+        for name in ["repeat_last_n", "dry_penalty_last_n"] {
+            for (asked, context, given) in [
+                (json!(-1), Some(4096), json!(-1)),
+                (json!(0), Some(4096), json!(0)),
+                (json!(4096), Some(4096), json!(4096)),
+                (json!(2_000_000_000), Some(4096), json!(4096)),
+                (json!(u64::MAX), Some(4096), json!(4096)),
+                (json!(2_000_000_000), None, json!(MOST_TOKENS_BACK)),
+                (json!(2_000_000_000), Some(0), json!(MOST_TOKENS_BACK)),
+            ] {
+                let body = bounded(json!({name: asked, "options": {name: asked}}), context);
+                assert_eq!(
+                    body.unwrap(),
+                    json!({name: given, "options": {name: given}})
+                );
+            }
+            for wrong in [json!(-2), json!(1e12), json!("64"), json!(true)] {
+                for body in [json!({name: wrong}), json!({"options": {name: wrong}})] {
+                    let reason = bounded(body, Some(4096)).unwrap_err();
+                    assert!(reason.contains(name), "{reason}");
+                }
+            }
+        }
+        for name in ["logprobs", "top_logprobs"] {
+            for fits in [json!(true), json!(false), json!(0), json!(20)] {
+                assert!(bounded(json!({name: fits}), None).is_ok());
+            }
+            for wrong in [json!(21), json!(-1), json!("5")] {
+                assert!(bounded(json!({name: wrong}), None).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn only_options_for_an_answer_are_passed_on_and_lists_of_names_are_short() {
+        let rules = BodyRules::Chat;
+        let kept = json!({"temperature": 0.5, "repeat_last_n": 64, "stop": ["a"]});
+        let mut options = kept.clone();
+        for (name, value) in [
+            ("num_ctx", json!(1 << 30)),
+            ("num_batch", json!(1 << 30)),
+            ("num_gpu", json!(99)),
+            ("num_thread", json!(999)),
+            ("use_mmap", json!(false)),
+        ] {
+            options[name] = value;
+        }
+        let mut body = chat(json!({"options": options, "keep_alive": -1}));
+        check(rules, Sender::Connector, &mut body).unwrap();
+        assert_eq!(body, chat(json!({"options": kept})));
+
+        for name in ["samplers", "dry_sequence_breakers"] {
+            for short in [json!("edkypmxt"), json!(vec!["top_k"; 32])] {
+                let mut body = chat(json!({name: short}));
+                check(rules, Sender::Connector, &mut body).unwrap();
+                assert_eq!(body[name], short);
+            }
+            for long in [json!("e".repeat(33)), json!(vec!["top_k"; 33])] {
+                let reason =
+                    check(rules, Sender::Connector, &mut chat(json!({name: long}))).unwrap_err();
+                assert!(reason.contains("at most 32"), "{reason}");
+            }
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@ use super::settings::requested_host;
 use crate::access::{refusal, Caller};
 use crate::contract::model_operations::ErrorCode;
 use crate::gateway_admission::{held_until_delivered, GATEWAY_RETRY_AFTER_SECONDS};
-use crate::handlers::{self, FilesFor, Readers};
+use crate::handlers::{self, FilesFor, Readers, Unread};
 use crate::http_rejection::{method_not_allowed, route_not_found, HttpRejection};
 use crate::http_transport::RequestDisconnect;
 use crate::request_record::{record_request, RequestRecord};
@@ -416,7 +416,13 @@ async fn check_body(
                                         "requests from the network, some of them large",
                                     )
                                 }
-                                Err(reason) => {
+                                Err(Unread::Busy) => {
+                                    return at_capacity(
+                                        Readers::PLACES as usize,
+                                        "requests from the network whose files are being read",
+                                    )
+                                }
+                                Err(Unread::Refused(reason)) => {
                                     return refuse(
                                         StatusCode::BAD_REQUEST,
                                         ErrorCode::InvalidRequest,

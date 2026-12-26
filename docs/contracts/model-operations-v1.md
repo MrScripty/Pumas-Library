@@ -230,9 +230,36 @@ The owner can open these routes to containers and other computers
   all is scaled down, and its mask alike. It loses its colour profile, so one in a
   wide colour space, as some phones take, looks slightly paler to the model. A file
   it cannot read, or not within 60 seconds, is refused with the reason (400), and
-  so is video. Requests for a cloud model follow the provider's rules instead.
+  so is video. So is a lossless WebP that needs more memory than there is for it.
+  Waiting as long for the files of other requests ends in 503 with `Retry-After`.
+  Requests for a cloud model follow the provider's rules instead.
 - The number of requests at once is lower, in total and for each key: 503 with
   `Retry-After`.
+
+### Through a connector
+
+A connector such as Community Tokens brings requests of other people for chat,
+images, speech and transcriptions with the models the owner shares. Their clients
+add fields of their own, so for a local model:
+
+- Only the fields Pumas lists for the route reach the runtime. An unknown field is
+  left out, at the top level, in a message and in any other object, and the caller
+  is not told.
+- A field is refused with its name (400, `field_not_allowed`) when the answer
+  would be another one without it: media where the route takes none; `n` other
+  than 1; for a chat `format`, `json_schema`, `structured_outputs`, `guided_json`,
+  `guided_choice`, `guided_grammar` and `guided_regex` (send `response_format` or
+  `grammar`); for an image `negative_prompt`, `steps`, `num_inference_steps`,
+  `guidance`, `guidance_scale`, `cfg_scale`, `sampler`, `scheduler`, `strength`,
+  `size` (send `width` and `height`), `quality` and `style`; for speech
+  `instructions` and `language`. One that is empty or `"auto"` is left out.
+- Of Ollama's `options`, those that shape the answer are kept. Those that say how
+  a model is loaded, such as `num_ctx`, are left out.
+- `repeat_last_n` and `dry_penalty_last_n` are lowered to the model's context, or
+  to 131,072 tokens when that is not known; -1 stands for the whole context.
+  `top_logprobs` may be up to 20. `samplers` and `dry_sequence_breakers` may hold
+  up to 32 names.
+- The rules for media are those of the network, with places and memory of its own.
 
 ## Usage records
 

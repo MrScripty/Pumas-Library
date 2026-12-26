@@ -44,7 +44,7 @@ use axum::{
 };
 #[cfg(test)]
 pub(crate) use fresh_media::samples;
-pub(crate) use fresh_media::{rewrite_files, Readers};
+pub(crate) use fresh_media::{rewrite_files, Readers, Unread};
 use pumas_library::{
     models::{RuntimeProviderId, ServedModelStatus},
     remote_providers::DiscoveredRemoteModel,

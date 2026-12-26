@@ -605,6 +605,38 @@ async fn a_runtime_gets_files_that_pumas_wrote() {
     assert!(network.pumas.sent_to_runtime().is_empty());
 }
 
+/// Its own files are not at fault, so the caller is told to come back.
+#[tokio::test]
+async fn a_request_that_waits_too_long_for_the_files_of_others_is_told_to_retry() {
+    use crate::handlers::samples;
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let network = Network::plain().await;
+    let png = samples::encoded(&samples::picture(), image::ImageFormat::Png);
+    let url = format!("data:image/png;base64,{}", STANDARD.encode(png));
+    let mut body = chat("writer");
+    body["messages"][0]["content"] = json!([{"type": "image_url", "image_url": {"url": url}}]);
+    let _all = super::routes::READERS.all().await;
+    let request = network
+        .request(Method::POST, "/v1/chat/completions")
+        .bearer_auth(&network.key)
+        .json(&body);
+    let waiting = tokio::spawn(request.send());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished());
+    // As if the time to wait were over, however far the request had come.
+    while !waiting.is_finished() {
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        tokio::time::resume();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let answer = waiting.await.unwrap().unwrap();
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer.headers().contains_key("retry-after"));
+    let answer = answer.text().await.unwrap();
+    assert!(answer.contains("files are being read"), "{answer}");
+}
+
 /// While a request waits for its picture to be read, nothing else would end it.
 #[tokio::test]
 async fn a_request_whose_files_are_being_read_ends_when_pumas_quits() {

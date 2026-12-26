@@ -959,7 +959,7 @@ async fn a_listed_field_is_checked_and_one_that_holds_nothing_is_left_out() {
             "response_format",
             json!({"type": "json_object", "schema": {"$ref": "other.json"}}),
         ),
-        ("options", json!({"a": {"b": 1}})),
+        ("options", json!({"stop": {"b": 1}})),
     ] {
         let mut body = json!({"model": "llama", "messages": []});
         body[field] = value;
@@ -1092,6 +1092,58 @@ async fn photos_arrive_smaller_and_upright_and_a_chat_may_hold_many_pictures() {
     }
     let read = pictures_of(vec![data_url(ImageFormat::Png); 6]).await;
     assert_eq!(read, vec![samples::picture(); 6]);
+}
+
+#[tokio::test]
+async fn a_chat_looks_back_no_further_than_the_context_of_its_model() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let (status, answer) = fixture
+        .chat(
+            json!({"model": "llama", "messages": [], "repeat_last_n": 2_000_000_000,
+            "dry_penalty_last_n": -1, "options": {"repeat_last_n": 64}}),
+        )
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+    let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(sent["repeat_last_n"], 8192);
+    assert_eq!(sent["dry_penalty_last_n"], -1);
+    assert_eq!(sent["options"]["repeat_last_n"], 64);
+
+    let (status, answer) = fixture
+        .chat(json!({"model": "llama", "messages": [], "top_logprobs": 5000}))
+        .await;
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(answer["error"]["code"], "field_not_allowed");
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+/// Its own files are not at fault, so the caller is told to come back.
+#[tokio::test]
+async fn a_call_that_waits_too_long_for_the_files_of_others_is_told_the_box_is_busy() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let part = json!({"type": "image_url", "image_url": {"url": data_url(ImageFormat::Png)}});
+    let body = json!({"model": "llama", "messages": [{"role": "user", "content": [part]}]});
+    let _all = READERS.all().await;
+    let mut in_flight = fixture.handle.watch_in_flight();
+    let request = fixture.request(reqwest::Method::POST, "/v1/chat/completions");
+    let call = tokio::spawn(request.json(&body).send());
+    in_flight.wait_for(|count| *count == 1).await.unwrap();
+    // As if the time to wait were over, however far the request had come.
+    while !call.is_finished() {
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        tokio::time::resume();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let answer = call.await.unwrap().unwrap();
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer.headers().contains_key("retry-after"));
+    let answer: Value = answer.json().await.unwrap();
+    assert_eq!(answer["error"]["code"], "box_busy");
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    let refused = fixture.count_coded(ConnectorEndpoint::Chat, Outcome::Refused, Some(BUSY_CODE));
+    assert_eq!(refused.await, 1);
 }
 
 /// While a call waits for its picture to be read, nothing else would end it.

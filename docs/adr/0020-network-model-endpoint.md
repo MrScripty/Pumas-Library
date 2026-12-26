@@ -163,20 +163,25 @@ closed, and the answer says that it would be on again at the next start.
 
 **What a request may contain.** The runtimes' own servers stay on loopback, and
 nothing is relayed to them except a request Pumas built or checked. On this
-listener, a body may hold only the fields listed for its route, and media must
-be inside the request. A part that names a URL or a file is refused. A runtime
-never gets such media as it was sent: Pumas decodes each picture and recording
-and passes on a PNG or a WAV that it wrote. It does so only once the key may use
-the model. Large pictures are scaled down, and what reading them takes in memory
-is counted beforehand. A picture's colour profile is not passed on. Reading ends
-when the caller leaves or Pumas quits, and these requests do not wait for the
-files of a connector's callers. Video is refused, because Pumas cannot decode it.
-Files for a cloud model go to the provider by the rules of its plugin. The same
-rules hold for calls to local models that a connector brings. Their clients add
-fields of their own, so there a field Pumas does not know is left out rather than
-refused, at the top level as inside a message, and never reaches the runtime.
-Refused is what would change the request if it were left out: media in a field
-where the route takes none, and `n` above 1.
+listener, a body may hold only the fields listed for its route, and media must be
+inside the request. A part that names a URL or a file is refused. A runtime never
+gets such media as it was sent: Pumas decodes each picture and recording and
+passes on a PNG or a WAV that it wrote. It does so only once the key may use the
+model. Large pictures are scaled down, and what reading them takes in memory is
+counted beforehand. A picture's colour profile is not passed on. Reading ends when
+the caller leaves or Pumas quits, and these requests do not wait for the files of
+a connector's callers. Video is refused, because Pumas cannot decode it. Files for
+a cloud model go to the provider by the rules of its plugin. The same rules hold
+for calls to local models that a connector brings. Their clients add fields of
+their own, so there a field Pumas does not know is left out rather than refused,
+at the top level as inside a message, and never reaches the runtime. The caller is
+not told, except of a field that Pumas knows to ask for another answer: media
+where the route takes none, `n` above 1, and those that the
+[contract](../contracts/model-operations-v1.md#through-a-connector) lists, such as
+`negative_prompt` for an image, `instructions` for speech and `json_schema` for a
+chat. Those are refused by name. Numbers by which a runtime makes room are held to
+the model's context. Waiting too long for the files of other requests is answered
+as being busy (503), and a file that itself takes too long is refused.
 
 **Records.** Requests are in the usage ledger under the key that made them, and
 count against its budgets. Logs hold no keys, prompts, answers or bodies.

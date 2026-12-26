@@ -452,6 +452,13 @@ async fn a_recording_cannot_make_ffmpeg_open_an_address_or_another_file() {
     let (_root, state) = torch_audio_state(&endpoint, "audio").await;
     let canary = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = canary.local_addr().unwrap().to_string();
+    let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = opened.clone();
+    tokio::spawn(async move {
+        while canary.accept().await.is_ok() {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
     let manifest = manifest(&address);
     let tagged = |rest: &[u8]| [&b"ID3\x04\0\0\0\0\0\0"[..], rest].concat();
     for file in [
@@ -476,8 +483,8 @@ async fn a_recording_cannot_make_ffmpeg_open_an_address_or_another_file() {
             assert!(!response.status().is_success());
         }
     }
-    let opened = tokio::time::timeout(std::time::Duration::from_millis(300), canary.accept()).await;
-    assert!(opened.is_err(), "FFmpeg opened the address in a recording");
+    let opened = opened.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(opened, 0, "FFmpeg opened the address in a recording");
     assert!(seen.lock().unwrap().is_empty());
 }
 

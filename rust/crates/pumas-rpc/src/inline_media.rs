@@ -47,15 +47,26 @@ fn media_field(name: &str) -> Option<Media> {
     })
 }
 
+/// The fields whose content a runtime only reads as text or as a schema. What a
+/// tool takes may well be called "image".
+fn is_text_only(name: &str) -> bool {
+    matches!(
+        name,
+        "tools" | "functions" | "arguments" | "response_format" | "metadata"
+    )
+}
+
 /// Check every file inside `body`, a request for a runtime. A file at an
 /// address is not inside it, and passes: who may send one is decided where the
 /// request comes in.
 pub(crate) fn check(body: &Value) -> Result<(), String> {
     match body {
         Value::Object(fields) => fields.iter().try_for_each(|(name, value)| {
-            match media_field(name) {
-                Some(media) => check_field(name, media, value)?,
-                None => {}
+            if is_text_only(name) {
+                return Ok(());
+            }
+            if let Some(media) = media_field(name) {
+                check_field(name, media, value)?;
             }
             check(value)
         }),
@@ -295,7 +306,10 @@ mod tests {
             json!({"input": ["a", "b"], "image_url": null}),
             // A tool can have an argument of such a name.
             json!({"tools": [{"function": {"parameters": {"properties":
-                {"image_url": {"type": "string"}, "image": {"type": "string"}}}}}]}),
+                {"image_url": {"type": "string"}, "image": {"default": "cat.png"}}},
+                "examples": [{"image": "cat.png"}]}}]}),
+            json!({"messages": [{"role": "assistant", "tool_calls": [{"function":
+                {"name": "draw", "arguments": {"image": "cat.png"}}}]}]}),
         ] {
             assert_eq!(check(&body), Ok(()), "{body}");
         }

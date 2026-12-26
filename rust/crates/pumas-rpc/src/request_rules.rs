@@ -33,8 +33,8 @@ enum Shape {
     FunctionChoice,
     ResponseFormat,
     TemplateVariables,
-    /// 1 or nothing on the network: each further answer would take another of
-    /// the runtime's slots, the owner's included.
+    /// 1 or nothing: each further answer would take another of the runtime's
+    /// slots, the owner's included.
     One,
 }
 
@@ -207,8 +207,8 @@ pub(crate) fn check_fields(
             .flat_map(|fields| fields.iter())
             .find(|(field, _)| field == name);
         match listed {
+            _ if from == Sender::Connector && names_nothing(value) => {}
             Some((_, shape)) => check_shape(*shape, from, &shown(name), value)?,
-            None if from == Sender::Connector && names_nothing(value) => {}
             None => return Err(not_accepted(name)),
         }
     }
@@ -296,7 +296,7 @@ fn check_shape(shape: Shape, from: Sender, name: &str, value: &mut Value) -> Res
         Shape::Document => must(is_document(value), "text"),
         Shape::Documents => must(all(value, is_document), "a list of texts"),
         Shape::One => must(
-            value.as_u64() == Some(1) || (from == Sender::Connector && value.is_u64()),
+            value.as_u64() == Some(1),
             "1; send one request for each answer",
         ),
         Shape::Messages => {

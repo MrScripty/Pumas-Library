@@ -866,7 +866,7 @@ async fn what_community_tokens_callers_send_is_passed_on() {
                     "function_call": {"name": "f", "arguments": "{}"}}],
                 "functions": [function], "function_call": {"name": "f"},
                 "metadata": {"a": "b"}, "service_tier": "auto", "store": false,
-                "a_new_number": 1, "a_new_list": [1, [2]], "a_new_switch": true}),
+                "logit_bias": [[5, -1]], "a_new_number": 1, "a_new_list": [1, [2]], "a_new_switch": true}),
         ),
         (
             "/v1/images/generations",

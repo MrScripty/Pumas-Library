@@ -645,12 +645,19 @@ the owner money:
   or requests does not limit the cost. Every other budget that covers the
   connector still applies.
 - **A largest request.** A model is offered only when the longest prompt and
-  answer it takes have a known cost. A model without a price, or whose provider
-  states no context window, is not offered.
+  answer it takes have a known cost. A model without a price of today, or whose
+  provider states no context window, is not offered: today that is every model
+  of OpenAI and of Ollama's cloud. Nor is one that can do paid work by itself:
+  a model with a price for web searches, and one that OpenRouter lists without
+  a fixed price because it passes the request on to a model of its choice. A
+  web search that the owner's OpenRouter account adds to each request is turned
+  off for every caller but the owner, unless the account forbids that.
 - **Withdrawn before it refuses.** The model leaves the connector's list as
   soon as what is spent leaves no room for that largest request, and returns
   when the budget resets, is raised, or the price or provider comes back. What
-  running requests hold does not withdraw it: a caller is told to try again.
+  running requests hold does not withdraw it: a caller is told to try again. A
+  request whose caller leaves early is charged at all it could have cost, so a
+  few of them can use up a small budget.
 - **Chat with text only.** The listener writes each request anew from a closed
   list of fields, and each answer too, so a caller can neither add to the cost
   nor read the cost, the provider or its words.
@@ -659,7 +666,8 @@ the owner money:
   account, that they pay and answer for them, and that its terms may forbid
   sharing.
 - **Taken back at once.** A call that runs ends when the owner turns off the
-  provider, the grant, the budget, the notice or sharing.
+  provider, the grant, the budget or sharing, also when its caller has stopped
+  reading. A notice whose text changes has to be accepted again.
 - **No loop.** Besides a provider that names the network it shares
   (`remote.sharedNetwork`), no model is shared from an address the owner
   entered for a provider, or from one that belongs to the connector's network.

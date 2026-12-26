@@ -182,6 +182,33 @@ fn a_stream_always_asks_for_its_figures() {
 }
 
 #[test]
+fn what_the_owners_account_adds_is_turned_off_for_others() {
+    let manifest = manifest("openrouter");
+    for endpoint in [GatewayEndpointKey::Chat, GatewayEndpointKey::Completion] {
+        for is_owner in [true, false] {
+            let body = json!({"messages": [{"role": "user", "content": "hi"}], "prompt": "hi"});
+            let Value::Object(mut body) = body else {
+                unreachable!()
+            };
+            body.remove(match endpoint {
+                GatewayEndpointKey::Chat => "prompt",
+                _ => "messages",
+            });
+            let call = adapter(&manifest).unwrap().call(Asked {
+                manifest: &manifest,
+                model: &model(),
+                endpoint,
+                body,
+                is_owner,
+            });
+            let sent = call.unwrap().body.get("plugins").cloned();
+            let off = json!([{"id": "web", "enabled": false}]);
+            assert_eq!(sent, (!is_owner).then_some(off));
+        }
+    }
+}
+
+#[test]
 fn a_request_without_a_limit_gets_the_one_that_is_reserved() {
     let ask = |model: &RemoteModel, fields: Value| {
         let manifest = manifest("openrouter");
@@ -274,6 +301,10 @@ fn a_model_that_may_make_images_is_reserved_at_their_price() {
     assert_eq!((shape.output, shape.uncounted), (both.into(), None));
     // A price for each image bounds nothing when nobody says how many.
     let mut model = priced("output_image");
+    // It makes images also when only that price says so: "$0.039 per image*".
+    model.pricing.as_mut().unwrap().prices[1].condition = None;
+    let shape = most.shape(&model, 30);
+    assert!(shape.output.contains(&RemoteModality::Image) && shape.uncounted.is_some());
     model.output_modalities = Some(both.to_vec());
     assert!(most.shape(&model, 30).uncounted.is_some());
 }

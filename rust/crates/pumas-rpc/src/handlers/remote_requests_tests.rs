@@ -648,6 +648,8 @@ async fn a_refusal_is_told_once_without_the_key_and_with_when_to_come_back() {
                 assert_eq!(totals.unsettled.is_none(), released, "{what}");
             }
             assert!(!holds(&pumas.files(), KEY), "{what}");
+            let said = format!("\"refused_with\":{status}");
+            assert_eq!(holds(&pumas.files(), &said), released, "{what}");
             let shown = format!("{:?}", pumas.state.remote_providers.list().await);
             assert!(!shown.contains(KEY), "{what}: {shown}");
             // A read that works ends the state the refusal left.
@@ -1018,6 +1020,55 @@ async fn a_stream_that_breaks_after_its_figures_stays_unsettled() {
         assert_eq!(totals.unsettled.unwrap().requests, 1);
         assert!(totals.cost.is_empty(), "{:?}", totals.cost);
     }
+}
+
+#[tokio::test]
+async fn an_answer_that_never_finished_leaves_a_stream_unsettled() {
+    let other = |finish: Value| {
+        let choice = json!({"index": 1, "delta": {"content": "b"}, "finish_reason": finish});
+        format!("data: {}\n\n", json!({"choices": [choice]}))
+    };
+    for (second, whole) in [
+        (Some(other(Value::Null)), false),
+        (Some(other(json!("stop"))), true),
+        // Some providers give one answer however many are asked for.
+        (None, true),
+    ] {
+        let pumas = Pumas::granted(&case("openrouter")).await;
+        let mut answer = streamed("openrouter");
+        if let Some(second) = second {
+            answer.pieces.insert(0, second);
+        }
+        pumas.api.answers_with(answer);
+        let request = with(with(chat(&pumas.id), "stream", json!(true)), "n", json!(2));
+        let text = pumas.stream(CHAT, request).await;
+        assert_eq!(text.contains("[DONE]"), whole, "{text}");
+        assert_eq!(text.contains("pumas_error"), !whole, "{text}");
+        let totals = pumas.report().await.totals;
+        assert_eq!(totals.unsettled.is_none(), whole);
+    }
+}
+
+#[tokio::test]
+async fn images_in_an_answer_are_counted() {
+    let image = json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}});
+    let pumas = Pumas::granted(&case("openrouter")).await;
+    let mut whole = serde_json::from_str::<Value>(&answered("openrouter").pieces[0]).unwrap();
+    whole["choices"][0]["message"]["images"] = json!([image, image]);
+    pumas.api.answers_with(ModelAnswer {
+        pieces: vec![whole.to_string()],
+        ..answered("openrouter")
+    });
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+    let mut answer = streamed("openrouter");
+    let chunk = json!({"choices": [{"index": 0, "delta": {"images": [image]}}]});
+    answer.pieces.insert(0, format!("data: {chunk}\n\n"));
+    pumas.api.answers_with(answer);
+    let request = with(chat(&pumas.id), "stream", json!(true));
+    assert!(pumas.stream(CHAT, request).await.contains("[DONE]"));
+    let totals = pumas.report().await.totals;
+    assert_eq!(totals.usage[&pumas_library::usage::UsageUnit::Images], 3.0);
+    assert!(totals.unsettled.is_none());
 }
 
 #[tokio::test]

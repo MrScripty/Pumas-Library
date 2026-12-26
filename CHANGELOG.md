@@ -18,7 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   when it resets. Callers can send text chats only. They see neither the
   provider nor the cost, and calls that run end when you take back the model, the
   provider, the budget or sharing. A model that comes from the network itself is
-  never shared again.
+  never shared again. Models whose longest request has no known cost cannot be
+  shared: those of OpenAI and Ollama's cloud, whose lists do not say how long a
+  request can be, and those of OpenRouter with a price for web searches.
 - Budgets and the cost of cloud models in the app. The Usage page shows what
   requests cost and where each figure comes from, and says which requests have an
   unknown or unsettled cost. Budgets are set there, on the Cloud models page for
@@ -35,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   budget is refused with `budget_exceeded` before anything is sent, and the
   headers `X-Pumas-Max-Cost`, `X-Pumas-Group-Max-Cost` and
   `X-Pumas-App-Max-Cost` let a caller limit its own spending.
+  **No live provider has been used yet:** this was tested only against servers
+  that answer as the providers document. Before you rely on it, use a key with
+  a spending limit of its own and a budget of $1, compare the price of a model,
+  the cost of one short answer and that of a stopped one with the provider's
+  page, and see a budget refuse. [Cloud models](docs/cloud-models.md) lists the
+  checks. A request that a provider refuses with 503 is not charged here but may
+  still be on its bill, so the record of a refusal that is not charged keeps the
+  HTTP status.
 - Budgets for cloud models, in US dollars, tokens, images or requests, for a
   day, a week, a month, a number of days or in total. A budget covers a
   provider, a caller, a user label or everything. What a request can cost at

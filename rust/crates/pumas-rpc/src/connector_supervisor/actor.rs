@@ -1136,8 +1136,7 @@ impl Actor {
             }
             if !chats {
                 return Some(
-                    "cloud models are shared for chat only, so allow chat requests first"
-                        .into(),
+                    "cloud models are shared for chat only, so allow chat requests first".into(),
                 );
             }
             let refusal = self.host.cloud().cannot_start(&self.id, &model.model_id);
@@ -1243,12 +1242,18 @@ impl Actor {
         let picks = params
             .picked_models
             .as_deref()
-            .map(|picks| policy::validate_picks(picks, false))
+            .map(|picks| policy::validate_picks(picks, false, &[]))
             .transpose()?;
         let cloud = params
             .picked_cloud_models
             .as_deref()
-            .map(|picks| policy::validate_picks(picks, true))
+            .map(|named| {
+                let beside = match &picks {
+                    Some(library) => library.clone(),
+                    None => policy::copies(&self.picks, false),
+                };
+                policy::validate_picks(named, true, &beside)
+            })
             .transpose()?;
         let endpoints = params
             .allowed_endpoints

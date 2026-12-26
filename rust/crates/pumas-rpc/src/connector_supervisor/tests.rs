@@ -2150,6 +2150,22 @@ async fn cloud_models_are_picked_beside_the_library_models() {
         json!([{"model_id": CLOUD_MODEL, "alias": "one:free", "offered": true,
             "most_per_request": "0.012"}])
     );
+    // The same model of another provider gets a name of its own.
+    let other = "anthropic:one:free";
+    harness.host.cloud.offer_now(other);
+    let both = json!({"connector_id": CONNECTOR, "picked_cloud_models": [
+        {"model_id": CLOUD_MODEL, "alias": "one:free"}, {"model_id": other}]});
+    let both = Command::SetPolicy(Box::new(serde_json::from_value(both).unwrap()));
+    let outcome = harness.command(both).await;
+    let named = &outcome["status"]["policy"]["picked_cloud_models"];
+    let names: Vec<_> = (named.as_array().unwrap().iter())
+        .map(|pick| pick["alias"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2, "{outcome}");
+    assert!(names.contains(&"one:free") && names.contains(&"one:free-2"));
+    let outcome = harness.command(cloud_pick(None)).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+
     let settings = harness.settings();
     assert_eq!(settings["picked_models"].as_array().unwrap().len(), 1);
     assert!(!settings.to_string().contains("openrouter"), "{settings}");

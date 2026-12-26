@@ -366,10 +366,19 @@ pub(crate) fn bound_numbers(
     body: &mut Map<String, Value>,
     context: Option<u64>,
 ) -> Result<(), Refusal> {
-    let most = context
-        .filter(|tokens| *tokens > 0)
-        .unwrap_or(MOST_TOKENS_BACK);
+    let context = context.filter(|tokens| *tokens > 0);
+    let most = context.unwrap_or(MOST_TOKENS_BACK);
     look_back_at_most(body, most)?;
+    // llama.cpp, which reads them here, takes only a number of tokens; Ollama
+    // knows -1 in its options.
+    for name in LOOKS_BACK {
+        if body.get(*name).and_then(Value::as_i64) == Some(-1) {
+            body.remove(*name);
+            if let Some(tokens) = context {
+                body.insert((*name).into(), json!(tokens));
+            }
+        }
+    }
     if let Some(Value::Object(options)) = body.get_mut("options") {
         look_back_at_most(options, most)?;
     }
@@ -1250,7 +1259,6 @@ mod tests {
         };
         for name in ["repeat_last_n", "dry_penalty_last_n"] {
             for (asked, context, given) in [
-                (json!(-1), Some(4096), json!(-1)),
                 (json!(0), Some(4096), json!(0)),
                 (json!(4096), Some(4096), json!(4096)),
                 (json!(2_000_000_000), Some(4096), json!(4096)),
@@ -1262,6 +1270,18 @@ mod tests {
                 assert_eq!(
                     body.unwrap(),
                     json!({name: given, "options": {name: given}})
+                );
+            }
+            // The whole context, which only Ollama's options have a number for.
+            let whole = json!({name: -1, "options": {name: -1}});
+            assert_eq!(
+                bounded(whole.clone(), Some(4096)).unwrap(),
+                json!({name: 4096, "options": {name: -1}})
+            );
+            for unknown in [None, Some(0)] {
+                assert_eq!(
+                    bounded(whole.clone(), unknown).unwrap(),
+                    json!({"options": {name: -1}})
                 );
             }
             for wrong in [json!(-2), json!(1e12), json!("64"), json!(true)] {

@@ -17,31 +17,36 @@ const PART: u64 = GROWING * 5 * 64;
 /// distances. The first has one more for each remembered colour.
 const SYMBOLS: [usize; 5] = [256 + 24, 256, 256, 256, 40];
 
+/// Set in the header of the extended form when the file is an animation.
+const ANIMATED: u8 = 0x02;
+
 /// The bytes for the tables of a WebP file with a picture of `size`; 0 for one
 /// without lossless data. Counting ends above `most`. None for a file that the
-/// decoder cannot read either.
+/// decoder cannot read either, or that has frames and does not say so.
 pub(super) fn memory(file: &[u8], size: Size, most: u64) -> Option<u64> {
-    let mut tables = 0;
-    for (name, block) in webp_blocks(file.get(12..)?) {
-        tables += match name {
-            // Only the first frame of an animation is read: its place and size,
-            // then its blocks.
-            b"ANMF" => {
-                let side = |at: usize| {
-                    let bytes = block.get(at..at + 3)?;
-                    Some(1 + u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]))
-                };
-                let frame = (side(6)?, side(9)?);
-                let mut inner = 0;
-                for (name, block) in webp_blocks(block.get(16..)?) {
-                    inner += of_block(name, block, frame, most)?;
-                }
-                return Some(tables + inner);
-            }
-            _ => of_block(name, block, size, most)?,
-        };
+    let blocks = || webp_blocks(file.get(12..).unwrap_or_default());
+    let animated = match blocks().next()? {
+        (b"VP8X", header) => header.first()? & ANIMATED != 0,
+        _ => false,
+    };
+    let frame = blocks().find(|(name, _)| *name == b"ANMF");
+    match (animated, frame) {
+        // Only the first frame of an animation is read, and no still picture
+        // beside it: its place and size, then its colours or their alpha.
+        (true, Some((_, frame))) => {
+            let side = |at: usize| {
+                let bytes = frame.get(at..at + 3)?;
+                Some(1 + u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]))
+            };
+            let size = (side(6)?, side(9)?);
+            let (name, block) = webp_blocks(frame.get(16..)?).next()?;
+            of_block(name, block, size, most)
+        }
+        (false, None) => blocks()
+            .map(|(name, block)| of_block(name, block, size, most))
+            .sum(),
+        _ => None,
     }
-    Some(tables)
 }
 
 fn of_block(name: &[u8], block: &[u8], size: Size, most: u64) -> Option<u64> {
@@ -81,6 +86,11 @@ impl<'a> Bits<'a> {
             held: 0,
             count: 0,
         }
+    }
+
+    /// How many bits are still to be read.
+    fn left(&self) -> usize {
+        8 * self.rest.len() + self.count as usize
     }
 
     fn take(&mut self, count: u32) -> Option<u32> {
@@ -281,12 +291,10 @@ fn picture(bits: &mut Bits<'_>, mut size: Size, most: u64) -> Option<u64> {
 fn small_picture(bits: &mut Bits<'_>, (width, height): Size) -> Option<u32> {
     let colors = colors(bits)?;
     let [green, red, blue, alpha, distance] = codes(bits, colors)?;
-    let single = [&green, &red, &blue, &alpha]
-        .iter()
-        .all(|code| code.symbols.len() == 1);
     let mut left = u64::from(width) * u64::from(height);
     let mut largest = 0;
     while left > 0 {
+        let before = bits.left();
         match green.next(bits)? {
             low @ ..256 => {
                 let high = red.next(bits)?;
@@ -294,9 +302,6 @@ fn small_picture(bits: &mut Bits<'_>, (width, height): Size) -> Option<u32> {
                 alpha.next(bits)?;
                 largest = largest.max(u32::from(high) << 8 | u32::from(low));
                 left -= 1;
-                if single {
-                    break;
-                }
             }
             // Earlier pixels once more: how many, and from where.
             length @ 256..280 => {
@@ -306,6 +311,10 @@ fn small_picture(bits: &mut Bits<'_>, (width, height): Size) -> Option<u32> {
             }
             // A remembered colour, which was there before.
             _ => left -= 1,
+        }
+        // Codes with one symbol take no bits, so all the rest is the same.
+        if bits.left() == before {
+            break;
         }
     }
     Some(largest)
@@ -338,6 +347,21 @@ pub(super) mod tests {
         /// A code with one symbol.
         fn only(&mut self, symbol: u32) -> &mut Self {
             self.put(0b101, 3).put(symbol, 8)
+        }
+
+        /// The same for a symbol from 256 to 338, which has a longer form.
+        fn only_high(&mut self, symbol: u32) -> &mut Self {
+            // The lengths 1 and 18, a run of zeros, have codes of one bit.
+            self.put(0, 1).put(0, 4);
+            for length in [0, 1, 0, 1] {
+                self.put(length, 3);
+            }
+            // Four of them follow: 2 + 2, in 2 + 2 * 0 bits.
+            self.put(1, 1).put(0, 3).put(2, 2);
+            for zeros in [100, 100, symbol - 200] {
+                self.put(1, 1).put(zeros - 11, 7);
+            }
+            self.put(0, 1)
         }
 
         /// A code whose first eleven symbols take 1, 2 and so on to 10 bits, and 10.
@@ -417,5 +441,27 @@ pub(super) mod tests {
         let most = 1 << 20;
         let some = memory(&file, (64, 48), most).unwrap();
         assert!((most..2 * most).contains(&some), "{some}");
+    }
+
+    #[test]
+    fn a_small_picture_that_takes_no_bits_is_passed_at_once() {
+        // Too many pixels to pass one by one.
+        let size = (u32::MAX, u32::MAX);
+        // A colour, an earlier pixel once more, and both remembered colours.
+        for (green, largest) in [(7, 0x0307), (256, 0), (280, 0), (281, 0)] {
+            let mut bits = Writer::default();
+            bits.put(1, 1).put(1, 4);
+            if green < 256 {
+                bits.only(green);
+            } else {
+                bits.only_high(green);
+            }
+            bits.only(3).only(0).only(0).only(0).put(0b1011, 4);
+            let bytes = bits.bytes();
+            let mut bits = Bits::new(&bytes);
+            assert_eq!(small_picture(&mut bits, size), Some(largest), "{green}");
+            // What comes after it is next.
+            assert_eq!(bits.take(4), Some(0b1011), "{green}");
+        }
     }
 }

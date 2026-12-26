@@ -90,13 +90,19 @@ pub(crate) async fn rewrite_files(
     };
     tokio::time::timeout_at(end, rewritten)
         .await
-        .unwrap_or_else(|_| {
-            Err(Unread::Refused(format!(
-                "the files in this request were not read within {} seconds; send fewer or smaller \
-                 files",
-                ffmpeg::TIME_LIMIT.as_secs()
-            )))
-        })
+        .unwrap_or_else(|_| Err(too_slow()))
+}
+
+fn too_slow() -> Unread {
+    Unread::Refused(format!(
+        "the files in this request were not read within {} seconds; send fewer or smaller files",
+        ffmpeg::TIME_LIMIT.as_secs()
+    ))
+}
+
+/// For each of many files that take no time by themselves.
+fn in_time(end: Instant) -> Result<(), Unread> {
+    (Instant::now() < end).then_some(()).ok_or_else(too_slow)
 }
 
 async fn rewrite(
@@ -117,6 +123,7 @@ async fn rewrite(
     let mut largest = usize::MAX;
     let mut masked = false;
     for file in files {
+        in_time(end)?;
         match file {
             File::Picture(url) => {
                 pictures.push(data_of(url.as_str().unwrap_or_default()).to_owned());
@@ -140,17 +147,16 @@ async fn rewrite(
     }
     // Every size is known before the first picture is read, so one that is too
     // large costs nothing, and each gets its part of the room.
-    let pictures = reading(turn.clone(), move || {
-        let plan = |data: String| {
+    let mut planned = Vec::new();
+    for data in pictures {
+        in_time(end)?;
+        let plan = move || {
             let plan = Plan::of(&decoded(&data)?)?;
             Ok(Arc::new(Picture { plan, data }))
         };
-        pictures
-            .into_iter()
-            .map(plan)
-            .collect::<Result<Vec<_>, String>>()
-    })
-    .await?;
+        planned.push(reading(turn.clone(), plan).await?);
+    }
+    let pictures = planned;
     let mut pixels: u64 = pictures.iter().map(|picture| picture.plan.pixels()).sum();
     let mut places = places.into_iter();
     // A mask has the size of its picture, so the two are scaled alike.
@@ -535,6 +541,22 @@ mod tests {
         let mut body = chat(&[image_part(&png)]);
         let found = files(BodyRules::Chat, body.as_object_mut().unwrap());
         rewrite_files(found, 0, &OTHER).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn files_that_are_still_to_be_looked_at_after_the_time_are_not() {
+        static OWN: Readers = Readers::new();
+        let png = samples::encoded(&samples::picture(), ImageFormat::Png);
+        let mut body = chat(&vec![image_part(&png); 3]);
+        let before = body.clone();
+        let found = files(BodyRules::Chat, body.as_object_mut().unwrap());
+        let end = Instant::now();
+        let turn = Arc::new(share_of(&OWN.places, 1, end).await.unwrap());
+        let refused = rewrite(found, 0, &OWN.memory, turn, end).await;
+        assert!(told(refused.unwrap_err()).contains("were not read within"));
+        assert_eq!(body, before);
+        // Its place is free again.
+        assert_eq!(OWN.places.available_permits(), Readers::PLACES as usize);
     }
 
     #[tokio::test]

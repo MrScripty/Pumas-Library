@@ -3330,6 +3330,21 @@ mod tests {
             let scan = start_scan(&api, ReconcileScope::Model("llm/test/stray.gguf".into()));
             assert!(scan.await.await.unwrap().is_err());
         }
+        // A model that is still being copied into the library: its header is
+        // cut off.
+        let copied = api
+            .primary()
+            .model_library
+            .library_root()
+            .join("llm/test/copied");
+        std::fs::create_dir_all(&copied).unwrap();
+        let mut cut_off = 4096_u64.to_le_bytes().to_vec();
+        cut_off.extend(br#"{"model.embed_tokens.weight":"#);
+        std::fs::write(copied.join("model.safetensors"), cut_off).unwrap();
+        let scan = start_scan(&api, ReconcileScope::Model("llm/test/copied".into()));
+        assert!(scan.await.await.unwrap().is_err());
+        assert!(!copied.join("metadata.json").exists());
+        let _ = start_scan(&api, ReconcileScope::AllModels).await.await;
         api.shutdown_instance().await.unwrap();
         assert!(registry.list_instances().unwrap().is_empty());
     }

@@ -116,8 +116,9 @@ the records along, removes it (`index/model_index/model_records.rs`).
 
 Shutdown waits for a scan that still works. A scan that failed, or that ends
 early because Pumas closes, is only logged, since the next start scans again.
-A failed move of a model, also one that a scan started, still fails shutdown and
-keeps the instance entry.
+This includes a model that cannot be registered because its files cannot be read.
+A change that failed after it began, such as the move of a model, still fails
+shutdown and keeps the instance entry, also when a scan started it.
 
 The index grows only with its contents. `index/model_index/content_change.rs`
 decides whether something meaningful changed; without that, no history or feed

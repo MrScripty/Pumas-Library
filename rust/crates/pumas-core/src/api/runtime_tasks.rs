@@ -238,11 +238,12 @@ impl RuntimeTasks {
             let result = match outcome {
                 Ok(Ok(value)) => Ok(value),
                 Ok(Err(error)) => {
-                    if failures == Failures::FailShutdown {
-                        archive_failure(
+                    match failures {
+                        Failures::FailShutdown => archive_failure(
                             &inner,
                             format!("owned operation `{operation}` failed: {error}"),
-                        );
+                        ),
+                        Failures::Logged => log_repeatable_failure(operation, &error),
                     }
                     Err(error)
                 }
@@ -255,9 +256,7 @@ impl RuntimeTasks {
                     Err(owner_failure(&message))
                 }
             };
-            let mut closing = false;
             if let Ok(mut state) = inner.lock() {
-                closing = state.closed;
                 if let Some(entry) = state.operations.get_mut(&operation_id) {
                     entry.accepting_nested = false;
                 }
@@ -265,16 +264,8 @@ impl RuntimeTasks {
                 archive_failure(&inner, format!("owned operation `{operation}` poisoned owner"));
             }
             if let Err(Err(error)) = result_tx.send(result) {
-                match failures {
-                    Failures::FailShutdown => {
-                        tracing::error!(operation, error = %error, "unclaimed owned runtime operation error");
-                    }
-                    Failures::Logged if closing => {
-                        tracing::debug!(operation, %error, "Ended early because its owner closes");
-                    }
-                    Failures::Logged => {
-                        tracing::warn!(operation, %error, "Failed; it is done again later");
-                    }
+                if failures == Failures::FailShutdown {
+                    tracing::error!(operation, error = %error, "unclaimed owned runtime operation error");
                 }
             }
         });
@@ -678,8 +669,22 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
         .unwrap_or_else(|| "non-string panic payload".to_string())
 }
 
+const OWNER_CLOSED: &str = "runtime task owner is closed";
+
 fn owner_closed() -> PumasError {
-    owner_failure("runtime task owner is closed")
+    owner_failure(OWNER_CLOSED)
+}
+
+/// Logged also when a caller receives the error, which may pass on less of it.
+fn log_repeatable_failure(operation: &str, error: &PumasError) {
+    match error {
+        PumasError::Other(message) if message == OWNER_CLOSED => {
+            tracing::debug!(operation, "Ended early because its owner closes");
+        }
+        // Ordinary: the caller waits for the library and tries again.
+        PumasError::DownloadRootBusy => tracing::debug!(operation, %error, "Not done now"),
+        error => tracing::warn!(operation, %error, "Failed; the next start does it again"),
+    }
 }
 
 fn stale_context() -> PumasError {
@@ -692,7 +697,8 @@ fn owner_failure(message: &str) -> PumasError {
 
 #[cfg(test)]
 mod tests {
-    use super::RuntimeTasks;
+    use super::{RuntimeTasks, OWNER_CLOSED};
+    use crate::test_logs::CapturedLogs;
     use crate::PumasError;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{mpsc, Arc, Barrier};
@@ -1015,6 +1021,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_repeatable_operation_reaches_its_caller_but_not_shutdown() {
+        let (logs, _logging) = CapturedLogs::of_this_thread(tracing::Level::INFO);
         let tasks = RuntimeTasks::default();
         let failed = tasks
             .start_repeatable("scan", |_| async {
@@ -1022,6 +1029,7 @@ mod tests {
             })
             .unwrap();
         assert!(failed.await.unwrap().is_err());
+        assert!(logs.text().contains("disk failed"), "{}", logs.text());
         let panicked = tasks
             .start_repeatable("scan", |_| async {
                 if true {
@@ -1048,7 +1056,21 @@ mod tests {
             })
             .unwrap();
         assert!(refused.await.unwrap().is_err());
+        assert!(!logs.text().contains(OWNER_CLOSED), "{}", logs.text());
         tasks.shutdown_owned().await.unwrap();
+
+        // A real failure is logged while the owner closes, too.
+        let tasks = RuntimeTasks::default();
+        let owner = tasks.clone();
+        let failed = tasks
+            .start_repeatable("scan", move |_| async move {
+                owner.close();
+                Err::<(), _>(PumasError::Other("late failure".to_string()))
+            })
+            .unwrap();
+        drop(failed);
+        tasks.shutdown_owned().await.unwrap();
+        assert!(logs.text().contains("late failure"), "{}", logs.text());
     }
 
     #[tokio::test]

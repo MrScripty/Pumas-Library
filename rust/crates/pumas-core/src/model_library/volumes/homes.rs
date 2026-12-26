@@ -535,6 +535,19 @@ pub(crate) fn seen(path: &Path) -> Option<Seen> {
     })
 }
 
+/// Whether `path` is still the file it was `before`, on a volume that may have
+/// been connected again since.
+pub(crate) fn is_still(path: &Path, before: &Seen) -> bool {
+    seen(path).is_some_and(|now| {
+        now.0 == before.0
+            && match (&before.1, &now.1) {
+                (Some(before), Some(now)) => before.same_on_volume(now),
+                (None, None) => true,
+                _ => false,
+            }
+    })
+}
+
 pub(crate) fn may_still_be_written(path: &Path) -> bool {
     !std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())

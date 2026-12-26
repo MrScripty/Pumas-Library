@@ -843,6 +843,10 @@ async fn a_copy_that_was_being_made_is_removed_while_its_source_is_the_same() {
             there: name.clone(),
             before: homes::seen(&on_drive).unwrap(),
         });
+        // The drive has another device number after each connection.
+        if let Some((_, Some(identity))) = journal.copying.as_mut().map(|now| &mut now.before) {
+            identity.dev += 1;
+        }
         journals.write(&journal).unwrap();
         let staging = journals.primary_staging(&journal.move_id);
         let old = std::fs::read(&on_drive).unwrap();
@@ -855,6 +859,32 @@ async fn a_copy_that_was_being_made_is_removed_while_its_source_is_the_same() {
         assert_eq!(staging.exists(), !same);
         assert!(std::fs::read(lost.dir.join(&name)).is_ok());
     }
+}
+
+/// A move back writes down which file it copies, before it does.
+#[tokio::test]
+async fn a_move_back_records_the_file_it_is_copying() {
+    let Some(lost) = Lost::homed().await else {
+        return;
+    };
+    let home = home_dir(&lost.fixture.drive, MODEL);
+    let recorded = Arc::new(StdMutex::new(Vec::new()));
+    let (seen, library) = (Arc::clone(&recorded), lost.library().clone());
+    *lock(&lost.library().volumes.at_step) = Some(Arc::new(move |now: &str| {
+        if now == "move back: copying" {
+            let journal = library.volumes.journals.list().unwrap().remove(0);
+            let copying = journal.copying.unwrap();
+            let is_source = homes::is_still(&home.join(&copying.there), &copying.before);
+            lock(&seen).push((copying.relative, is_source));
+        }
+    }));
+    let status = move_and_wait(lost.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    // It holds the library.
+    *lock(&lost.library().volumes.at_step) = None;
+    let mut recorded = std::mem::take(&mut *lock(&recorded));
+    recorded.sort();
+    assert_eq!(recorded, FILES.map(|name| (PathBuf::from(name), true)));
 }
 
 /// The drive has another version of a file, longer and with an older time than

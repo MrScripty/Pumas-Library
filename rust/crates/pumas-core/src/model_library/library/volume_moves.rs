@@ -2267,6 +2267,9 @@ impl ModelLibrary {
             if let Err(error) = journals.write(&journal) {
                 return self.abandon_copy(&journal, CopyError::Io(error));
             }
+            if let Err(stopped) = self.volumes.stop("move back: copying") {
+                return MoveEnd::Interrupted(stopped.to_string());
+            }
             match copy_verified(
                 &source,
                 &staging.join(&file.relative),
@@ -2761,8 +2764,7 @@ impl ModelLibrary {
         let is_being_copied = |file: &ManifestFile| {
             journal.copying.as_ref().is_some_and(|copying| {
                 copying.relative == file.relative
-                    && homes::seen(&journal.copy_dir().join(&copying.there)).as_ref()
-                        == Some(&copying.before)
+                    && homes::is_still(&journal.copy_dir().join(&copying.there), &copying.before)
             })
         };
         // Any other copy that was not verified may be cut off anywhere. Only
@@ -2896,13 +2898,7 @@ impl ModelLibrary {
             return Ok(true);
         };
         let known = match (&file.source, file_identity(&now)) {
-            // The device number is another one after each connection.
-            (Some(copied), Some(now)) => {
-                FileIdentity {
-                    dev: now.dev,
-                    ..*copied
-                } == now
-            }
+            (Some(copied), Some(now)) => copied.same_on_volume(&now),
             // Windows records none, but a move that is still running knows it.
             (None, None) => self
                 .volumes

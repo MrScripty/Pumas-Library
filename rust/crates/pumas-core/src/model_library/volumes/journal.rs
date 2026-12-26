@@ -96,6 +96,17 @@ pub(crate) struct FileIdentity {
     pub ctime_nsec: i64,
 }
 
+impl FileIdentity {
+    /// Whether both are the same file of one volume, which the caller knows
+    /// is the same. The device number is another one after each connection.
+    pub(crate) fn same_on_volume(&self, other: &Self) -> bool {
+        Self {
+            dev: other.dev,
+            ..*self
+        } == *other
+    }
+}
+
 /// The identity of the file `metadata` describes, where the platform has one.
 pub(crate) fn file_identity(metadata: &std::fs::Metadata) -> Option<FileIdentity> {
     #[cfg(unix)]

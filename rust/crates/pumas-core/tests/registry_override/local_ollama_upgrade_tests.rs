@@ -286,6 +286,21 @@ async fn an_install_that_only_had_the_seeded_profile_is_told_nothing() {
     assert!(!removal.was_used, "{removal:?}");
 }
 
+/// A refusal is the person's answer. It must not fail the next quit.
+#[tokio::test]
+async fn a_refused_removal_does_not_fail_the_shutdown() {
+    let temp = v0_9_0_install();
+    let versions = temp.path().join("ollama-versions");
+    let _registry = RegistryOverride::set(temp.path().join("registry.db"));
+    std::fs::remove_dir_all(&versions).unwrap();
+    std::fs::write(&versions, "not a folder").unwrap();
+    let api = PumasApi::builder(temp.path()).build().await.unwrap();
+
+    let refused = api.remove_local_ollama_versions().await.unwrap_err();
+    assert!(refused.to_string().contains("did not remove it"));
+    api.shutdown_instance().await.unwrap();
+}
+
 /// Two models cannot share a client name on llama.cpp, and a name the model
 /// already has there is kept.
 #[tokio::test]

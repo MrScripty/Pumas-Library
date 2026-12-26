@@ -551,10 +551,19 @@ async fn a_runtime_gets_only_what_was_checked() {
 async fn an_upload_waits_for_its_models_turn_and_reaches_the_route() {
     let network = Network::plain().await;
     // Larger than the framework's own bound for uploads, with the model last.
+    // Silence, 48 kHz, two channels of 16 bits: a WAV file needs no FFmpeg.
+    const SAMPLES: u32 = 3 * 1024 * 1024;
     let mut form =
         b"--edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\n"
             .to_vec();
-    form.resize(form.len() + 3 * 1024 * 1024, 0);
+    form.extend_from_slice(b"RIFF");
+    form.extend_from_slice(&(36 + SAMPLES).to_le_bytes());
+    form.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    form.extend_from_slice(&48_000u32.to_le_bytes());
+    form.extend_from_slice(&192_000u32.to_le_bytes());
+    form.extend_from_slice(b"\x04\0\x10\0data");
+    form.extend_from_slice(&SAMPLES.to_le_bytes());
+    form.resize(form.len() + SAMPLES as usize, 0);
     form.extend_from_slice(b"\r\n--edge\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwriter\r\n--edge--\r\n");
     let (status, refused) = answer(
         network
@@ -565,9 +574,11 @@ async fn an_upload_waits_for_its_models_turn_and_reaches_the_route() {
     )
     .await;
     // The writer transcribes nothing: the route itself says so.
-    assert!(status.is_client_error(), "{status} {refused}");
-    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE, "{refused}");
-    assert!(!reason(&refused).is_empty());
+    assert!(!status.is_success(), "{status} {refused}");
+    assert!(
+        reason(&refused).contains("audio_transcription"),
+        "{refused}"
+    );
 }
 
 /// Start an endless answer and read its first piece.
@@ -587,6 +598,17 @@ async fn stream(network: &Network, key: &str) -> futures::stream::BoxStream<'sta
     let mut pieces = answer.bytes_stream().map(|piece| piece.is_ok()).boxed();
     assert_eq!(soon(pieces.next()).await, Some(true));
     pieces
+}
+
+/// Whether the answer goes on for longer than what is on its way already.
+async fn goes_on(pieces: &mut futures::stream::BoxStream<'static, bool>) -> bool {
+    let until = tokio::time::Instant::now() + Duration::from_millis(300);
+    while tokio::time::Instant::now() < until {
+        if soon(pieces.next()).await != Some(true) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Wait until the answer breaks off, and say how long it took.
@@ -916,7 +938,8 @@ async fn without_a_keychain_encrypted_access_is_refused_and_nothing_is_saved() {
 
 #[tokio::test]
 async fn a_change_that_cannot_be_made_changes_nothing() {
-    let network = Network::plain().await;
+    let (network, _runtime) = with_runtime().await;
+    let mut open = stream(&network, &network.key).await;
     let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let settings = settings(&network.pumas, network.port, "none").await;
     let with = |field: &str, value: Value| {
@@ -980,6 +1003,83 @@ async fn a_change_that_cannot_be_made_changes_nothing() {
         assert_eq!(refused["success"], false, "{refused}");
         assert!(refused["reason"].as_str().unwrap().contains("plain HTTP"));
     }
+    // Nor does saving what is saved already, and no answer was cut off.
+    let same = network
+        .pumas
+        .rpc(
+            "set_network_endpoint",
+            json!({"enabled": true, "settings": settings}),
+        )
+        .await;
+    assert_eq!(same["success"], true, "{same}");
+    assert!(goes_on(&mut open).await);
+    // Another port takes over; then other names at that port.
+    for (field, value) in [
+        ("port", json!(free_port())),
+        ("host_names", json!(["desk.lan"])),
+    ] {
+        let mut settings = same["status"]["settings"].clone();
+        settings["port"] = network.pumas.rpc("get_network_endpoint", json!({})).await["status"]
+            ["settings"]["port"]
+            .clone();
+        settings[field] = value.clone();
+        let changed = network
+            .pumas
+            .rpc(
+                "set_network_endpoint",
+                json!({"enabled": true, "settings": settings}),
+            )
+            .await;
+        assert_eq!(changed["success"], true, "{changed}");
+        assert_eq!(changed["status"]["listening"], true, "{changed}");
+        assert_eq!(changed["status"]["settings"][field], value);
+    }
+    broken_off(open).await;
+    assert!(TcpStream::connect(("127.0.0.1", network.port))
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn turning_it_off_closes_it_even_if_that_cannot_be_saved() {
+    let network = Network::plain().await;
+    let file = network
+        .pumas
+        .root
+        .path()
+        .join("launcher-data/metadata/network_endpoint.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    let off = network.turn(false).await;
+    assert_eq!(off["success"], false, "{off}");
+    assert!(off["reason"].as_str().unwrap().contains("next start"));
+    assert_eq!(off["status"]["listening"], false);
+    assert!(TcpStream::connect(("127.0.0.1", network.port))
+        .await
+        .is_err());
+}
+
+#[test]
+fn flags_that_would_be_ignored_are_refused() {
+    use clap::Parser;
+    let parse =
+        |flags: &[&str]| crate::Args::try_parse_from([&["pumas-rpc"], flags].concat()).is_ok();
+    let files = [
+        "--network-certificate",
+        "a.pem",
+        "--network-certificate-key",
+        "a.key",
+    ];
+    let place = ["--network-address", "127.0.0.1", "--network-port", "9400"];
+    assert!(parse(&[]));
+    assert!(parse(&place));
+    assert!(parse(&[&place[..], &files].concat()));
+    assert!(!parse(&files));
+    assert!(!parse(&place[..2]));
+    assert!(!parse(&place[2..]));
+    assert!(!parse(&[&place[..], &files[..2]].concat()));
+    assert!(!parse(&["--network-host-name", "desk.local"]));
+    assert!(!parse(&["--network-encryption", "none"]));
 }
 
 #[tokio::test]

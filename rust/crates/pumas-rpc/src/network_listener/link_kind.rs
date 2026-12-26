@@ -6,6 +6,10 @@
 //! is in another network namespace, as a container's is. A bridge with any
 //! other port (a network card, a VLAN, a tunnel, a virtual machine) may lead
 //! out of the computer.
+//!
+//! What the other namespace does with its end is not visible from here: an
+//! administrator who connects it to a network card there makes a way out that
+//! this does not see.
 
 use rustix::net::{
     bind, netlink::SocketAddrNetlink, recv, sendto, socket_with, sockopt, AddressFamily, RecvFlags,

@@ -16,7 +16,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How long a certificate Pumas makes is valid. Some systems refuse a server
@@ -43,6 +43,9 @@ pub(super) struct Certificate {
 /// A certificate that was read and checked.
 pub(super) struct CheckedCertificate {
     chain: Vec<CertificateDer<'static>>,
+    /// The certificates alone, written anew: text an owner supplies may hold
+    /// more, such as the private key.
+    pub(super) pem: String,
     /// SHA-256 of the server's own certificate, as `AB:CD:…`.
     pub(super) fingerprint: String,
     pub(super) not_before: chrono::DateTime<chrono::Utc>,
@@ -82,6 +85,10 @@ impl CheckedCertificate {
             })
             .unwrap_or_default();
         Ok(Self {
+            pem: chain
+                .iter()
+                .map(|certificate| pem_text(certificate))
+                .collect(),
             fingerprint: Sha256::digest(own)
                 .iter()
                 .map(|byte| format!("{byte:02X}"))
@@ -152,6 +159,20 @@ impl CheckedCertificate {
     }
 }
 
+fn pem_text(certificate: &[u8]) -> String {
+    let mut text = "-----BEGIN CERTIFICATE-----\n".to_owned();
+    let base64 = STANDARD.encode(certificate);
+    let mut rest = base64.as_str();
+    while !rest.is_empty() {
+        let (line, more) = rest.split_at(rest.len().min(64));
+        text.push_str(line);
+        text.push('\n');
+        rest = more;
+    }
+    text.push_str("-----END CERTIFICATE-----\n");
+    text
+}
+
 fn certified_host(name: &x509_parser::extensions::GeneralName<'_>) -> Option<String> {
     use x509_parser::extensions::GeneralName;
     match name {
@@ -193,7 +214,7 @@ impl NewCertificate {
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
         // ECDSA P-256: small enough for every keychain, and known to every
         // client.
-        let key = rcgen::KeyPair::generate().map_err(failed)?;
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(failed)?;
         let made = params.self_signed(&key).map_err(failed)?;
         Ok(Self {
             certificate: Certificate {
@@ -222,7 +243,7 @@ impl NewCertificate {
             certificate: Certificate {
                 id: random_id(),
                 source: CertificateSource::Supplied,
-                pem: pem.to_owned(),
+                pem: checked.pem,
             },
             key,
         })
@@ -275,9 +296,18 @@ const KEYCHAIN_WAIT: Duration = Duration::from_secs(60);
 pub(super) struct Keychain {
     pub(super) secrets: SecretStore,
     pub(super) quitting: ShutdownRequest,
+    /// Requested when the owner turns network access off: what is under way
+    /// for it stops waiting.
+    pub(super) turned_off: Arc<Mutex<ShutdownRequest>>,
 }
 
 impl Keychain {
+    pub(super) fn turned_off(&self) -> std::sync::MutexGuard<'_, ShutdownRequest> {
+        self.turned_off
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Why no private key can be kept here, if none can.
     pub(super) fn unavailable(&self) -> Option<String> {
         match self.secrets.status(SecretKind::NetworkCertificateKey) {
@@ -290,6 +320,7 @@ impl Keychain {
         &self,
         work: impl FnOnce(&SecretStore) -> Result<T, SecretStoreRefusal> + Send + 'static,
     ) -> Result<T, String> {
+        let turned_off = self.turned_off().clone();
         tokio::select! {
             answer = self.secrets.blocking(work) => match answer {
                 Ok(result) => result.map_err(SecretStoreRefusal::into_reason),
@@ -299,6 +330,7 @@ impl Keychain {
                 "the OS keychain did not answer in time (it may be waiting to be unlocked)".into(),
             ),
             () = self.quitting.clone().requested() => Err("Pumas is quitting".into()),
+            () = turned_off.requested() => Err(super::TURNED_OFF.into()),
         }
     }
 }
@@ -370,6 +402,13 @@ pub(super) mod tests {
         assert_eq!(checked.not_valid_now(), None);
         assert!(checked.not_after - checked.not_before <= chrono::Duration::days(825));
         assert_eq!(checked.fingerprint.len(), 32 * 3 - 1);
+        let curve = x509_parser::oid_registry::OID_EC_P256;
+        let (_, parsed) = x509_parser::parse_x509_certificate(&checked.chain[0]).unwrap();
+        let algorithm = &parsed.public_key().algorithm;
+        assert_eq!(
+            algorithm.parameters.as_ref().unwrap().as_oid().unwrap(),
+            curve
+        );
         assert_ne!(
             made.certificate.pem,
             NewCertificate::make(&listen).unwrap().certificate.pem
@@ -382,6 +421,7 @@ pub(super) mod tests {
         let keychain = Keychain {
             secrets,
             quitting: ShutdownRequest::default(),
+            turned_off: Arc::default(),
         };
         let made = NewCertificate::make(&listen()).unwrap();
         made.store_key(&keychain).await.unwrap();
@@ -411,6 +451,16 @@ pub(super) mod tests {
         let taken = NewCertificate::supplied(&certificate, &Secret::new(key.clone())).unwrap();
         assert_eq!(taken.certificate.source, CertificateSource::Supplied);
         let checked = CheckedCertificate::read(&certificate).unwrap();
+        // Text that also holds the key, as some tools write it: the key goes
+        // nowhere but to the keychain.
+        for both in [
+            format!("{key}{certificate}"),
+            format!("note\n{certificate}{key}"),
+        ] {
+            let taken = NewCertificate::supplied(&both, &Secret::new(both.clone())).unwrap();
+            assert_eq!(taken.certificate.pem, checked.pem);
+            assert!(!taken.certificate.pem.contains("PRIVATE"));
+        }
         assert!(checked.covers("desk.example.org"));
         assert!(!checked.covers("example.org"));
         assert!(!checked.covers("a.b.example.org"));

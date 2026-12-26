@@ -3,9 +3,10 @@
 
 use super::addresses::LocalNetworks;
 use super::admission::{Admission, Place};
+use super::settings::Listen;
 use crate::http_transport::{AcceptSource, Connection};
+use std::future::Future as _;
 use std::io;
-use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -14,6 +15,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Sleep;
 use tokio_rustls::server::TlsStream;
 
 /// How long a client may take for the TLS handshake.
@@ -23,6 +25,8 @@ const NETWORKS_KNOWN_FOR: Duration = Duration::from_secs(1);
 /// How long a connection may go on without showing a right key. Longer than a
 /// delayed answer to a wrong one, and than a look in a keychain.
 const STRANGER_WAIT: Duration = Duration::from_secs(20);
+/// How long a client may take nothing of its answer.
+const STALL_WAIT: Duration = Duration::from_secs(30);
 const ACCEPT_ERROR_WAIT: Duration = Duration::from_millis(100);
 /// Closed connections are counted into one log line in this time.
 const REPORT_EVERY: Duration = Duration::from_secs(60);
@@ -31,12 +35,9 @@ const REPORT_EVERY: Duration = Duration::from_secs(60);
 #[derive(Clone)]
 pub(super) enum Security {
     Tls(Arc<rustls::ServerConfig>),
-    /// Plain HTTP: `interface` and `address` must still be this computer's
-    /// own, and so must every caller.
-    Plain {
-        interface: String,
-        address: IpAddr,
-    },
+    /// Plain HTTP, only while neither the address nor the caller could be
+    /// reached from outside this computer.
+    Plain,
 }
 
 pub(super) enum Stream {
@@ -46,7 +47,7 @@ pub(super) enum Stream {
 
 macro_rules! either {
     ($self:ident, $stream:ident => $do:expr) => {
-        match &mut $self.get_mut().stream {
+        match &mut $self.stream {
             Stream::Plain($stream) => $do,
             Stream::Tls($stream) => $do,
         }
@@ -58,6 +59,38 @@ macro_rules! either {
 pub(super) struct Admitted {
     stream: Stream,
     place: Place,
+    /// Runs while the client takes none of what is written.
+    stalled: Option<Pin<Box<Sleep>>>,
+}
+
+impl Admitted {
+    fn new(stream: Stream, place: Place) -> Self {
+        Self {
+            stream,
+            place,
+            stalled: None,
+        }
+    }
+
+    /// Fail a write that has waited for too long: a client that does not read
+    /// its answer would keep its model's turn from the others.
+    fn unless_stalled<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        written: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        if written.is_ready() {
+            self.stalled = None;
+            return written;
+        }
+        let stalled = self
+            .stalled
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(STALL_WAIT)));
+        match stalled.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Err(io::ErrorKind::TimedOut.into())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
 }
 
 impl AsyncRead for Admitted {
@@ -66,7 +99,8 @@ impl AsyncRead for Admitted {
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        either!(self, stream => Pin::new(stream).poll_read(cx, buffer))
+        let this = self.get_mut();
+        either!(this, stream => Pin::new(stream).poll_read(cx, buffer))
     }
 }
 
@@ -76,7 +110,9 @@ impl AsyncWrite for Admitted {
         cx: &mut Context<'_>,
         buffer: &[u8],
     ) -> Poll<io::Result<usize>> {
-        either!(self, stream => Pin::new(stream).poll_write(cx, buffer))
+        let this = self.get_mut();
+        let written = either!(this, stream => Pin::new(stream).poll_write(cx, buffer));
+        this.unless_stalled(cx, written)
     }
 
     fn poll_write_vectored(
@@ -84,7 +120,9 @@ impl AsyncWrite for Admitted {
         cx: &mut Context<'_>,
         buffers: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        either!(self, stream => Pin::new(stream).poll_write_vectored(cx, buffers))
+        let this = self.get_mut();
+        let written = either!(this, stream => Pin::new(stream).poll_write_vectored(cx, buffers));
+        this.unless_stalled(cx, written)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -95,11 +133,14 @@ impl AsyncWrite for Admitted {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        either!(self, stream => Pin::new(stream).poll_flush(cx))
+        let this = self.get_mut();
+        let written = either!(this, stream => Pin::new(stream).poll_flush(cx));
+        this.unless_stalled(cx, written)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        either!(self, stream => Pin::new(stream).poll_shutdown(cx))
+        let this = self.get_mut();
+        either!(this, stream => Pin::new(stream).poll_shutdown(cx))
     }
 }
 
@@ -140,12 +181,13 @@ impl Incoming {
     pub(super) fn new(
         listener: TcpListener,
         security: Security,
+        listen: &Listen,
         admission: Arc<Admission>,
     ) -> Self {
         let (send, ready) = mpsc::channel(1);
         Self {
             ready,
-            accepting: tokio::spawn(accept(listener, security, admission, send)),
+            accepting: tokio::spawn(accept(listener, security, listen.clone(), admission, send)),
         }
     }
 }
@@ -178,6 +220,7 @@ impl AcceptSource for Incoming {
 async fn accept(
     listener: TcpListener,
     security: Security,
+    listen: Listen,
     admission: Arc<Admission>,
     ready: mpsc::Sender<Admitted>,
 ) {
@@ -201,28 +244,39 @@ async fn accept(
             closed.report("too many connections had not shown an endpoint key");
             continue;
         };
+        // Linux answers for a bridge's address on its other interfaces too,
+        // and only callers on this computer were promised to reach it there.
+        let known = networks.now().await;
+        let virtual_only = known
+            .plain_http_refusal(&listen.interface, listen.address)
+            .is_none();
+        if virtual_only && !known.is_on_this_computer(peer) {
+            closed.report("only callers on this computer can use this address");
+            continue;
+        }
         match &security {
             Security::Tls(config) => {
                 let acceptor = tokio_rustls::TlsAcceptor::from(config.clone());
                 let ready = ready.clone();
                 handshakes.spawn(async move {
                     let handshake = tokio::time::timeout(HANDSHAKE_WAIT, acceptor.accept(socket));
-                    if let Ok(Ok(stream)) = handshake.await {
+                    let shaken = tokio::select! {
+                        shaken = handshake => shaken,
+                        () = place.control().ended() => return,
+                    };
+                    if let Ok(Ok(stream)) = shaken {
                         let stream = Stream::Tls(Box::new(stream));
-                        let _ = ready.send(Admitted { stream, place }).await;
+                        let _ = ready.send(Admitted::new(stream, place)).await;
                     }
                 });
             }
-            Security::Plain { interface, address } => {
-                let networks = networks.now().await;
-                let stays = networks.plain_http_refusal(interface, *address).is_none()
-                    && networks.is_on_this_computer(peer);
-                if !stays {
+            Security::Plain => {
+                if !virtual_only {
                     closed.report("plain HTTP is only for callers on this computer");
                     continue;
                 }
                 let stream = Stream::Plain(socket);
-                if ready.send(Admitted { stream, place }).await.is_err() {
+                if ready.send(Admitted::new(stream, place)).await.is_err() {
                     return;
                 }
             }
@@ -263,5 +317,31 @@ impl Closed {
             self.reported = Some(Instant::now());
             self.count = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt as _;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_does_not_read_its_answer_is_dropped() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap());
+        let (client, accepted) = tokio::join!(client, listener.accept());
+        let (socket, peer) = accepted.unwrap();
+        let place = Arc::new(Admission::default()).connect(peer.ip()).unwrap();
+        let mut admitted = Admitted::new(Stream::Plain(socket), place);
+        let begun = tokio::time::Instant::now();
+        let piece = vec![0; 1024 * 1024];
+        let error = loop {
+            if let Err(error) = admitted.write_all(&piece).await {
+                break error;
+            }
+        };
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(begun.elapsed() >= STALL_WAIT);
+        drop(client);
     }
 }

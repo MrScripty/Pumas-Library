@@ -251,6 +251,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- An additional library drive on Windows or macOS that comes back at another
+  drive letter or mount point is online without registering it again, and the
+  links to its models follow it. Before, only Linux knew a drive by itself. A
+  drive that 0.9.0 registered is known the first time Pumas sees it at its old
+  place, or when its folder is added again at the new one.
+- When two library drives changed places (mount points or drive letters), the
+  links to their models were mixed up. Each model now follows its own drive.
+- After a model was moved back to the main drive, its copy on the volume is only
+  removed when it is still the file that was copied. A copy of that drive with
+  another version of the file keeps it.
 - New Torch installs bring torchaudio and mistral-common, which speech models
   such as Granite Speech and Voxtral need. An install downloads about 18 MB
   more. A Torch version you already have gets them only when you remove it and

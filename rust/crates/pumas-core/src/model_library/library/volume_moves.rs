@@ -68,7 +68,7 @@ pub(crate) struct VolumeService {
     journals: JournalStore,
     allow_same_filesystem: AtomicBool,
     moves: StdMutex<HashMap<String, MoveEntry>>,
-    /// Journals whose last recovery failed, and when.
+    /// Journals whose last recovery failed, and when to try again.
     recovery_failures: StdMutex<HashMap<String, (Instant, String)>>,
     /// The library root's identity, kept once known.
     library_identity: StdMutex<Option<LibraryIdentity>>,
@@ -238,7 +238,7 @@ impl VolumeService {
     fn recently_failed(&self, move_id: &str) -> bool {
         lock(&self.recovery_failures)
             .get(move_id)
-            .is_some_and(|(at, _)| at.elapsed() < RECOVERY_BACKOFF)
+            .is_some_and(|(again_at, _)| Instant::now() < *again_at)
     }
 
     /// Why the last attempt to finish this move failed.
@@ -1333,6 +1333,7 @@ impl ModelLibrary {
             }
             for staging in entries(root.join(VOLUME_STATE_DIR).join(STAGING_DIR)) {
                 let staging_name = name(&staging);
+                let deleted = volume_homes::deleted_model(&staging);
                 let added = staging_name
                     .strip_prefix(volume_homes::ADDED)
                     .is_some_and(|payload| taking_in.contains(payload));
@@ -1342,12 +1343,13 @@ impl ModelLibrary {
                 issues.push(LibraryVolumeIssue {
                     code: LibraryVolumeIssueCode::UnreferencedStaging,
                     volume_id: Some(volume.volume_id.clone()),
-                    model_id: volume_homes::deleted_model(&staging),
+                    model_id: deleted.clone(),
                     bytes: Some(tree_bytes(&staging)),
                     reason: if staging_name.starts_with(volume_homes::DELETED) {
                         format!(
-                            "the files of a model on {}. Deleting it did not finish, with the \
-                             drive open by itself; they can be removed",
+                            "the files of {} on {}. Deleting it did not finish, with the drive \
+                             open by itself; they can be removed",
+                            deleted.as_deref().unwrap_or("a model"),
                             volume.label
                         )
                     } else {
@@ -3131,10 +3133,15 @@ impl ModelLibrary {
             if self.volumes.running_move(&journal.model_id).is_some() {
                 continue;
             }
+            let started = Instant::now();
             let recovered = self.recover_journal(&journal);
             if let Err(error) = &recovered {
-                lock(&self.volumes.recovery_failures)
-                    .insert(journal.move_id.clone(), (Instant::now(), error.to_string()));
+                // It may have read large weights, and would do that again.
+                let wait = RECOVERY_BACKOFF.max(started.elapsed().saturating_mul(20));
+                lock(&self.volumes.recovery_failures).insert(
+                    journal.move_id.clone(),
+                    (Instant::now() + wait, error.to_string()),
+                );
             } else {
                 lock(&self.volumes.recovery_failures).remove(&journal.move_id);
                 if volume_homes::on_its_way(&journal) {

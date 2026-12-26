@@ -1070,31 +1070,36 @@ async fn an_edit_elsewhere_of_a_model_half_moved_out_is_kept() {
 }
 
 /// After a move back stopped before its home was removed, a person put another
-/// version, with an older time, in place of the file on the main drive.
+/// version, with an older time, in place of the file on the main drive, or of
+/// the whole folder.
 #[tokio::test]
 async fn a_home_stays_when_the_file_on_the_main_drive_is_another_version() {
-    let mut homed = Homed::new().await;
-    homed
-        .library()
-        .set_volume_crash_point(Some((JournalPhase::Cleaning, 0)));
-    let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
-    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
-    let file = homed.dir.join(FILES[0]);
-    let other = homed.fixture.library_root.join("other.gguf");
-    let content = vec![7; weights(FILES[0]).len()];
-    std::fs::write(&other, &content).unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(1_000_000);
-    std::fs::File::options()
-        .write(true)
-        .open(&other)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
-    std::fs::rename(&other, &file).unwrap();
-    restart(&mut homed.fixture).await;
-    assert_eq!(std::fs::read(&file).unwrap(), content);
-    let there = std::fs::read(homed.home().join(FILES[0])).unwrap();
-    assert_eq!(there, weights(FILES[0]));
+    for whole_folder in [false, true] {
+        let mut homed = Homed::new().await;
+        // Made before the move, as the times of a restored backup are.
+        let other = homed.fixture.library_root.with_file_name("other");
+        let content = vec![7; weights(FILES[0]).len()];
+        std::fs::create_dir_all(other.join("sub")).unwrap();
+        std::fs::write(other.join(FILES[0]), &content).unwrap();
+        std::fs::write(other.join(FILES[1]), weights(FILES[1])).unwrap();
+        homed
+            .library()
+            .set_volume_crash_point(Some((JournalPhase::Cleaning, 0)));
+        let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+        let file = homed.dir.join(FILES[0]);
+        if whole_folder {
+            std::fs::copy(homed.dir.join(METADATA), other.join(METADATA)).unwrap();
+            std::fs::remove_dir_all(&homed.dir).unwrap();
+            std::fs::rename(&other, &homed.dir).unwrap();
+        } else {
+            std::fs::rename(other.join(FILES[0]), &file).unwrap();
+        }
+        restart(&mut homed.fixture).await;
+        assert_eq!(std::fs::read(&file).unwrap(), content);
+        let there = std::fs::read(homed.home().join(FILES[0])).unwrap();
+        assert_eq!(there, weights(FILES[0]), "{whole_folder}");
+    }
 }
 
 /// The drive's copy was changed, in the same size, before the originals were

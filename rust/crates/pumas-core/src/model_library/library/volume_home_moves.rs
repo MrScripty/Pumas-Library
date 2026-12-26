@@ -301,7 +301,6 @@ impl ModelLibrary {
         let folder = home_dir(root, &journal.model_id);
         // Without the folder, a person has finished this.
         if folder.is_dir() {
-            self.require_moved_back(journal, &folder)?;
             // The drive may have been elsewhere since the switch.
             let here = MoveJournal {
                 volume_root: root.to_path_buf(),
@@ -349,6 +348,9 @@ impl ModelLibrary {
                     folder.display()
                 )));
             }
+            // This may read the weights, so it comes after what a person has
+            // to settle first.
+            self.require_moved_back(journal, &folder)?;
             for relative in there
                 .regular
                 .iter()

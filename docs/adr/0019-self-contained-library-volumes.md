@@ -198,7 +198,7 @@ they are what this section describes.
 
 - The drive is looked through first and refused as a whole, with the reason, when
   anything in its library is a link, a pipe or a device, another mount, a name
-  that is no plain path, or a JSON file larger than its limit. A volume with
+  that is no plain path, or a file that is read whole and is larger than its limit. A volume with
   only v0.9.0 weights, a network drive and a read-only drive are refused too.
 - Pumas holds the lock of the volume's folder until it closes. Every other Pumas
   takes that lock, shared, while it writes there, so both never write at once.

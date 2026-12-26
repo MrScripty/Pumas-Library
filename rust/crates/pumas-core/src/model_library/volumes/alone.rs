@@ -10,12 +10,13 @@ use super::drive_lock::{DriveLock, DriveLockError};
 use super::filesystem::FilesystemProbe;
 use super::homes::METADATA;
 use super::journal::PAYLOAD_RECORD;
-use super::look::{Deadline, Look, MAX_JSON_BYTES, MAX_RECORD_BYTES};
+use super::look::{Deadline, Look, MAX_READ_WHOLE_BYTES, MAX_RECORD_BYTES};
 use super::mounts::{MountList, MountSource};
 use super::registry::{marker_path, read_marker, volume_label};
 use super::types::{FoundVolumeCode, FoundVolumeKind, VolumeRefusal, VolumeRefusalCode};
 use super::{INDEX_FILENAME, VOLUME_LIBRARY_DIR, VOLUME_STATE_DIR};
 use crate::error::{PumasError, Result};
+use crate::model_library::companion_files::{classify, CompanionKind};
 use crate::platform::platform_display_path;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -241,15 +242,30 @@ const SMALL: [&str; 11] = [
     "config_sentence_transformers.json",
 ];
 
+/// How the names of other files end that are read as a whole.
+const LARGER: [&str; 7] = [
+    "config.json",
+    "tokenizer.json",
+    "vocab.json",
+    "special_tokens_map.json",
+    "added_tokens.json",
+    ".index.json",
+    ".jinja",
+];
+
 /// The most bytes a file of this name may have. Names differ in case on some
 /// drives and lead to the same file.
 fn size_limit(name: &std::ffi::OsStr) -> Option<u64> {
     let name = name.to_str()?.to_ascii_lowercase();
     if SMALL.contains(&name.as_str()) {
-        Some(MAX_RECORD_BYTES)
-    } else {
-        name.ends_with(".json").then_some(MAX_JSON_BYTES)
+        return Some(MAX_RECORD_BYTES);
     }
+    let read_whole = LARGER.iter().any(|end| name.ends_with(end))
+        || matches!(
+            classify(&name),
+            CompanionKind::ModelCard | CompanionKind::License
+        );
+    read_whole.then_some(MAX_READ_WHOLE_BYTES)
 }
 
 /// A volume's library holds folders and files. A link, or another drive
@@ -312,7 +328,13 @@ mod tests {
             ("metadata.json", Some(MAX_RECORD_BYTES)),
             ("Metadata.JSON", Some(MAX_RECORD_BYTES)),
             ("config.json", Some(MAX_RECORD_BYTES)),
-            ("tokenizer.json", Some(MAX_JSON_BYTES)),
+            ("tokenizer.json", Some(MAX_READ_WHOLE_BYTES)),
+            ("model.safetensors.index.json", Some(MAX_READ_WHOLE_BYTES)),
+            ("chat_template.jinja", Some(MAX_READ_WHOLE_BYTES)),
+            ("README.md", Some(MAX_READ_WHOLE_BYTES)),
+            ("LICENSE", Some(MAX_READ_WHOLE_BYTES)),
+            ("training-log.json", None),
+            ("notes.txt", None),
             ("model.gguf", None),
         ] {
             assert_eq!(size_limit(name.as_ref()), limit, "{name}");

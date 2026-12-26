@@ -1242,6 +1242,14 @@ impl ModelLibrary {
         let made = ModelFiles::read(home)
             .map_err(|error| PumasError::io_with_path(error, home))
             .and_then(|files| {
+                // All of them, before the first is copied for nothing.
+                let small = files
+                    .regular
+                    .iter()
+                    .filter(|(_, weight)| !**weight)
+                    .filter_map(|(file, _)| std::fs::symlink_metadata(home.join(file)).ok())
+                    .fold(0, |sum: u64, file| sum.saturating_add(file.len()));
+                homes::require_space(small, home, &self.library_root)?;
                 for (relative, weight) in &files.regular {
                     if *weight {
                         let link = staging.join(relative);

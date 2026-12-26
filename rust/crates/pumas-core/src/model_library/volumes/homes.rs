@@ -233,10 +233,10 @@ pub(crate) fn exists(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
-/// Fail when a copy of `source` in `to` leaves no room for the database. The
-/// drive may come from anyone, and so may the size of what it calls small.
-fn require_space(source: &Path, to: &Path) -> Result<()> {
-    let size = std::fs::metadata(source).map_or(0, |file| file.len());
+/// Fail when a copy of `size` bytes of `source` in `to` leaves no room for the
+/// database. The drive may come from anyone, and so may the size of what it
+/// calls small.
+pub(crate) fn require_space(size: u64, source: &Path, to: &Path) -> Result<()> {
     match fs2::available_space(to) {
         Ok(free) if free < size.saturating_add(DATABASE_BYTES) => Err(PumasError::io_with_path(
             std::io::Error::new(
@@ -266,40 +266,36 @@ pub(crate) fn copy_file(
     let parent = target.parent().unwrap_or(to);
     require_real_folders(to, relative.parent().unwrap_or(Path::new("")))?;
     let temporary = parent.join(format!("{COPY_PREFIX}{}", uuid::Uuid::new_v4()));
-    require_space(&from.join(relative), to)?;
-    let copied = copy_verified(
-        &from.join(relative),
-        &temporary,
-        to,
-        None,
-        &CopyControl::default(),
-    )
-    .map_err(copy_problem)
-    .and_then(|mut copied| {
-        let expected = match in_place_of {
-            InPlaceOf::Nothing => !exists(&target),
-            InPlaceOf::Link => {
-                !exists(&target)
-                    || std::fs::symlink_metadata(&target).is_ok_and(|now| now.is_symlink())
+    let source = from.join(relative);
+    let size = std::fs::metadata(&source).map_or(0, |file| file.len());
+    require_space(size, &source, to)?;
+    let copied = copy_verified(&source, &temporary, to, None, &CopyControl::default())
+        .map_err(copy_problem)
+        .and_then(|mut copied| {
+            let expected = match in_place_of {
+                InPlaceOf::Nothing => !exists(&target),
+                InPlaceOf::Link => {
+                    !exists(&target)
+                        || std::fs::symlink_metadata(&target).is_ok_and(|now| now.is_symlink())
+                }
+                InPlaceOf::File(before) => std::fs::symlink_metadata(&target)
+                    .is_ok_and(|now| now.is_file() && Stamp::of(&now) == before),
+            };
+            if !expected {
+                return Err(PumasError::Other(format!(
+                    "{} was written meanwhile and is kept",
+                    target.display()
+                )));
             }
-            InPlaceOf::File(before) => std::fs::symlink_metadata(&target)
-                .is_ok_and(|now| now.is_file() && Stamp::of(&now) == before),
-        };
-        if !expected {
-            return Err(PumasError::Other(format!(
-                "{} was written meanwhile and is kept",
-                target.display()
-            )));
-        }
-        match in_place_of {
-            InPlaceOf::Nothing => rename_new(&temporary, &target),
-            InPlaceOf::Link | InPlaceOf::File(_) => std::fs::rename(&temporary, &target),
-        }
-        .map_err(|error| PumasError::io_with_path(error, &target))?;
-        sync_up(parent, to)?;
-        copied.relative = relative.to_path_buf();
-        Ok(copied)
-    });
+            match in_place_of {
+                InPlaceOf::Nothing => rename_new(&temporary, &target),
+                InPlaceOf::Link | InPlaceOf::File(_) => std::fs::rename(&temporary, &target),
+            }
+            .map_err(|error| PumasError::io_with_path(error, &target))?;
+            sync_up(parent, to)?;
+            copied.relative = relative.to_path_buf();
+            Ok(copied)
+        });
     if copied.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }

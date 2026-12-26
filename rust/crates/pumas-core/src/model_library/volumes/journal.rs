@@ -252,19 +252,25 @@ impl JournalStore {
 
     /// Whether nobody can have put another file at `path`, on the drive of
     /// the journals, since `journal` was written. A file that was moved there
-    /// keeps an older time of writing; only Unix tells when that happened.
+    /// keeps an older time of writing; only Unix tells when that happened. A
+    /// folder that was moved there says so itself, and its files do not.
     pub(crate) fn untouched_since(&self, journal: &MoveJournal, path: &Path) -> bool {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let journal = std::fs::metadata(self.journal_path(&journal.move_id));
-            std::fs::symlink_metadata(path).is_ok_and(|now| {
-                journal.is_ok_and(|then| {
-                    let written = (then.mtime(), then.mtime_nsec());
-                    (now.ctime(), now.ctime_nsec()) <= written
-                        && (now.mtime(), now.mtime_nsec()) <= written
+            let Ok(journal) = std::fs::metadata(self.journal_path(&journal.move_id)) else {
+                return false;
+            };
+            let written = (journal.mtime(), journal.mtime_nsec());
+            let library = self.state_dir.parent();
+            path.ancestors()
+                .take_while(|step| Some(*step) != library)
+                .all(|step| {
+                    std::fs::symlink_metadata(step).is_ok_and(|now| {
+                        (now.ctime(), now.ctime_nsec()) <= written
+                            && (now.mtime(), now.mtime_nsec()) <= written
+                    })
                 })
-            })
         }
         #[cfg(not(unix))]
         {

@@ -102,9 +102,14 @@ pub async fn set_model_link_exclusion(
     app_id: &str,
     excluded: bool,
 ) -> pumas_library::Result<BaseResponse> {
-    state
-        .api
-        .set_model_link_exclusion(model_id, app_id, excluded)
+    // The model's volume is asked first, which can wait for a drive.
+    let api = state.api.clone();
+    let (model_id, app_id) = (model_id.to_string(), app_id.to_string());
+    tokio::task::spawn_blocking(move || api.set_model_link_exclusion(&model_id, &app_id, excluded))
+        .await
+        .map_err(|error| {
+            pumas_library::PumasError::Other(format!("Failed to set a link exclusion: {error}"))
+        })?
 }
 
 pub async fn get_link_exclusions(

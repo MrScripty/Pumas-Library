@@ -164,7 +164,7 @@ fn a_library_from_a_newer_release_is_refused_without_changes() {
         .unwrap()
         .execute_batch(&format!(
             "PRAGMA user_version = {}; CREATE TABLE future_table (id INTEGER);",
-            INDEX_SCHEMA_VERSION + 1
+            NEWEST_SCHEMA_VERSION + 1
         ))
         .unwrap();
 
@@ -177,7 +177,7 @@ fn a_library_from_a_newer_release_is_refused_without_changes() {
                 assert!(source.is_none());
                 assert!(message.contains("newer Pumas Library"), "{message}");
                 assert!(
-                    message.contains(&(INDEX_SCHEMA_VERSION + 1).to_string()),
+                    message.contains(&(NEWEST_SCHEMA_VERSION + 1).to_string()),
                     "{message}"
                 );
             }
@@ -185,7 +185,7 @@ fn a_library_from_a_newer_release_is_refused_without_changes() {
         }
     }
 
-    assert_eq!(user_version(&path), INDEX_SCHEMA_VERSION + 1);
+    assert_eq!(user_version(&path), NEWEST_SCHEMA_VERSION + 1);
     assert!(!table_exists(&path, "models"));
 }
 

@@ -1,32 +1,151 @@
-//! The placed-payload convention.
+//! The placed-file convention.
 //!
-//! A symlink inside a model directory is a *placed payload* exactly when its
+//! A symlink inside a model directory is a *placed file* exactly when its
 //! target is absolute, contains no `.` or `..` component, and runs through
-//! `<volume root>/.pumas-volume/payloads/<payload id>/<relative path>`. The
-//! test is lexical so it holds while the volume is unmounted: a model whose
-//! volume is away is still recognisably placed there, never "missing".
-//! Every other symlink keeps being skipped by library walkers.
+//! `<volume root>/.pumas-volume/library/<model id>/<relative path>`, the
+//! model's home on another volume, or through
+//! `<volume root>/.pumas-volume/payloads/<payload id>/<relative path>`, where
+//! v0.9.0 put only the weights. The test is lexical so it holds while the
+//! volume is unmounted: a model whose volume is away is still recognisably
+//! placed there, never "missing". Every other symlink keeps being skipped by
+//! library walkers.
 
-use super::{PAYLOADS_DIR, VOLUME_STATE_DIR};
+use super::{PAYLOADS_DIR, VOLUME_LIBRARY_DIR, VOLUME_STATE_DIR};
 use std::collections::BTreeSet;
 use std::fs::FileType;
 use std::path::{Component, Path, PathBuf};
 
-/// Where a placed payload link points.
+/// Where on its volume a placed file is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PlacedIn {
+    /// `payloads/<payload id>/`.
+    Payload(String),
+    /// `library/`. The path below it starts with the model ID.
+    Library,
+}
+
+/// One copy of a model's files on a volume, wherever that volume is mounted.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum PlacedCopy {
+    /// `payloads/<payload id>/`.
+    Payload(String),
+    /// The home of the model with this ID, `library/<model id>/`.
+    Home(String),
+}
+
+impl PlacedCopy {
+    pub(crate) fn dir(&self, volume_root: &Path) -> PathBuf {
+        match self {
+            Self::Payload(id) => payload_dir(volume_root, id),
+            Self::Home(id) => home_dir(volume_root, id),
+        }
+    }
+
+    /// Whether `target` is a file of this copy.
+    pub(crate) fn holds(&self, target: &PlacedTarget) -> bool {
+        match (self, &target.place) {
+            (Self::Payload(id), PlacedIn::Payload(other)) => id == other,
+            (Self::Home(id), PlacedIn::Library) => target
+                .relative
+                .starts_with(id.split('/').collect::<PathBuf>()),
+            _ => false,
+        }
+    }
+}
+
+/// Where a placed file link points.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PlacedTarget {
     pub volume_root: PathBuf,
-    pub payload_id: String,
+    pub place: PlacedIn,
+    /// Below `payloads/<payload id>/` or below `library/`.
     pub relative: PathBuf,
 }
 
 impl PlacedTarget {
-    pub(crate) fn payload_dir(&self) -> PathBuf {
-        payload_dir(&self.volume_root, &self.payload_id)
+    /// The folder [`Self::relative`] is below.
+    fn base(&self) -> PathBuf {
+        match &self.place {
+            PlacedIn::Payload(id) => payload_dir(&self.volume_root, id),
+            PlacedIn::Library => volume_library(&self.volume_root),
+        }
     }
 
     pub(crate) fn path(&self) -> PathBuf {
-        self.payload_dir().join(&self.relative)
+        self.base().join(&self.relative)
+    }
+
+    pub(crate) fn payload_id(&self) -> Option<&str> {
+        match &self.place {
+            PlacedIn::Payload(id) => Some(id),
+            PlacedIn::Library => None,
+        }
+    }
+
+    /// The folder on the volume that holds the files of every model placed
+    /// like this one.
+    pub(crate) fn root(&self) -> PathBuf {
+        match self.place {
+            PlacedIn::Payload(_) => payloads_root(&self.volume_root),
+            PlacedIn::Library => volume_library(&self.volume_root),
+        }
+    }
+
+    /// The model whose home the link at `link`, relative to its model folder,
+    /// points into. The end of the target is that same relative path.
+    pub(crate) fn home_id(&self, link: &Path) -> Option<String> {
+        if self.place != PlacedIn::Library {
+            return None;
+        }
+        let target: Vec<_> = self.relative.components().collect();
+        let link: Vec<_> = link.components().collect();
+        let folder = target
+            .len()
+            .checked_sub(link.len())
+            .filter(|left| *left > 0)?;
+        if target[folder..] != link[..] {
+            return None;
+        }
+        let names: Option<Vec<&str>> = target[..folder]
+            .iter()
+            .map(|component| component.as_os_str().to_str())
+            .collect();
+        Some(names?.join("/"))
+    }
+
+    /// The copy the link at `link`, relative to its model folder, points
+    /// into. A link of another name into a `library/` is taken to point into
+    /// the folder its target is in.
+    pub(crate) fn copy(&self, link: &Path) -> PlacedCopy {
+        match &self.place {
+            PlacedIn::Payload(id) => PlacedCopy::Payload(id.clone()),
+            PlacedIn::Library => PlacedCopy::Home(self.home_id(link).unwrap_or_else(|| {
+                let folder = self.relative.parent().unwrap_or(Path::new(""));
+                let names: Vec<_> = folder
+                    .components()
+                    .map(|name| name.as_os_str().to_string_lossy())
+                    .collect();
+                names.join("/")
+            })),
+        }
+    }
+
+    /// The same file on the volume when it is mounted at `volume_root`.
+    pub(crate) fn at(&self, volume_root: &Path) -> PathBuf {
+        Self {
+            volume_root: volume_root.to_path_buf(),
+            ..self.clone()
+        }
+        .path()
+    }
+
+    /// The folder of the one model whose file this is, for the link at
+    /// `link`, relative to its model folder.
+    pub(crate) fn model_folder(&self, link: &Path) -> PathBuf {
+        match self.home_id(link) {
+            Some(id) => home_dir(&self.volume_root, &id),
+            None => self.base(),
+        }
     }
 }
 
@@ -36,6 +155,18 @@ pub(crate) fn payloads_root(volume_root: &Path) -> PathBuf {
 
 pub(crate) fn payload_dir(volume_root: &Path, payload_id: &str) -> PathBuf {
     payloads_root(volume_root).join(payload_id)
+}
+
+/// The `library/` folder of a volume: its models are the ones at home there.
+pub(crate) fn volume_library(volume_root: &Path) -> PathBuf {
+    volume_root.join(VOLUME_STATE_DIR).join(VOLUME_LIBRARY_DIR)
+}
+
+/// The folder of the model `model_id` on the volume that is its home.
+pub(crate) fn home_dir(volume_root: &Path, model_id: &str) -> PathBuf {
+    let mut dir = volume_library(volume_root);
+    dir.extend(model_id.split('/'));
+    dir
 }
 
 /// Parse a link target under the convention; `None` for anything else.
@@ -56,16 +187,22 @@ pub(crate) fn parse_placed_target(target: &Path) -> Option<PlacedTarget> {
         .rev()
         .find(|&index| {
             components[index].as_os_str() == VOLUME_STATE_DIR
-                && components[index + 1].as_os_str() == PAYLOADS_DIR
+                && (components[index + 1].as_os_str() == PAYLOADS_DIR
+                    || components[index + 1].as_os_str() == VOLUME_LIBRARY_DIR)
         })?;
-    let payload_id = match components[position + 2] {
-        Component::Normal(name) => name.to_str()?.to_string(),
-        _ => return None,
+    let (place, below) = if components[position + 1].as_os_str() == PAYLOADS_DIR {
+        let id = match components[position + 2] {
+            Component::Normal(name) => name.to_str()?.to_string(),
+            _ => return None,
+        };
+        if !valid_payload_id(&id) {
+            return None;
+        }
+        (PlacedIn::Payload(id), position + 3)
+    } else {
+        (PlacedIn::Library, position + 2)
     };
-    if !valid_payload_id(&payload_id) {
-        return None;
-    }
-    let relative: PathBuf = components[position + 3..].iter().collect();
+    let relative: PathBuf = components[below..].iter().collect();
     if relative.as_os_str().is_empty()
         || !relative
             .components()
@@ -76,7 +213,7 @@ pub(crate) fn parse_placed_target(target: &Path) -> Option<PlacedTarget> {
     let volume_root: PathBuf = components[..position].iter().collect();
     Some(PlacedTarget {
         volume_root,
-        payload_id,
+        place,
         relative,
     })
 }
@@ -289,9 +426,24 @@ mod tests {
         let target = payloads(&root).join(ID).join(&relative);
         let placed = parse_placed_target(&target).unwrap();
         assert_eq!(placed.volume_root, root);
-        assert_eq!(placed.payload_id, ID);
+        assert_eq!(placed.payload_id(), Some(ID));
         assert_eq!(placed.relative, relative);
         assert_eq!(placed.path(), target);
+        assert_eq!(placed.home_id(&relative), None);
+        assert_eq!(placed.model_folder(&relative), payloads(&root).join(ID));
+
+        let folder = home_dir(&root, "llm/family/model");
+        let placed = parse_placed_target(&folder.join(&relative)).unwrap();
+        assert_eq!(placed.volume_root, root);
+        assert_eq!(placed.payload_id(), None);
+        assert_eq!(placed.path(), folder.join(&relative));
+        assert_eq!(
+            placed.home_id(&relative).as_deref(),
+            Some("llm/family/model")
+        );
+        assert_eq!(placed.model_folder(&relative), folder);
+        // Not the same place inside the model, so it names no home.
+        assert_eq!(placed.home_id(Path::new("other.gguf")), None);
 
         let root_payloads = payloads(&root);
         for rejected in [

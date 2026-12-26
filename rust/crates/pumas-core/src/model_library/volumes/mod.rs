@@ -1,13 +1,14 @@
 //! Library volumes: one library spanning more than one filesystem.
 //!
-//! A model's directory and records always stay under the library root on the
-//! primary volume. Moving a model to another volume moves its weight files
-//! to that registered volume and leaves, at each moved path, a symlink to the
-//! verified copy (a *placed payload*). See ADR 0013 for the decision and its alternatives.
+//! A model moved to another volume has its home there: its weights, small
+//! files and records are on that volume (ADR 0019). The library root on the
+//! primary volume keeps a directory of the model with copies of its small
+//! files and, for each weight, a symlink to it (a *placed file*, ADR 0013).
 //!
 //! - [`placement`] owns the placed-payload convention every walker shares.
 //! - [`registry`] owns volume registration, identity and online state.
 //! - [`journal`] owns move journals, payload manifests and verified copies.
+//! - [`homes`] owns the files of a model whose home is another volume.
 //! - [`filesystem`] owns what a volume's filesystem can hold, discovered from
 //!   the operating system, and the probe a volume passes before a copy.
 //! - [`mounts`] owns which mounted filesystems may be looked at.
@@ -22,6 +23,7 @@ pub(crate) mod filesystem;
 pub(crate) mod finder;
 #[cfg(test)]
 mod found_test_fixture;
+pub(crate) mod homes;
 pub(crate) mod journal;
 pub(crate) mod look;
 pub(crate) mod main_drive;

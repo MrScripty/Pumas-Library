@@ -117,6 +117,9 @@ fn start_primary_background_work(
 ) -> Option<model_library::ModelLibraryWatcher> {
     super::start_intent_reconciliation(primary_state.clone());
     super::start_index_upkeep(&runtime_tasks, &primary_state.model_library);
+    // Not before here: it uses the library for moments at a time, and a step of
+    // the startup that finds it busy fails the startup.
+    runtime_tasks.spawn(primary_state.model_library.as_ref().clone().keep_volumes());
     let model_watcher = if watch_model_library {
         match start_model_library_watcher(primary_state.clone()) {
             Ok(watcher) => Some(watcher),

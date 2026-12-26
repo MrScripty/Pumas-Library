@@ -193,6 +193,11 @@ class ModelsAPI {
     return await this.getAPI().cancel_model_move(modelId);
   }
 
+  /** Settle whose records stay when a volume and the library went different ways. */
+  async chooseLibraryVolumeRecords(volumeId: string, keep: 'volume' | 'library') {
+    return await this.getAPI().choose_library_volume_records(volumeId, keep);
+  }
+
   async findLibraryVolumes() {
     return await this.getAPI().find_library_volumes();
   }

@@ -474,16 +474,16 @@ fn package_file(
                 placed.volume_root.display()
             )
         };
-        let on_volume = payload_roots.iter().any(|root| {
-            super::volumes::placement::same_path(
-                root,
-                &super::volumes::placement::payloads_root(&placed.volume_root),
-            )
-        });
+        let on_volume = payload_roots
+            .iter()
+            .any(|root| super::volumes::placement::same_path(root, &placed.root()));
         if !on_volume {
             return Err(away());
         }
-        let payload = placed.payload_dir().canonicalize().map_err(|_| away())?;
+        let payload = placed
+            .model_folder(relative)
+            .canonicalize()
+            .map_err(|_| away())?;
         let file = placed.path().canonicalize().map_err(|_| away())?;
         if !file.starts_with(&payload) {
             return Err("resolves outside its library volume payload, from".into());

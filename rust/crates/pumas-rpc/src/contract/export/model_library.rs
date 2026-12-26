@@ -103,7 +103,9 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
             non_blank_identifier(&mut properties["path"]);
             properties["label"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
         }
-        "LibraryVolumeIdParams" => non_blank_identifier(&mut properties["volume_id"]),
+        "LibraryVolumeIdParams" | "ChooseLibraryVolumeRecordsParams" => {
+            non_blank_identifier(&mut properties["volume_id"])
+        }
         "MoveModelToVolumeParams" => {
             non_blank_identifier(&mut properties["model_id"]);
             non_blank_identifier(&mut properties["volume_id"]);
@@ -775,6 +777,14 @@ fn request_probes(existing_file: &Path) -> Value {
             serde_json::json!({"model_id":"llm/example/model"}),
         ),
         typed("cancel_model_move", serde_json::json!({"model_id":" "})),
+        typed(
+            "choose_library_volume_records",
+            serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f","keep":"volume"}),
+        ),
+        typed(
+            "choose_library_volume_records",
+            serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f"}),
+        ),
         typed(
             "open_found_library_volume",
             serde_json::json!({"found_id":"5f1d7c2e9b8a4d3c"}),

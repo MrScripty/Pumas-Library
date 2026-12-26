@@ -587,7 +587,7 @@ async fn capabilities_are_selected_semantic_truthful_and_audio_fails_before_wire
     assert_eq!(error["error"]["code"], "capability_unavailable");
     assert_eq!(error["error"]["outcome"], "not_admitted");
     assert_eq!(error["request_id"], "request-17");
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 #[tokio::test]
 async fn capabilities_and_served_models_report_the_servings_output_parsers() {
@@ -685,7 +685,7 @@ async fn audio_output_semantics_are_validated_before_runtime_admission() {
         let body = json_body(response).await;
         assert_eq!(body["error"]["outcome"], "not_admitted");
     }
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 /// A Torch sidecar stub serving one ready Cohere slot. Each transcription
@@ -1094,7 +1094,7 @@ async fn finite_http_operation_correlates_projects_and_never_sends_request_id_or
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let request = backend_request(&mut socket).await;
         assert!(request.starts_with("POST /v1/chat/completions "));
         assert!(request.contains("\"model\":\"models/llama\""));
@@ -1119,7 +1119,7 @@ async fn finite_http_operation_correlates_projects_and_never_sends_request_id_or
     );
     assert!(value.get("provider_private").is_none());
     let listener = backend.await.unwrap();
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
     state.shutdown_request.request();
     owner.await.unwrap().unwrap();
 }
@@ -1133,11 +1133,11 @@ async fn provider_failure_is_unknown_but_capacity_rejection_is_not_admitted_with
             let response = operation(state.clone(), request_value()).await;
             let value = json_body(response).await;
             assert_eq!(value["error"]["outcome"], "not_admitted");
-            assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+            assert!(pumas_library::test_http::nobody_connected(&listener).await);
         })
         .await;
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         backend_request(&mut socket).await;
         socket
             .write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
@@ -1149,7 +1149,7 @@ async fn provider_failure_is_unknown_but_capacity_rejection_is_not_admitted_with
     assert_eq!(error["error"]["outcome"], "unknown");
     assert_eq!(error["error"]["code"], "provider_failure");
     let listener = backend.await.unwrap();
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 #[tokio::test]
 async fn public_typed_stream_delivers_delta_before_eof_and_disposal_closes_provider() {
@@ -1158,7 +1158,7 @@ async fn public_typed_stream_delivers_delta_before_eof_and_disposal_closes_provi
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     let (released, release) = oneshot::channel();
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         backend_request(&mut socket).await;
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
         let chunk = delta("live");
@@ -1216,7 +1216,7 @@ async fn public_loss_before_headers_and_shutdown_close_the_original_provider() {
         let (started, started_rx) = oneshot::channel();
         let (closed, closed_rx) = oneshot::channel();
         let backend = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             backend_request(&mut socket).await;
             started.send(()).unwrap();
             let mut byte = [0];
@@ -1708,7 +1708,7 @@ async fn modality_facade_http_selects_declared_chat_and_preserves_typed_projecti
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let request = backend_request(&mut socket).await;
         assert!(request.starts_with("POST /v1/chat/completions "));
         assert!(request.contains("\"content\":\"hello\""));
@@ -1785,7 +1785,7 @@ async fn modality_facade_ambiguity_and_unsupported_pairs_have_no_provider_effect
             .contains("speech_generation: model_task_mismatch"),
         "{error}"
     );
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 #[tokio::test]
@@ -2023,7 +2023,7 @@ async fn modality_facade_closed_shapes_and_legacy_discriminator_reject_without_e
     value["capability"] = json!("not_a_capability");
     let response = operation(state.clone(), value).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 #[tokio::test]
@@ -2074,7 +2074,7 @@ async fn modality_facade_and_legacy_reject_raw_duplicate_fields_before_provider_
             );
             let response = tokio::select! {
                 response = handle_model_operations(State(state.clone()), crate::access::Caller::owner(), None, Ok(Bytes::from(duplicated))) => response,
-                connection = listener.accept() => panic!("{contract} duplicate {field} reached provider: {connection:?}"),
+                connection = pumas_library::test_http::accept(&listener) => panic!("{contract} duplicate {field} reached provider: {connection:?}"),
             };
             assert_eq!(
                 response.status(),
@@ -2092,14 +2092,14 @@ async fn modality_facade_and_legacy_reject_raw_duplicate_fields_before_provider_
     );
     let response = tokio::select! {
         response = handle_model_operations(State(state), crate::access::Caller::owner(), None, Ok(Bytes::from(raw))) => response,
-        connection = listener.accept() => panic!("duplicate capability reached provider: {connection:?}"),
+        connection = pumas_library::test_http::accept(&listener) => panic!("duplicate capability reached provider: {connection:?}"),
     };
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(response).await["error"]["outcome"],
         "not_admitted"
     );
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 async fn unavailable_streaming_descriptor_http_case(task: Option<&str>, reason: &str) {
@@ -2190,7 +2190,7 @@ async fn unavailable_streaming_descriptor_http_case(task: Option<&str>, reason: 
     let response: Value = response.json().await.unwrap();
     assert_eq!(response["error"]["code"], "capability_unavailable");
     assert_eq!(response["error"]["outcome"], "not_admitted");
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
     state.shutdown_request.request();
     owner.await.unwrap().unwrap();
 }
@@ -2264,7 +2264,7 @@ async fn unavailable_streaming_preserves_nontext_refusal_and_available_text_ambi
         json_body(response).await["error"]["code"],
         "unsupported_modality"
     );
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 #[tokio::test]
@@ -2327,7 +2327,7 @@ async fn rejections_explain_the_problem_and_echo_a_readable_request_id() {
             .contains("audio_transcription: model_task_mismatch"),
         "{body}"
     );
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 #[tokio::test]
@@ -2336,7 +2336,7 @@ async fn provider_failure_reason_reaches_the_caller() {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         backend_request(&mut socket).await;
         let body = br#"{"error":{"code":400,"message":"input is too large to process. increase the physical batch size","type":"invalid_request_error"}}"#;
         socket
@@ -2372,7 +2372,7 @@ async fn one_grammar_accepts_requests_with_and_without_capability() {
     let backend = tokio::spawn(async move {
         let mut seen = Vec::new();
         for _ in 0..2 {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = backend_request(&mut socket).await;
             let body = request.split("\r\n\r\n").nth(1).unwrap().to_owned();
             seen.push(serde_json::from_str::<Value>(&body).unwrap());
@@ -2457,7 +2457,7 @@ async fn served_models_lists_each_alias_profile_pair_once_with_capabilities() {
         .map(|b| b["option"].as_str().unwrap())
         .collect();
     assert_eq!(options, vec!["dimensions"]);
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 #[tokio::test]

@@ -59,7 +59,7 @@ impl Hub {
         let (seen, replies, wait) = (requests.clone(), instead.clone(), delay.clone());
         let server = tokio::spawn(async move {
             loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) = crate::test_http::accept(&listener).await.unwrap();
                 let (seen, replies, wait) = (seen.clone(), replies.clone(), wait.clone());
                 tokio::spawn(async move {
                     let mut bytes = Vec::new();

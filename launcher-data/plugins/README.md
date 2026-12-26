@@ -230,7 +230,10 @@ them. It never holds a model name, a fact about a model or a price.
   off, such as a web search before every answer, with the `reason` a caller is
   told. In a catalog they are the entries that have a price in `field` and the
   `value` in one of their lists; in a table of `rows`, those with the word
-  `value` in one of its `ignoreColumns`. Such a request has no upper bound.
+  `value` in one of its `ignoreColumns`, and models without a row whose id is
+  that of such a row with `-` and more behind it. A price that is one of the
+  `dynamic` values means the same: the provider passes the request on. Such a
+  request has no upper bound, whatever price the owner enters.
 - `remote.dataControls` are the provider's request fields that limit how it
   handles data, offered as owner settings.
 - `remote.priceCap` is the request `field` that makes the provider refuse to

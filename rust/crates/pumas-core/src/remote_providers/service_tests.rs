@@ -1903,10 +1903,8 @@ async fn what_a_model_is_charged_for_unasked_outlives_its_price() {
         assert!(why("example-search").is_some());
         assert_eq!(why("example-mini"), None);
     }
-    // Its row was read, and another table was not.
-    let part = page
-        .replace("| Search |", "| Other |")
-        .replace("image-generation", "other-images");
+    // Its row was read, and other tables that the manifest names were not.
+    let part = page.replace("| Search |", "| Other |");
     bench.page.on("/pricing", ok(part));
     bench.refreshed().await;
     assert!(why("example-search").is_some());

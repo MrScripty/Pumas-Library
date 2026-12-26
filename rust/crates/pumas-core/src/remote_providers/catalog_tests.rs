@@ -320,4 +320,15 @@ fn only_a_model_with_search_built_in_searches_unasked() {
     // And these take the option, but have no search of their own.
     assert_eq!(why(json!("0"), built_in.clone()), None);
     assert_eq!(why(Value::Null, built_in), None);
+    // One that passes requests on says so by its price, also a conditional one.
+    for pricing in [
+        json!({"prompt": "-1", "completion": "-1"}),
+        json!({"prompt": "0.000001", "overrides": [{"min_prompt_tokens": 5, "prompt": "-1"}]}),
+    ] {
+        let entry = json!({ "pricing": pricing });
+        assert!(charges_unasked(&entry, map)
+            .unwrap()
+            .contains("which models"));
+        assert!(matches!(read_prices(&entry, map), PriceReading::None(_)));
+    }
 }

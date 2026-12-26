@@ -395,10 +395,17 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
 pub(super) fn charges_unasked(entry: &Value, map: &CatalogPricing) -> Option<String> {
     let prices = entry.pointer(&map.object)?.as_object()?;
     // A router. Some ask several models and let them search.
-    let is_dynamic = |field: &CatalogPriceField| {
-        (prices.get(&field.field)).is_some_and(|price| map.dynamic.contains(&shown(price)))
+    let conditional = (map.overrides.as_ref())
+        .and_then(|overrides| prices.get(&overrides.field)?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object);
+    let is_dynamic = |prices: &serde_json::Map<String, Value>| {
+        (map.units.iter())
+            .filter_map(|field| prices.get(&field.field))
+            .any(|price| map.dynamic.contains(&shown(price)))
     };
-    if map.units.iter().any(is_dynamic) {
+    if std::iter::once(prices).chain(conditional).any(is_dynamic) {
         return Some(
             "the provider decides for each request which models do the work, how much of it they \
              do and what it costs"

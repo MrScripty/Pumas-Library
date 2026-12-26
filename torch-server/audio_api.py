@@ -108,7 +108,7 @@ async def owned_inference(request: Request, work, *args):
 
 async def _leased(request: Request, model_id: str, task: str, run):
     """Lease the model's slot for ``task`` and map refusals to stable codes."""
-    from loaders.speech_loader import SpeechCallRefused
+    from loaders.speech_loader import SpeechCallRefused, SpeechModelFailed
     from model_manager import SlotConflict
 
     async with AsyncExitStack() as lease:
@@ -136,8 +136,10 @@ async def _leased(request: Request, model_id: str, task: str, run):
         except ValueError as error:
             raise failure(400, "invalid_request", str(error)) from error
         except SpeechCallRefused as error:
-            # The gateway passes this code's message on to the caller.
+            # Nothing ran. The gateway passes this message on, and the next.
             raise failure(503, "package_unavailable", str(error)) from error
+        except SpeechModelFailed as error:
+            raise failure(502, "model_failure", str(error)) from error
         except Exception as error:
             logger.exception("Speech inference failed")
             raise failure(

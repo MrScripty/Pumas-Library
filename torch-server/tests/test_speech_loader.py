@@ -29,6 +29,7 @@ from loaders.speech_loader import (  # noqa: E402
     SpeechCallRefused,
     SpeechCancelled,
     SpeechModel,
+    SpeechModelFailed,
     SpeechRuntimeUnsupported,
     architecture_task,
     load_speech_model,
@@ -243,6 +244,26 @@ class ArchitectureTests(unittest.TestCase):
                 load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
         weights.from_pretrained.assert_not_called()
 
+    def test_a_model_that_takes_the_language_under_another_name_is_refused(self):
+        class TranslationModel:
+            config = types.SimpleNamespace()
+
+            def eval(self):
+                pass
+
+            def generate(self, input_features=None, tgt_lang=None, **kwargs):
+                raise AssertionError("refused at load")
+
+        self.config("seamless_m4t")
+        module = types.ModuleType("transformers")
+        module.AutoProcessor = Mock()
+        module.AutoProcessor.from_pretrained.return_value = PlainProcessor()
+        module.AutoModelForSpeechSeq2Seq = module.AutoModelForCTC = Mock()
+        module.AutoModelForSpeechSeq2Seq.from_pretrained.return_value = TranslationModel()
+        with patch.dict(sys.modules, {"transformers": module}):
+            with self.assertRaisesRegex(ModelLoadRefusal, "TranslationModel needs tgt_lang"):
+                load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+
     def test_synthesizers_load_through_the_text_to_audio_pipeline(self):
         self.config("vits")
         module = types.ModuleType("transformers")
@@ -303,14 +324,16 @@ class TranscriptionCallTests(unittest.TestCase):
             def __call__(self, images=None, text=None, audio=None, **kwargs):
                 self.calls.append((images, text, audio, kwargs))
 
-        class AudioFirst(Processor):
+        class Undeclared(Processor):
+            """Reads ``audio`` from its keywords only, as SpeechT5's does."""
+
             def __call__(self, *args, **kwargs):
                 self.calls.append((args, kwargs))
 
         options = {"return_tensors": "pt", "sampling_rate": 16000}
         for processor, expected in (
             (AudioLast(), (None, None, "pcm", options)),
-            (AudioFirst(), (("pcm",), options)),
+            (Undeclared(), ((), {"audio": "pcm", **options})),
         ):
             with self.subTest(processor=type(processor).__name__):
                 transcription_call(processor).prepare("pcm", "en")
@@ -395,6 +418,13 @@ class TranscriptionTests(unittest.TestCase):
         transcribe(recognizer(model, PlainProcessor()), self.pcm, "de", threading.Event())
         self.assertNotIn("language", model.calls.call_args.kwargs)
 
+    def test_a_model_for_one_language_is_told_none(self):
+        # English-only Whisper models refuse any language, even "en".
+        model = fake_model([0, 7, EOS], language_in_generate=True)
+        model.generation_config.is_multilingual = False
+        transcribe(recognizer(model, PlainProcessor()), self.pcm, "en", threading.Event())
+        self.assertIsNone(model.calls.call_args.kwargs["language"])
+
     def test_ending_before_the_bound_is_stop_even_without_a_returned_eos(self):
         # Whisper's generate strips the end-of-sequence token it stopped on.
         model = fake_model([0, 7, 8])
@@ -461,13 +491,18 @@ class TranscriptionTests(unittest.TestCase):
             processor = LanguageProcessor()
             if owner == "processor":
                 call = transcription_call(processor)
-                call = type(call)(raising(error), call.audio_by_name, call.language, call.fixed)
+                call = type(call)(raising(error), call.language, call.fixed)
                 loaded = SpeechModel(SPEECH_RECOGNITION, model, processor, 8, call)
+            elif owner == "decoding":
+                processor.batch_decode = raising(error)
+                loaded = recognizer(model, processor)
             else:
                 model.calls.side_effect = error
                 loaded = recognizer(model, processor)
             with self.assertLogs("loaders.speech_loader", "WARNING") as logged:
-                with self.assertRaises((SpeechCallRefused, ValueError)) as refused:
+                with self.assertRaises(
+                    (SpeechCallRefused, SpeechModelFailed, ValueError)
+                ) as refused:
                     transcribe(loaded, self.pcm, language, threading.Event())
             # The library's own text is in the log and never in the answer.
             self.assertIn("/private/path", "".join(logged.output))
@@ -476,13 +511,14 @@ class TranscriptionTests(unittest.TestCase):
 
         refused = attempt("processor", TypeError("missing 'audio' in /private/path"))
         self.assertIsInstance(refused, SpeechCallRefused)
-        self.assertRegex(str(refused), r"LanguageProcessor did not take.*\(TypeError\)")
+        self.assertRegex(str(refused), r"LanguageProcessor could not process.*\(TypeError\)")
         refused = attempt("processor", ValueError("unknown language in /private/path"), "el")
         self.assertIsInstance(refused, ValueError)
         self.assertRegex(str(refused), "language 'el'")
-        # The language went to the processor, so generate's refusal is not about it.
-        refused = attempt("generate", ValueError("unused model_kwargs in /private/path"))
-        self.assertIsInstance(refused, SpeechCallRefused)
+        # The language went to the processor, so a later failure is not about it.
+        for owner in ("generate", "decoding"):
+            refused = attempt(owner, ValueError("unused model_kwargs in /private/path"))
+            self.assertIsInstance(refused, SpeechModelFailed)
         missing = ImportError("X requires the librosa library, not found in /private/path")
         self.assertRegex(str(attempt("processor", missing)), "needs librosa")
 

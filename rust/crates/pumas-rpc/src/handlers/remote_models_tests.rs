@@ -1,15 +1,16 @@
-//! Cloud models in the `/v1` routes, for the six shipped manifests against
-//! servers on this machine. Names and prices are invented.
+//! Cloud models in the `/v1` discovery routes, for the six shipped manifests
+//! against servers on this machine. Names and prices are invented.
 
 use crate::access::{authenticate, Caller};
 use crate::handlers::test_support::{build_test_api_with_secrets, build_test_app_state_with_api};
 use crate::server::AppState;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{Request, StatusCode, Uri};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
+use futures::StreamExt;
 use pumas_library::access::{GrantRequest, ModelRef, ModelSelector, OperationName, Principal};
 use pumas_library::models::{RuntimeEndpointUrl, ServedModelStatus};
 use pumas_library::plugins::remote_provider::{PricingSource, RemoteProviderManifest};
@@ -18,18 +19,91 @@ use pumas_library::secret_store::SecretStore;
 use pumas_library::usage::{GroupBy, Outcome, UsageReportQuery};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
-const KEY: &str = "fixture-key-4711";
+pub(crate) const KEY: &str = "fixture-key-4711";
 
 type Answers = BTreeMap<&'static str, (u16, Option<&'static str>, String)>;
 
+/// How a provider's server ends an answer to a model request.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum End {
+    Closes,
+    /// The connection stays open and nothing more comes.
+    Hangs,
+    /// The connection breaks before the body ends.
+    Breaks,
+    /// The last piece is sent for ever.
+    Repeats,
+}
+
+/// A provider's answer to a model request.
+#[derive(Debug, Clone)]
+pub(crate) struct ModelAnswer {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(&'static str, String)>,
+    pub(crate) pieces: Vec<String>,
+    pub(crate) end: End,
+}
+
+/// A model request as a provider's server got it.
+#[derive(Debug, Clone)]
+pub(crate) struct Posted {
+    pub(crate) uri: String,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Value,
+}
+
 /// A provider's server: its answers by path, and the paths asked for.
 #[derive(Clone, Default)]
-struct Fixture {
+pub(crate) struct Fixture {
     answers: Arc<Mutex<Answers>>,
     seen: Arc<Mutex<Vec<String>>>,
+    model: Arc<Mutex<Option<ModelAnswer>>>,
+    posted: Arc<Mutex<Vec<Posted>>>,
+    /// Answers being sent, whose connection is still open.
+    pub(crate) open: Arc<AtomicUsize>,
+}
+
+struct Open(Arc<AtomicUsize>);
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl ModelAnswer {
+    fn response(self, open: Arc<AtomicUsize>) -> Response {
+        open.fetch_add(1, Ordering::SeqCst);
+        let open = Open(open);
+        let end = self.end;
+        let last = self.pieces.last().cloned().unwrap_or_default();
+        let pieces = self.pieces.into_iter().map(Ok::<_, std::io::Error>);
+        let ending = futures::stream::unfold(open, move |open| {
+            let last = last.clone();
+            async move {
+                match end {
+                    End::Closes => None,
+                    End::Hangs => std::future::pending().await,
+                    End::Breaks => {
+                        // What was sent before is read first.
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        Some((Err(std::io::Error::other("fixture")), open))
+                    }
+                    End::Repeats => Some((Ok(last), open)),
+                }
+            }
+        });
+        let body = Body::from_stream(futures::stream::iter(pieces).chain(ending));
+        let mut response = Response::builder().status(self.status);
+        for (name, value) in self.headers {
+            response = response.header(name, value);
+        }
+        response.body(body).unwrap()
+    }
 }
 
 impl Fixture {
@@ -47,13 +121,37 @@ impl Fixture {
             .insert(path, (status, retry_after, "{}".into()));
     }
 
-    fn seen(&self) -> Vec<String> {
+    /// What every model request gets from now on.
+    pub(crate) fn answers_with(&self, answer: ModelAnswer) {
+        *self.model.lock().unwrap() = Some(answer);
+    }
+
+    /// The model requests since the last call.
+    pub(crate) fn posted(&self) -> Vec<Posted> {
+        std::mem::take(&mut self.posted.lock().unwrap())
+    }
+
+    pub(crate) fn seen(&self) -> Vec<String> {
         std::mem::take(&mut self.seen.lock().unwrap())
     }
 
-    async fn start(&self) -> String {
-        async fn answer(State(fixture): State<Fixture>, uri: Uri) -> Response {
+    pub(crate) async fn start(&self) -> String {
+        async fn answer(State(fixture): State<Fixture>, request: Request<Body>) -> Response {
+            let (parts, body) = request.into_parts();
+            let uri = parts.uri;
             fixture.seen.lock().unwrap().push(uri.path().to_owned());
+            if parts.method == Method::POST {
+                let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                fixture.posted.lock().unwrap().push(Posted {
+                    uri: uri.to_string(),
+                    headers: parts.headers,
+                    body: serde_json::from_slice(&body).unwrap(),
+                });
+                let model = fixture.model.lock().unwrap().clone();
+                if let Some(model) = model {
+                    return model.response(fixture.open);
+                }
+            }
             let answer = fixture.answers.lock().unwrap().get(uri.path()).cloned();
             let (status, retry_after, body) = answer.unwrap_or((404, None, "{}".into()));
             let mut response = (StatusCode::from_u16(status).unwrap(), body).into_response();
@@ -80,18 +178,18 @@ macro_rules! page {
     };
 }
 
-struct Case {
-    provider: &'static str,
-    list: (&'static str, Value),
-    page: Option<&'static str>,
+pub(crate) struct Case {
+    pub(crate) provider: &'static str,
+    pub(crate) list: (&'static str, Value),
+    pub(crate) page: Option<&'static str>,
     /// The path that checks the key, where the list needs none.
     probe: Option<&'static str>,
-    model: &'static str,
+    pub(crate) model: &'static str,
     input_price: Option<&'static str>,
     price_source: &'static str,
 }
 
-fn cases() -> Vec<Case> {
+pub(crate) fn cases() -> Vec<Case> {
     let case = |provider, path, list, model, input_price, price_source| Case {
         provider,
         list: (path, list),
@@ -119,7 +217,7 @@ fn cases() -> Vec<Case> {
                 "anthropic",
                 "/v1/models",
                 json!({"data": [{"id": "example-large-1", "display_name": "Example Large 1",
-                    "lifecycle": "active", "max_input_tokens": 1000}], "has_more": false}),
+                    "lifecycle": "active", "max_input_tokens": 1000, "max_tokens": 500}], "has_more": false}),
                 "example-large-1",
                 Some("7"),
                 "price_list",
@@ -130,7 +228,8 @@ fn cases() -> Vec<Case> {
             ..case(
                 "gemini",
                 "/v1beta/models",
-                json!({"models": [{"name": "models/example-flash", "displayName": "Example Flash"}]}),
+                json!({"models": [{"name": "models/example-flash", "displayName": "Example Flash",
+                    "supportedGenerationMethods": ["generateContent", "countTokens"]}]}),
                 "example-flash",
                 Some("2"),
                 "price_list",
@@ -175,12 +274,12 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-struct Pumas {
-    root: tempfile::TempDir,
-    state: Arc<AppState>,
-    api: Fixture,
+pub(crate) struct Pumas {
+    pub(crate) root: tempfile::TempDir,
+    pub(crate) state: Arc<AppState>,
+    pub(crate) api: Fixture,
     page: Fixture,
-    id: String,
+    pub(crate) id: String,
 }
 
 fn manifest(id: &str) -> RemoteProviderManifest {
@@ -193,7 +292,7 @@ fn manifest(id: &str) -> RemoteProviderManifest {
 
 impl Pumas {
     /// Pumas with the case's provider turned on and read once.
-    async fn start(case: &Case) -> Self {
+    pub(crate) async fn start(case: &Case) -> Self {
         let root = tempfile::tempdir().unwrap();
         let (api, page) = (Fixture::default(), Fixture::default());
         api.on(case.list.0, &case.list.1);
@@ -247,7 +346,27 @@ impl Pumas {
     }
 
     /// An answer of the real routes behind the real caller check.
-    async fn send(&self, key: Option<&str>, path: &str, body: Option<Value>) -> (u16, Value) {
+    pub(crate) async fn send(
+        &self,
+        key: Option<&str>,
+        path: &str,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let response = self.request(key, &[], path, body).await;
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    }
+
+    pub(crate) async fn request(
+        &self,
+        key: Option<&str>,
+        headers: &[(&str, &str)],
+        path: &str,
+        body: Option<Value>,
+    ) -> Response {
         let app = Router::new()
             .route("/v1/models", get(super::super::handle_openai_models))
             .route("/v1/served-models", get(super::super::handle_served_models))
@@ -264,6 +383,9 @@ impl Pumas {
                 "/v1/images/generations",
                 post(super::super::handle_openai_proxy),
             )
+            .route("/v1/completions", post(super::super::handle_openai_proxy))
+            .route("/v1/embeddings", post(super::super::handle_openai_proxy))
+            .route("/v1/rerank", post(super::super::handle_openai_proxy))
             .layer(axum::middleware::from_fn_with_state(
                 self.state.clone(),
                 crate::request_record::record_request,
@@ -277,19 +399,17 @@ impl Pumas {
             .uri(path)
             .method(if body.is_some() { "POST" } else { "GET" })
             .header("content-type", "application/json");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
         if let Some(key) = key {
             request = request.header("authorization", format!("Bearer {key}"));
         }
         let body = Body::from(body.map_or_else(String::new, |body| body.to_string()));
-        let response = app.oneshot(request.body(body).unwrap()).await.unwrap();
-        let status = response.status().as_u16();
-        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap_or_default())
+        app.oneshot(request.body(body).unwrap()).await.unwrap()
     }
 
-    async fn get(&self, path: &str) -> Value {
+    pub(crate) async fn get(&self, path: &str) -> Value {
         let (status, body) = self.send(None, path, None).await;
         assert_eq!(status, 200, "{path}: {body}");
         body
@@ -300,13 +420,23 @@ impl Pumas {
         self.send(None, &path, None).await
     }
 
-    fn grant(&self, principal: Principal, selector: ModelSelector) -> String {
+    pub(crate) fn grant(&self, principal: Principal, selector: ModelSelector) -> String {
         let policy = self.state.api.access_policy().unwrap();
         let grant = policy.set_grant(GrantRequest::new(principal, selector));
         grant.unwrap().id
     }
 
-    fn grant_to_owner(&self) -> String {
+    /// Set a budget for each month, whose other parts `parts` gives.
+    pub(crate) async fn set_budget(&self, parts: Value) {
+        let mut budget = json!({"period": {"kind": "month"}});
+        let fields = budget.as_object_mut().unwrap();
+        fields.extend(parts.as_object().unwrap().clone());
+        let ledger = self.state.api.usage_ledger().unwrap();
+        let budget = serde_json::from_value(budget).unwrap();
+        ledger.set_budget(budget).await.unwrap();
+    }
+
+    pub(crate) fn grant_to_owner(&self) -> String {
         self.grant(
             Principal::Owner,
             ModelSelector::Model {
@@ -385,13 +515,19 @@ async fn each_providers_model_is_listed_only_when_granted_with_its_price_and_sou
             case.input_price,
             "{id}: {pricing}"
         );
-        // No request can be sent yet, and each capability says so.
+        // What can be asked for is what the provider's adapter can send.
+        let chat = &entry["capabilities"][0];
+        assert_eq!(chat["capability"], "chat_generation", "{id}: {entry}");
         for capability in entry["capabilities"].as_array().unwrap() {
-            assert_eq!(
-                capability["availability"]["reason"], "unsupported_adapter",
-                "{capability}"
-            );
+            assert_eq!(capability["availability"]["state"], "available", "{id}");
         }
+        assert_eq!(chat["streaming"], true);
+        assert!(chat["input_formats"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("messages_text")));
+        // OpenAI's list says nothing about what a model does.
+        assert_eq!(remote["capabilities_stated"], provider != "openai", "{id}");
 
         let (status, described) = pumas.capabilities().await;
         assert_eq!(status, 200, "{described}");
@@ -407,15 +543,16 @@ async fn each_providers_model_is_listed_only_when_granted_with_its_price_and_sou
         assert_eq!(listed["provider"], provider);
         assert_eq!(listed["execution_location"], "remote");
         assert!(listed.get("engine").is_none() && listed.get("device").is_none());
+        assert_eq!(listed["capabilities"][0], "chat", "{listed}");
 
-        // A request is refused with the reason, and no provider hears of it.
+        // Work its provider has no endpoint for is refused with the reason,
+        // and no provider hears of it.
         pumas.api.seen();
-        for (path, request) in requests(id) {
-            let (status, body) = pumas.send(None, path, Some(request)).await;
-            assert_eq!(status, 503, "{path}: {body}");
-            let reason = body["error"]["message"].as_str().unwrap();
-            assert!(reason.contains("does not send requests"), "{reason}");
-        }
+        let rerank = json!({"model": id, "query": "hi", "documents": ["a"]});
+        let (status, body) = pumas.send(None, "/v1/rerank", Some(rerank)).await;
+        assert_eq!(status, 503, "{body}");
+        let reason = body["error"]["message"].as_str().unwrap();
+        assert!(reason.contains("no way to ask"), "{reason}");
         assert!(pumas.api.seen().is_empty());
         // The ledger names the model of each refused request.
         let query = UsageReportQuery {
@@ -427,8 +564,8 @@ async fn each_providers_model_is_listed_only_when_granted_with_its_price_and_sou
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].key["provider"].as_deref(), Some(provider));
         assert!(rows[0].key["model"].as_deref().unwrap().contains(id));
-        // Three before the grant, three after.
-        assert_eq!(rows[0].totals.outcomes[&Outcome::Refused], 6, "{rows:?}");
+        // Three before the grant, and the rerank request after it.
+        assert_eq!(rows[0].totals.outcomes[&Outcome::Refused], 4, "{rows:?}");
         assert!(pumas.page.seen().iter().all(|path| path == "/pricing"));
 
         // Taking the grant back takes effect at once.
@@ -468,6 +605,18 @@ async fn a_key_sees_the_remote_models_and_operations_it_was_granted() {
     );
     request.operations = Some([OperationName::parse("chat").unwrap()].into());
     policy.set_grant(request).unwrap();
+    // A grant alone spends nothing: only the owner needs no budget.
+    assert_eq!(models(pumas.send(key, "/v1/models", None).await.1), 0);
+    let path = "/v1/chat/completions";
+    let (status, refused) = pumas
+        .send(key, path, Some(requests(&pumas.id)[0].1.clone()))
+        .await;
+    assert_eq!(status, 403, "{refused}");
+    let reason = refused["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("budget"), "{reason}");
+    pumas
+        .set_budget(json!({"limit": {"unit": "usd", "amount": "5"}}))
+        .await;
     assert_eq!(models(pumas.send(key, "/v1/models", None).await.1), 1);
     let (_, served) = pumas.send(key, "/v1/served-models", None).await;
     let names = |served: &Value| {
@@ -490,10 +639,6 @@ async fn a_key_sees_the_remote_models_and_operations_it_was_granted() {
     let path = "/v1/model-operations";
     let (status, refused) = pumas.send(key, path, Some(embedding)).await;
     assert_eq!(status, 403, "{refused}");
-    let (status, refused) = pumas
-        .send(key, path, Some(requests(&pumas.id)[2].1.clone()))
-        .await;
-    assert_eq!(status, 503, "{refused}");
 
     // A grant of every local model covers no remote one.
     let other = policy.create_endpoint_key("Phone", None).await.unwrap();
@@ -524,6 +669,9 @@ async fn each_state_is_in_discovery_with_its_reason() {
         Principal::EndpointKey(issued.record.id.clone()),
         ModelSelector::AllRemote {},
     );
+    pumas
+        .set_budget(json!({"limit": {"unit": "usd", "amount": "5"}}))
+        .await;
     let key = issued.key.expose();
     let refresh = || pumas.state.remote_providers.refresh("anthropic");
     let expect = |code: &'static str| {
@@ -548,7 +696,7 @@ async fn each_state_is_in_discovery_with_its_reason() {
                     "model": pumas.id, "messages": [{"role": "user", "content": "hi"}]})),
                 )
                 .await;
-            assert_eq!(status, 503);
+            assert_eq!(status, if code == "rate_limited" { 429 } else { 503 });
             assert_eq!(body["error"]["message"], entry["reason"]);
             // A key is told the state, and nothing of the owner's setup.
             let (_, theirs) = pumas.send(Some(key), "/v1/served-models", None).await;

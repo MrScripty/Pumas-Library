@@ -408,6 +408,13 @@ fn a_free_provider_names_the_page_that_says_so() {
 
 #[test]
 fn pointers_statuses_and_controls_are_checked() {
+    for field in ["flag", "cost"] {
+        refused(
+            "openrouter.json",
+            |value| value["pipeline"]["usage"]["ownAccount"][field] = json!("is_byok"),
+            "must be JSON pointers",
+        );
+    }
     refused(
         "openai.json",
         |value| value["remote"]["catalog"]["entries"] = json!("data"),

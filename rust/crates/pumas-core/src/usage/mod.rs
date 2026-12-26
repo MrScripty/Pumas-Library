@@ -9,21 +9,33 @@
 //! its own, so recording never waits for the disk. What is recorded before a
 //! [`UsageLedger::report`] is asked for is in it.
 
+mod budget;
+mod charge;
+mod fold;
 mod ledger;
+mod money;
 mod record;
 mod report;
 
 #[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
 mod tests;
 
+pub use budget::{
+    Budget, BudgetInput, BudgetLimit, BudgetPeriod, BudgetStatus, SpendCaps, SpendRefusal,
+    SpendRefusalKind, UpperBound, APP_MAX_COST_HEADER, GROUP_MAX_COST_HEADER, MAX_COST_HEADER,
+};
+pub use charge::{Charge, CostSource, PriceBasis, RequestCost, Settlement, BUDGET_CURRENCY};
 pub use ledger::{OpenRecord, UsageLedger, LEDGER_FILE};
+pub use money::{amount_text, Nanos, Parts};
 pub use record::{
     CarriedOver, ConnectorScope, Label, Outcome, RequestStart, UsageAmounts, UsageUnit, APP_HEADER,
     GROUP_HEADER, REFUSED_BY_CONNECTOR,
 };
 pub use report::{
-    ConnectorCount, ConnectorTotals, GroupBy, UsageFilter, UsageReport, UsageReportQuery,
-    UsageReportRow, UsageSettings, UsageTotals,
+    ConnectorCount, ConnectorTotals, CostTotal, GroupBy, OverrunTotal, ReservedTotal, UsageFilter,
+    UsageReport, UsageReportQuery, UsageReportRow, UsageSettings, UsageTotals,
 };
 
 /// Why the ledger could not answer or change. The reason is safe to show the

@@ -48,7 +48,8 @@ These rules apply to every route in this contract.
 A model of a cloud provider the owner turned on
 ([ADR 0018](../adr/0018-remote-providers-access-policy.md)) is listed like a
 served model, only to callers the owner granted it. A fresh install grants
-none, not even to the owner.
+none, not even to the owner. A caller that is not the owner also needs a
+[budget](#cost-and-limits) that covers it.
 
 - Its id is `<provider id>:<the provider's model id>`, split at the first `:`.
   A served alias cannot begin with a provider's id and `:`. Its `profile` is
@@ -69,8 +70,10 @@ none, not even to the owner.
   again. Without a price, `pricing_reason` says why. `pricing.source` `free`
   means that the provider charges nothing.
 - `capabilities` and `modalities` hold what the provider states of the model:
-  the work it names, or else what follows from its modalities.
-  A provider that states nothing leaves them empty.
+  the work it names, or else what follows from its modalities. For a provider
+  that states nothing, `remote.capabilities_stated` is false and `capabilities`
+  are those of the provider's endpoints; it refuses what the model cannot do.
+  Work that Pumas has no adapter for is `unsupported_adapter`.
 - In `/v1/models` a model whose provider has no accepted API key or asked to
   wait, or that is retired, is in `unavailable` with the code
   `missing_credential`, `rate_limited` or `retired`. Its capabilities are
@@ -79,9 +82,47 @@ none, not even to the owner.
 - Reasons for an endpoint key name the state only. How the owner's API key is
   set up is told to the owner.
 
-This version sends no request to a cloud provider: each capability is
-`unsupported_adapter`, and a request for such a model is refused with 503 and
-the reason.
+A request goes to the provider's own API and comes back in the form of the
+route it was made on, also when it is streamed. `/v1/chat/completions` works
+for every provider. `/v1/completions`, `/v1/embeddings` and
+`/v1/images/generations` work where the provider has them, and take the
+provider's own fields. The typed operations are `chat_generation`,
+`image_to_text`, `text_embedding` and `image_generation`; an image result has no
+`seed`. Connectors cannot use cloud models.
+
+- Pumas sends a request once. It never sends it again, or to another model or
+  provider, because the first may have been charged. An error carries
+  `x-should-retry: false`, which the official OpenAI and Anthropic clients
+  follow, unless `Retry-After` says when to ask again.
+- A field that a provider has no place for is refused with its name, unless it
+  asks for nothing (`n: 1`). A field Pumas does not know can be sent only by the
+  owner, and leaves the cost without a bound. Fields that choose another model
+  (`models`, `route`, `preset`) are always refused.
+- `rate_limited` (429): the provider asked Pumas to wait. `Retry-After` says how
+  long. Until then Pumas sends the provider nothing.
+- A stream that breaks off ends with an `error` event and without `[DONE]`.
+- The provider's own message is shown to the owner only, without the API key.
+
+### Cost and limits
+
+The most a request can cost is known before it is sent: its size, and the
+output limit it states or the model has, times the number of answers it asks
+for, at the prices in `pricing`. When that does not fit a budget that covers
+the request, it is refused with 402 `budget_exceeded`. The message says which
+budget, what is left and when it resets; a caller other than the owner is not
+told what others spent. A request whose cost has no bound, because a price or a
+limit is not stated, does not fit a budget in dollars. Setting `max_tokens`
+lowers what a request needs.
+
+A caller can also cap its own spending. A cap only tightens: it admits nothing
+that a budget refuses. An invalid cap refuses the request (`invalid_request`).
+Local models cost nothing, so caps do not concern them.
+
+| Header | Limits |
+| --- | --- |
+| `X-Pumas-Max-Cost: 0.50` | this request, in US dollars |
+| `X-Pumas-Group-Max-Cost: 2.00` | everything recorded under the request's `X-Pumas-Group` |
+| `X-Pumas-App-Max-Cost: 5.00; period=day` | everything recorded under its `X-Pumas-App` in the `day`, `week` or `month` |
 
 ## Request grammar
 
@@ -135,8 +176,8 @@ Every error response has the same shape:
   `request_id`, including schema rejections; otherwise it is `null`.
 
 The HTTP status matches the code: `invalid_request`, `unsupported_contract` →
-400; `unauthenticated` → 401; `access_denied` → 403; `model_not_found` → 404;
-`ambiguous_model`, `ambiguous_operation` → 409; `request_limit` → 413; `unsupported_modality` → 422; `capability_unavailable`
+400; `unauthenticated` → 401; `budget_exceeded` → 402; `access_denied` → 403; `model_not_found` → 404;
+`ambiguous_model`, `ambiguous_operation` → 409; `request_limit` → 413; `unsupported_modality` → 422; `rate_limited` → 429; `capability_unavailable`
 → 503; `provider_failure`, `invalid_provider_result`, `response_limit`,
 `transport_lost` → 502.
 
@@ -833,6 +874,9 @@ The usage ledger has these methods:
 | `get_usage_report` | `from`?, `to`? (RFC 3339), `group_by`?, `filter`? | `report` with `totals`, one row for each combination of the groupings, and `oldest`; the `settings`; `incomplete` with the reason when some requests could not be recorded |
 | `set_usage_settings` | `retention_days`; null keeps records until they are cleared | `settings`; older records are deleted at once |
 | `clear_usage_records` | none | `cleared`, the number of requests the deleted records stood for |
+| `get_budgets` | none | `budgets`, each with what is `spent`, `reserved` and `left`, and when it `resets_at` |
+| `set_budget` | `limit`, `period`, `id`?, `provider`?, and `principal`? or `user`? | `budgets` as they are now; an `id` changes that budget |
+| `remove_budget` | `id` | `budgets` as they are now |
 
 `group_by` takes `principal`, `user`, `app`, `group`, `provider`, `model`,
 `operation` and `day` (in the machine's time zone). `filter` takes the same
@@ -843,6 +887,32 @@ code, and `usage` by unit: `input_tokens`, `output_tokens`,
 `search_calls`. Usage is what the responses reported. It is never estimated:
 `without_usage` counts the requests that ran and reported none. A refusal's code
 is kept when Pumas gave it; any other error is `http_` and its status.
+
+For cloud requests the totals also hold what they cost: `cost`, one amount for
+each currency and `source` (`provider_reported`, `computed` with where the
+`prices` came from, or `free`); `known_cost`, their sum for each currency;
+`unknown_cost`, how many requests ran at a cost nothing states, which no amount
+includes; `unsettled`, those that ended without saying what they used, with what
+stays charged to budgets for them; `held`, those that are running; and
+`overruns`, those that cost more than was reserved, with both amounts. Amounts
+are exact decimal text.
+
+A budget limits cloud use, and only its owner sets it. Its `limit` is
+`{"unit": "usd", "amount": "12.50"}`, or `tokens`, `images` or `requests` with a
+whole number. Its `period` is a `kind` of `day`, `week` (from Monday), `month`,
+`rolling_days` with `days`, or `none`, which never resets; days are those of the
+machine's time zone. It covers one `provider`, one `principal` or one `user`
+label of endpoint keys, or everything when it names none. Before a request is
+sent, the most it can use is reserved in every budget that covers it, on the
+disk, so requests at the same time cannot pass a limit together. After it, what
+it did use stays charged. When Pumas is killed or the provider does not say
+what was used or what it cost in the budget's currency, the whole reservation
+stays charged. A cloud request counts, in budgets and in reports, from the time
+it is sent. A budget that never resets counts from when it was made. Clearing
+records, or a retention that deletes them, does not clear what budgets count in
+their present periods. It does clear what the
+`X-Pumas-Group-Max-Cost` and `X-Pumas-App-Max-Cost` caps count, because the
+groups and apps are deleted with the records.
 
 A request ends as `completed`, `failed`, `cancelled` (the caller left, or
 Pumas stopped it), `refused` (before a model ran, with its code) or `unknown`

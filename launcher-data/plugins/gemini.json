@@ -37,7 +37,13 @@
         },
         "name": "/displayName",
         "contextLength": "/inputTokenLimit",
-        "maxOutputTokens": "/outputTokenLimit"
+        "maxOutputTokens": "/outputTokenLimit",
+        "capabilities": {
+          "list": "/supportedGenerationMethods",
+          "map": {
+            "generateContent": "chat_generation"
+          }
+        }
       }
     },
     "pricing": {
@@ -83,6 +89,9 @@
         "state": "rate_limited",
         "reason": "the provider's rate limit was reached"
       }
-    ]
+    ],
+    "requestId": {
+      "pointer": "/responseId"
+    }
   }
 }

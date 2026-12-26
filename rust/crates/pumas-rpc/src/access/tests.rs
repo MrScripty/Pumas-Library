@@ -366,11 +366,16 @@ async fn a_key_that_is_not_valid_is_401_on_every_route_and_never_the_owner() {
     let status = json!({"jsonrpc": "2.0", "id": 1, "method": "get_status", "params": {}});
     let (code, answer) = pumas.post(Some(&revoked), "/rpc", status).await;
     assert_eq!(code, StatusCode::FORBIDDEN, "{answer}");
-    let events = "/events/model-library-updates";
-    assert_eq!(
-        pumas.get(Some(&revoked), events).await.0,
-        StatusCode::FORBIDDEN
-    );
+    let (valid, _) = pumas.key().await;
+    for events in [
+        "/events/model-library-updates",
+        "/events/remote-provider-updates",
+    ] {
+        for key in [&revoked, &valid] {
+            let (code, answer) = pumas.get(Some(key), events).await;
+            assert_eq!(code, StatusCode::FORBIDDEN, "{events}: {answer}");
+        }
+    }
     assert!(pumas.sent_to_runtime().is_empty());
     pumas.server.shutdown().await.unwrap();
 }

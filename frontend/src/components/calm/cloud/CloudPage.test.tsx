@@ -93,6 +93,10 @@ function install(providers: RemoteProviderView[], models: RemoteCatalogEntry[] =
       push = callback;
       return () => undefined;
     }),
+    get_model_capabilities: vi.fn((): Promise<unknown> => Promise.resolve({
+      contract_version: 1, request_id: null,
+      error: { code: 'access_denied', message: 'You have not allowed yourself to use this model.' },
+    })),
     open_url: vi.fn(() => Promise.resolve({ success: true })),
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
@@ -347,5 +351,15 @@ describe('CloudPage', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('OpenAI');
     expect(screen.getByText('Its settings could not be read.')).toBeInTheDocument();
     expect(screen.queryByTestId('cloud-accept')).not.toBeInTheDocument();
+  });
+
+  it('tries a model in its own row, or says why it cannot be used', async () => {
+    const { api } = install([on()], [priced()]);
+    render(<CloudPage theme="dark" />);
+    const row = await screen.findByTestId('cloud-model');
+    expect(api.get_model_capabilities).not.toHaveBeenCalled();
+    open(row);
+    expect(await within(row).findByText('You have not allowed yourself to use this model.')).toBeInTheDocument();
+    expect(api.get_model_capabilities).toHaveBeenCalledWith('openrouter:lab/priced', 'openrouter');
   });
 });

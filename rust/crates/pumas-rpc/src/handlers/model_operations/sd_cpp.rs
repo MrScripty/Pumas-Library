@@ -1089,7 +1089,7 @@ impl Generation {
                 }
                 Ok(OperationResult::Image {
                     png_base64: STANDARD.encode(&png),
-                    seed: self.prepared.seed,
+                    seed: Some(self.prepared.seed),
                 })
             }
             Mode::Video => {

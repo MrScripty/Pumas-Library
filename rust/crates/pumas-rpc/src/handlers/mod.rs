@@ -36,6 +36,8 @@ mod remote_models;
 #[cfg(feature = "inference-plugins")]
 pub(crate) mod remote_providers;
 #[cfg(feature = "inference-plugins")]
+mod remote_requests;
+#[cfg(feature = "inference-plugins")]
 pub(crate) mod runtime_probes;
 #[cfg(feature = "inference-plugins")]
 mod runtime_profiles;
@@ -2330,6 +2332,12 @@ async fn dispatch_method(
         "set_usage_settings" => boxed(|| usage::set_usage_settings(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "clear_usage_records" => boxed(|| usage::clear_usage_records(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_budgets" => boxed(|| usage::get_budgets(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_budget" => boxed(|| usage::set_budget(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "remove_budget" => boxed(|| usage::remove_budget(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_access_policy" => boxed(|| access::get_access_policy(state, params)).await,
         #[cfg(feature = "inference-plugins")]

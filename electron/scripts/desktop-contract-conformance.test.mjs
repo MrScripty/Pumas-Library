@@ -1301,6 +1301,8 @@ test('runtime, serving, model-operation, artifact, local Ollama, plugin and vers
     ['usage.report_refused', contract.decodeUsageReportOutcome],
     ['usage.settings', contract.decodeUsageSettingsOutcome],
     ['usage.cleared', contract.decodeClearUsageOutcome],
+    ['usage.budgets', contract.decodeBudgetsOutcome],
+    ['usage.budget_refused', contract.decodeBudgetsOutcome],
     ['access.policy', contract.decodeAccessPolicyOutcome],
     ['access.grant_refused', contract.decodeAccessGrantOutcome],
     ['access.allowed', contract.decodeCheckAccessOutcome],

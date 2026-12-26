@@ -910,6 +910,26 @@
         "state": "rate_limited",
         "reason": "the provider's rate limit was reached"
       }
-    ]
+    ],
+    "requestErrors": [
+      {
+        "status": 403,
+        "code": "provider_failure",
+        "reason": "the provider refused this request"
+      }
+    ],
+    "requestId": {
+      "header": "x-request-id"
+    },
+    "request": {
+      "chat": {
+        "defaults": {
+          "service_tier": "default"
+        },
+        "rename": {
+          "max_tokens": "max_completion_tokens"
+        }
+      }
+    }
   }
 }

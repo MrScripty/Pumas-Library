@@ -186,6 +186,11 @@
         "reason": "the provider rejected the credential"
       },
       {
+        "status": 402,
+        "state": "provider_error",
+        "reason": "the account has a billing problem"
+      },
+      {
         "status": 403,
         "state": "provider_error",
         "reason": "the provider refused access for this API key"
@@ -200,6 +205,16 @@
         "state": "provider_error",
         "reason": "the provider is overloaded"
       }
-    ]
+    ],
+    "requestErrors": [
+      {
+        "status": 403,
+        "code": "provider_failure",
+        "reason": "the provider refused this request"
+      }
+    ],
+    "requestId": {
+      "header": "request-id"
+    }
   }
 }

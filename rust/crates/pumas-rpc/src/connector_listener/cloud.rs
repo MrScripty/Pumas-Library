@@ -21,6 +21,8 @@ pub(crate) struct CloudOffer {
     pub(crate) most_output: u64,
     /// The model has a limit of its own for that.
     pub(crate) states_output: bool,
+    /// Its tool calls can go back as a shared caller gets them.
+    pub(crate) takes_tools: bool,
     /// What one request can cost at most, in US dollars. For the owner.
     pub(crate) most_cost: Option<String>,
 }
@@ -73,6 +75,7 @@ pub(super) fn request(
     allow_tools: bool,
 ) -> Checked<Map<String, Value>> {
     let most_output = offer.most_output;
+    let allow_tools = allow_tools && offer.takes_tools;
     let mut out = Map::new();
     for (name, value) in body.iter().filter(|(_, value)| !value.is_null()) {
         let kept = match name.as_str() {
@@ -463,10 +466,15 @@ pub(crate) mod fake {
 
     impl FakeCloud {
         pub(crate) fn offer_now(&self, model_id: &str) {
+            self.offer_with(model_id, true);
+        }
+
+        pub(crate) fn offer_with(&self, model_id: &str, takes_tools: bool) {
             let offer = CloudOffer {
                 context_length: Some(2_000),
                 most_output: MOST_OUTPUT,
                 states_output: true,
+                takes_tools,
                 most_cost: Some("0.012".into()),
             };
             self.set(model_id, Ok(offer));

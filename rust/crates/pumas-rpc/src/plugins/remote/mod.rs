@@ -211,6 +211,11 @@ pub(crate) trait Events: Send {
 pub(crate) trait Adapter: Send + Sync {
     /// Whether the provider takes requests for this endpoint.
     fn serves(&self, manifest: &RemoteProviderManifest, endpoint: GatewayEndpointKey) -> bool;
+    /// Whether a tool call goes back only with what the provider added to it.
+    /// Callers who do not see that cannot use tools.
+    fn signs_tool_calls(&self) -> bool {
+        false
+    }
     /// `Err` is why the request cannot be sent, for its caller.
     fn call(&self, asked: Asked<'_>) -> Result<Call, String>;
     fn answer(

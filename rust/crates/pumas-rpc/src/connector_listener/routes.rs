@@ -605,7 +605,7 @@ async fn shared_call(
                 return refuse(
                     StatusCode::BAD_REQUEST,
                     "tools_not_allowed",
-                    "Tool calls are not offered on this box.",
+                    "Tool calls are not offered for this model.",
                 )
             }
             Err(Unfit::Length) => {

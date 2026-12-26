@@ -1275,6 +1275,11 @@ async fn only_functions_are_tools_of_a_cloud_model() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{tool}");
         assert_eq!(body["error"]["code"], "field_not_allowed", "{tool}");
     }
+    // The provider wants more back with a call than a shared caller gets.
+    fixture.cloud.offer_with(CLOUD_MODEL, false);
+    let (status, body) = fixture.chat(cloudy(json!({"tools": [function]}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "tools_not_allowed");
 }
 
 #[tokio::test]

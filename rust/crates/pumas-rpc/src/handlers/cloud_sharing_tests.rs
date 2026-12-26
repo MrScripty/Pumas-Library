@@ -690,6 +690,8 @@ async fn a_model_without_a_largest_request_is_not_shared() {
         let (_, models) = overview(&pumas.state, CONNECTOR).await.unwrap();
         assert_eq!(models[0].eligible, code.is_none(), "{provider}");
         assert_eq!(models[0].most_per_request.is_some(), code.is_none());
+        // Gemini's tool calls go back only with a signature of Google's.
+        assert_eq!(takes_tools(&pumas.state, &pumas.id), provider != "gemini");
     }
 }
 

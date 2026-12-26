@@ -17,8 +17,8 @@ use crate::model_library::volumes::homes::{missing_bytes, ModelFiles, Settled};
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, hash_file, new_journal, remove_dir_if_present,
     remove_file_if_present, replace_with_symlink, sync_dir, sync_tree, CopyControl, CopyError,
-    FileIdentity, JournalKind, JournalPhase, JournalStore, MoveJournal, PayloadManifest,
-    PAYLOAD_RECORD,
+    FileIdentity, JournalKind, JournalPhase, JournalStore, ManifestFile, MoveJournal,
+    PayloadManifest, PAYLOAD_RECORD,
 };
 use crate::model_library::volumes::look::LookRefusal;
 use crate::model_library::volumes::placement::{
@@ -331,6 +331,14 @@ fn refusal<T>(
     reason: impl Into<String>,
 ) -> Result<std::result::Result<T, VolumeRefusal>> {
     Ok(Err(VolumeRefusal::new(code, reason)))
+}
+
+/// A link of a model to a file on a volume.
+struct VolumeLink {
+    volume_id: String,
+    model_id: String,
+    path: PathBuf,
+    target: PlacedTarget,
 }
 
 /// Placed links of a model directory, with their paths relative to it.
@@ -2710,7 +2718,7 @@ impl ModelLibrary {
             let changed = std::fs::symlink_metadata(&there).is_ok_and(|now| {
                 now.len() != file.size || self.volumes.journals.written_since(journal, &there)
             });
-            if changed {
+            if changed || !self.is_the_copied_file(journal, file, &there)? {
                 return Err(PumasError::Other(format!(
                     "{} was changed since the model was moved back. Copy what you still need from \
                      {}, then delete that folder",
@@ -2728,6 +2736,41 @@ impl ModelLibrary {
             }
         }
         Ok(())
+    }
+
+    /// Whether `there`, on the volume, is the file that the move back copied.
+    /// The drive may be another copy of the one the move read from, on which
+    /// a person replaced the file, so one that cannot be told apart otherwise
+    /// is read.
+    fn is_the_copied_file(
+        &self,
+        journal: &MoveJournal,
+        file: &ManifestFile,
+        there: &Path,
+    ) -> Result<bool> {
+        let Ok(now) = std::fs::symlink_metadata(there) else {
+            return Ok(true);
+        };
+        let known = match (&file.source, file_identity(&now)) {
+            // The device number is another one after each connection.
+            (Some(copied), Some(now)) => {
+                FileIdentity {
+                    dev: now.dev,
+                    ..*copied
+                } == now
+            }
+            // Windows records none. The drive did not change under a move
+            // that is still running.
+            (None, None) => self.volumes.running_move(&journal.model_id).is_some(),
+            _ => false,
+        };
+        if known {
+            return Ok(true);
+        }
+        match hash_file(there, &self.volumes.closing) {
+            Ok(hash) => Ok(hash == file.sha256),
+            Err(error) => Err(crate::model_library::volumes::homes::copy_problem(error)),
+        }
     }
 
     /// A file in the v0.9.0 copy `folder` that a move back would lose: it is
@@ -3144,15 +3187,18 @@ impl ModelLibrary {
                 return;
             }
         };
-        for volume in volumes {
+        // Read once, before any link changes: two drives can have changed
+        // places, so a path does not say whose link it is.
+        let mut links: Option<Vec<VolumeLink>> = None;
+        for volume in &volumes {
             let Some(root) = registry
-                .resolve(&volume)
+                .resolve(volume)
                 .online_root()
                 .map(Path::to_path_buf)
             else {
                 continue;
             };
-            if !registry.place_is_outdated(&volume, &root) {
+            if !registry.place_is_outdated(volume, &root) {
                 continue;
             }
             if root != volume.root {
@@ -3162,7 +3208,20 @@ impl ModelLibrary {
                     to = %root.display(),
                     "Library volume found at a new mount point"
                 );
-                let failed = self.repoint_volume_links(&volume.root, &root);
+                if links.is_none() {
+                    match self.links_into_volumes(&volumes) {
+                        Ok(found) => links = Some(found),
+                        Err(error) => {
+                            tracing::warn!(%error, "Could not list models to re-point volume links");
+                            return;
+                        }
+                    }
+                }
+                let links = links.iter().flatten();
+                let failed = self.repoint_volume_links(
+                    links.filter(|link| link.volume_id == volume.volume_id),
+                    &root,
+                );
                 if failed > 0 {
                     tracing::warn!(
                         volume_id = volume.volume_id,
@@ -3178,30 +3237,41 @@ impl ModelLibrary {
         }
     }
 
-    /// Re-point every placed link under `old_root` to the same payload
-    /// under `new_root`. Returns how many links could not be re-pointed.
-    fn repoint_volume_links(&self, old_root: &Path, new_root: &Path) -> usize {
-        let records = match self.index.list_all() {
-            Ok(records) => records,
-            Err(error) => {
-                tracing::warn!(%error, "Could not list models to re-point volume links");
-                return 1;
-            }
-        };
-        let mut failed = 0;
-        for record in records {
+    /// Every link of a model into a registered volume, with that volume.
+    fn links_into_volumes(&self, registered: &[RegisteredVolume]) -> Result<Vec<VolumeLink>> {
+        let mut links = Vec::new();
+        for record in self.index.list_all()? {
             let model_dir = self.library_root.join(&record.id);
             for (relative, target) in placed_links(&model_dir) {
-                if !same_path(&target.volume_root, old_root) {
-                    continue;
+                if let Some(volume_id) = self.volume_of_copy(&target, &relative, registered) {
+                    links.push(VolumeLink {
+                        volume_id,
+                        model_id: record.id.clone(),
+                        path: model_dir.join(&relative),
+                        target,
+                    });
                 }
-                let moved = target.at(new_root);
-                if let Err(error) =
-                    replace_with_symlink(&model_dir.join(&relative), &moved, "repoint")
-                {
-                    tracing::warn!(model_id = record.id, %error, "Could not re-point a volume link");
-                    failed += 1;
-                }
+            }
+        }
+        Ok(links)
+    }
+
+    /// Point `links`, all into one volume, to the same files under
+    /// `new_root`. Returns how many links could not be re-pointed.
+    fn repoint_volume_links<'a>(
+        &self,
+        links: impl Iterator<Item = &'a VolumeLink>,
+        new_root: &Path,
+    ) -> usize {
+        let mut failed = 0;
+        for link in links {
+            if same_path(&link.target.volume_root, new_root) {
+                continue;
+            }
+            let moved = link.target.at(new_root);
+            if let Err(error) = replace_with_symlink(&link.path, &moved, "repoint") {
+                tracing::warn!(model_id = link.model_id, %error, "Could not re-point a volume link");
+                failed += 1;
             }
         }
         failed

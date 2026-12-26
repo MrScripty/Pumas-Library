@@ -41,7 +41,7 @@ pub(crate) mod source_identification;
 pub(crate) use download_recovery::volume_from_uuid;
 pub(crate) use download_recovery::STABLE_VOLUME;
 #[cfg(unix)]
-pub(crate) use download_recovery::{current_stable_volume, stable_volume};
+pub(crate) use download_recovery::{current_stable_volume, recorded_volume, stable_volume};
 mod download_resolution;
 pub use download_resolution::{
     DownloadLocalAcceptance, DownloadLocalCandidate, DownloadLocationReport,

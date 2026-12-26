@@ -50,11 +50,24 @@ struct KnownVolume {
 /// The stable volume for a device number, or the device number itself when
 /// its filesystem has no UUID to name it by.
 ///
-/// The answer is kept, because files are identified often, but it is checked
+/// The answer is kept, because files are identified often. A name is checked
 /// each time: a drive that is pulled out frees its device number for the next
-/// one, which must not be taken for the first.
+/// one, which must not be taken for the first. A filesystem that had no name
+/// is not asked again.
 #[cfg(unix)]
 pub(crate) fn stable_volume(device: u64) -> u64 {
+    volume_of(device, true)
+}
+
+/// [`stable_volume`] of a number that was recorded, which no drive may have
+/// now: that is not remembered, so a drive that gets it later has its name.
+#[cfg(unix)]
+pub(crate) fn recorded_volume(device: u64) -> u64 {
+    volume_of(device, false)
+}
+
+#[cfg(unix)]
+fn volume_of(device: u64, in_use: bool) -> u64 {
     if device & STABLE_VOLUME != 0 {
         return device;
     }
@@ -62,6 +75,7 @@ pub(crate) fn stable_volume(device: u64) -> u64 {
     checked_volume(
         CACHE.get_or_init(Default::default),
         device,
+        in_use,
         uuid_at,
         filesystem_name,
     )
@@ -70,12 +84,13 @@ pub(crate) fn stable_volume(device: u64) -> u64 {
 #[cfg(unix)]
 type KnownVolumes = Mutex<HashMap<u64, KnownVolume>>;
 
-/// [`stable_volume`] of a device number, with `uuid_at` and `filesystem_name`
-/// to ask the system.
+/// The volume of a device number, with `uuid_at` and `filesystem_name` to ask
+/// the system. That it has no name is only remembered of one `in_use`.
 #[cfg(unix)]
 fn checked_volume(
     cache: &KnownVolumes,
     device: u64,
+    in_use: bool,
     uuid_at: impl Fn(&Path, u64) -> Option<String>,
     filesystem_name: impl Fn(u64) -> Option<FilesystemName>,
 ) -> u64 {
@@ -104,6 +119,7 @@ fn checked_volume(
         // Nothing else has the number: files still held open on the drive
         // that had it keep their identity.
         (None, Some(known)) => return known.volume,
+        (None, None) if !in_use => return device,
         (None, None) => KnownVolume {
             volume: device,
             proof: None,
@@ -272,10 +288,11 @@ mod tests {
     fn a_device_number_that_another_drive_got_names_that_drive() {
         let cache = KnownVolumes::default();
         // The drives that have the number now, by the path that proves it.
-        let ask = |drives: &[(&str, &str)]| {
+        let ask_for = |in_use, drives: &[(&str, &str)]| {
             checked_volume(
                 &cache,
                 7,
+                in_use,
                 |proof, _| {
                     let drive = drives.iter().find(|(path, _)| Path::new(path) == proof);
                     drive.map(|(_, uuid)| uuid.to_string())
@@ -288,7 +305,10 @@ mod tests {
                 },
             )
         };
+        let ask = |drives: &[(&str, &str)]| ask_for(true, drives);
         let (first, second) = (volume_from_uuid("first"), volume_from_uuid("second"));
+        // A recorded number that no drive has says nothing about the next.
+        assert_eq!(ask_for(false, &[]), 7);
         assert_eq!(ask(&[("/one", "first")]), first);
         // Unplugged: files still open on it keep their identity.
         assert_eq!(ask(&[]), first);

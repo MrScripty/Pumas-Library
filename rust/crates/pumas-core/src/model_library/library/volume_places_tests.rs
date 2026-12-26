@@ -184,6 +184,106 @@ async fn a_drive_that_was_named_anew_is_known_by_its_marker() {
     assert_eq!(now.state, LibraryVolumeState::Offline, "{now:?}");
 }
 
+/// Seen only at another place since 0.9.0: a person adds the folder again.
+#[tokio::test]
+async fn a_volume_registered_by_its_path_can_be_added_where_it_is_now() {
+    let Some((mut fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    let id = register(&fixture).await;
+    add_model(&fixture.library, MODEL, &FILES).await;
+    move_and_wait(&fixture.library, MODEL, &id).await;
+    let registry = fixture
+        .library_root
+        .join(crate::model_library::volumes::LIBRARY_STATE_DIR)
+        .join("volumes.json");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+    let entry = old["volumes"][0].as_object_mut().unwrap();
+    entry.remove("volume_identity");
+    entry.remove("mount_relative");
+    std::fs::write(&registry, serde_json::to_vec(&old).unwrap()).unwrap();
+    let elsewhere = place.with_file_name("elsewhere");
+    std::fs::rename(&place, &elsewhere).unwrap();
+    mount(&fixture, &[&elsewhere]);
+    assert_eq!(
+        volume(&fixture.library).await.state,
+        LibraryVolumeState::Offline
+    );
+
+    fixture.drive = elsewhere.join("pumas");
+    assert_eq!(register(&fixture).await, id);
+    let now = volume(&fixture.library).await;
+    assert_eq!(now.state, LibraryVolumeState::Online, "{now:?}");
+    assert_eq!(now.model_count, 1);
+    assert_works(&fixture.library, &fixture.drive);
+    // It is in the list once, and adding it again is refused as before.
+    assert!(matches!(
+        try_register(&fixture).await,
+        RegisterVolumeOutcome::Refused {
+            code: VolumeRefusalCode::AlreadyRegistered,
+            ..
+        }
+    ));
+}
+
+/// Two drives that swapped letters, or of which one got the other's place
+/// while that was away: each model's links follow its own drive.
+#[tokio::test]
+async fn drives_that_changed_places_keep_their_own_links() {
+    const SECOND: &str = "llm/second/model";
+    let Some((fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    let other = place.with_file_name("other");
+    let folder = other.join("pumas");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(other.join(NAME), "8").unwrap();
+    mount(&fixture, &[&place, &other]);
+    let first = register(&fixture).await;
+    let RegisterVolumeOutcome::Registered { volume: second } = fixture
+        .library
+        .register_library_volume(&folder, Some("Third drive".into()), false)
+        .await
+        .unwrap()
+    else {
+        panic!("the second volume was refused")
+    };
+    for (model, volume) in [(MODEL, &first), (SECOND, &second.volume_id)] {
+        add_model(&fixture.library, model, &FILES).await;
+        let status = move_and_wait(&fixture.library, model, volume).await;
+        assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    }
+    let leads_to = |model: &str, drive: &Path| {
+        for name in FILES {
+            let link = fixture.library_root.join(model).join(name);
+            let target = std::fs::read_link(&link).unwrap();
+            assert!(target.starts_with(drive), "{model}: {target:?}");
+            assert_eq!(std::fs::read(&link).unwrap(), weights(name));
+        }
+    };
+
+    // They swap.
+    let aside = place.with_file_name("aside");
+    std::fs::rename(&place, &aside).unwrap();
+    std::fs::rename(&other, &place).unwrap();
+    std::fs::rename(&aside, &other).unwrap();
+    fixture.library.recover_volume_moves().await.unwrap();
+    leads_to(MODEL, &other);
+    leads_to(SECOND, &place);
+
+    // One is away while the other gets its place, and then comes back.
+    std::fs::rename(&other, &aside).unwrap();
+    std::fs::rename(&place, &other).unwrap();
+    mount(&fixture, &[&other]);
+    fixture.library.recover_volume_moves().await.unwrap();
+    leads_to(SECOND, &other);
+    std::fs::rename(&aside, &place).unwrap();
+    mount(&fixture, &[&place, &other]);
+    fixture.library.recover_volume_moves().await.unwrap();
+    leads_to(MODEL, &place);
+    leads_to(SECOND, &other);
+}
+
 /// Another drive that got the letter, or the place, of the volume's drive is
 /// not taken for it, and the volume's own drive is found where it is now.
 #[tokio::test]

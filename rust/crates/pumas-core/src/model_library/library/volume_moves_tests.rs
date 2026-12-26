@@ -650,16 +650,19 @@ async fn links_follow_a_volume_found_at_a_new_root() {
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
     move_and_wait(&fixture.library, MODEL, &volume).await;
-    let old_root = fixture.drive.canonicalize().unwrap();
     let new_root = fixture.drive.with_file_name("drive-elsewhere");
     std::fs::rename(&fixture.drive, &new_root).unwrap();
     let new_root = new_root.canonicalize().unwrap();
     assert!(!dir.join("model.gguf").exists());
 
-    assert_eq!(
-        fixture.library.repoint_volume_links(&old_root, &new_root),
-        0
-    );
+    let registered = fixture.library.volumes.registry().load().unwrap();
+    let links = fixture.library.links_into_volumes(&registered).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].volume_id, volume);
+    let failed = fixture
+        .library
+        .repoint_volume_links(links.iter(), &new_root);
+    assert_eq!(failed, 0);
     assert_complete(&dir, &["model.gguf"]);
     let target = std::fs::read_link(dir.join("model.gguf")).unwrap();
     assert!(target.starts_with(&new_root));
@@ -974,6 +977,45 @@ async fn a_leftover_copy_stays_until_a_person_decides() {
             );
             assert_eq!(std::fs::read(&file).ok(), *change);
         }
+    }
+}
+
+/// The drive that comes back is another copy of the one the model was moved
+/// from, and on it a file was replaced long ago by one of the same size.
+#[tokio::test]
+async fn a_leftover_copy_on_a_copy_of_the_drive_is_compared() {
+    for homed in [false, true] {
+        let (mut fixture, dir, copy) = moved_back_with_leftover(homed).await;
+        let other = vec![7; weights("b.gguf").len()];
+        let replacement = copy.with_file_name("replacement");
+        std::fs::write(&replacement, &other).unwrap();
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        std::fs::rename(&replacement, &copy).unwrap();
+        restart(&mut fixture).await;
+        assert_eq!(std::fs::read(&copy).unwrap(), other, "homed: {homed}");
+        assert_eq!(
+            std::fs::read(dir.join("b.gguf")).unwrap(),
+            weights("b.gguf")
+        );
+
+        // The same file under another file number is only a copy.
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::write(&copy, weights("b.gguf")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&copy)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        restart(&mut fixture).await;
+        assert!(!copy.exists(), "homed: {homed}");
+        assert_eq!(journal_count(&fixture.library_root), 0);
     }
 }
 

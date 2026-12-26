@@ -144,6 +144,19 @@ pub(crate) fn library_identity(_root: &Path) -> Option<LibraryIdentity> {
     None
 }
 
+/// Whether two paths lead to one folder now, also when a copy of its drive is
+/// connected, on which it has the same [`LibraryIdentity`].
+fn same_folder(left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    let now = |path: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|it| (it.dev(), it.ino()))
+    };
+    #[cfg(not(unix))]
+    let now = |path: &Path| Some((stable_identity(path)?, library_identity(path)?));
+    now(left).is_some_and(|folder| now(right) == Some(folder))
+}
+
 /// Where a registered volume is now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VolumeResolution {
@@ -281,12 +294,23 @@ impl VolumeRegistry {
     /// written before owners were recorded belongs to whoever holds it.
     pub(crate) fn owns(&self, marker: &VolumeMarker) -> bool {
         match (marker.library_identity, self.identity) {
-            (Some(owner), Some(here)) => owner == here,
+            (Some(owner), Some(here)) => owner == here && !self.is_a_copy(marker),
             _ => marker
                 .library_root
                 .as_deref()
                 .is_none_or(|owner| owner == self.library_root),
         }
+    }
+
+    /// Whether the library that `marker` names is still where it was, and this
+    /// one is on a copy of its drive. A library that is only at another place
+    /// is not there any more.
+    fn is_a_copy(&self, marker: &VolumeMarker) -> bool {
+        marker.library_root.as_deref().is_some_and(|owner| {
+            owner != self.library_root
+                && library_identity(owner).is_some_and(|there| Some(there) == self.identity)
+                && !same_folder(owner, &self.library_root)
+        })
     }
 
     /// Whether the other library that owns `marker`'s volume still uses it.
@@ -563,6 +587,23 @@ impl VolumeRegistry {
             let recorded_owner = marker.library_root.is_some() || marker.library_identity.is_some();
             let owned_here = recorded_owner && self.owns(&marker);
             if let (Some(index), true) = (existing, owned_here) {
+                // v0.9.0 registered it by its path, and it is somewhere else
+                // now: from here on it is known by its filesystem's name. The
+                // links into it are pointed here the next time the volumes are
+                // looked at.
+                if volumes[index].volume_identity.is_none()
+                    && self.resolve(&volumes[index]).online_root().is_none()
+                {
+                    let place = mount_relative(&self.mounted(), &root);
+                    if let (Some(identity), Some(relative)) = (self.identity_of(&root), place) {
+                        let volume = &mut volumes[index];
+                        volume.volume_identity = Some(identity);
+                        volume.mount_relative = Some(relative);
+                        let volume = volume.clone();
+                        self.save(&volumes)?;
+                        return Ok(Ok(volume));
+                    }
+                }
                 return refuse(
                     VolumeRefusalCode::AlreadyRegistered,
                     format!(
@@ -814,13 +855,27 @@ impl VolumeRegistry {
         else {
             return Ok(());
         };
+        // The drive may have been changed for another one since it was found.
+        // Only the name of the one that has the marker is recorded.
+        let identity = self.identity_of(root);
+        let relative = mount_relative(&self.mounted(), root);
+        let still_there = check_root(volume, root, self).online_root().is_some()
+            && self.identity_of(root) == identity;
+        let another = match (volume.volume_identity, identity) {
+            (Some(recorded), Some(found)) => self.is_another_filesystem(recorded, found),
+            _ => false,
+        };
+        if !still_there || another {
+            return Err(PumasError::Other(format!(
+                "the drive at {} changed while it was looked at",
+                root.display()
+            )));
+        }
         volume.root = root.to_path_buf();
         // What cannot be read now stays as it was recorded.
-        if let Some(identity) = self.identity_of(root) {
-            volume.volume_identity = Some(identity);
-            if let Some(relative) = mount_relative(&self.mounted(), root) {
-                volume.mount_relative = Some(relative);
-            }
+        if identity.is_some() {
+            volume.volume_identity = identity;
+            volume.mount_relative = relative.or(volume.mount_relative.take());
         }
         self.save(&volumes)
     }
@@ -848,7 +903,7 @@ impl VolumeRegistry {
         };
         self.mounted()
             .disks()
-            .filter(|mount| self.identity_of(&mount.point) == Some(identity))
+            .filter(|mount| self.identity_of_mount(mount) == Some(identity))
             .map(|mount| {
                 let found = mount.point.join(relative);
                 // In the form registered roots and links have.
@@ -862,13 +917,20 @@ impl VolumeRegistry {
     /// proves that it is not the volume's.
     fn is_another_filesystem(&self, expected: u64, found: u64) -> bool {
         // A name that a renaming system no longer uses says nothing; the
-        // marker then decides alone.
+        // marker then decides alone. Without the list nobody can say that.
         found != expected
             && (!self.probe.renames
-                || self
-                    .mounted()
-                    .disks()
-                    .any(|mount| self.identity_of(&mount.point) == Some(expected)))
+                || self.mounts.list().map_or(true, |mounts| {
+                    mounts
+                        .disks()
+                        .any(|mount| self.identity_of_mount(mount) == Some(expected))
+                }))
+    }
+
+    /// The name of a mounted filesystem, without opening its drive where the
+    /// list of mounts has it.
+    fn identity_of_mount(&self, mount: &super::mounts::Mount) -> Option<u64> {
+        guid_of(mount).or_else(|| self.identity_of(&mount.point))
     }
 
     /// The report row for a registered volume.
@@ -1065,10 +1127,21 @@ pub(super) fn stable_identity(path: &Path) -> Option<u64> {
 pub(super) fn stable_identity(path: &Path) -> Option<u64> {
     let path = path.canonicalize().ok()?;
     let (mount, _) = MountSource::System.list().ok()?.drive_of(&path)?;
-    // `\\?\Volume{GUID}\`
-    let (_, guid) = mount.token.split_once('{')?;
+    guid_of(&mount)
+}
+
+/// The volume GUID in the name Windows has for a mount: `\\?\Volume{GUID}\`.
+#[cfg(windows)]
+fn guid_of(mount: &super::mounts::Mount) -> Option<u64> {
+    let (_, guid) = mount.token.split_once("Volume{")?;
     let (guid, _) = guid.split_once('}')?;
     Some(crate::model_library::volume_from_uuid(guid))
+}
+
+/// Only Windows names a mount by its filesystem.
+#[cfg(not(windows))]
+fn guid_of(_mount: &super::mounts::Mount) -> Option<u64> {
+    None
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -1327,6 +1400,68 @@ mod tests {
     fn foreign_dir(path: &Path) -> PathBuf {
         std::fs::create_dir_all(path).unwrap();
         path.to_path_buf()
+    }
+
+    /// A copy of the library's drive has its identity too. While the library
+    /// is where it was, the one on the copy must not use its volumes.
+    #[test]
+    fn a_library_on_a_copy_of_the_drive_does_not_own_the_volumes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, library) = registry(temp.path());
+        let drive = temp.path().join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        registry.register(&drive, None, false).unwrap().unwrap();
+        let marker = read_marker(&marker_path(&drive)).unwrap().unwrap();
+        if marker.library_identity.is_none() {
+            // This temporary folder is on a filesystem without a name.
+            return;
+        }
+        let copy = temp.path().join("copy");
+        std::fs::create_dir_all(&copy).unwrap();
+        let on_copy = VolumeRegistry::with_identity(&copy, true, registry.identity);
+        assert!(!on_copy.owns(&marker));
+        assert!(registry.owns(&marker));
+        // The library itself at another place has left the old one.
+        std::fs::rename(&library, temp.path().join("moved")).unwrap();
+        assert!(on_copy.owns(&marker));
+    }
+
+    /// Drives can be changed between finding a volume and recording where.
+    #[test]
+    fn only_a_place_that_still_has_the_volume_is_recorded() {
+        fn named(path: &Path) -> Option<u64> {
+            let name = path
+                .ancestors()
+                .find_map(|folder| std::fs::read_to_string(folder.join("name")).ok())?;
+            name.parse().ok()
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, _) = registry(temp.path());
+        let registry = registry.with_probe(FilesystemProbe {
+            identity: named,
+            renames: false,
+            ..FilesystemProbe::SYSTEM
+        });
+        let drive = temp.path().join("drive");
+        std::fs::create_dir_all(&drive).unwrap();
+        std::fs::write(drive.join("name"), "7").unwrap();
+        let volume = registry.register(&drive, None, false).unwrap().unwrap();
+        let id = &volume.volume_id;
+        let recorded = || registry.find(id).unwrap().unwrap();
+        assert_eq!(recorded().volume_identity, Some(7));
+
+        // Another drive with a copy of the marker.
+        std::fs::write(drive.join("name"), "8").unwrap();
+        registry.record_place(id, &drive).unwrap_err();
+        assert_eq!(recorded().volume_identity, Some(7));
+        // No marker.
+        let empty = foreign_dir(&temp.path().join("empty"));
+        registry.record_place(id, &empty).unwrap_err();
+        assert_eq!(recorded().root, volume.root);
+        // The name cannot be read now: the one that is known stays.
+        std::fs::remove_file(drive.join("name")).unwrap();
+        registry.record_place(id, &drive).unwrap();
+        assert_eq!(recorded().volume_identity, Some(7));
     }
 
     #[test]

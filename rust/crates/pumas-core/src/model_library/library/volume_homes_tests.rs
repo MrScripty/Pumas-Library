@@ -270,6 +270,14 @@ async fn nothing_about_a_model_changes_while_its_volume_is_away_or_read_only() {
     let row = library.index().records(MODEL).unwrap();
     homed.unplug();
     refuses(library.clone(), homed.dir.clone(), "not available").await;
+    let report = homed.report().await;
+    let placement = &report.placements[0];
+    for refusal in [&placement.changes_refused, &placement.deletion_refused] {
+        assert_eq!(
+            refusal.as_ref().unwrap().code,
+            VolumeRefusalCode::VolumeOffline
+        );
+    }
     // Work nobody asked for passes over the model.
     library.index_model_dir(&homed.dir).await.unwrap();
     library.rebuild_index().await.unwrap();
@@ -293,9 +301,17 @@ async fn nothing_about_a_model_changes_while_its_volume_is_away_or_read_only() {
     let report = homed.report().await;
     let refused = report.volumes[1].changes_refused.as_ref().unwrap();
     assert_eq!(refused.code, VolumeRefusalCode::NotWritable);
+    assert_eq!(report.placements[0].changes_refused.as_ref(), Some(refused));
+    // A migration of the library would give it another ID.
+    assert!(library.volume_move_holds(MODEL, &homed.dir));
     assert_eq!(tree(&homed.root()), before);
 
     library.set_filesystem_probe(FilesystemProbe::SYSTEM);
+    assert!(!library.volume_move_holds(MODEL, &homed.dir));
+    library
+        .set_link_exclusion(MODEL, "krita", true)
+        .await
+        .unwrap();
     homed.note("back").await.unwrap();
     homed.agree();
 }
@@ -500,6 +516,12 @@ async fn a_weight_of_another_size_is_reported_and_not_used() {
         .await
         .contains(&LibraryVolumeIssueCode::FilesDiffer));
     assert!(homed.library().get_primary_model_file(MODEL).is_none());
+    let error = homed
+        .library()
+        .resolve_model_execution_descriptor(MODEL)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("were recorded"), "{error}");
     let report = homed.report().await;
     assert_eq!(report.placements[0].state, ModelPlacementState::Offline);
     assert!(report.placements[0]
@@ -574,13 +596,17 @@ async fn an_added_weight_and_an_unknown_file_go_along_and_come_back() {
     std::fs::create_dir_all(homed.dir.join(".hidden")).unwrap();
     std::fs::write(homed.dir.join(".hidden/keep"), b"hidden").unwrap();
     std::os::unix::fs::symlink("/etc/hostname", homed.dir.join("elsewhere")).unwrap();
-    homed.library().read_volumes(true).unwrap();
+    // Found as any change of the folder is, though the volume was read before.
+    homed.library().index_model_dir(&homed.dir).await.unwrap();
+    assert!(!look_after(&homed), "nothing waits");
     assert!(is_link(&homed.dir.join("extra.safetensors")));
+    homed.agree();
     assert_eq!(
         std::fs::read(homed.home().join("extra.safetensors")).unwrap(),
         weights("extra")
     );
     assert!(homed.home().join(".hidden/keep").is_file());
+    read_again(&homed);
     assert!(homed
         .codes()
         .await
@@ -812,12 +838,19 @@ fn replaced(homed: &Homed) -> BTreeMap<PathBuf, String> {
 }
 
 /// A weight that was written long enough ago to be taken in.
-fn put_weight(path: &Path, content: &[u8]) {
+pub(super) fn put_weight(path: &Path, content: &[u8]) {
     let _ = std::fs::remove_file(path);
     std::fs::write(path, content).unwrap();
     let file = std::fs::File::options().write(true).open(path).unwrap();
     file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600))
         .unwrap();
+}
+
+fn look_after(homed: &Homed) -> bool {
+    homed
+        .library()
+        .look_after_volumes(&CopyControl::default())
+        .unwrap()
 }
 
 fn read_again(homed: &Homed) {
@@ -925,7 +958,14 @@ async fn of_two_versions_of_a_small_file_the_one_not_used_is_kept() {
 
 #[tokio::test]
 async fn an_older_copy_of_a_volume_is_told_by_its_small_files_too() {
-    for keep in [VolumeRecordsChoice::Volume, VolumeRecordsChoice::Library] {
+    // Changed here, on the drive itself, or copied to the home by a run that
+    // was killed right after it.
+    let changed = [(true, false), (false, true), (true, true)];
+    let choices = [VolumeRecordsChoice::Volume, VolumeRecordsChoice::Library];
+    for ((here, there), keep) in changed
+        .into_iter()
+        .flat_map(|at| choices.map(|keep| (at, keep)))
+    {
         let homed = Homed::new().await;
         let backup = homed.fixture.drive.with_file_name("backup");
         let copied = std::process::Command::new("cp")
@@ -936,8 +976,10 @@ async fn an_older_copy_of_a_volume_is_told_by_its_small_files_too() {
             .unwrap();
         assert!(copied.success());
         let old = std::fs::read_to_string(homed.dir.join("config.json")).unwrap();
-        // Copied to the home by a run that was killed right after it.
-        for dir in [&homed.dir, &homed.home()] {
+        for (dir, _) in [(&homed.dir, here), (&homed.home(), there)]
+            .into_iter()
+            .filter(|(_, written)| *written)
+        {
             std::fs::write(dir.join("config.json"), "{\"newer\":1}").unwrap();
         }
         read_again(&homed);
@@ -992,13 +1034,7 @@ async fn a_weight_that_is_still_written_is_left_alone() {
     let homed = Homed::new().await;
     std::fs::write(homed.dir.join("extra.gguf"), b"half of it").unwrap();
     read_again(&homed);
-    assert!(
-        homed
-            .library()
-            .look_after_volumes(&CopyControl::default())
-            .unwrap(),
-        "looked at again later"
-    );
+    assert!(look_after(&homed), "looked at again later");
     assert!(is_regular(&homed.dir.join("extra.gguf")));
     assert!(!homed.home().join("extra.gguf").exists());
     assert!(homed
@@ -1006,7 +1042,29 @@ async fn a_weight_that_is_still_written_is_left_alone() {
         .await
         .contains(&LibraryVolumeIssueCode::NotOnVolume));
     put_weight(&homed.dir.join("extra.gguf"), b"all of it");
-    read_again(&homed);
+    // It changes while it is copied.
+    change_at(
+        homed.library(),
+        "add: weight copied",
+        homed.dir.join("extra.gguf"),
+        b"and more",
+    );
+    assert!(look_after(&homed));
+    assert_eq!(
+        std::fs::read(homed.dir.join("extra.gguf")).unwrap(),
+        b"and more"
+    );
+    assert!(!homed.home().join("extra.gguf").exists());
+    *lock(&homed.library().volumes.at_step) = None;
+
+    put_weight(&homed.dir.join("extra.gguf"), b"all of it");
+    // Pumas closes.
+    let closing = CopyControl::default();
+    closing.cancel.store(true, Ordering::Release);
+    homed.library().take_in_added_weights(&closing).unwrap();
+    assert!(is_regular(&homed.dir.join("extra.gguf")));
+    look_after(&homed);
+    assert!(homed.codes().await.is_empty());
     assert!(is_link(&homed.dir.join("extra.gguf")));
     assert_eq!(
         std::fs::read(homed.home().join("extra.gguf")).unwrap(),
@@ -1156,4 +1214,21 @@ async fn duplicate_cleanup_leaves_two_copies_on_two_volumes() {
     homed.library().cleanup_duplicate_repo_entries().unwrap();
     assert!(is_regular(&twin.join("model.gguf")));
     assert!(is_link(&homed.dir.join("model.gguf")));
+}
+
+#[tokio::test]
+async fn a_volume_that_could_not_be_read_is_tried_again() {
+    let homed = Homed::new().await;
+    let database = volume_library(&homed.root()).join(INDEX_FILENAME);
+    let aside = database.with_extension("aside");
+    std::fs::rename(&database, &aside).unwrap();
+    read_again(&homed);
+    let refused = homed.report().await.volumes[1].changes_refused.clone();
+    assert_eq!(refused.unwrap().code, VolumeRefusalCode::RecordsUnreadable);
+    assert!(look_after(&homed), "later");
+    std::fs::rename(&aside, &database).unwrap();
+    // Or when a person asks.
+    homed.library().find_library_volumes().await.unwrap();
+    assert!(homed.report().await.volumes[1].changes_refused.is_none());
+    homed.note("again").await.unwrap();
 }

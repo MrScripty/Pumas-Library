@@ -224,6 +224,10 @@ pub(crate) fn library_volumes_fixtures(
     let volume_id = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
     let travel_id = "0b5c3d1e-2f4a-4b6c-8d9e-0f1a2b3c4d5e";
     let travel_reason = "/media/travel is not there; the drive may be unplugged or unmounted";
+    let travel_refusal = VolumeRefusal::new(
+        VolumeRefusalCode::VolumeOffline,
+        format!("Travel drive is not available: {travel_reason}"),
+    );
     let second_drive = LibraryVolume {
         volume_id: volume_id.into(),
         kind: LibraryVolumeKind::Additional,
@@ -310,10 +314,7 @@ pub(crate) fn library_volumes_fixtures(
                 total_bytes: None,
                 available_bytes: None,
                 payload_bytes: 1_000_000_000,
-                changes_refused: Some(VolumeRefusal::new(
-                    VolumeRefusalCode::VolumeOffline,
-                    travel_reason,
-                )),
+                changes_refused: None,
                 completing: None,
                 ..second_drive.clone()
             },
@@ -326,6 +327,8 @@ pub(crate) fn library_volumes_fixtures(
                 reason: None,
                 placed_files: 1,
                 payload_bytes: 4_000_000_000,
+                changes_refused: None,
+                deletion_refused: None,
             },
             ModelPlacement {
                 model_id: "llm/example/travelling".into(),
@@ -333,6 +336,8 @@ pub(crate) fn library_volumes_fixtures(
                 state: ModelPlacementState::Offline,
                 reason: Some(travel_reason.into()),
                 placed_files: 2,
+                changes_refused: Some(travel_refusal.clone()),
+                deletion_refused: Some(travel_refusal.clone()),
                 payload_bytes: 1_000_000_000,
             },
         ],

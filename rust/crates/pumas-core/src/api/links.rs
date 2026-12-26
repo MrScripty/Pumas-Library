@@ -143,8 +143,7 @@ impl PumasApi {
         self.try_primary()?;
         self.primary()
             .model_library
-            .index()
-            .set_link_exclusion(model_id, app_id, excluded)?;
+            .set_link_exclusion_sync(model_id, app_id, excluded)?;
         Ok(models::BaseResponse::success())
     }
 

@@ -7,6 +7,7 @@
 import { useState } from 'react';
 import { modelsAPI } from '../api/models';
 import { refreshAfterAction, type LibraryVolume } from '../hooks/useLibraryVolumes';
+import { ConfirmationDialog } from './ConfirmationDialog';
 
 const MUTED = 'text-[hsl(var(--text-muted))]';
 const WARNING = 'text-[hsl(var(--accent-warning))]';
@@ -26,11 +27,21 @@ function completingText({ completed, remaining, current, held_back: heldBack }: 
   return [done, waiting].filter(Boolean).join(' ');
 }
 
+type Keep = 'volume' | 'library';
+
+/** What each choice does, before it is made: it cannot be taken back. */
+function consequence(keep: Keep, label: string): string {
+  return keep === 'volume'
+    ? `The details, notes and small files (like config.json) in this library are replaced by the ones on ${label}. Changes made since that copy of the drive are lost. Weight files are not changed.`
+    : `The details, notes and small files (like config.json) on ${label} are replaced by the ones in this library. Weight files are not changed. Models you deleted or renamed since that copy of the drive are on it again, and are listed again under their old names.`;
+}
+
 function RecordsChoice({ volume }: { volume: LibraryVolume }) {
   const [busy, setBusy] = useState(false);
+  const [asked, setAsked] = useState<Keep | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
 
-  const choose = async (keep: 'volume' | 'library') => {
+  const choose = async (keep: Keep) => {
     if (busy) return;
     setBusy(true);
     setRefusal(null);
@@ -42,16 +53,19 @@ function RecordsChoice({ volume }: { volume: LibraryVolume }) {
     } finally {
       await refreshAfterAction();
       setBusy(false);
+      setAsked(null);
     }
   };
 
   // `aria-disabled` and not `disabled`, which would drop keyboard focus.
-  const button = (keep: 'volume' | 'library', text: string) => (
+  const button = (keep: Keep, text: string) => (
     <button
       type="button"
       className={`btn${busy ? ' opacity-50' : ''}`}
       aria-disabled={busy}
-      onClick={() => void choose(keep)}
+      onClick={() => {
+        if (!busy) setAsked(keep);
+      }}
     >
       {text}
     </button>
@@ -62,12 +76,23 @@ function RecordsChoice({ volume }: { volume: LibraryVolume }) {
         {button('volume', `Keep the details on ${volume.label}`)}
         {button('library', "Keep this library's details")}
       </div>
-      <p className={MUTED}>The other ones are replaced. Model files are not changed.</p>
+      <p className={MUTED}>The other ones are replaced. Weight files are not changed.</p>
       {refusal && (
         <p role="alert" className="text-[hsl(var(--accent-error))]">
           {refusal}
         </p>
       )}
+      <ConfirmationDialog
+        isOpen={asked !== null}
+        title={asked === 'library' ? "Keep this library's details?" : `Keep the details on ${volume.label}?`}
+        message={asked ? consequence(asked, volume.label) : ''}
+        confirmLabel="Keep these"
+        isConfirming={busy}
+        onCancel={() => setAsked(null)}
+        onConfirm={() => {
+          if (asked) void choose(asked);
+        }}
+      />
     </div>
   );
 }
@@ -78,7 +103,8 @@ export function VolumeRecords({ volume }: { volume: LibraryVolume }) {
   return (
     <div className="flex basis-full flex-col gap-1 pl-3">
       {completing && (
-        <p role="status" className={MUTED}>
+        // Read out when it is done, and not for every model.
+        <p role="status" aria-live={completing.current == null ? 'polite' : 'off'} className={MUTED}>
           {completingText(completing)}
         </p>
       )}

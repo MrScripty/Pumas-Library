@@ -16,6 +16,8 @@ export function useModelPreferences({
 }: UseModelPreferencesOptions) {
   const [starredModels, setStarredModels] = useState<Set<string>>(new Set());
   const [excludedModels, setExcludedModels] = useState<Set<string>>(new Set());
+  /** Why the last link choice was not kept. */
+  const [linkError, setLinkError] = useState<string | null>(null);
   const exclusionRevisionRef = useRef(0);
   const activeAppId = selectedAppId ?? defaultAppId;
 
@@ -58,6 +60,7 @@ export function useModelPreferences({
     const wasExcluded = excludedModels.has(modelId);
     const nowExcluded = !wasExcluded;
     exclusionRevisionRef.current += 1;
+    setLinkError(null);
 
     setExcludedModels((prev) => {
       const next = new Set(prev);
@@ -75,6 +78,8 @@ export function useModelPreferences({
 
     void api.set_model_link_exclusion(modelId, activeAppId, nowExcluded).catch((error: unknown) => {
       logger.error('Failed to persist link exclusion', { modelId, error });
+      const reason = error instanceof Error && error.message ? error.message : 'the backend did not say why';
+      setLinkError(`The link choice was not kept: ${reason}`);
       setExcludedModels((prev) => {
         const next = new Set(prev);
         if (wasExcluded) {
@@ -89,6 +94,7 @@ export function useModelPreferences({
 
   return {
     excludedModels,
+    linkError,
     starredModels,
     toggleLink,
     toggleStar,

@@ -160,6 +160,12 @@ pub struct ModelPlacement {
     pub reason: Option<String>,
     pub placed_files: u32,
     pub payload_bytes: u64,
+    /// Why the details of this model cannot be changed now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes_refused: Option<VolumeRefusal>,
+    /// Why it cannot be deleted now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion_refused: Option<VolumeRefusal>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -656,6 +662,8 @@ pub enum VolumeRecordsChoice {
     /// The records on the volume replace the ones this library knows.
     Volume,
     /// The records this library knows replace the ones on the volume.
+    /// Models that were deleted or renamed since the copy was made are listed
+    /// again under their old IDs, because their files are on the volume.
     Library,
 }
 

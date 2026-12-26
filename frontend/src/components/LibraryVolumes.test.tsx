@@ -454,10 +454,17 @@ describe('LibraryVolumesPanel', () => {
     });
     render(<LibraryVolumesPanel isShown />);
     fireEvent.click(await screen.findByRole('button', { name: 'Keep the details on Second drive' }));
+    // It cannot be taken back, so it says first what it does.
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(/Changes made since that copy of the drive are lost/);
+    expect(chooseLibraryVolumeRecords).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep these' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Second drive is not available');
     expect(chooseLibraryVolumeRecords).toHaveBeenLastCalledWith(SECOND, 'volume');
     chooseLibraryVolumeRecords.mockResolvedValueOnce({ success: true, result: { outcome: 'chosen' } });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     fireEvent.click(screen.getByRole('button', { name: "Keep this library's details" }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent(/listed again under their old names/);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep these' }));
     await waitFor(() => expect(chooseLibraryVolumeRecords).toHaveBeenLastCalledWith(SECOND, 'library'));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
@@ -465,22 +472,25 @@ describe('LibraryVolumesPanel', () => {
 
 describe('the details of a model on a volume', () => {
   it('says when they cannot be changed', async () => {
-    respond(offlineSecond(report()));
-    const { unmount } = render(<ModelStorageControl modelId={MODEL} modelName="Test" />);
-    expect(await screen.findByText(/can't be deleted, until Second drive is back/)).toBeInTheDocument();
-    unmount();
-
+    const away = { code: 'volume_offline' as const, reason: 'Second drive is not available' };
+    const readOnly = { code: 'not_writable' as const, reason: 'Second drive is read-only' };
+    const placed = { model_id: MODEL, volume_id: SECOND, placed_files: 1, payload_bytes: 100 };
+    const shown = async (placement: Partial<LibraryVolumesReport['placements'][number]>, text: RegExp) => {
+      resetLibraryVolumesStoreForTests();
+      respond(report({ placements: [{ ...placed, state: 'offline', ...placement }] }));
+      const { unmount } = render(<ModelStorageControl modelId={MODEL} modelName="Test" />);
+      expect(await screen.findByText(text)).toBeInTheDocument();
+      unmount();
+    };
+    await shown({ changes_refused: away, deletion_refused: away }, /can't be deleted, until Second drive is back/);
+    // Moved by v0.9.0: it can still be deleted.
+    await shown({ changes_refused: away }, /can't be changed until Second drive is back/);
+    await shown({ state: 'online', changes_refused: readOnly }, /can't be changed now: Second drive is read-only/);
+    // A file is missing, and the drive is there.
     resetLibraryVolumesStoreForTests();
-    const base = report({
-      placements: [{ model_id: MODEL, volume_id: SECOND, state: 'online', placed_files: 1, payload_bytes: 100 }],
-    });
-    respond({
-      ...base,
-      volumes: base.volumes.map((volume) => volume.volume_id === SECOND
-        ? { ...volume, changes_refused: { code: 'not_writable', reason: 'Second drive is read-only' } }
-        : volume),
-    });
+    respond(report({ placements: [{ ...placed, state: 'offline', reason: '1 of its files are missing from the volume' }] }));
     render(<ModelStorageControl modelId={MODEL} modelName="Test" />);
-    expect(await screen.findByText(/can't be changed now: Second drive is read-only/)).toBeInTheDocument();
+    expect(await screen.findByText(/files are missing/)).toBeInTheDocument();
+    expect(screen.queryByText(/can't be/)).toBeNull();
   });
 });

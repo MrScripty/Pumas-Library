@@ -2,7 +2,7 @@
 //! holds a model back, and that stopping at any step loses nothing.
 #![cfg(unix)]
 
-use super::volume_homes_tests::{both_agree, tree};
+use super::volume_homes_tests::{both_agree, put_weight, tree};
 use super::volume_test_fixture::*;
 use super::*;
 use crate::model_library::volumes::filesystem::FilesystemFacts;
@@ -177,16 +177,24 @@ async fn models_of_v0_9_get_their_home_once_and_nothing_changes_for_them() {
     // The files are hashed afterwards, and then never again.
     let control = CopyControl::default();
     let mut hashed = 0;
-    while old.library().hash_next_file(&control).unwrap() {
+    let mut unread = HashSet::new();
+    // One that cannot be read keeps no other from it.
+    let first = home_dir(&old.root(), MODEL).join("model.gguf");
+    let away = first.with_extension("away");
+    std::fs::rename(&first, &away).unwrap();
+    while old.library().hash_next_file(&control, &mut unread).unwrap() {
         hashed += 1;
     }
-    assert_eq!(hashed, 3);
+    assert_eq!((hashed, unread.len()), (2, 1));
+    std::fs::rename(&away, &first).unwrap();
+    let mut unread = HashSet::new();
+    assert!(old.library().hash_next_file(&control, &mut unread).unwrap());
     let (main, drive) = (
         tree(&old.fixture.library_root.join("llm")),
         tree(&old.root()),
     );
     assert!(!old.pass());
-    assert!(!old.library().hash_next_file(&control).unwrap());
+    assert!(!old.library().hash_next_file(&control, &mut unread).unwrap());
     assert_eq!(tree(&old.fixture.library_root.join("llm")), main);
     assert_eq!(tree(&old.root()), drive);
     assert!(old
@@ -362,6 +370,28 @@ async fn a_volume_that_is_away_is_completed_when_it_returns() {
     let report = old.library().list_library_volumes().await.unwrap();
     assert_eq!(report.volumes[1].state, LibraryVolumeState::Offline);
     assert_eq!(report.volumes[1].completing, None);
+    let refused = |model_id: &str| {
+        let placement = report
+            .placements
+            .iter()
+            .find(|placement| placement.model_id == model_id)
+            .unwrap();
+        [&placement.changes_refused, &placement.deletion_refused]
+            .map(|refusal| refusal.as_ref().map(|refusal| refusal.code))
+    };
+    let switching = Some(VolumeRefusalCode::MoveInProgress);
+    assert_eq!(refused(MODEL), [switching, switching]);
+    // The records of this one are still here only.
+    assert_eq!(
+        refused(OTHER),
+        [Some(VolumeRefusalCode::VolumeOffline), None]
+    );
+    let error = old
+        .library()
+        .set_link_exclusion(MODEL, "krita", true)
+        .await
+        .unwrap_err();
+    assert!(is_volume_refusal(&error), "{error}");
     let error = old
         .library()
         .submit_model_review(MODEL, serde_json::json!({"notes": "x"}), "me", None)
@@ -385,7 +415,7 @@ async fn a_file_with_other_content_is_found_afterwards_and_only_reported() {
     assert!(!old.pass());
     while old
         .library()
-        .hash_next_file(&CopyControl::default())
+        .hash_next_file(&CopyControl::default(), &mut HashSet::new())
         .unwrap()
     {}
     let report = old.library().list_library_volumes().await.unwrap();
@@ -511,5 +541,19 @@ async fn a_folder_copied_with_its_links_holds_the_model_back_unlisted_or_not() {
     assert!(copy.join("model.gguf").exists());
     std::fs::remove_dir_all(&copy).unwrap();
     assert!(!old.pass());
+    old.done(&[MODEL, OTHER]);
+}
+
+#[tokio::test]
+async fn a_weight_added_after_the_move_goes_along() {
+    let old = Old::new().await;
+    let added = old.fixture.library_root.join(MODEL).join("late.gguf");
+    put_weight(&added, b"added later");
+    assert!(!old.pass(), "nothing waits");
+    assert!(is_link(&added));
+    assert_eq!(
+        std::fs::read(home_dir(&old.root(), MODEL).join("late.gguf")).unwrap(),
+        b"added later"
+    );
     old.done(&[MODEL, OTHER]);
 }

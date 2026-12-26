@@ -162,8 +162,10 @@ export interface ModelLocationView {
   reason: string | null;
   /** The backend's kind of offline (not connected, or unusable), when it is. */
   offlineCategory: LibraryVolume['offline_category'] | null;
-  /** Why the model's details cannot be changed now, although it can be used. */
-  changesRefused: string | null;
+  /** Why the model's details cannot be changed now. */
+  changesRefused: ModelPlacement['changes_refused'] | null;
+  /** Whether it cannot be deleted now either. */
+  deletionRefused: boolean;
   /** The running move of this model, if any. */
   move: {
     direction: ModelMoveStatus['direction'];
@@ -229,6 +231,7 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
       reason: null,
       offlineCategory: null,
       changesRefused: null,
+      deletionRefused: false,
       move: {
         direction: running.direction,
         phase: running.phase,
@@ -249,6 +252,7 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
       reason: interrupted.reason ?? null,
       offlineCategory: null,
       changesRefused: null,
+      deletionRefused: false,
       move: null,
     };
   }
@@ -260,7 +264,8 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
     state: placement.state,
     reason: placement.reason ?? null,
     offlineCategory: placement.state === 'offline' ? (home?.offline_category ?? null) : null,
-    changesRefused: placement.state === 'online' ? (home?.changes_refused?.reason ?? null) : null,
+    changesRefused: placement.changes_refused ?? null,
+    deletionRefused: placement.deletion_refused != null,
     move: null,
   };
 }

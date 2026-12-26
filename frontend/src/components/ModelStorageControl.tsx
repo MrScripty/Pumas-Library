@@ -108,14 +108,16 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
         )}
       </div>
 
-      {location?.state === 'offline' && (
-        <p className="text-[hsl(var(--text-muted))]">
-          Its details can&apos;t be changed, and it can&apos;t be deleted, until {location.volumeLabel} is back.
-        </p>
-      )}
       {location?.changesRefused && (
         <p className="text-[hsl(var(--accent-warning))]">
-          Its details can&apos;t be changed now: {location.changesRefused}
+          {location.deletionRefused
+            ? "Its details can't be changed, and it can't be deleted, "
+            : "Its details can't be changed "}
+          {/* Why a drive is away is said above. */}
+          {location.changesRefused.code === 'volume_offline'
+            ? `until ${location.volumeLabel} is back.`
+            : `now: ${location.changesRefused.reason}`}
+          {location.changesRefused.code === 'records_diverged' && '. Choose under Library maintenance → Library volumes.'}
         </p>
       )}
 

@@ -254,8 +254,12 @@ add fields of their own, so for a local model:
   `guided_choice`, `guided_grammar` and `guided_regex` (send `response_format` or
   `grammar`); for an image `negative_prompt`, `steps`, `num_inference_steps`,
   `guidance`, `guidance_scale`, `cfg_scale`, `sampler`, `scheduler`, `strength`,
-  `size` (send `width` and `height`), `quality` and `style`; for speech
-  `instructions` and `language`. One that is empty or `"auto"` is left out.
+  `quality` and `style`; for speech `instructions` and `language`. One that is
+  empty or `"auto"` is left out.
+- An image's `size`, such as `"512x768"`, is read as
+  [everywhere else](image-generation.md). It may have up to 32 characters. The
+  caller of one that cannot be used learns only that the call failed
+  (`call_failed`).
 - Of Ollama's `options`, those that shape the answer are kept. Those that say how
   a model is loaded, such as `num_ctx`, are left out.
 - `repeat_last_n` and `dry_penalty_last_n` are lowered to the model's context, or

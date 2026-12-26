@@ -20,6 +20,8 @@ enum Shape {
     PlainObject,
     /// Those of [`OPTIONS`], with a text or a list of texts in "stop".
     Options,
+    /// One text of a few letters, which the route reads itself.
+    Short,
     /// Few texts, or one of as few letters: an engine does some work for each.
     Names,
     /// How likely each token is: an object, or llama.cpp's list of pairs.
@@ -152,7 +154,6 @@ const IMAGE_WISHES: Wishes = &[
     ("quality", ""),
     ("sampler", ""),
     ("scheduler", ""),
-    ("size", "send \"width\" and \"height\" instead"),
     ("steps", ""),
     ("strength", ""),
     ("style", ""),
@@ -195,6 +196,9 @@ const MOST_LOGPROBS: u64 = 20;
 
 /// The names in a list for which an engine does some work each.
 const MOST_NAMES: usize = 32;
+
+/// The letters of a text that is a few numbers or a word.
+const MOST_LETTERS: usize = 32;
 
 /// What clients and engines call media outside a message.
 const MEDIA: &[&str] = &[
@@ -266,8 +270,9 @@ const IMAGE: Fields = &[
     ("n", Shape::One),
     ("width", Shape::Plain),
     ("height", Shape::Plain),
-    // A cloud model's; the route refuses them for a local one.
-    ("size", Shape::Plain),
+    // OpenAI's width and height in one, such as "512x768".
+    ("size", Shape::Short),
+    // A cloud model's; the route refuses it for a local one.
     ("quality", Shape::Plain),
     ("response_format", Shape::Plain),
     ("seed", Shape::Plain),
@@ -523,6 +528,12 @@ fn check_shape(shape: Shape, from: Sender, name: &str, value: &mut Value) -> Res
                 "an object of plain values, or a list of texts in \"stop\"",
             )
         }
+        Shape::Short => must(
+            value
+                .as_str()
+                .is_some_and(|text| text.chars().count() <= MOST_LETTERS),
+            &format!("text of at most {MOST_LETTERS} letters"),
+        ),
         Shape::Names => must(
             match value {
                 Value::String(names) => names.chars().count() <= MOST_NAMES,
@@ -1199,6 +1210,31 @@ mod tests {
     }
 
     #[test]
+    fn the_size_of_an_image_is_left_to_the_route_and_means_nothing_elsewhere() {
+        for sender in [Sender::Network, Sender::Connector] {
+            let image = |size: Value| json!({"model": "m", "prompt": "a", "size": size});
+            for size in ["512x768", "auto", "", "big"] {
+                let mut body = image(json!(size));
+                check(BodyRules::Image, sender, &mut body).unwrap();
+                assert_eq!(body, image(json!(size)));
+            }
+            for wrong in [json!("1".repeat(33)), json!(512), json!([512, 768])] {
+                let reason = check(BodyRules::Image, sender, &mut image(wrong)).unwrap_err();
+                assert!(
+                    reason.contains("size\" must be text of at most 32"),
+                    "{reason}"
+                );
+            }
+        }
+        let speech = json!({"model": "m", "input": "a"});
+        let mut sized = speech.clone();
+        sized["size"] = json!("512x768");
+        check(BodyRules::Speech, Sender::Network, &mut sized.clone()).unwrap_err();
+        check(BodyRules::Speech, Sender::Connector, &mut sized).unwrap();
+        assert_eq!(sized, speech);
+    }
+
+    #[test]
     fn a_wish_that_would_be_left_out_is_refused_by_name() {
         for (rules, name, value, instead) in [
             (
@@ -1208,7 +1244,7 @@ mod tests {
                 "leave it out",
             ),
             (BodyRules::Image, "steps", json!(30), "leave it out"),
-            (BodyRules::Image, "size", json!("64x64"), "\"width\""),
+            (BodyRules::Image, "quality", json!("high"), "leave it out"),
             (
                 BodyRules::Speech,
                 "instructions",

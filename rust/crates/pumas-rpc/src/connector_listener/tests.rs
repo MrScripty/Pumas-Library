@@ -885,6 +885,10 @@ async fn what_community_tokens_callers_send_is_passed_on() {
             "/v1/images/generations",
             json!({"prompt": "a", "n": 1, "response_format": "b64_json", "stream": true}),
         ),
+        (
+            "/v1/images/generations",
+            json!({"prompt": "a", "n": 1, "size": "512x768"}),
+        ),
     ] {
         let mut body = body;
         body["model"] = json!("llama");
@@ -898,6 +902,11 @@ async fn what_community_tokens_callers_send_is_passed_on() {
         let answer = response.text().await.unwrap();
         // The model here makes no pictures: only the body's rules are asked.
         assert!(!answer.contains("field_not_allowed"), "{body}: {answer}");
+        if body.get("size").is_some() {
+            let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+            let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+            assert_eq!(sent["size"], body["size"]);
+        }
         if path == "/v1/chat/completions" {
             assert_eq!(status, 200, "{body}: {answer}");
             let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();

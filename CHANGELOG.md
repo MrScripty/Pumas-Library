@@ -273,8 +273,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   written by Pumas. The answer could contain the library's own error text, which
   is now only in the runtime log.
 - `/v1/images/generations` takes OpenAI's `size`, such as `512x512`, for local
-  models. Apps that send only `size`, such as Open WebUI, were refused. A `size`
-  that contradicts `width` or `height` is refused with the reason.
+  models, also from a connector's callers. Apps that send only `size`, such as
+  Open WebUI, were refused. A `size` that contradicts `width` or `height` is
+  refused with the reason; a connector's caller learns only that the call failed.
 - A llama.cpp router you run yourself, used as an external preset, no longer
   needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one
@@ -423,7 +424,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   other reaches the runtime. A request is refused, with the field's name, when
   leaving it out would change the answer in a way Pumas knows of: media in a field
   where the route takes none, `n` above 1, `negative_prompt`, `steps`, `guidance`,
-  `size` and the like for an image, `instructions` and `language` for speech, and
+  `quality` and the like for an image, `instructions` and `language` for speech, and
   `json_schema`, `format` and the `guided_…` fields for a chat, which has
   `response_format` and `grammar` for that. Every other field is left out, and the
   caller is not told. That includes other names for a limit, such as `n_predict`

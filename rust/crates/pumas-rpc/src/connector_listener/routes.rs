@@ -3,7 +3,7 @@
 use super::usage::{shared_answer, CallOutcome, CallRecord, InFlight, Tokens};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared};
 use crate::http_transport::RequestDisconnect;
-use crate::request_rules::{self, BodyRules, Sender};
+use crate::request_rules::{self, BodyRules};
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -413,6 +413,7 @@ async fn shared_call(
             )
         }
     };
+    let arrived = body.len();
     let mut decoded = match decode(endpoint, &parts.headers, body).await {
         Ok(decoded) => decoded,
         Err(response) => return response,
@@ -477,7 +478,7 @@ async fn shared_call(
     };
     if let Decoded::Json(object) = &mut decoded {
         let rules = body_rules(endpoint);
-        if let Err(reason) = request_rules::check_fields(rules, Sender::Connector, object) {
+        if let Err(reason) = request_rules::check(rules, object) {
             return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
         }
     }
@@ -520,6 +521,15 @@ async fn shared_call(
             .record(endpoint, CallOutcome::Busy, Tokens::default());
         drop(in_flight);
         return busy();
+    }
+    // The engine gets files that Pumas wrote.
+    if let Decoded::Json(object) = &mut decoded {
+        let files = request_rules::files(object);
+        if let Err(reason) = crate::handlers::rewrite_files(files, arrived).await {
+            let refused = refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+            drop(in_flight);
+            return refused;
+        }
     }
 
     // The generation lifetime's disconnect path: the caller leaving, or the

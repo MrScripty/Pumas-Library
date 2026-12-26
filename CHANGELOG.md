@@ -14,16 +14,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Nunchaku, and installs current packages. Nunchaku has not been tried with
   those.
 
+### Fixed
+
+- A shared answer that is or holds an error is counted as failed, not as
+  completed, also when the runtime sent it with a status of success.
+
 ### Security
 
-- Files and addresses that a request names are no longer opened. An audio file is
-  decoded only when it is one of the known containers and the caller may use a
-  model that takes it, and FFmpeg is told which container it reads. Pictures,
-  sound and video inside a request must be what they say before a runtime gets
-  them. A caller of a shared local model can no longer make the runtime fetch
-  an address or a file: media must be inside the request, and a field Pumas does
-  not know is refused when it holds text. When an answer breaks off, such a
-  caller no longer gets the runtime's own words, which can hold a local path.
+- Calls that a connector such as Community Tokens brings can no longer make a
+  runtime open a file or an address. Media must be inside the request, as strict
+  base64, and the runtime never gets it as it was sent: Pumas reads each PNG,
+  JPEG, WebP, GIF or BMP picture and each recording, and passes on a PNG or a WAV
+  of its own. A request may hold 4 pictures and 4 recordings; a picture may have
+  4096 pixels on a side and 4,194,304 in all. Video and files that cannot be read
+  are refused with the reason. Your own apps can still send addresses.
+- A connector's callers can send only the fields Pumas knows for a route, and `n`
+  above 1 is refused. A field it does not know is refused when it holds text.
+  When an answer is an error or breaks off, such a caller no longer gets the
+  runtime's own words, which can hold a local path.
+- An audio file is decoded only when it is one of the known containers and the
+  model takes it, and FFmpeg is told which container it reads. This applies to
+  your own apps too.
 
 ## [0.9.0] - 2026-12-23
 

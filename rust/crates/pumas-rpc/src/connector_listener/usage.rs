@@ -258,6 +258,7 @@ impl Recorder {
                 if let Some(tokens) = Tokens::from_answer(&answer) {
                     self.tokens = tokens;
                 }
+                self.record.success &= !is_error(&answer);
             }
         }
     }
@@ -348,6 +349,7 @@ pub(crate) fn shared_answer(
                                     recorder.tokens = tokens;
                                 }
                                 if is_error(&answer) {
+                                    recorder.record.success = false;
                                     failed().to_string().into_bytes()
                                 } else {
                                     crate::handlers::echo_in_json(&buffer, &recorder.record.alias)

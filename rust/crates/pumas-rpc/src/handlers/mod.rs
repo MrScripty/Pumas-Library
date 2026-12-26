@@ -115,6 +115,10 @@ pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_art
 #[cfg(feature = "inference-plugins")]
 pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
 #[cfg(feature = "inference-plugins")]
+pub(crate) use model_operations::rewrite_files;
+#[cfg(all(test, feature = "inference-plugins"))]
+pub(crate) use model_operations::samples;
+#[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
 pub(crate) use openai_gateway::openai_gateway_generates;

@@ -405,16 +405,15 @@ Any audio input, part or clip may instead be an audio file:
 MP3, AAC, FLAC, Ogg, M4A or MP4, WebM or Matroska, AIFF, CAF, AMR or WMA file,
 known by its first bytes. Playlists, manifests and anything else are refused:
 they can name other files and addresses. Once the model is found to take the
-request and the caller may use it, Pumas decodes the file to `pcm_s16le` at its
-own sample rate, so every runtime receives PCM; more than two channels are
-averaged to one, and the decoded audio must meet the bounds above. 16-bit
-or float WAV needs no FFmpeg. FFmpeg is host-owned, as for video (ADR 0010):
-Pumas looks for `ffmpeg` on the `PATH` it passes to runtimes and never
-installs it. Without it, any other format is refused with
-`capability_unavailable` and a reason naming FFmpeg; a file FFmpeg cannot
-read is refused with `invalid_request` and FFmpeg's reason. A request holds
-at most 4 audio files. Transcription descriptors list `audio_file` among
-their input formats.
+request, Pumas decodes the file to `pcm_s16le` at its own sample rate, so every
+runtime receives PCM; more than two channels are averaged to one, and the
+decoded audio must meet the bounds above. 16-bit or float WAV needs no FFmpeg.
+FFmpeg is host-owned, as for video (ADR 0010): Pumas looks for `ffmpeg` on the
+`PATH` it passes to runtimes and never installs it. Without it, any other
+format is refused with `capability_unavailable` and a reason naming FFmpeg; a
+file FFmpeg cannot read is refused with `invalid_request` and FFmpeg's reason.
+A request holds at most 4 audio files. Transcription descriptors list
+`audio_file` among their input formats.
 
 Messages that contain an audio part resolve to `chat_generation`, and so do
 image messages when the request names `chat_generation`. Image-only
@@ -679,10 +678,10 @@ errors keep the typed `code`, `outcome` and reason in
 HTTP status.
 
 - `POST /v1/audio/transcriptions` takes `multipart/form-data` with `file`
-  (an audio file in one of the formats above; WAV needs no FFmpeg), `model` (a served alias) and optional `language` and
-  `response_format` (`json`, the default, answering `{"text":"..."}`, or
-  `text`). Other or repeated fields and other formats are refused with the
-  supported ones named.
+  (an audio file in one of the formats above; WAV needs no FFmpeg), `model` (a
+  served alias) and optional `language` and `response_format` (`json`, the
+  default, answering `{"text":"..."}`, or `text`). Other or repeated fields and
+  other formats are refused with the supported ones named.
 - `POST /v1/audio/speech` takes a JSON object (`Content-Type: application/json`)
   with `model`, `input`, optional `voice`, and optional `response_format` and
   `speed` (`1` only). The audio is 16-bit PCM at the model's sample rate:

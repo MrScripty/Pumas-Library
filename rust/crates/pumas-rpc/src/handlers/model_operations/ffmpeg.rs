@@ -15,8 +15,8 @@
 //! it is told which container it reads, one that holds its own audio, and may
 //! use no protocol but the pipe.
 use super::audio::{self, Pcm};
-use crate::inline_media::{audio_container, AUDIO_FORMATS};
 use std::ffi::OsStr;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -24,12 +24,71 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// The decoded audio a request may carry: the 30-second bound at 192 kHz,
 /// stereo, 16-bit, plus a WAV header.
-const MAX_DECODED_BYTES: usize = 30 * 192_000 * 2 * 2 + 4096;
+pub(super) const MAX_DECODED_BYTES: usize = 30 * 192_000 * 2 * 2 + 4096;
 /// The encoded speech the response may carry.
 const MAX_ENCODED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 4096;
 /// Far longer than 30 seconds of audio take.
 const TIME_LIMIT: Duration = Duration::from_secs(60);
+
+fn at(file: &[u8], offset: usize, magic: &[u8]) -> bool {
+    file.get(offset..)
+        .is_some_and(|rest| rest.starts_with(magic))
+}
+
+/// The audio formats [`audio_container`] knows.
+pub(super) const AUDIO_FORMATS: &str =
+    "a WAV, MP3, AAC, FLAC, Ogg, M4A or MP4, WebM or Matroska, AIFF, CAF, AMR or WMA file";
+
+/// FFmpeg's name for the container `file` begins as, one that holds its own
+/// sound. Of a file with an ID3 tag, `file` must reach past the tag.
+fn audio_container(file: &[u8]) -> Option<&'static str> {
+    if let Some(length) = tag_length(file) {
+        // Padding and damaged tags are common before MP3 only.
+        return Some(
+            match file.get(length..).filter(|rest| tag_length(rest).is_none()) {
+                Some(rest) => match audio_container(rest) {
+                    Some(container @ ("aac" | "flac")) => container,
+                    _ => "mp3",
+                },
+                None => "mp3",
+            },
+        );
+    }
+    Some(match file {
+        _ if at(file, 0, b"RIFF") && at(file, 8, b"WAVE") => "wav",
+        _ if at(file, 0, b"RF64") && at(file, 8, b"WAVE") => "wav",
+        _ if at(file, 0, b"fLaC") => "flac",
+        _ if at(file, 0, b"OggS") => "ogg",
+        // QuickTime files from before `ftyp` begin with another box.
+        _ if [&b"ftyp"[..], b"moov", b"mdat", b"wide", b"free", b"skip"]
+            .iter()
+            .any(|kind| at(file, 4, kind)) =>
+        {
+            "mov"
+        }
+        _ if at(file, 0, b"\x1a\x45\xdf\xa3") => "matroska",
+        _ if at(file, 0, b"FORM") && (at(file, 8, b"AIFF") || at(file, 8, b"AIFC")) => "aiff",
+        _ if at(file, 0, b"caff") => "caf",
+        _ if at(file, 0, b"#!AMR") => "amr",
+        _ if at(file, 0, b"\x30\x26\xb2\x75\x8e\x66\xcf\x11") => "asf",
+        // An MPEG audio frame: layer 0 is AAC in ADTS.
+        [0xff, second, ..] if second & 0xf6 == 0xf0 => "aac",
+        [0xff, second, ..] if second & 0xe0 == 0xe0 && second & 0x06 != 0 => "mp3",
+        _ => return None,
+    })
+}
+
+/// The length of the ID3v2 tag that `file` begins with.
+fn tag_length(file: &[u8]) -> Option<usize> {
+    let Some([b'I', b'D', b'3', _, _, flags, size @ ..]) = file.get(..10) else {
+        return None;
+    };
+    let size = size
+        .iter()
+        .fold(0, |size, byte| (size << 7) | usize::from(byte & 0x7f));
+    Some(10 + size + if flags & 0x10 == 0 { 0 } else { 10 })
+}
 
 /// A container a speech result can be encoded into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +166,24 @@ pub(in crate::handlers) fn available() -> bool {
     ffmpeg("audio conversion").is_ok()
 }
 
+/// A second of sound as FFmpeg writes it to a file of that name, with its
+/// index at the end where the format has one; none without FFmpeg.
+#[cfg(test)]
+pub(super) async fn recorded(name: &str, codec: &str) -> Option<Vec<u8>> {
+    let program = ffmpeg("a test").ok()?;
+    let directory = tempfile::TempDir::new().unwrap();
+    let path = directory.path().join(name);
+    let made = tokio::process::Command::new(program)
+        .args(["-v", "error", "-nostdin", "-f", "lavfi", "-i"])
+        .args(["sine=duration=1", "-c:a", codec])
+        .arg(&path)
+        .status()
+        .await
+        .unwrap();
+    assert!(made.success(), "{name}");
+    Some(std::fs::read(path).unwrap())
+}
+
 /// What went wrong converting audio. `Unavailable` is a missing host tool;
 /// `Invalid` is input or output FFmpeg could not convert, with its reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,12 +202,20 @@ async fn run(
     max_output: usize,
 ) -> Result<Vec<u8>, ConversionError> {
     let running = convert(program, container, arguments, input, max_output);
-    tokio::time::timeout(TIME_LIMIT, running)
+    within(TIME_LIMIT, running).await
+}
+
+/// End a conversion, and FFmpeg with it, that takes longer than `limit`.
+async fn within(
+    limit: Duration,
+    running: impl Future<Output = Result<Vec<u8>, ConversionError>>,
+) -> Result<Vec<u8>, ConversionError> {
+    tokio::time::timeout(limit, running)
         .await
         .unwrap_or_else(|_| {
             Err(ConversionError::Invalid(format!(
                 "FFmpeg did not convert the audio within {} seconds",
-                TIME_LIMIT.as_secs()
+                limit.as_secs()
             )))
         })
 }
@@ -440,9 +525,54 @@ mod tests {
             bounded,
             Err(ConversionError::Invalid(reason)) if reason.contains("larger than 1024 bytes")
         ));
+        // So does one that never ends: silence is added to the sound for ever.
+        let endless = convert(
+            &program,
+            "flac",
+            &["-af", "apad", "-f", "null"],
+            &file,
+            1024,
+        );
+        let ended = tokio::time::timeout(
+            Duration::from_secs(30),
+            within(Duration::from_secs(1), endless),
+        )
+        .await
+        .expect("a conversion must end at its limit");
+        assert!(matches!(
+            ended,
+            Err(ConversionError::Invalid(reason)) if reason.contains("within 1 seconds")
+        ));
         assert!(matches!(
             decode(b"fLaC but not audio at all").await,
             Err(ConversionError::Invalid(reason)) if reason.starts_with("FFmpeg could not convert")
         ));
+    }
+
+    #[tokio::test]
+    async fn files_of_every_kind_are_read() {
+        for (name, codec) in [
+            ("a.m4a", "aac"),
+            ("a.mp4", "aac"),
+            ("a.webm", "libopus"),
+            ("a.mka", "flac"),
+            ("a.ogg", "libopus"),
+            ("a.mp3", "libmp3lame"),
+            ("a.flac", "flac"),
+            ("a.aac", "aac"),
+            ("a.aiff", "pcm_s16be"),
+            ("a.caf", "pcm_s16le"),
+            ("a.wma", "wmav2"),
+            ("a.wav", "pcm_s24le"),
+        ] {
+            let Some(file) = recorded(name, codec).await else {
+                eprintln!("skipping: no ffmpeg on PATH");
+                return;
+            };
+            let decoded = decode(&file).await.unwrap();
+            assert_eq!(decoded.encoding, DECODED_ENCODING, "{name}");
+            let seconds = decoded.frames() as f64 / f64::from(decoded.sample_rate_hz);
+            assert!((0.9..1.2).contains(&seconds), "{name}: {seconds}");
+        }
     }
 }

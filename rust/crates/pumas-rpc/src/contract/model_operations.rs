@@ -288,9 +288,8 @@ pub enum AudioEncoding {
     PcmF32le,
     /// Input only: `data_base64` holds an audio file: WAV, MP3, AAC, FLAC, Ogg,
     /// M4A or MP4, WebM or Matroska, AIFF, CAF, AMR or WMA. All but WAV need the
-    /// host's FFmpeg; `sample_rate_hz`, `channels` and
-    /// `sample_count` are omitted. Pumas decodes it to `pcm_s16le`, so no
-    /// runtime receives a file.
+    /// host's FFmpeg; `sample_rate_hz`, `channels` and `sample_count` are
+    /// omitted. Pumas decodes it to `pcm_s16le`, so no runtime receives a file.
     File,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]

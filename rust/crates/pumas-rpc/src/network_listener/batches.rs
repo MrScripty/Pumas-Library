@@ -7,7 +7,7 @@
 //! are given back after it.
 
 use super::admission::{Turn, Turns};
-use super::request_rules::BodyRules;
+use crate::request_rules::BodyRules;
 use axum::body::Bytes;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

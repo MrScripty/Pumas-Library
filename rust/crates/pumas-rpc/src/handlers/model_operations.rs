@@ -585,7 +585,9 @@ async fn operate(
         caller.record(|record| record.set_operation(&access::capability_names(capability)));
     }
     let mut request = request;
-    if let Err(rejection) = decode_audio_files(&mut request, &state, disconnect.as_ref()).await {
+    if let Err(rejection) =
+        decode_audio_files(&mut request, &state, caller, disconnect.as_ref()).await
+    {
         return reject(id, rejection);
     }
     if let Err(rejection) = request.validate() {
@@ -913,16 +915,20 @@ async fn prepare_provider_request(
 }
 
 /// Decode every audio file in the request (`encoding: "file"`) into the PCM
-/// primitive with the host's FFmpeg, before validation and before any runtime
-/// sees it; WAV needs no FFmpeg. Without FFmpeg other formats are refused with
-/// the reason naming it.
+/// primitive with the host's FFmpeg, before any runtime sees it; WAV needs no
+/// FFmpeg. Without FFmpeg other formats are refused with the reason naming it.
+/// Nothing opens a file of a request that would be refused whatever it holds.
 async fn decode_audio_files(
     request: &mut modality::ModalityRequest,
     state: &AppState,
+    caller: &Caller,
     disconnect: Option<&Extension<RequestDisconnect>>,
 ) -> Result<(), Rejection> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let files = request.audio_files();
+    if files.is_empty() {
+        return Ok(());
+    }
     if files.len() > parts::MAX_AUDIO_CLIPS {
         return Err(Rejection::new(
             ErrorCode::RequestLimit,
@@ -933,12 +939,25 @@ async fn decode_audio_files(
             ),
         ));
     }
-    for fields in files {
-        let file = STANDARD
-            .decode(fields.data_base64.as_bytes())
-            .map_err(|_| {
-                Rejection::invalid("an audio file's data_base64 is not standard padded base64")
-            })?;
+    let silence = audio::Pcm {
+        encoding: audio::SampleFormat::S16le,
+        sample_rate_hz: 16_000,
+        channels: 1,
+        data: vec![0; 3_200],
+    };
+    let encoded: Vec<String> = files
+        .into_iter()
+        .map(|fields| std::mem::take(fields.data_base64))
+        .collect();
+    let mut silent = request.clone();
+    for fields in silent.audio_files() {
+        fields.hold(&silence);
+    }
+    may_run(state, caller, disconnect, silent).await?;
+    for (fields, encoded) in request.audio_files().into_iter().zip(encoded) {
+        let file = STANDARD.decode(encoded).map_err(|_| {
+            Rejection::invalid("an audio file's data_base64 is not standard padded base64")
+        })?;
         let decoded = tokio::select! {
             biased;
             () = state.shutdown_request.clone().requested() => return Err(ErrorCode::TransportLost.into()),
@@ -951,13 +970,48 @@ async fn decode_audio_files(
             }
             ffmpeg::ConversionError::Invalid(reason) => Rejection::invalid(reason),
         })?;
-        *fields.encoding = pcm.encoding.encoding();
-        *fields.sample_rate_hz = pcm.sample_rate_hz;
-        *fields.channels = pcm.channels;
-        *fields.sample_count = pcm.frames();
-        *fields.data_base64 = STANDARD.encode(&pcm.data);
+        fields.hold(&pcm);
     }
     Ok(())
+}
+
+/// Whether the served model can do what `request` asks for, and the caller may
+/// use it for that.
+async fn may_run(
+    state: &AppState,
+    caller: &Caller,
+    disconnect: Option<&Extension<RequestDisconnect>>,
+    request: modality::ModalityRequest,
+) -> Result<(), Rejection> {
+    request.validate()?;
+    let served = named(state, caller, &request.model, request.profile.as_deref()).await?;
+    let policy = access_policy(state)?;
+    let decide = |capability| {
+        let operation = access::capability_names(capability);
+        caller.record(|record| record.set_operation(&operation));
+        let denial = match &served {
+            Selected::Local(model) => caller.decide(&policy, &model.model_id, &operation).denied(),
+            Selected::Remote(model) => {
+                remote_models::denied(state, model, &policy, caller, &operation)
+            }
+        };
+        denial.map_or(Ok(()), |denial| {
+            Err(Rejection::new(ErrorCode::AccessDenied, denial.reason))
+        })
+    };
+    // "You may not" comes before "it cannot".
+    request.capability.map_or(Ok(()), decide)?;
+    let resolved = match &served {
+        Selected::Local(model) => {
+            let (modalities, declarations) =
+                operation_descriptors(state, model, disconnect).await?;
+            request.resolve_with(&declarations, &modalities.unavailable)
+        }
+        Selected::Remote(model) => {
+            request.resolve_with(&remote_models::capabilities_of(state, model), &[])
+        }
+    }?;
+    decide(resolved.capability)
 }
 
 /// Chat over messages with image or audio parts.

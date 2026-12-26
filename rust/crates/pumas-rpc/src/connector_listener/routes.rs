@@ -6,6 +6,7 @@ use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared, SharedModel};
 use crate::access::Caller;
 use crate::http_transport::RequestDisconnect;
 use crate::request_record::Ending;
+use crate::request_rules::{self, BodyRules, Sender};
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -30,6 +31,16 @@ const INTEGRATION_FIELDS: [&str; 2] = ["integrations", "mcp_servers"];
 
 /// Counts the calls to all cloud models together. No model has this id.
 const CLOUD_CALLS: &str = "cloud models";
+
+/// What a call to a local model may hold.
+fn body_rules(endpoint: ConnectorEndpoint) -> BodyRules {
+    match endpoint {
+        ConnectorEndpoint::Chat => BodyRules::Chat,
+        ConnectorEndpoint::Images => BodyRules::Image,
+        ConnectorEndpoint::Speech => BodyRules::Speech,
+        ConnectorEndpoint::Transcriptions => BodyRules::Upload,
+    }
+}
 
 const BUSY: &str = "This box is busy; retry later.";
 /// A shared model no profile serves now.
@@ -624,6 +635,12 @@ async fn shared_call(
             }
         }
     } else {
+        if let Decoded::Json(object) = &mut decoded {
+            let rules = body_rules(endpoint);
+            if let Err(reason) = request_rules::check_fields(rules, Sender::Connector, object) {
+                return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+            }
+        }
         let served = shared
             .deps
             .serving

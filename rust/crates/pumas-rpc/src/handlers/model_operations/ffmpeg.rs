@@ -10,11 +10,16 @@
 //! Each conversion runs one `ffmpeg` child on pipes: the caller's bytes on
 //! stdin, the converted bytes on stdout (bounded), its own error text on
 //! stderr (bounded, reported only as a reason). No path or URL from a caller
-//! ever reaches the command line; the input is always `pipe:0`.
+//! ever reaches the command line; the input is always `pipe:0`. Nor may the
+//! input name one: FFmpeg would open what a playlist or manifest points to, so
+//! it is told which container it reads, one that holds its own audio, and may
+//! use no protocol but the pipe.
 use super::audio::{self, Pcm};
+use crate::inline_media::{audio_container, AUDIO_FORMATS};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// The decoded audio a request may carry: the 30-second bound at 192 kHz,
@@ -23,6 +28,8 @@ const MAX_DECODED_BYTES: usize = 30 * 192_000 * 2 * 2 + 4096;
 /// The encoded speech the response may carry.
 const MAX_ENCODED_BYTES: usize = 32 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 4096;
+/// Far longer than 30 seconds of audio take.
+const TIME_LIMIT: Duration = Duration::from_secs(60);
 
 /// A container a speech result can be encoded into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,9 +115,29 @@ pub(in crate::handlers) enum ConversionError {
     Invalid(String),
 }
 
-/// Run `ffmpeg` with `arguments` between `pipe:0` and `pipe:1`.
+/// Run `ffmpeg` with `arguments` between `pipe:0`, which holds the `container`,
+/// and `pipe:1`.
 async fn run(
     program: &Path,
+    container: &str,
+    arguments: &[&str],
+    input: &[u8],
+    max_output: usize,
+) -> Result<Vec<u8>, ConversionError> {
+    let running = convert(program, container, arguments, input, max_output);
+    tokio::time::timeout(TIME_LIMIT, running)
+        .await
+        .unwrap_or_else(|_| {
+            Err(ConversionError::Invalid(format!(
+                "FFmpeg did not convert the audio within {} seconds",
+                TIME_LIMIT.as_secs()
+            )))
+        })
+}
+
+async fn convert(
+    program: &Path,
+    container: &str,
     arguments: &[&str],
     input: &[u8],
     max_output: usize,
@@ -121,9 +148,18 @@ async fn run(
             "-loglevel",
             "error",
             "-nostdin",
-            "-i",
-            "pipe:0",
+            "-protocol_whitelist",
+            "pipe",
+            "-f",
+            container,
         ])
+        // A QuickTime file can keep its sound in another file.
+        .args(if container == "mov" {
+            &["-enable_drefs", "0", "-use_absolute_path", "0"][..]
+        } else {
+            &[]
+        })
+        .args(["-i", "pipe:0"])
         .args(arguments)
         .arg("pipe:1")
         .stdin(Stdio::piped())
@@ -202,17 +238,20 @@ async fn run(
     Ok(output)
 }
 
-/// Decode an audio file of any format the host's FFmpeg reads into PCM.
+/// Decode an audio file into PCM with the host's FFmpeg.
 /// WAV of 16-bit or float PCM is read without FFmpeg. More than two channels
 /// are averaged to one.
 pub(in crate::handlers) async fn decode(file: &[u8]) -> Result<Pcm, ConversionError> {
     if let Ok(pcm) = audio::read_wav(file) {
         return Ok(pcm);
     }
+    let container = audio_container(file)
+        .ok_or_else(|| ConversionError::Invalid(format!("the audio must be {AUDIO_FORMATS}")))?;
     let program = ffmpeg("audio in a format other than 16-bit or float WAV")
         .map_err(ConversionError::Unavailable)?;
     let wav = run(
         &program,
+        container,
         &[
             "-map",
             "0:a:0",
@@ -249,7 +288,14 @@ pub(in crate::handlers) async fn encode(
     ))
     .map_err(ConversionError::Unavailable)?;
     let wav = audio::write_wav(pcm);
-    run(&program, container.arguments(), &wav, MAX_ENCODED_BYTES).await
+    run(
+        &program,
+        "wav",
+        container.arguments(),
+        &wav,
+        MAX_ENCODED_BYTES,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -309,6 +355,44 @@ mod tests {
         assert_eq!(decode(&audio::write_wav(&pcm)).await.unwrap(), pcm);
     }
 
+    /// A file that points to others is not read, whatever comes before the
+    /// pointer, and nothing it names is opened.
+    #[tokio::test]
+    async fn a_file_that_names_another_opens_nothing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/a.m4a", listener.local_addr().unwrap());
+        let dash = format!(
+            r#"<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT1S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period><AdaptationSet mimeType="audio/mp4"><Representation id="a" bandwidth="1"><BaseURL>{url}</BaseURL></Representation></AdaptationSet></Period></MPD>"#
+        );
+        let hls = format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{url}\n#EXT-X-ENDLIST\n");
+        let concat = format!("ffconcat version 1.0\nfile {url}\n");
+        let opened = async {
+            listener.accept().await.unwrap();
+        };
+        let tried = async {
+            for text in [dash, hls, concat] {
+                assert!(audio_container(text.as_bytes()).is_none());
+                assert!(decode(text.as_bytes()).await.is_err());
+                for magic in [
+                    &b"ID3\x04\0\0\0\0\0\0"[..],
+                    b"\xff\xfb",
+                    b"OggS",
+                    b"RIFF\0\0\0\0WAVE",
+                ] {
+                    let file = [magic, text.as_bytes()].concat();
+                    assert!(audio_container(&file).is_some());
+                    if available() {
+                        assert!(decode(&file).await.is_err());
+                    }
+                }
+            }
+        };
+        tokio::select! {
+            () = opened => panic!("FFmpeg opened the address"),
+            () = tried => {}
+        }
+    }
+
     /// MP3 and Ogg round trips through the host's FFmpeg, when it has one.
     #[tokio::test]
     async fn containers_round_trip_through_host_ffmpeg() {
@@ -348,7 +432,7 @@ mod tests {
         let file = encode(&pcm, SpeechContainer::Flac).await.unwrap();
         let bounded = tokio::time::timeout(
             std::time::Duration::from_secs(30),
-            run(&program, &["-f", "wav"], &file, 1024),
+            run(&program, "flac", &["-f", "wav"], &file, 1024),
         )
         .await
         .expect("an oversized conversion must end");
@@ -357,7 +441,7 @@ mod tests {
             Err(ConversionError::Invalid(reason)) if reason.contains("larger than 1024 bytes")
         ));
         assert!(matches!(
-            decode(b"not audio at all").await,
+            decode(b"fLaC but not audio at all").await,
             Err(ConversionError::Invalid(reason)) if reason.starts_with("FFmpeg could not convert")
         ));
     }

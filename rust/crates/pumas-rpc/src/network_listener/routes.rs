@@ -8,7 +8,6 @@
 
 use super::admission::{Admission, BodyMemory, ConnectionControl, ShownKey, Turns};
 use super::batches::{Batch, Broken};
-use super::request_rules::{self, BodyRules};
 use super::settings::requested_host;
 use crate::access::{refusal, Caller};
 use crate::contract::model_operations::ErrorCode;
@@ -17,6 +16,7 @@ use crate::handlers;
 use crate::http_rejection::{method_not_allowed, route_not_found, HttpRejection};
 use crate::http_transport::RequestDisconnect;
 use crate::request_record::{record_request, RequestRecord};
+use crate::request_rules::{self, BodyRules, Sender};
 use crate::server::{AppState, MAX_REQUEST_BODY_BYTES};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State};
@@ -375,7 +375,7 @@ async fn check_body(
         rules => match serde_json::from_slice::<Value>(&bytes) {
             Ok(mut body) => {
                 drop(bytes);
-                if let Err(reason) = request_rules::check(rules, &mut body) {
+                if let Err(reason) = request_rules::check(rules, Sender::Network, &mut body) {
                     return refuse(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest, &reason);
                 }
                 let wanted = Wanted::of(&body);

@@ -17,7 +17,6 @@ mod batches;
 mod certificate;
 #[cfg(target_os = "linux")]
 mod link_kind;
-mod request_rules;
 mod routes;
 mod settings;
 

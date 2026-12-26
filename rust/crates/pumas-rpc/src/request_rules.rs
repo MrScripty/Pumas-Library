@@ -1,7 +1,10 @@
-//! What a request from the network may hold.
+//! What a request from somebody else's computer may hold: one on the network
+//! listener, or one that a connector brings.
 //!
-//! Here a body may hold only the fields listed for its route, and media must
-//! be inside the request. Anything else is refused with its name.
+//! A runtime acts on fields Pumas does not know, and some of them make it open
+//! a file or an address. So a body may hold only the fields listed for its
+//! route, and media must be inside the request. Whether that media is what it
+//! says is checked for every request ([`crate::inline_media`]).
 
 use serde_json::{Map, Value};
 use std::fmt::Write as _;
@@ -25,14 +28,29 @@ enum Shape {
     Messages,
     Tools,
     ToolChoice,
+    /// The tools and the choice as OpenAI first had them.
+    Functions,
+    FunctionChoice,
     ResponseFormat,
     TemplateVariables,
-    /// 1 or nothing: each further answer would take another of the runtime's
-    /// slots, the owner's included.
+    /// 1 or nothing on the network: each further answer would take another of
+    /// the runtime's slots, the owner's included.
     One,
 }
 
 type Fields = &'static [(&'static str, Shape)];
+
+/// Who sent a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sender {
+    /// An app of the owner's on the network. It learns the name of each field
+    /// that is not accepted.
+    Network,
+    /// A stranger, through a connector that has always sent bodies on as they
+    /// are. Their clients add fields of their own, so what cannot name a file
+    /// or an address passes, and what is unknown inside a message is left out.
+    Connector,
+}
 
 /// How a text is generated, for chat and completions.
 const GENERATION: Fields = &[
@@ -67,6 +85,27 @@ const CHAT: Fields = &[
     ("reasoning_effort", Shape::Plain),
     ("reasoning", Shape::PlainObject),
     ("chat_template_kwargs", Shape::TemplateVariables),
+];
+
+/// What else a chat through a connector may hold: more of OpenAI's fields, and
+/// texts that llama.cpp and Ollama only read.
+const CONNECTOR_CHAT: Fields = &[
+    ("functions", Shape::Functions),
+    ("function_call", Shape::FunctionChoice),
+    ("think", Shape::Plain),
+    ("options", Shape::PlainObject),
+    ("keep_alive", Shape::Plain),
+    ("metadata", Shape::PlainObject),
+    ("modalities", Shape::Texts),
+    ("prompt_cache_key", Shape::Plain),
+    ("prompt_cache_retention", Shape::Plain),
+    ("safety_identifier", Shape::Plain),
+    ("service_tier", Shape::Plain),
+    ("verbosity", Shape::Plain),
+    ("reasoning_format", Shape::Plain),
+    ("grammar", Shape::Plain),
+    ("samplers", Shape::Texts),
+    ("dry_sequence_breakers", Shape::Texts),
 ];
 
 const COMPLETION: Fields = &[
@@ -115,7 +154,7 @@ const SPEECH: Fields = &[
 
 /// The rules of one route.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum BodyRules {
+pub(crate) enum BodyRules {
     Chat,
     Completion,
     Embedding,
@@ -135,8 +174,24 @@ pub(super) enum BodyRules {
 type Refusal = String;
 
 /// Check `body`, a JSON document, for a route with `rules`.
-pub(super) fn check(rules: BodyRules, body: &mut Value) -> Result<(), Refusal> {
+pub(crate) fn check(rules: BodyRules, from: Sender, body: &mut Value) -> Result<(), Refusal> {
+    if matches!(rules, BodyRules::Typed | BodyRules::Upload) {
+        return Ok(());
+    }
+    let body = body
+        .as_object_mut()
+        .ok_or("the request body must be a JSON object")?;
+    check_fields(rules, from, body)
+}
+
+/// [`check`] for a body that is known to be an object.
+pub(crate) fn check_fields(
+    rules: BodyRules,
+    from: Sender,
+    body: &mut Map<String, Value>,
+) -> Result<(), Refusal> {
     let lists: &[Fields] = match rules {
+        BodyRules::Chat if from == Sender::Connector => &[GENERATION, CHAT, CONNECTOR_CHAT],
         BodyRules::Chat => &[GENERATION, CHAT],
         BodyRules::Completion => &[GENERATION, COMPLETION],
         BodyRules::Embedding => &[EMBEDDING],
@@ -145,18 +200,17 @@ pub(super) fn check(rules: BodyRules, body: &mut Value) -> Result<(), Refusal> {
         BodyRules::Speech => &[SPEECH],
         BodyRules::Typed | BodyRules::Upload => return Ok(()),
     };
-    let body = body
-        .as_object_mut()
-        .ok_or("the request body must be a JSON object")?;
     drop_empty(body);
     for (name, value) in body.iter_mut() {
-        let shape = lists
+        let listed = lists
             .iter()
             .flat_map(|fields| fields.iter())
-            .find(|(field, _)| field == name)
-            .map(|(_, shape)| *shape)
-            .ok_or_else(|| not_accepted(name))?;
-        check_shape(shape, &shown(name), value)?;
+            .find(|(field, _)| field == name);
+        match listed {
+            Some((_, shape)) => check_shape(*shape, from, &shown(name), value)?,
+            None if from == Sender::Connector && names_nothing(value) => {}
+            None => return Err(not_accepted(name)),
+        }
     }
     Ok(())
 }
@@ -187,6 +241,15 @@ fn not_accepted(name: &str) -> Refusal {
     format!("the field {} is not accepted from the network", shown(name))
 }
 
+/// Whether a value has no text, and so cannot name anything.
+fn names_nothing(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().all(names_nothing),
+        Value::String(_) | Value::Object(_) => false,
+        _ => true,
+    }
+}
+
 fn is_plain(value: &Value) -> bool {
     !value.is_array() && !value.is_object()
 }
@@ -195,7 +258,7 @@ fn all(value: &Value, item: impl Fn(&Value) -> bool) -> bool {
     value.as_array().is_some_and(|items| items.iter().all(item))
 }
 
-fn check_shape(shape: Shape, name: &str, value: &mut Value) -> Result<(), Refusal> {
+fn check_shape(shape: Shape, from: Sender, name: &str, value: &mut Value) -> Result<(), Refusal> {
     let must = |holds: bool, what: &str| {
         if holds {
             Ok(())
@@ -233,50 +296,57 @@ fn check_shape(shape: Shape, name: &str, value: &mut Value) -> Result<(), Refusa
         Shape::Document => must(is_document(value), "text"),
         Shape::Documents => must(all(value, is_document), "a list of texts"),
         Shape::One => must(
-            value.as_u64() == Some(1),
+            value.as_u64() == Some(1) || (from == Sender::Connector && value.is_u64()),
             "1; send one request for each answer",
         ),
         Shape::Messages => {
             let messages = value
                 .as_array_mut()
                 .ok_or_else(|| format!("{name} must be a list"))?;
-            messages.iter_mut().try_for_each(message)
+            messages
+                .iter_mut()
+                .try_for_each(|value| message(value, from))
         }
         Shape::Tools => {
             let tools = value
                 .as_array_mut()
                 .ok_or_else(|| format!("{name} must be a list"))?;
             tools.iter_mut().try_for_each(|tool| {
-                let tool = only(tool, name, &["type", "function"])?;
+                let tool = only(tool, from, name, &["type", "function"])?;
                 function_type(tool, name)?;
-                let function = tool
+                let described = tool
                     .get_mut("function")
                     .ok_or_else(|| format!("a tool in {name} must have a \"function\""))?;
-                let function = only(
-                    function,
-                    name,
-                    &["name", "description", "parameters", "strict"],
-                )?;
-                plain_except(function, name, "parameters")?;
-                function.get("parameters").map_or(Ok(()), local_references)
+                function(described, from, name)
             })
+        }
+        Shape::Functions => value
+            .as_array_mut()
+            .ok_or_else(|| format!("{name} must be a list"))?
+            .iter_mut()
+            .try_for_each(|described| function(described, from, name)),
+        Shape::FunctionChoice => {
+            if value.is_string() {
+                return Ok(());
+            }
+            plain_except(only(value, from, name, &["name"])?, name, "")
         }
         Shape::ToolChoice => {
             if value.is_string() {
                 return Ok(());
             }
-            let choice = only(value, name, &["type", "function"])?;
+            let choice = only(value, from, name, &["type", "function"])?;
             function_type(choice, name)?;
             match choice.get_mut("function") {
                 Some(function) => {
-                    let function = only(function, name, &["name"])?;
+                    let function = only(function, from, name, &["name"])?;
                     plain_except(function, name, "")
                 }
                 None => Ok(()),
             }
         }
         Shape::ResponseFormat => {
-            let format = only(value, name, &["type", "json_schema"])?;
+            let format = only(value, from, name, &["type", "json_schema"])?;
             let kind = format.get("type").and_then(Value::as_str);
             if !matches!(kind, Some("text" | "json_object" | "json_schema")) {
                 return Err(format!(
@@ -285,7 +355,12 @@ fn check_shape(shape: Shape, name: &str, value: &mut Value) -> Result<(), Refusa
             }
             match format.get_mut("json_schema") {
                 Some(schema) => {
-                    let schema = only(schema, name, &["name", "description", "schema", "strict"])?;
+                    let schema = only(
+                        schema,
+                        from,
+                        name,
+                        &["name", "description", "schema", "strict"],
+                    )?;
                     plain_except(schema, name, "schema")?;
                     schema.get("schema").map_or(Ok(()), local_references)
                 }
@@ -297,6 +372,7 @@ fn check_shape(shape: Shape, name: &str, value: &mut Value) -> Result<(), Refusa
         Shape::TemplateVariables => {
             let variables = only(
                 value,
+                from,
                 name,
                 &["enable_thinking", "thinking", "reasoning_effort"],
             )?;
@@ -312,9 +388,11 @@ fn is_document(value: &Value) -> bool {
         })
 }
 
-/// `value` as an object that has no other fields than `fields`.
+/// `value` as an object that has no other fields than `fields`. Another is
+/// left out of what a connector brings, and refused otherwise.
 fn only<'a>(
     value: &'a mut Value,
+    from: Sender,
     within: &str,
     fields: &[&str],
 ) -> Result<&'a mut Map<String, Value>, Refusal> {
@@ -322,6 +400,9 @@ fn only<'a>(
         .as_object_mut()
         .ok_or_else(|| format!("{within} must hold an object there"))?;
     drop_empty(object);
+    if from == Sender::Connector {
+        object.retain(|key, _| fields.contains(&key.as_str()));
+    }
     match object.keys().find(|key| !fields.contains(&key.as_str())) {
         Some(unknown) => Err(format!("{} in {within}", not_accepted(unknown))),
         None => Ok(object),
@@ -352,6 +433,14 @@ fn function_type(object: &Map<String, Value>, within: &str) -> Result<(), Refusa
     }
 }
 
+/// What a function that the caller runs is called and takes.
+fn function(value: &mut Value, from: Sender, within: &str) -> Result<(), Refusal> {
+    let fields = &["name", "description", "parameters", "strict"];
+    let function = only(value, from, within, fields)?;
+    plain_except(function, within, "parameters")?;
+    function.get("parameters").map_or(Ok(()), local_references)
+}
+
 /// A JSON schema may refer only to its own parts, never to one elsewhere.
 fn local_references(schema: &Value) -> Result<(), Refusal> {
     match schema {
@@ -374,10 +463,11 @@ fn local_references(schema: &Value) -> Result<(), Refusal> {
     }
 }
 
-fn message(message: &mut Value) -> Result<(), Refusal> {
+fn message(message: &mut Value, from: Sender) -> Result<(), Refusal> {
     const WITHIN: &str = "a message";
     let message = only(
         message,
+        from,
         WITHIN,
         &[
             "role",
@@ -388,13 +478,18 @@ fn message(message: &mut Value) -> Result<(), Refusal> {
             "reasoning_content",
             "tool_calls",
             "tool_call_id",
+            "function_call",
             "images",
             "extra_content",
         ],
     )?;
     for (key, value) in message.iter_mut() {
         match key.as_str() {
-            "content" => content(value)?,
+            "content" => content(value, from)?,
+            // Its first form, before "tool_calls".
+            "function_call" => {
+                only(value, from, WITHIN, &["name", "arguments"])?;
+            }
             "tool_calls" => {
                 let calls = value
                     .as_array_mut()
@@ -402,15 +497,16 @@ fn message(message: &mut Value) -> Result<(), Refusal> {
                 for call in calls {
                     let call = only(
                         call,
+                        from,
                         "\"tool_calls\"",
                         &["id", "type", "index", "function", "extra_content"],
                     )?;
                     if let Some(extra) = call.get_mut("extra_content") {
-                        extra_content(extra)?;
+                        extra_content(extra, from)?;
                     }
                     if let Some(function) = call.get_mut("function") {
                         // Arguments are text, or the object some clients send.
-                        only(function, "\"tool_calls\"", &["name", "arguments"])?;
+                        only(function, from, "\"tool_calls\"", &["name", "arguments"])?;
                     }
                     for field in ["id", "type", "index"] {
                         if !call.get(field).is_none_or(is_plain) {
@@ -425,10 +521,14 @@ fn message(message: &mut Value) -> Result<(), Refusal> {
             "images" => {
                 let images = value.as_array_mut().ok_or("\"images\" must be a list")?;
                 for image in images {
-                    image_part(image, &["type", "image_url", "index", "extra_content"])?;
+                    image_part(
+                        image,
+                        from,
+                        &["type", "image_url", "index", "extra_content"],
+                    )?;
                 }
             }
-            "extra_content" => extra_content(value)?,
+            "extra_content" => extra_content(value, from)?,
             _ if is_plain(value) => {}
             _ => {
                 return Err(format!(
@@ -441,7 +541,7 @@ fn message(message: &mut Value) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn content(content: &mut Value) -> Result<(), Refusal> {
+fn content(content: &mut Value, from: Sender) -> Result<(), Refusal> {
     let parts = match content {
         Value::String(_) => return Ok(()),
         Value::Array(parts) => parts,
@@ -455,20 +555,20 @@ fn content(content: &mut Value) -> Result<(), Refusal> {
             .to_owned();
         match kind.as_str() {
             "text" => {
-                let part = only(part, "a text part", &["type", "text"])?;
+                let part = only(part, from, "a text part", &["type", "text"])?;
                 plain_except(part, "a text part", "")?;
             }
             "refusal" => {
-                let part = only(part, "a refusal part", &["type", "refusal"])?;
+                let part = only(part, from, "a refusal part", &["type", "refusal"])?;
                 plain_except(part, "a refusal part", "")?;
             }
-            "image_url" => image_part(part, &["type", "image_url"])?,
+            "image_url" | "input_image" => image_part(part, from, &["type", "image_url"])?,
             "input_audio" => {
-                let part = only(part, "an audio part", &["type", "input_audio"])?;
+                let part = only(part, from, "an audio part", &["type", "input_audio"])?;
                 let audio = part
                     .get_mut("input_audio")
                     .ok_or("an audio part must have an \"input_audio\"")?;
-                let audio = only(audio, "an audio part", &["data", "format"])?;
+                let audio = only(audio, from, "an audio part", &["data", "format"])?;
                 plain_except(audio, "an audio part", "")?;
                 if !audio.get("data").and_then(Value::as_str).is_some_and(is_base64) {
                     return Err("audio must be inside the request, as base64 \"data\"; audio at an address or in a file is not accepted from the network".into());
@@ -485,11 +585,11 @@ fn content(content: &mut Value) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn image_part(part: &mut Value, fields: &[&str]) -> Result<(), Refusal> {
+fn image_part(part: &mut Value, from: Sender, fields: &[&str]) -> Result<(), Refusal> {
     const WITHIN: &str = "an image part";
-    let part = only(part, WITHIN, fields)?;
+    let part = only(part, from, WITHIN, fields)?;
     if let Some(extra) = part.get_mut("extra_content") {
-        extra_content(extra)?;
+        extra_content(extra, from)?;
     }
     if !["type", "index"]
         .iter()
@@ -503,7 +603,7 @@ fn image_part(part: &mut Value, fields: &[&str]) -> Result<(), Refusal> {
     let url = if image.is_string() {
         &*image
     } else {
-        let image = only(image, WITHIN, &["url", "detail"])?;
+        let image = only(image, from, WITHIN, &["url", "detail"])?;
         plain_except(image, WITHIN, "")?;
         image.get("url").unwrap_or(&Value::Null)
     };
@@ -515,22 +615,22 @@ fn image_part(part: &mut Value, fields: &[&str]) -> Result<(), Refusal> {
 }
 
 /// What a cloud provider signed in an earlier answer, which it wants back.
-fn extra_content(value: &mut Value) -> Result<(), Refusal> {
+fn extra_content(value: &mut Value, from: Sender) -> Result<(), Refusal> {
     const WITHIN: &str = "\"extra_content\"";
-    let of = only(value, WITHIN, &["google", "anthropic"])?;
+    let of = only(value, from, WITHIN, &["google", "anthropic"])?;
     if let Some(google) = of.get_mut("google") {
-        let google = only(google, WITHIN, &["thought_signature"])?;
+        let google = only(google, from, WITHIN, &["thought_signature"])?;
         plain_except(google, WITHIN, "")?;
     }
     if let Some(anthropic) = of.get_mut("anthropic") {
-        let anthropic = only(anthropic, WITHIN, &["thinking_blocks"])?;
+        let anthropic = only(anthropic, from, WITHIN, &["thinking_blocks"])?;
         if let Some(blocks) = anthropic.get_mut("thinking_blocks") {
             let blocks = blocks
                 .as_array_mut()
                 .ok_or("\"thinking_blocks\" must be a list")?;
             for block in blocks {
                 let fields = &["type", "thinking", "signature", "data", "index"];
-                plain_except(only(block, WITHIN, fields)?, WITHIN, "")?;
+                plain_except(only(block, from, WITHIN, fields)?, WITHIN, "")?;
             }
         }
     }
@@ -612,7 +712,7 @@ mod tests {
                     "extra_content": {"google": {"thought_signature": "s"}}}]}]})),
         ] {
             let mut checked = body.clone();
-            check(BodyRules::Chat, &mut checked).unwrap();
+            check(BodyRules::Chat, Sender::Network, &mut checked).unwrap();
             assert_eq!(checked, body);
         }
         for (rules, body) in [
@@ -646,7 +746,7 @@ mod tests {
             ),
             (BodyRules::Speech, json!({"model": "m", "input": "hi"})),
         ] {
-            check(rules, &mut body.clone()).unwrap();
+            check(rules, Sender::Network, &mut body.clone()).unwrap();
         }
     }
 
@@ -655,7 +755,7 @@ mod tests {
         let mut body = chat(json!({"messages": [{"role": "assistant", "content": "hi",
             "annotations": [], "audio": null, "function_call": null, "refusal": null}],
             "kv_transfer_params": null}));
-        check(BodyRules::Chat, &mut body).unwrap();
+        check(BodyRules::Chat, Sender::Network, &mut body).unwrap();
         assert_eq!(
             body,
             chat(json!({"messages": [{"role": "assistant", "content": "hi"}]}))
@@ -689,11 +789,21 @@ mod tests {
             "Model",
             "messages ",
         ] {
-            let reason = check(BodyRules::Chat, &mut chat(json!({field: "x"}))).unwrap_err();
+            let reason = check(
+                BodyRules::Chat,
+                Sender::Network,
+                &mut chat(json!({field: "x"})),
+            )
+            .unwrap_err();
             assert!(reason.contains(field), "{reason}");
         }
         let long = "x".repeat(5000);
-        let reason = check(BodyRules::Chat, &mut chat(json!({long: 1}))).unwrap_err();
+        let reason = check(
+            BodyRules::Chat,
+            Sender::Network,
+            &mut chat(json!({long: 1})),
+        )
+        .unwrap_err();
         assert!(reason.len() < 200, "{reason}");
     }
 
@@ -717,14 +827,17 @@ mod tests {
         ] {
             for image in [json!(url), json!({"url": url})] {
                 let mut body = part(json!({"type": "image_url", "image_url": image}));
-                let reason = check(BodyRules::Chat, &mut body).unwrap_err();
+                let reason = check(BodyRules::Chat, Sender::Network, &mut body).unwrap_err();
                 assert!(reason.contains("inside the request"), "{url}: {reason}");
             }
         }
         for data in ["file:///a", "http://127.0.0.1/a.wav", "/etc/passwd", ""] {
             let mut body = part(json!({"type": "input_audio",
                 "input_audio": {"data": data, "format": "wav"}}));
-            assert!(check(BodyRules::Chat, &mut body).is_err(), "{data}");
+            assert!(
+                check(BodyRules::Chat, Sender::Network, &mut body).is_err(),
+                "{data}"
+            );
         }
         for (part_of, named) in [
             (
@@ -758,7 +871,7 @@ mod tests {
                 "text",
             ),
         ] {
-            let reason = check(BodyRules::Chat, &mut part(part_of)).unwrap_err();
+            let reason = check(BodyRules::Chat, Sender::Network, &mut part(part_of)).unwrap_err();
             assert!(reason.contains(named), "{reason}");
         }
     }
@@ -796,7 +909,10 @@ mod tests {
             json!({"n": 2}),
         ] {
             let mut body = chat(change.clone());
-            assert!(check(BodyRules::Chat, &mut body).is_err(), "{change}");
+            assert!(
+                check(BodyRules::Chat, Sender::Network, &mut body).is_err(),
+                "{change}"
+            );
         }
         for (rules, body) in [
             (
@@ -821,7 +937,10 @@ mod tests {
             (BodyRules::Speech, json!({"ref_audio": "http://a"})),
             (BodyRules::Chat, json!(["a"])),
         ] {
-            assert!(check(rules, &mut body.clone()).is_err(), "{body}");
+            assert!(
+                check(rules, Sender::Network, &mut body.clone()).is_err(),
+                "{body}"
+            );
         }
     }
 }

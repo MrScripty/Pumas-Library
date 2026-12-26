@@ -4,7 +4,7 @@
 //! resolves the operation from the selected model's current capability
 //! descriptors. `capability` and `semantic_task` are optional selectors that
 //! narrow resolution; they never grant runtime or model authority.
-use super::{projection, types::*};
+use super::{audio::Pcm, projection, types::*};
 pub use crate::contract::model_operations::{Content, Input, ModalityRequest, Output, Part};
 
 impl Output {
@@ -97,6 +97,18 @@ pub(super) struct AudioFields<'a> {
     pub channels: &'a mut u16,
     pub sample_count: &'a mut u64,
     pub data_base64: &'a mut String,
+}
+
+impl AudioFields<'_> {
+    /// Put decoded audio in the place of what is there.
+    pub(super) fn hold(self, pcm: &Pcm) {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        *self.encoding = pcm.encoding.encoding();
+        *self.sample_rate_hz = pcm.sample_rate_hz;
+        *self.channels = pcm.channels;
+        *self.sample_count = pcm.frames();
+        *self.data_base64 = STANDARD.encode(&pcm.data);
+    }
 }
 
 macro_rules! audio_fields {
@@ -1243,16 +1255,11 @@ fn valid_video(field: &str, encoding: VideoEncoding, data: &str) -> Result<(), R
     let head = base64::engine::general_purpose::STANDARD
         .decode(&data[..data.len().min(16)])
         .unwrap_or_default();
-    let (name, matches) = match encoding {
-        // ISO base media: the first box is `ftyp`.
-        VideoEncoding::Mp4 => ("mp4", head.get(4..8) == Some(b"ftyp".as_slice())),
-        // Matroska/WebM: the EBML header.
-        VideoEncoding::Webm => (
-            "webm",
-            head.get(..4) == Some([0x1a, 0x45, 0xdf, 0xa3].as_slice()),
-        ),
+    let name = match encoding {
+        VideoEncoding::Mp4 => "mp4",
+        VideoEncoding::Webm => "webm",
     };
-    if !matches {
+    if crate::inline_media::video_container(&head) != Some(name) {
         return Err(Rejection::invalid(format!(
             "{field} is not a {name} clip: its bytes do not start with that container's signature"
         )));

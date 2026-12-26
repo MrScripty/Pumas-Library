@@ -165,6 +165,9 @@ closed, and the answer says that it would be on again at the next start.
 nothing is relayed to them except a request Pumas built or checked. On this
 listener, a body may hold only the fields listed for its route, and media must
 be inside the request. A part that names a URL or a file is refused.
+The same rules hold for calls to local models that a connector brings. Their
+clients add fields of their own, so there a field Pumas does not know passes
+when it holds no text, and is left out inside a message.
 
 **Records.** Requests are in the usage ledger under the key that made them, and
 count against its budgets. Logs hold no keys, prompts, answers or bodies.

@@ -438,6 +438,89 @@ async fn typed_audio_files_decode_to_pcm_before_admission() {
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
 
+/// Makes FFmpeg open the address in it, when FFmpeg may guess the format.
+fn manifest(address: &str) -> Vec<u8> {
+    format!(
+        r#"<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT1S" minBufferTime="PT1S" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011"><Period><AdaptationSet mimeType="audio/mp4"><Representation id="1" bandwidth="1"><BaseURL>http://{address}/clip.m4a</BaseURL></Representation></AdaptationSet></Period></MPD>"#
+    )
+    .into_bytes()
+}
+
+#[tokio::test]
+async fn a_recording_cannot_make_ffmpeg_open_an_address_or_another_file() {
+    let (endpoint, seen) = spawn_torch_audio_stub(vec![]).await;
+    let (_root, state) = torch_audio_state(&endpoint, "audio").await;
+    let canary = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = canary.local_addr().unwrap().to_string();
+    let manifest = manifest(&address);
+    let tagged = |rest: &[u8]| [&b"ID3\x04\0\0\0\0\0\0"[..], rest].concat();
+    for file in [
+        manifest.clone(),
+        tagged(&manifest),
+        tagged(&tagged(&manifest)),
+        format!("#EXTM3U\n#EXTINF:1,\nhttp://{address}/a.ts\n").into_bytes(),
+        format!("ffconcat version 1.0\nfile http://{address}/a.wav\n").into_bytes(),
+        format!("v=0\nc=IN IP4 127.0.0.1\nm=audio 9 RTP/AVP 0\na=http://{address}\n").into_bytes(),
+    ] {
+        let mut value = audio_request();
+        value["input"] =
+            json!({"kind":"audio","encoding":"file","data_base64":STANDARD.encode(&file)});
+        for response in [
+            operation(state.clone(), value).await,
+            post_form(
+                state.clone(),
+                form(&[("model", b"speech"), ("file", &file)]),
+            )
+            .await,
+        ] {
+            assert!(!response.status().is_success());
+        }
+    }
+    let opened = tokio::time::timeout(std::time::Duration::from_millis(300), canary.accept()).await;
+    assert!(opened.is_err(), "FFmpeg opened the address in a recording");
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// Whether the file is readable is said only of a request that could run.
+#[tokio::test]
+async fn no_recording_is_opened_for_a_model_that_would_refuse_it() {
+    let file = b"not audio of any kind";
+    let (endpoint, _) = spawn_torch_audio_stub(vec![]).await;
+    let (_root, state) = torch_audio_state(&endpoint, "audio").await;
+    let upload = |model: &'static [u8]| form(&[("model", model), ("file", file)]);
+    let code = |body: &Value| body["error"]["code"].as_str().unwrap().to_owned();
+    let mut value = audio_request();
+    value["input"] = json!({"kind":"audio","encoding":"file","data_base64":STANDARD.encode(file)});
+
+    let body = json_body(post_form(state.clone(), upload(b"speech")).await).await;
+    assert_eq!(code(&body), "invalid_request", "{body}");
+    let body = json_body(operation(state.clone(), value.clone()).await).await;
+    assert_eq!(code(&body), "invalid_request", "{body}");
+
+    let body = json_body(post_form(state.clone(), upload(b"absent")).await).await;
+    assert_eq!(code(&body), "model_not_found", "{body}");
+    value["model"] = json!("absent");
+    let body = json_body(operation(state.clone(), value.clone()).await).await;
+    assert_eq!(code(&body), "model_not_found", "{body}");
+
+    // A model that speaks takes no recording.
+    let (endpoint, _) = spawn_torch_speech_stub(float_speech(&[0.0], 24_000)).await;
+    let (_root, state) = torch_audio_state(&endpoint, "text-to-speech").await;
+    value["model"] = json!("speech");
+    for response in [
+        post_form(state.clone(), upload(b"speech")).await,
+        operation(state.clone(), value).await,
+    ] {
+        let body = json_body(response).await;
+        assert!(
+            !matches!(code(&body).as_str(), "invalid_request" | "model_not_found"),
+            "{body}"
+        );
+        let reason = body["error"]["message"].as_str().unwrap();
+        assert!(!reason.contains("audio must be"), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn model_operations_over_json_rpc_return_the_http_envelopes() {
     let (endpoint, _) = spawn_torch_speech_stub(float_speech(&[0.25], 16_000)).await;

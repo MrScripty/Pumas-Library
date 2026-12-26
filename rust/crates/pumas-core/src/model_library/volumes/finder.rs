@@ -52,10 +52,11 @@ struct State {
     /// `None` until the search is started.
     source: Option<MountSource>,
     mounts: Arc<MountList>,
-    /// How many searches were asked for, and which of them the last reading of
-    /// the mount list took up.
+    /// How many searches were asked for, which of them the last reading of the
+    /// mount list took up, and which one the last failed reading was for.
     asked: u64,
     taken: u64,
+    failed: u64,
     list_error: Option<String>,
     drives: BTreeMap<Mount, DriveState>,
     next_look: u64,
@@ -214,7 +215,8 @@ impl VolumeFinder {
     fn list_failed(&self, error: &str, request: u64) {
         let error = Some(format!("the mounted drives could not be listed: {error}"));
         let mut state = lock(&self.state);
-        state.taken = request;
+        // Reported with its reason; the next reading still serves the request.
+        state.failed = request;
         // It is tried again every few seconds; once in the log is enough.
         if state.list_error != error {
             tracing::warn!(error, "Library drives are not searched for");
@@ -455,7 +457,8 @@ impl State {
                 ..FoundVolumeSearch::default()
             };
         }
-        let searching = self.asked > self.taken || self.drives.values().any(DriveState::searching);
+        let searching = self.asked > self.taken.max(self.failed)
+            || self.drives.values().any(DriveState::searching);
         let not_checked = self
             .drives
             .iter()
@@ -503,7 +506,8 @@ fn record(running: &RunningLook, found: DriveLook) {
 /// Keep what a second look at one folder found, so its offer is up to date.
 fn record_one(running: &RunningLook, marked: &Path, now: Option<&Sighting>) {
     let mut state = lock(&running.state);
-    let Some(drive) = state.drives.get_mut(&running.drive) else {
+    let drive = state.drives.get_mut(&running.drive);
+    let Some(drive) = drive.filter(|drive| drive.running.contains_key(&running.look)) else {
         return;
     };
     drive

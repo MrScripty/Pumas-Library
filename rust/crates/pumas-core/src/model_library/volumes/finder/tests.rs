@@ -246,10 +246,16 @@ fn a_search_is_finished_only_with_the_looks_of_every_request() {
     assert!(finder.search_again());
     assert!(finder.take_reading(&mounts, 2).0.is_empty() && searching(&finder));
 
+    // A reading that fails says so, and the next one serves the request.
+    finder.list_failed("no answer", 3);
+    assert!(!searching(&finder));
+    assert!(lock(&finder.state).search().reason.is_some());
+
     // A drive that hangs is named and holds up nothing. It is looked at again
     // once it answers.
     finder.limit = Duration::ZERO;
     let (hanging, _) = finder.take_reading(&mounts, 3);
+    assert_eq!(hanging.len(), 1);
     assert!(finder.search_again());
     assert!(finder.take_reading(&mounts, 4).0.is_empty() && !searching(&finder));
     let not_checked = lock(&finder.state).search().not_checked;

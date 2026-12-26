@@ -198,7 +198,7 @@ pub(crate) enum InPlaceOf {
     File(Stamp),
 }
 
-fn exists(path: &Path) -> bool {
+pub(crate) fn exists(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
@@ -253,6 +253,25 @@ pub(crate) fn copy_file(
     copied
 }
 
+/// Give the synced file `from`, on the same drive, the name `relative` in the
+/// folder `home`, where that is free.
+pub(crate) fn take_name(from: &Path, home: &Path, relative: &Path) -> Result<()> {
+    require_real_folders(home, relative.parent().unwrap_or(Path::new("")))?;
+    let target = home.join(relative);
+    let parent = target.parent().unwrap_or(home);
+    if parent != home {
+        std::fs::create_dir_all(parent).map_err(|error| PumasError::io_with_path(error, parent))?;
+    }
+    if exists(&target) {
+        return Err(PumasError::Other(format!(
+            "{} was written meanwhile and is kept",
+            target.display()
+        )));
+    }
+    rename_new(from, &target).map_err(|error| PumasError::io_with_path(error, &target))?;
+    sync_up(parent, home)
+}
+
 /// Every folder of `below` under `top` that exists is a folder, not a link to
 /// one: a link leads out of the place these files belong to.
 pub(crate) fn require_real_folders(top: &Path, below: &Path) -> Result<()> {
@@ -294,7 +313,7 @@ fn set_aside(from: &Path, relative: &Path, aside: &Path) -> Result<()> {
                 .map_err(copy_problem)?;
             return sync_up(kept.parent().unwrap_or(aside), aside);
         }
-        if kept.is_file() && same_content(&source, &kept)? {
+        if kept.is_file() && same_content(&source, &kept, &CopyControl::default())? {
             return Ok(());
         }
         name = relative.as_os_str().to_owned();
@@ -348,7 +367,7 @@ pub(crate) fn write_json(dir: &Path, name: &str, value: &serde_json::Value) -> R
     sync_dir(dir)
 }
 
-pub(crate) fn same_content(left: &Path, right: &Path) -> Result<bool> {
+pub(crate) fn same_content(left: &Path, right: &Path, control: &CopyControl) -> Result<bool> {
     let size = |path: &Path| {
         std::fs::metadata(path)
             .map(|metadata| metadata.len())
@@ -357,8 +376,7 @@ pub(crate) fn same_content(left: &Path, right: &Path) -> Result<bool> {
     if size(left)? != size(right)? {
         return Ok(false);
     }
-    let control = CopyControl::default();
-    let hash = |path: &Path| hash_file(path, &control).map_err(copy_problem);
+    let hash = |path: &Path| hash_file(path, control).map_err(copy_problem);
     Ok(hash(left)? == hash(right)?)
 }
 
@@ -375,18 +393,21 @@ pub(crate) enum Use {
 /// What [`settle`] did and found.
 #[derive(Debug, Default)]
 pub(crate) struct Settling {
-    /// Weights that were copied to the home, for the record of its files.
-    pub taken_in: Vec<ManifestFile>,
+    /// Weights of the main drive that the home does not have. They are copied
+    /// there by themselves, which can take long.
+    pub added: Vec<PathBuf>,
+    /// The main drive has a weight that the home has too. Whether they are the
+    /// same was not looked at.
+    pub to_compare: bool,
     /// Files of the main drive that differ from the home's. Both stay.
     pub conflicting: Vec<PathBuf>,
-    /// Weights of the main drive that a program may still be writing.
-    pub still_written: Vec<PathBuf>,
-    /// A file was written to the home.
+    /// The home has a file, or a version of one, that it did not have when both
+    /// sides were last the same.
     pub home_written: bool,
 }
 
 /// A file as it was, to see whether it still is.
-fn seen(path: &Path) -> Option<(Stamp, Option<super::journal::FileIdentity>)> {
+pub(crate) fn seen(path: &Path) -> Option<(Stamp, Option<super::journal::FileIdentity>)> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
     metadata.is_file().then(|| {
         (
@@ -396,7 +417,7 @@ fn seen(path: &Path) -> Option<(Stamp, Option<super::journal::FileIdentity>)> {
     })
 }
 
-fn may_still_be_written(path: &Path) -> bool {
+pub(crate) fn may_still_be_written(path: &Path) -> bool {
     !std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .is_ok_and(|written| written.elapsed().is_ok_and(|age| age >= STILL_WRITTEN))
@@ -404,17 +425,20 @@ fn may_still_be_written(path: &Path) -> bool {
 
 /// Make the model folder `main` and the home `home` hold the same small
 /// files, and `main` a link for each weight. Running it again changes
-/// nothing. With `take_weights`, a weight that is only in `main` is copied to
-/// the home and replaced by a link; otherwise it is left for later. A version
-/// that lost although it was written too is kept in `aside`.
+/// nothing. A weight that is only in `main` is told and left there. With
+/// `compare_weights`, one that is on both sides is read, and becomes a link in
+/// `main` when both are the same. A version that lost although it was written
+/// too is kept in `aside`.
 pub(crate) fn settle(
     main: &Path,
     home: &Path,
     settled: &mut Settled,
     keep: Use,
-    take_weights: bool,
+    compare_weights: bool,
     aside: &Path,
+    control: &CopyControl,
 ) -> Result<Settling> {
+    let small = CopyControl::default();
     remove_old_copies(main);
     remove_old_copies(home);
     let read =
@@ -441,7 +465,7 @@ pub(crate) fn settle(
         // names that differ in case or in how accents are written for one.
         let taken = (!at_home && exists(&in_home)) || (!on_main && exists(&in_main));
         if taken {
-            if !same_content(&in_main, &in_home).unwrap_or(false) {
+            if !same_content(&in_main, &in_home, control).unwrap_or(false) {
                 result.conflicting.push(relative.clone());
             }
             continue;
@@ -449,25 +473,17 @@ pub(crate) fn settle(
         if here.weight(relative) || there.weight(relative) {
             if !on_main {
                 link(&in_main, &in_home, main)?;
-            } else if !take_weights {
-                continue;
-            } else if at_home {
+            } else if !at_home {
+                result.added.push(relative.clone());
+            } else if !compare_weights {
+                result.to_compare = true;
+            } else {
                 let before = seen(&in_main);
-                if !same_content(&in_main, &in_home)? {
+                if !same_content(&in_main, &in_home, control)? {
                     result.conflicting.push(relative.clone());
                 } else if before.is_some() && seen(&in_main) == before {
                     replace_with_symlink(&in_main, &in_home, "home")?;
                 }
-            } else if may_still_be_written(&in_main) {
-                result.still_written.push(relative.clone());
-            } else {
-                let before = seen(&in_main);
-                let copied = copy_file(main, home, relative, InPlaceOf::Nothing)?;
-                if before.is_some() && seen(&in_main) == before {
-                    replace_with_symlink(&in_main, &in_home, "home")?;
-                }
-                result.home_written = true;
-                result.taken_in.push(copied);
             }
             continue;
         }
@@ -488,7 +504,7 @@ pub(crate) fn settle(
                 if !main_written && !home_written && keep == Use::Written {
                     continue;
                 }
-                if !same_content(&in_main, &in_home)? {
+                if !same_content(&in_main, &in_home, &small)? {
                     let take_main = keep == Use::Main || (main_written && !home_written);
                     let (from, to, lost) = if take_main {
                         (main, home, now_home)
@@ -499,7 +515,9 @@ pub(crate) fn settle(
                         set_aside(to, relative, aside)?;
                     }
                     copy_file(from, to, relative, InPlaceOf::File(lost))?;
-                    result.home_written |= take_main;
+                    // Also when the home had the newer one: a copy of the
+                    // drive from before has an older one.
+                    result.home_written = true;
                 } else {
                     // Perhaps copied by a run that stopped before it could say
                     // that it wrote to the home.
@@ -520,14 +538,30 @@ pub(crate) fn settle(
 
 /// A file of which `main` and `home` have two versions that both stay, so the
 /// home cannot be given up: a weight, or a name that leads to another file.
-pub(crate) fn two_versions(main: &Path, home: &Path) -> Result<Option<PathBuf>> {
+pub(crate) fn two_versions(
+    main: &Path,
+    home: &Path,
+    control: &CopyControl,
+) -> Result<Option<PathBuf>> {
     let read =
         |dir: &Path| ModelFiles::read(dir).map_err(|error| PumasError::io_with_path(error, dir));
     let (here, there) = (read(main)?, read(home)?);
-    for (relative, weight) in &here.regular {
+    let differ = |relative: &Path| {
         let (in_main, in_home) = (main.join(relative), home.join(relative));
-        let at_home = there.regular.contains_key(relative);
-        if exists(&in_home) && (*weight || !at_home) && !same_content(&in_main, &in_home)? {
+        Ok::<_, PumasError>(
+            exists(&in_main) && exists(&in_home) && !same_content(&in_main, &in_home, control)?,
+        )
+    };
+    for (relative, weight) in &here.regular {
+        if (*weight || !there.regular.contains_key(relative)) && differ(relative)? {
+            return Ok(Some(relative.clone()));
+        }
+    }
+    for relative in there.regular.keys() {
+        let known = here.regular.contains_key(relative)
+            || here.placed.contains_key(relative)
+            || here.foreign.contains(relative);
+        if !known && differ(relative)? {
             return Ok(Some(relative.clone()));
         }
     }
@@ -587,7 +621,7 @@ pub(crate) fn complete(main: &Path, home: &Path, settled: &mut Settled) -> Resul
                  case or in how accents are written, which that drive does not tell apart",
                 relative.display()
             )));
-        } else if !same_content(&from, &to)? {
+        } else if !same_content(&from, &to, &CopyControl::default())? {
             copy_file(main, home, relative, InPlaceOf::File(stamp(&to)?))?;
         }
         settled.files.insert(

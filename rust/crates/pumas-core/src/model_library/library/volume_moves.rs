@@ -70,6 +70,8 @@ pub(crate) struct VolumeService {
     finder: Arc<VolumeFinder>,
     /// Held while files or folders of homes on volumes are changed.
     homes_lock: StdMutex<()>,
+    /// Cancelled when Pumas closes the library.
+    closing: CopyControl,
     /// Told when the volumes need another look: a drive came or left, or a
     /// volume was registered.
     changed: Arc<tokio::sync::Notify>,
@@ -142,6 +144,7 @@ impl VolumeService {
             )),
             changed,
             homes_lock: StdMutex::new(()),
+            closing: CopyControl::default(),
             readings: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             crash_point: StdMutex::new(None),
@@ -449,8 +452,9 @@ impl ModelLibrary {
 
     /// Whether a library volume move holds `model_id` so that it must not be
     /// relocated (reclassified or migrated) now: a move is running or stopped
-    /// while switching, or its placed files are unreadable (their volume
-    /// is offline), which would leave no evidence to classify it by.
+    /// while switching, its placed files are unreadable (their volume is
+    /// offline), which would leave no evidence to classify it by, or its
+    /// volume takes no change now.
     pub(crate) fn volume_move_holds(&self, model_id: &str, model_dir: &Path) -> bool {
         if self.volumes.running_move(model_id).is_some() {
             return true;
@@ -465,6 +469,7 @@ impl ModelLibrary {
         placed_links(model_dir)
             .iter()
             .any(|(relative, _)| !model_dir.join(relative).exists())
+            || self.require_changeable_sync(model_id).is_err()
     }
 
     /// The volumes of this library, where each model's payload is, and moves.
@@ -495,6 +500,7 @@ impl ModelLibrary {
     pub async fn find_library_volumes(&self) -> Result<LibraryVolumesReport> {
         self.volumes.finder.search_again();
         // What was in the way of a volume may be solved.
+        lock(&self.volumes.readings).retain(|_, reading| reading.refused.is_none());
         self.volumes.changed.notify_one();
         self.list_library_volumes().await
     }
@@ -813,6 +819,13 @@ impl ModelLibrary {
         let (journals, unreadable) = self.volumes.journals.list_checked()?;
         let moves = lock(&self.volumes.moves).clone();
 
+        let refusals: HashMap<String, VolumeRefusal> = registered
+            .iter()
+            .filter_map(|volume| {
+                let refusal = self.volumes.changeable_root(&volume.volume_id).err()?;
+                Some((volume.volume_id.clone(), refusal))
+            })
+            .collect();
         let mut placements = Vec::new();
         let mut referenced = HashSet::new();
         let mut local_models = 0_u32;
@@ -828,14 +841,35 @@ impl ModelLibrary {
                     .iter()
                     .filter_map(|(_, target)| target.payload_id().map(str::to_string)),
             );
-            placements.push(self.describe_placement(
+            let mut placement = self.describe_placement(
                 &record.id,
                 &links,
                 &registered,
                 &resolutions,
                 &journals,
                 &moves,
-            ));
+            );
+            let refusal = match placement.state {
+                ModelPlacementState::Moving => None,
+                ModelPlacementState::Interrupted => Some(volume_homes::being_switched(&record.id)),
+                ModelPlacementState::Online | ModelPlacementState::Offline => {
+                    refusals.get(&placement.volume_id).cloned()
+                }
+            };
+            if let Some(refusal) = refusal {
+                // What is there of a model that v0.9.0 moved is its weights.
+                // Its records are here, so it can be deleted while the volume
+                // is away.
+                let (link, target) = &links[0];
+                let homed = matches!(target.copy(link), PlacedCopy::Home(_));
+                if homed || refusal.code == VolumeRefusalCode::MoveInProgress {
+                    placement.deletion_refused = Some(refusal.clone());
+                    placement.changes_refused = Some(refusal);
+                } else if refusal.code == VolumeRefusalCode::VolumeOffline {
+                    placement.changes_refused = Some(refusal);
+                }
+            }
+            placements.push(placement);
         }
 
         let primary_space = space(&self.library_root);
@@ -864,7 +898,7 @@ impl ModelLibrary {
             });
             let mut described = registry.describe(volume, resolution, count, bytes);
             if resolution.online_root().is_some() {
-                described.changes_refused = self.volumes.changeable_root(&volume.volume_id).err();
+                described.changes_refused = refusals.get(&volume.volume_id).cloned();
             }
             volumes.push(described);
         }
@@ -1002,6 +1036,14 @@ impl ModelLibrary {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
+        // Copies of these weights go on, or start again, by themselves.
+        let taking_in: HashSet<String> = self
+            .index
+            .homes()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|home| home.payload_id)
+            .collect();
         let mut issues = Vec::new();
         // Walked once, and only when some payload is not in the index.
         let mut on_disk: Option<Option<HashSet<String>>> = None;
@@ -1044,7 +1086,11 @@ impl ModelLibrary {
                 });
             }
             for staging in entries(root.join(VOLUME_STATE_DIR).join(STAGING_DIR)) {
-                if journaled(&name(&staging)) {
+                let staging_name = name(&staging);
+                let added = staging_name
+                    .strip_prefix(volume_homes::ADDED)
+                    .is_some_and(|payload| taking_in.contains(payload));
+                if added || journaled(&staging_name) {
                     continue;
                 }
                 issues.push(LibraryVolumeIssue {
@@ -1219,6 +1265,8 @@ impl ModelLibrary {
             reason,
             placed_files: u32::try_from(links.len()).unwrap_or(u32::MAX),
             payload_bytes,
+            changes_refused: None,
+            deletion_refused: None,
         }
     }
 
@@ -1708,9 +1756,11 @@ impl ModelLibrary {
         if home {
             // The one on the volume would go with its folder.
             let folder = home_dir(&volume_root, model_id);
-            if let Some(relative) =
-                crate::model_library::volumes::homes::two_versions(model_dir, &folder)?
-            {
+            if let Some(relative) = crate::model_library::volumes::homes::two_versions(
+                model_dir,
+                &folder,
+                &self.volumes.closing,
+            )? {
                 return refusal(
                     VolumeRefusalCode::FilesDiffer,
                     volume_home_moves::two_versions(&relative, model_id),

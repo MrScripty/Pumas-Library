@@ -29,6 +29,9 @@ pub(crate) const INDEX_BACKUP: &str = "models-before-0.10.0.db";
 /// a drive comes or leaves.
 const TRY_AGAIN: Duration = Duration::from_secs(10 * 60);
 
+/// Room that a change of a volume's database needs.
+pub(super) const DATABASE_BYTES: u64 = 1 << 20;
+
 /// What reading a connected volume found.
 #[derive(Debug, Clone, Default)]
 pub(super) struct VolumeReading {
@@ -54,6 +57,16 @@ fn database_stamp(library: &Path) -> Option<DatabaseStamp> {
     ))
 }
 
+/// Where a weight that was added to a model is copied to first.
+fn added_staging(root: &Path, payload_id: &str) -> PathBuf {
+    root.join(VOLUME_STATE_DIR)
+        .join(STAGING_DIR)
+        .join(format!("{ADDED}{payload_id}"))
+}
+
+/// Starts the names of those folders.
+pub(super) const ADDED: &str = "added-";
+
 /// Whether `journal` is about a model that gets or leaves its home.
 pub(super) fn on_its_way(journal: &MoveJournal) -> bool {
     journal.home
@@ -71,6 +84,16 @@ fn unreadable(label: &str, why: impl std::fmt::Display) -> VolumeRefusal {
         format!(
             "the records on {label} cannot be read ({why}). Its models can be used, but nothing \
              about them can be changed"
+        ),
+    )
+}
+
+pub(super) fn being_switched(model_id: &str) -> VolumeRefusal {
+    VolumeRefusal::new(
+        VolumeRefusalCode::MoveInProgress,
+        format!(
+            "the files of {model_id} are being switched to another place. Try again when that is \
+             done"
         ),
     )
 }
@@ -197,13 +220,7 @@ impl ModelLibrary {
             .iter()
             .any(|journal| journal.model_id == model_id && blocks_model(journal))
         {
-            return Ok(Some(VolumeRefusal::new(
-                VolumeRefusalCode::MoveInProgress,
-                format!(
-                    "the files of {model_id} are being switched to another place. Try again when \
-                     that is done"
-                ),
-            )));
+            return Ok(Some(being_switched(model_id)));
         }
         if let Some(home) = self.index.home_of(model_id)? {
             return Ok(self.volumes.changeable_root(&home.volume_id).err());
@@ -269,6 +286,44 @@ impl ModelLibrary {
             Some(model_id) => self.require_changeable(&model_id).await,
             None => Ok(()),
         }
+    }
+
+    /// Whether the volume of the model in `model_dir` takes no change now.
+    pub(crate) async fn its_volume_refuses(&self, model_dir: &Path) -> Result<bool> {
+        let Some(model_id) = self.get_model_id(model_dir) else {
+            return Ok(false);
+        };
+        let library = self.clone();
+        self.store_lifetime
+            .spawn_blocking(move || Ok(library.volume_refusal(&model_id)?.is_some()))
+            .await
+            .map_err(join_error("check a model's volume"))?
+    }
+
+    /// Set whether apps get a link to `model_id`. Refused, with the reason,
+    /// while its volume cannot take a change.
+    pub(crate) fn set_link_exclusion_sync(
+        &self,
+        model_id: &str,
+        app_id: &str,
+        excluded: bool,
+    ) -> Result<()> {
+        self.require_changeable_sync(model_id)?;
+        self.index.set_link_exclusion(model_id, app_id, excluded)
+    }
+
+    pub(crate) async fn set_link_exclusion(
+        &self,
+        model_id: &str,
+        app_id: &str,
+        excluded: bool,
+    ) -> Result<()> {
+        let library = self.clone();
+        let (model_id, app_id) = (model_id.to_string(), app_id.to_string());
+        self.store_lifetime
+            .spawn_blocking(move || library.set_link_exclusion_sync(&model_id, &app_id, excluded))
+            .await
+            .map_err(join_error("set a link exclusion"))?
     }
 
     /// Whether the model in `model_dir` must be left as it is until its
@@ -343,17 +398,18 @@ impl ModelLibrary {
     /// the task is dropped: at the start, and whenever a drive came or left.
     pub(crate) async fn keep_volumes(self) {
         // Dropping this stops the work at its next step or block.
-        struct CancelOnDrop(Arc<CopyControl>);
+        struct CancelOnDrop(Arc<CopyControl>, Arc<VolumeService>);
         impl Drop for CancelOnDrop {
             fn drop(&mut self) {
                 self.0.cancel.store(true, Ordering::Release);
+                self.1.closing.cancel.store(true, Ordering::Release);
             }
         }
         let control = Arc::new(CopyControl {
             gentle: true,
             ..CopyControl::default()
         });
-        let _cancel = CancelOnDrop(Arc::clone(&control));
+        let _cancel = CancelOnDrop(Arc::clone(&control), Arc::clone(&self.volumes));
         loop {
             let looked = self.look_after_volumes_now(&control).await;
             let waiting = looked.unwrap_or_else(|error| {
@@ -371,7 +427,7 @@ impl ModelLibrary {
     }
 
     /// [`Self::look_after_volumes_unless_busy`], after waiting for the library.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn look_after_volumes(&self, control: &CopyControl) -> Result<bool> {
         loop {
             if let Some(waiting) = self.look_after_volumes_unless_busy(control)? {
@@ -384,7 +440,7 @@ impl ModelLibrary {
     /// One pass of [`Self::keep_volumes`]. `true` when something must wait
     /// and is worth another try later, `None` when a download or an import
     /// uses the library.
-    fn look_after_volumes_unless_busy(&self, _control: &CopyControl) -> Result<Option<bool>> {
+    fn look_after_volumes_unless_busy(&self, control: &CopyControl) -> Result<Option<bool>> {
         if !self.recover_volume_moves_sync(false)? {
             return Ok(None);
         }
@@ -396,10 +452,11 @@ impl ModelLibrary {
             .iter()
             .any(|journal| self.volumes.recently_failed(&journal.move_id));
         self.read_volumes(false)?;
+        let added = self.take_in_added_weights(control)?;
         let read_again = lock(&self.volumes.readings)
             .values()
             .any(|reading| reading.again_at.is_some());
-        Ok(Some(unfinished || read_again))
+        Ok(Some(added || unfinished || read_again))
     }
 
     /// Read every connected volume whose records were not read since it was
@@ -485,6 +542,11 @@ impl ModelLibrary {
                 reason = refusal.reason,
                 "The records on a library volume are not used"
             );
+            // A person settles which records stay. Anything else may pass.
+            if refusal.code != VolumeRefusalCode::RecordsDiverged {
+                reading.again_at = Some(Instant::now() + TRY_AGAIN);
+                self.volumes.changed.notify_one();
+            }
             reading.refused = Some(refusal);
         }
         reading.database = database_stamp(&volume_library(root));
@@ -550,16 +612,16 @@ impl ModelLibrary {
                     path: Some(library.display().to_string()),
                     bytes: None,
                     reason: format!(
-                        "{label} holds other records than the ones this library knows, as after \
-                         restoring an older copy of the drive. Choose which records to keep"
+                        "{label} holds other details of its models than this library knows, as \
+                         after restoring an older copy of the drive. Choose which to keep"
                     ),
                 });
                 return refused(
                     VolumeRefusalCode::RecordsDiverged,
                     format!(
-                        "{label} holds other records than the ones this library knows, as after \
-                         restoring an older copy of the drive. Nothing on it is changed until \
-                         you choose which records to keep"
+                        "{label} holds other details of its models than this library knows, as \
+                         after restoring an older copy of the drive. Nothing on it is changed \
+                         until you choose which to keep"
                     ),
                 );
             }
@@ -622,8 +684,16 @@ impl ModelLibrary {
         }
         for home in &found {
             match self.settle_home(home, root, Use::Written, true, Some(&mut *issues)) {
-                Ok(true) => {}
-                Ok(false) => reading.again_at = Some(Instant::now() + TRY_AGAIN),
+                Ok(settling) => {
+                    let main = self.library_root.join(&home.model_id);
+                    if settling
+                        .added
+                        .iter()
+                        .any(|file| homes::may_still_be_written(&main.join(file)))
+                    {
+                        reading.again_at = Some(Instant::now() + TRY_AGAIN);
+                    }
+                }
                 Err(error) => issues.push(self.model_issue(
                     LibraryVolumeIssueCode::NotOnVolume,
                     id,
@@ -940,15 +1010,16 @@ impl ModelLibrary {
     }
 
     /// Make the main drive's folder and the home of `home` hold the same.
-    /// `false` when something must wait. The caller holds `homes_lock`.
+    /// Weights that only the main drive has are told and left there. The
+    /// caller holds `homes_lock`.
     pub(super) fn settle_home(
         &self,
         home: &ModelHome,
         root: &Path,
         keep: Use,
-        take_weights: bool,
+        compare_weights: bool,
         mut issues: Option<&mut Vec<LibraryVolumeIssue>>,
-    ) -> Result<bool> {
+    ) -> Result<Settling> {
         let model_id = &home.model_id;
         homes::require_real_folders(&volume_library(root), Path::new(model_id))?;
         self.follow_renamed_home(model_id, root)?;
@@ -967,8 +1038,9 @@ impl ModelLibrary {
         }
         if read_only {
             // Nothing there can be written, and what is here stays as it is.
-            self.report_differences(home, &folder, &Settling::default(), issues);
-            return Ok(true);
+            let nothing = Settling::default();
+            self.report_differences(home, &folder, &nothing, issues);
+            return Ok(nothing);
         }
         self.notify_owned_model_write(&main);
         let mut settled = payload
@@ -976,16 +1048,19 @@ impl ModelLibrary {
             .unwrap_or_default();
         let before = settled.clone();
         let aside = homes::replaced_dir(&self.library_root, model_id);
-        let result = settle(&main, &folder, &mut settled, keep, take_weights, &aside)?;
+        let result = settle(
+            &main,
+            &folder,
+            &mut settled,
+            keep,
+            compare_weights,
+            &aside,
+            &self.volumes.closing,
+        )?;
         if result.home_written {
             // An older copy of the drive, put back later, is told by this.
             self.index
                 .note_volume_change(&home.volume_id, &volume_library(root))?;
-        }
-        if !result.taken_in.is_empty() {
-            if let Some(payload) = payload {
-                self.record_new_weights(payload, &folder, &result.taken_in)?;
-            }
         }
         if let Some(payload) = payload.filter(|_| settled != before) {
             settled.write(&self.library_root, payload)?;
@@ -997,7 +1072,7 @@ impl ModelLibrary {
             tracing::warn!(model_id, %error, "The receipt of an imported model on its volume was not written");
         }
         self.report_differences(home, &folder, &result, issues.take());
-        Ok(result.still_written.is_empty())
+        Ok(result)
     }
 
     /// The home's `metadata.json` says what the main drive's does, with the
@@ -1061,6 +1136,157 @@ impl ModelLibrary {
             }
             None => Ok(()),
         }
+    }
+
+    /// Copy the weights that were added to the main drive's folder of a model
+    /// to its home, and put a link in the place of each. Other work on homes
+    /// goes on meanwhile: only the switch holds `homes_lock`. `true` when one
+    /// must wait.
+    pub(super) fn take_in_added_weights(&self, control: &CopyControl) -> Result<bool> {
+        let mut waits = false;
+        for home in self.index.homes()? {
+            let Some(payload) = home.payload_id.as_deref() else {
+                continue;
+            };
+            if let Ok(root) = self.volumes.changeable_root(&home.volume_id) {
+                // What an attempt left that was stopped.
+                let _ = remove_dir_if_present(&added_staging(&root, payload));
+            }
+            let Ok(files) = ModelFiles::read(&self.library_root.join(&home.model_id)) else {
+                continue;
+            };
+            if files.unfinished {
+                continue;
+            }
+            for (relative, _) in files.regular.iter().filter(|(_, weight)| **weight) {
+                if control.cancelled() {
+                    return Ok(waits);
+                }
+                match self.take_in_weight(&home, payload, relative, control) {
+                    Ok(done) => waits |= !done,
+                    Err(error) => {
+                        waits = true;
+                        tracing::warn!(model_id = home.model_id, file = %relative.display(), %error, "A model file was not copied to its volume");
+                        let reason = format!(
+                            "{} of {} is only in the library: it could not be copied to the \
+                             volume of the model ({error}). Pumas tries again",
+                            relative.display(),
+                            home.model_id
+                        );
+                        self.report_added(&home, relative, Some(reason));
+                    }
+                }
+            }
+        }
+        Ok(waits)
+    }
+
+    /// Say in the report why an added weight is not on its volume, or no
+    /// longer.
+    fn report_added(&self, home: &ModelHome, relative: &Path, reason: Option<String>) {
+        let file = self.library_root.join(&home.model_id).join(relative);
+        let issue = reason.map(|reason| {
+            self.model_issue(
+                LibraryVolumeIssueCode::NotOnVolume,
+                &home.volume_id,
+                &home.model_id,
+                Some(&file),
+                reason,
+            )
+        });
+        if let Some(reading) = lock(&self.volumes.readings).get_mut(&home.volume_id) {
+            let path = file.display().to_string();
+            reading.issues.retain(|known| {
+                known.code != LibraryVolumeIssueCode::NotOnVolume
+                    || known.path.as_deref() != Some(path.as_str())
+            });
+            reading.issues.extend(issue);
+        }
+    }
+
+    /// `false` when it must wait.
+    fn take_in_weight(
+        &self,
+        home: &ModelHome,
+        payload: &str,
+        relative: &Path,
+        control: &CopyControl,
+    ) -> Result<bool> {
+        let model_id = &home.model_id;
+        let source = self.library_root.join(model_id).join(relative);
+        // The home, when this weight can go there now. A reading compares one
+        // that is there already.
+        let place = || -> Result<Option<(PathBuf, PathBuf)>> {
+            self.forget_outdated_reading(&home.volume_id)?;
+            let Ok(root) = self.volumes.changeable_root(&home.volume_id) else {
+                return Ok(None);
+            };
+            let folder = home_dir(&root, model_id);
+            let busy = self
+                .volumes
+                .journals
+                .list()?
+                .iter()
+                .any(|journal| &journal.model_id == model_id);
+            homes::require_real_folders(
+                &volume_library(&root),
+                &Path::new(model_id).join(relative.parent().unwrap_or(Path::new(""))),
+            )?;
+            let free = !busy
+                && self.index.home_of(model_id)?.as_ref() == Some(home)
+                && folder.is_dir()
+                && !homes::exists(&folder.join(relative));
+            Ok(free.then_some((root, folder)))
+        };
+        let (root, before) = {
+            let _held = lock(&self.volumes.homes_lock);
+            let Some((root, _)) = place()? else {
+                return Ok(true);
+            };
+            if homes::may_still_be_written(&source) {
+                return Ok(false);
+            }
+            (root, homes::seen(&source))
+        };
+        let size = std::fs::metadata(&source)
+            .map_err(|error| PumasError::io_with_path(error, &source))?
+            .len();
+        if fs2::available_space(&root).is_ok_and(|free| free < size + DATABASE_BYTES) {
+            return Err(PumasError::Other("the volume has no room for it".into()));
+        }
+        let staging = added_staging(&root, payload);
+        let parent = staging.parent().unwrap_or(&root);
+        create_dir_once(parent)?;
+        remove_dir_if_present(&staging)?;
+        create_dir_once(&staging)?;
+        let copy = staging.join("weight");
+        let copied = copy_verified(&source, &copy, &staging, None, control)
+            .map_err(homes::copy_problem)
+            .and_then(|mut copied| {
+                self.volumes.stop("add: weight copied")?;
+                let _held = lock(&self.volumes.homes_lock);
+                let Some((_, folder)) = place()?.filter(|(now, _)| now == &root) else {
+                    return Ok(false);
+                };
+                if before.is_none() || homes::seen(&source) != before {
+                    return Ok(false);
+                }
+                homes::take_name(&copy, &folder, relative)?;
+                self.volumes.stop("add: weight at home")?;
+                copied.relative = relative.to_path_buf();
+                self.record_new_weights(payload, &folder, &[copied])?;
+                self.index
+                    .note_volume_change(&home.volume_id, &volume_library(&root))?;
+                self.volumes.stop("add: weight recorded")?;
+                replace_with_symlink(&source, &folder.join(relative), "home")?;
+                self.volumes.stop("add: link made")?;
+                Ok(true)
+            });
+        let _ = std::fs::remove_dir_all(&staging);
+        if matches!(copied, Ok(true)) {
+            self.report_added(home, relative, None);
+        }
+        copied
     }
 
     pub(super) fn record_new_weights(
@@ -1137,7 +1363,9 @@ impl ModelLibrary {
                 ),
             ));
         }
-        for file in &settling.still_written {
+        let main = self.library_root.join(model_id);
+        let still_written = |file: &&PathBuf| homes::may_still_be_written(&main.join(file));
+        for file in settling.added.iter().filter(still_written) {
             issues.push(self.model_issue(
                 LibraryVolumeIssueCode::NotOnVolume,
                 volume_id,
@@ -1257,9 +1485,17 @@ impl ModelLibrary {
                 let Ok(root) = library.volumes.changeable_root(&home.volume_id) else {
                     return Ok(());
                 };
-                library
-                    .settle_home(&home, &root, Use::Written, false, None)
-                    .map(|_| ())
+                let settling = library.settle_home(&home, &root, Use::Written, false, None)?;
+                if settling.to_compare {
+                    if let Some(reading) = lock(&library.volumes.readings).get_mut(&home.volume_id)
+                    {
+                        reading.again_at = Some(Instant::now());
+                    }
+                }
+                if settling.to_compare || !settling.added.is_empty() {
+                    library.volumes.changed.notify_one();
+                }
+                Ok(())
             })
             .await
             .map_err(join_error("copy a model's files to its volume"))?
@@ -1291,7 +1527,10 @@ impl ModelLibrary {
                 })
             })
             .and_then(|()| {
-                std::fs::File::open(&temporary)
+                // Windows syncs only through a handle that can write.
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&temporary)
                     .and_then(|file| file.sync_all())
                     .map_err(|error| PumasError::io_with_path(error, &temporary))?;
                 // One that is there may be the only copy of what a damaged
@@ -1302,7 +1541,7 @@ impl ModelLibrary {
                     if std::fs::symlink_metadata(&kept).is_err() {
                         return homes::rename_folder(&temporary, &kept);
                     }
-                    if homes::same_content(&temporary, &kept)? {
+                    if homes::same_content(&temporary, &kept, &CopyControl::default())? {
                         return remove_file_if_present(&temporary);
                     }
                     name = format!("{INDEX_BACKUP}.{count}");

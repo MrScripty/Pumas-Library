@@ -260,14 +260,22 @@ impl ModelLibrary {
                 if !regular {
                     copy_file(&folder, main, relative, InPlaceOf::Link)?;
                 } else if !journal.files.iter().any(|file| &file.relative == relative)
-                    && !same_content(&here, &folder.join(relative))?
+                    && !same_content(&here, &folder.join(relative), &self.volumes.closing)?
                 {
                     return Err(PumasError::Other(two_versions(relative, &journal.model_id)));
                 }
             }
             let mut settled = Settled::read(&self.library_root, &journal.payload_id);
             let aside = replaced_dir(&self.library_root, &journal.model_id);
-            let settling = settle(main, &folder, &mut settled, Use::Main, false, &aside)?;
+            let settling = settle(
+                main,
+                &folder,
+                &mut settled,
+                Use::Main,
+                false,
+                &aside,
+                &self.volumes.closing,
+            )?;
             if let Some(relative) = settling.conflicting.first() {
                 return Err(PumasError::Other(two_versions(relative, &journal.model_id)));
             }

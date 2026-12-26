@@ -180,6 +180,7 @@ pub(super) fn copies_on(drive: &Path) -> usize {
     payloads + homes
 }
 
+#[cfg(unix)]
 /// Place the weights of `model_id` on the volume as v0.9.0 did: in
 /// `payloads/`, with its record on both drives and nothing else there.
 pub(super) fn place_as_v0_9(fixture: &Fixture, model_id: &str, volume_id: &str) -> String {
@@ -229,6 +230,7 @@ pub(super) fn place_as_v0_9(fixture: &Fixture, model_id: &str, volume_id: &str) 
     payload_id
 }
 
+#[cfg(target_os = "linux")]
 /// What a person has: every file of every model by what reading it gives, and
 /// every record.
 #[derive(Debug, PartialEq)]
@@ -237,6 +239,7 @@ pub(super) struct Everything {
     pub(super) records: BTreeMap<String, String>,
 }
 
+#[cfg(target_os = "linux")]
 impl Everything {
     /// Fail with the first difference, which is all a person can read.
     #[track_caller]
@@ -269,6 +272,7 @@ impl Everything {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn keyed(files: &BTreeMap<PathBuf, String>) -> BTreeMap<String, String> {
     files
         .iter()
@@ -276,6 +280,7 @@ fn keyed(files: &BTreeMap<PathBuf, String>) -> BTreeMap<String, String> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn everything(library: &ModelLibrary) -> Everything {
     let root = library.library_root();
     let mut files = BTreeMap::new();

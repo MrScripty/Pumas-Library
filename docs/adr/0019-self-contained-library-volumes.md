@@ -108,8 +108,8 @@ interrupted.
 | Volume registrations, move and migration journals | `.pumas-volumes/` on the main drive | |
 | Downloads, `registry.db`, app links, consumer intents, Hugging Face cache, settings, secrets, runtimes | This computer only | Never on a volume |
 
-An edit commits in the home's database first, then its `metadata.json` is
-written, then the main drive's copy. If a drive is pulled during the commit,
+An edit commits in the home's database first, then in the main drive's copy.
+The home's `metadata.json` follows. If a drive is pulled during the commit,
 SQLite completes it or rolls it back at the next open. Pumas reports the edit
 as not confirmed, and the home's version is taken when the drive returns.
 
@@ -123,7 +123,8 @@ copied to the home the next time Pumas looks at the model, and a file that is
 only on one side is copied to the other. Pumas never takes a file being gone
 from one side as a wish to delete it. A weight file added to the main drive's
 folder of such a model is copied to its home and replaced by a link, once it was
-not written for five minutes, because a program may still be at it.
+not written for five minutes, because a program may still be at it. The copy is
+made in `staging/`, so that edits of models go on meanwhile.
 
 Of a small file that differs, the side that was written since both were last the
 same is used. When both were, or nothing tells, the home's is used and the other
@@ -166,7 +167,12 @@ To detect the first case, each volume database keeps a list of random change
 IDs, one for each commit that changed a record and one when a file of a model
 was written there. The main drive remembers the last one it saw. If that ID is
 missing from the volume's list, the volume does not continue what the main
-drive knows. Clocks are never compared.
+drive knows. Clocks are never compared. When a person keeps the main drive's
+records then, models that were deleted or renamed since the backup are listed
+again under their old IDs, because their files are on the volume.
+
+A volume that could not be read, for a reason that may pass, is read again every
+ten minutes and when a person looks for drives.
 
 ### 5. The same model on two volumes
 

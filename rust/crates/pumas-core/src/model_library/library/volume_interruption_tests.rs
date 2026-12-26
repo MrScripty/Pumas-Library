@@ -6,7 +6,7 @@
 //! that otherwise does nothing.
 #![cfg(target_os = "linux")]
 
-use super::volume_homes_tests::{both_agree, tree};
+use super::volume_homes_tests::{both_agree, put_weight, tree};
 use super::volume_test_fixture::*;
 use super::*;
 use crate::model_library::volumes::filesystem::FilesystemFacts;
@@ -23,10 +23,19 @@ enum Work {
     MoveOut,
     MoveBack,
     Edit,
+    AddWeight,
     Delete,
 }
 
-const ALL: [Work; 4] = [Work::MoveOut, Work::MoveBack, Work::Edit, Work::Delete];
+const ADDED: &str = "added.gguf";
+
+const ALL: [Work; 5] = [
+    Work::MoveOut,
+    Work::MoveBack,
+    Work::Edit,
+    Work::AddWeight,
+    Work::Delete,
+];
 
 /// The drive as it is, on a filesystem that keeps renamed folders.
 fn facts(path: &Path) -> FilesystemFacts {
@@ -112,7 +121,7 @@ async fn prepare(place: &Place, work: Work) {
         .unwrap();
     match work {
         Work::MoveOut => {}
-        Work::MoveBack | Work::Edit | Work::Delete => {
+        Work::MoveBack | Work::Edit | Work::AddWeight | Work::Delete => {
             let status = move_and_wait(&fixture.library, MODEL, &volume).await;
             assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
         }
@@ -143,6 +152,10 @@ async fn run(fixture: &Fixture, work: Work) {
             let _ = library
                 .index_model_dir(&library.library_root().join(MODEL))
                 .await;
+        }
+        Work::AddWeight => {
+            put_weight(&library.library_root().join(MODEL).join(ADDED), b"added");
+            let _ = library.look_after_volumes(&CopyControl::default());
         }
         Work::Delete => {
             let _ = library.delete_model(MODEL, false).await;
@@ -203,6 +216,19 @@ async fn check(place: &Place, work: Work, before: &Everything, when: &str) {
                         path.display()
                     );
                 }
+            }
+        }
+        Work::AddWeight => {
+            let added = place.library.join(MODEL).join(ADDED);
+            assert_eq!(std::fs::read(&added).unwrap(), b"added", "{when}");
+            assert!(is_link(&added), "{when}");
+            for (path, content) in &before.files {
+                assert_eq!(
+                    now.files.get(path),
+                    Some(content),
+                    "{when}: {}",
+                    path.display()
+                );
             }
         }
         Work::Delete => {

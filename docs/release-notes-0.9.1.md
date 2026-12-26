@@ -23,6 +23,8 @@ Torch runtime.
   concerns 0.5.0 to 0.9.0. You don't need to reinstall Torch. The two verified
   combinations of Torch 2.9.1 are no longer offered, because their recorded
   packages are outdated. Torch 2.9.1 itself still is.
+- **Updated components.** Electron 45.8.2 with current Chromium fixes, zstd 1.6.0
+  (CVE-2026-124851), and a newer JPEG decoder.
 
 The [security advisories](https://github.com/MrScripty/Pumas-Library/security/advisories)
 say who is affected and what could happen.

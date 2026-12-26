@@ -81,6 +81,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- zstd, which unpacks downloaded runtime archives, is updated to 1.6.0. It fixes
+  CVE-2026-124851, where damaged data could expose uninitialized memory, and
+  other memory errors. The JPEG decoder for image input gets two memory safety
+  fixes.
+- The desktop app moves from Electron 45.7.0 to 45.8.2, with Chromium
+  156.0.8078.159, Node 24.24.0 and Electron's backported fixes for Chromium, V8,
+  Skia, PDFium and ANGLE.
 - The Torch server checks its access token on every route except `/health`, also
   with the older packages of a Torch runtime installed earlier. No reinstall is
   needed.

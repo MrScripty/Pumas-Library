@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
 pub use engine_match::{
-    task_tag_serving_tasks, ModelServingTask, ModelTaskState, PrimaryFileFacts,
+    task_tag_serving_tasks, ModelServingTask, ModelTaskState,
     RuntimeProviderMatch,
 };
 use engine_match::{ModelArtifacts, ProviderRefusal};

@@ -557,18 +557,18 @@ Any audio input, part or clip may instead be an audio file:
 `{"kind":"audio","encoding":"file","data_base64":"..."}` with no
 `sample_rate_hz`, `channels` or `sample_count`. The file is a WAV,
 MP3, AAC, AC-3, FLAC, WavPack, Ogg, M4A or MP4, WebM or Matroska, AIFF, AU, CAF,
-W64, AMR or WMA file, known by its first bytes. A conversion may take 60 seconds. Playlists, manifests and anything else are refused:
-they can name other files and addresses. Once the model is found to take the
-request and the caller may use it, Pumas decodes the file to `pcm_s16le` at its
-own sample rate, so every runtime receives PCM; more than two channels are
-averaged to one, and the decoded audio must meet the bounds above. 16-bit
-or float WAV needs no FFmpeg. FFmpeg is host-owned, as for video (ADR 0010):
-Pumas looks for `ffmpeg` on the `PATH` it passes to runtimes and never
-installs it. Without it, any other format is refused with
-`capability_unavailable` and a reason naming FFmpeg; a file FFmpeg cannot
-read is refused with `invalid_request` and FFmpeg's reason. A request holds
-at most 4 audio files. Transcription descriptors list `audio_file` among
-their input formats.
+W64, AMR or WMA file, known by its first bytes. A conversion may take 60 seconds.
+Playlists, manifests and anything else are refused: they can name other files and
+addresses. Once the model is found to take the request and the caller may use it,
+Pumas decodes the file to `pcm_s16le` at its own sample rate, so every runtime
+receives PCM; more than two channels are averaged to one, and the decoded audio
+must meet the bounds above. 16-bit or float WAV needs no FFmpeg. FFmpeg is
+host-owned, as for video (ADR 0010): Pumas looks for `ffmpeg` on the `PATH` it
+passes to runtimes and never installs it. Without it, any other format is refused
+with `capability_unavailable` and a reason naming FFmpeg; a file FFmpeg cannot
+read is refused with `invalid_request` and FFmpeg's reason. A request holds at
+most 4 audio files. Transcription descriptors list `audio_file` among their input
+formats.
 
 Messages that contain an audio part resolve to `chat_generation`, and so do
 image messages when the request names `chat_generation`. Image-only

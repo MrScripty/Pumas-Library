@@ -359,10 +359,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   of its own. It scales a picture down to 4096 pixels on a side and 4,194,304 in
   all, and further when the request would get too large. Video, files that cannot
   be read, and files that take more than 60 seconds to read are refused with the
-  reason.
-  The same holds for requests to the network endpoint, which is new in this
-  version.
-  Your own apps on this computer can still send addresses.
+  reason. The same holds for requests to the network endpoint, which is new in
+  this version. Your own apps on this computer can still send addresses.
 - A connector's callers can use only the fields Pumas knows for a route. Any other
   field is left out before the runtime gets the request, and the caller is not
   told. That includes other names for a limit, such as `n_predict` for

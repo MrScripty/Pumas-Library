@@ -36,6 +36,7 @@ use crate::model_library::{
 use crate::models::resolve_inference_settings;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Known dLLM (diffusion LLM) model types from config.json.
@@ -584,6 +585,7 @@ impl ModelImporter {
         validation: &DiffusersValidationResult,
         mode: InPlaceImportMode,
         revision: &DownloadRevision,
+        changing: &AtomicBool,
     ) -> Result<ModelImportResult> {
         let model_dir = &spec.model_dir;
         let model_id = self.library.get_model_id(model_dir).ok_or_else(|| {
@@ -634,6 +636,7 @@ impl ModelImporter {
             });
         }
 
+        changing.store(true, Ordering::Release);
         self.library.save_metadata(model_dir, &metadata).await?;
         if let Err(err) = self.library.index_model_dir(model_dir).await {
             if mode == InPlaceImportMode::FinalizeDownload {
@@ -825,7 +828,13 @@ impl ModelImporter {
         self.keep_recorded_facts_on_finalize(&mut spec, revision)
             .await;
         let result = self
-            .import_in_place_effects(&spec, InPlaceImportMode::FinalizeDownload, revision)
+            .import_in_place_effects(
+                &spec,
+                InPlaceImportMode::FinalizeDownload,
+                revision,
+                // Not read here: every failed finalization counts.
+                &AtomicBool::new(false),
+            )
             .await?;
         if !result.success || result.model_id.as_deref() != Some(model_id.as_str()) {
             return Err(PumasError::Validation {
@@ -1419,7 +1428,8 @@ impl ModelImporter {
         let authority = self.library.mutation_authority()?;
         // An unavailable copied publication is an ordinary read-only refusal,
         // not failed owned work. This grants no authority: the guarded effects
-        // still enforce their readiness fence and retain every later failure.
+        // still enforce their readiness fence and retain every failure that
+        // may leave a change half done.
         self.preflight_in_place_publication(&spec.model_dir).await?;
         let tasks = authority.tasks();
         let importer = self.clone();
@@ -1427,8 +1437,10 @@ impl ModelImporter {
         let revision = revision.clone();
         tasks
             .run_owned("import model in place", move |context| async move {
-                owned_mutation_outcome(
-                    async move {
+                let changing = AtomicBool::new(false);
+                let model_dir = spec.model_dir.clone();
+                let outcome = owned_mutation_outcome(
+                    async {
                         let model_dir = spec.model_dir.clone();
                         let guard_context = context.clone();
                         let guard = context
@@ -1442,11 +1454,32 @@ impl ModelImporter {
                             import_hook: importer.import_hook.clone(),
                         };
                         importer
-                            .import_in_place_effects(&spec, mode, &revision)
+                            .import_in_place_effects(&spec, mode, &revision, &changing)
                             .await
                     }
                     .await,
-                )
+                );
+                // The record is written in one step and before the index:
+                // without it, nothing was changed.
+                let unchanged = !changing.load(Ordering::Acquire)
+                    || matches!(
+                        path_exists(&model_dir.join("metadata.json")).await,
+                        Ok(false)
+                    );
+                match outcome {
+                    // Nothing is half done, so this must not fail shutdown. A
+                    // scan meets whatever a user puts into the library, such
+                    // as a model that is still being copied, or a folder that
+                    // it cannot write to.
+                    Err(error) if mode == InPlaceImportMode::PreserveExisting && unchanged => {
+                        tracing::warn!(
+                            "Could not register the model in {}: {error}",
+                            model_dir.display()
+                        );
+                        Ok(Err(error))
+                    }
+                    outcome => outcome,
+                }
             })
             .await?
     }
@@ -1554,11 +1587,13 @@ impl ModelImporter {
     }
 
     /// Runs only on a private library clone carrying the admitted effect lease.
+    /// Sets `changing` before its first change to the files or the index.
     async fn import_in_place_effects(
         &self,
         spec: &InPlaceImportSpec,
         mode: InPlaceImportMode,
         revision: &DownloadRevision,
+        changing: &AtomicBool,
     ) -> Result<ModelImportResult> {
         let model_dir = &spec.model_dir;
         let metadata_path = model_dir.join("metadata.json");
@@ -1580,7 +1615,9 @@ impl ModelImporter {
                     });
                 }
             }
-            let model_id = self.index_existing_metadata_if_missing(model_dir).await?;
+            let model_id = self
+                .index_existing_metadata_if_missing(model_dir, changing)
+                .await?;
             return Ok(ModelImportResult {
                 path: model_dir.display().to_string(),
                 success: true,
@@ -1610,7 +1647,13 @@ impl ModelImporter {
             })?;
         if bundle_validation.validation_state == crate::models::AssetValidationState::Valid {
             return self
-                .import_library_owned_diffusers_directory(spec, &bundle_validation, mode, revision)
+                .import_library_owned_diffusers_directory(
+                    spec,
+                    &bundle_validation,
+                    mode,
+                    revision,
+                    changing,
+                )
                 .await;
         }
 
@@ -1785,7 +1828,9 @@ impl ModelImporter {
         // Concurrent import paths (download completion callback + reconciliation)
         // can race after the initial idempotency guard. Skip redundant rewrites.
         if mode == InPlaceImportMode::PreserveExisting && path_exists(&metadata_path).await? {
-            let model_id = self.index_existing_metadata_if_missing(model_dir).await?;
+            let model_id = self
+                .index_existing_metadata_if_missing(model_dir, changing)
+                .await?;
             return Ok(ModelImportResult {
                 path: model_dir.display().to_string(),
                 success: true,
@@ -1797,6 +1842,7 @@ impl ModelImporter {
         }
 
         // Save metadata.json
+        changing.store(true, Ordering::Release);
         self.library.save_metadata(model_dir, &metadata).await?;
 
         // Index the model
@@ -1836,10 +1882,15 @@ impl ModelImporter {
         })
     }
 
-    async fn index_existing_metadata_if_missing(&self, model_dir: &Path) -> Result<Option<String>> {
+    async fn index_existing_metadata_if_missing(
+        &self,
+        model_dir: &Path,
+        changing: &AtomicBool,
+    ) -> Result<Option<String>> {
         let model_id = self.library.get_model_id(model_dir);
         if let Some(id) = model_id.as_deref() {
             if !self.library.index().holds_model(id)? {
+                changing.store(true, Ordering::Release);
                 self.library.index_model_dir(model_dir).await?;
             }
         }

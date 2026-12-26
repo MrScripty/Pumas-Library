@@ -3586,10 +3586,14 @@ mod tests {
         }
     }
 
+    /// Ends a test that hangs, and measures nothing: a download flushes the
+    /// disk about a dozen times, and a busy disk can need a second for each.
+    const HANG_GUARD: Duration = Duration::from_secs(60);
+
     fn retry() -> AcquisitionRetryPolicy {
         AcquisitionRetryPolicy {
             attempts: Some(1),
-            elapsed: Duration::from_secs(5),
+            elapsed: HANG_GUARD,
             backoff: crate::network::RetryConfig::new(),
         }
     }
@@ -4084,7 +4088,7 @@ mod tests {
 
     #[tokio::test]
     async fn http_elapsed_budget_overflow_refuses_before_admission() {
-        let guard = Duration::from_secs(5);
+        let guard = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let state_path = temp.path().join("downloads.json");
         let stage = temp.path().join("stage");
@@ -4403,7 +4407,7 @@ mod tests {
     }
 
     async fn cancelled_seal_fixture(clean_transfer: bool) {
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();
@@ -5376,7 +5380,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancelled_use_waiter_holds_workspace_lock_until_registered_effect_returns() {
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();
@@ -5722,7 +5726,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_withdrawal_preserves_live_use_and_cold_retained_demand() {
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage_a = temp.path().join("stage-a");
         let stage_b = temp.path().join("stage-b");
@@ -6130,7 +6134,7 @@ mod tests {
             socket.write_all(body).await.unwrap();
         }
 
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage = temp.path().join("workspace");
         std::fs::create_dir(&stage).unwrap();
@@ -6553,7 +6557,7 @@ mod tests {
     async fn same_task_key_cancel_replacement_rejects_stale_acquisition_readiness() {
         use crate::acquisition::task_custody::{CancelTransition, TaskRole};
 
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();
@@ -6732,7 +6736,7 @@ mod tests {
     async fn same_task_key_worker_reuse_rejects_stale_readiness_and_preserves_successor_handoff() {
         use crate::acquisition::task_custody::{TaskRole, TaskTerminal};
 
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();
@@ -7107,7 +7111,7 @@ mod tests {
     async fn stale_worker_generation_cannot_seal_or_handoff_acquisition() {
         use crate::acquisition::task_custody::TaskRole;
 
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();
@@ -7206,7 +7210,7 @@ mod tests {
     async fn concurrent_stale_worker_handoff_cannot_mutate_durable_acquisition() {
         use crate::acquisition::task_custody::TaskRole;
 
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();
@@ -7496,7 +7500,7 @@ mod tests {
     }
 
     async fn assert_cold_continuation(reply: ColdReply) {
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();
@@ -7805,7 +7809,7 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/fixture", listener.local_addr().unwrap());
             let result = tokio::time::timeout(
-                Duration::from_secs(5),
+                HANG_GUARD,
                 consumer.acquire_http(
                     AcquisitionHttpRequest {
                         demand: AcquisitionDemand {
@@ -7915,7 +7919,7 @@ mod tests {
     async fn assert_warm_continuation(reply: WarmReply) {
         use futures::FutureExt;
 
-        let timeout = Duration::from_secs(5);
+        let timeout = HANG_GUARD;
         let temp = tempfile::TempDir::new().unwrap();
         let stage = temp.path().join("stage");
         std::fs::create_dir(&stage).unwrap();

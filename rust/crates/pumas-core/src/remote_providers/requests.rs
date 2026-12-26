@@ -71,6 +71,8 @@ pub struct ProviderRefusal {
     pub retry_at: Option<DateTime<Utc>>,
     /// The provider says that it did not run the request.
     pub not_run: bool,
+    /// The HTTP status it refused with. None for an error inside an answer.
+    pub status: Option<u16>,
 }
 
 /// An answer whose body is still to be read.
@@ -251,6 +253,7 @@ impl ProviderAnswer {
             detail,
             retry_at: None,
             not_run: false,
+            status: None,
         }
     }
 }
@@ -393,6 +396,7 @@ fn refusal_of(
         // 408 can come after the model began. 503 and 529 say that the
         // provider did not take the request.
         not_run: (400..500).contains(&status) && status != 408 || matches!(status, 503 | 529),
+        status: Some(status),
     }
 }
 

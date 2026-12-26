@@ -293,7 +293,7 @@ pub(super) async fn answer(
     let mut answer = match sent {
         Ok(answer) => answer,
         Err(error) if error.unsent => {
-            record.settle(Settlement::Released);
+            record.settle(Settlement::Released { refused_with: None });
             let reason = told(caller, &model.provider_name, error.reason);
             return Err(Refusal::new(ErrorCode::ProviderFailure, reason));
         }
@@ -313,7 +313,9 @@ pub(super) async fn answer(
             refusal = answer.refusal() => refusal,
         };
         if refusal.not_run {
-            record.settle(Settlement::Released);
+            record.settle(Settlement::Released {
+                refused_with: refusal.status,
+            });
         }
         return Err(refused(refusal, caller));
     }

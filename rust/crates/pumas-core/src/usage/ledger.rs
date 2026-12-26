@@ -1076,7 +1076,7 @@ impl State {
                 let settlement = if reserved.sent {
                     reserved.settlement.clone()
                 } else {
-                    Some(Settlement::Released)
+                    Some(Settlement::Released { refused_with: None })
                 };
                 Details::ended(reserved.bound.clone(), settlement)
             }

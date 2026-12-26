@@ -907,7 +907,9 @@ sent, the most it can use is reserved in every budget that covers it, on the
 disk, so requests at the same time cannot pass a limit together. After it, what
 it did use stays charged. When Pumas is killed or the provider does not say
 what was used or what it cost in the budget's currency, the whole reservation
-stays charged. A cloud request counts, in budgets and in reports, from the time
+stays charged. A request that the provider refused with a 4xx other than 408,
+or with 503 or 529, is not charged; its record in the ledger keeps the status as
+`refused_with`. A cloud request counts, in budgets and in reports, from the time
 it is sent. A budget that never resets counts from when it was made. Clearing
 records, or a retention that deletes them, does not clear what budgets count in
 their present periods. It does clear what the

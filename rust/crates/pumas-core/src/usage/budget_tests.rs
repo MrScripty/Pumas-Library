@@ -170,7 +170,9 @@ async fn a_request_that_ends_without_usage_stays_charged() {
     drop(send(&ledger, Principal::Owner, "0.25").await.unwrap());
     // Refused by the provider, and never sent.
     let refused = send(&ledger, Principal::Owner, "0.25").await.unwrap();
-    refused.settle(Settlement::Released);
+    refused.settle(Settlement::Released {
+        refused_with: Some(400),
+    });
     refused.finish(Outcome::Failed, Some("provider_failure"));
     let unsent = request(&ledger, from(Principal::Owner));
     unsent

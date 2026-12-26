@@ -92,7 +92,9 @@ async fn one_of_each(ledger: &UsageLedger) {
             // More than was reserved.
             Some(used(Some("3"), CostSource::ProviderReported)),
             Some(used(None, CostSource::Unknown)),
-            Some(Settlement::Released),
+            Some(Settlement::Released {
+                refused_with: Some(503),
+            }),
             // It broke off.
             None,
         ] {
@@ -104,7 +106,7 @@ async fn one_of_each(ledger: &UsageLedger) {
                     record.report_usage(UsageUnit::OutputTokens, 20.0);
                     Outcome::Completed
                 }
-                Some(Settlement::Released) => Outcome::Failed,
+                Some(Settlement::Released { .. }) => Outcome::Failed,
                 None => Outcome::Unknown,
             };
             if let Some(settlement) = settlement {
@@ -289,6 +291,15 @@ async fn old_records_become_daily_totals_and_every_answer_stays_the_same() {
     let report = ledger.report(by_app).await.unwrap();
     assert_eq!(report.rows.len(), 1);
     assert_eq!(report.rows[0].totals, report.totals);
+    // What the provider refused can still be found to compare with its bill.
+    let refused: i64 = file(directory.path())
+        .query_row(
+            "SELECT SUM(calls) FROM requests WHERE details ->> 'refused_with' = 503",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(refused, 4 * 41);
     // All of it can still be deleted, and is counted by request.
     let requests = report.totals.requests;
     assert_eq!(ledger.clear().await.unwrap(), requests);
@@ -455,7 +466,7 @@ async fn what_callers_reserve_makes_no_more_rows() {
             let record = remote(&ledger, RequestStart::new("chat", Principal::Owner));
             reserve(&record, cost).await;
             if number % 2 == 0 {
-                record.settle(Settlement::Released);
+                record.settle(Settlement::Released { refused_with: None });
             }
             record.finish(Outcome::Failed, None);
         }

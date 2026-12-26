@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   budget is refused with `budget_exceeded` before anything is sent, and the
   headers `X-Pumas-Max-Cost`, `X-Pumas-Group-Max-Cost` and
   `X-Pumas-App-Max-Cost` let a caller limit its own spending.
+  **No live provider has been used yet:** this was tested only against servers
+  that answer as the providers document. Before you rely on it, use a key with
+  a spending limit of its own and a budget of $1, compare the price of a model,
+  the cost of one short answer and that of a stopped one with the provider's
+  page, and see a budget refuse. [Cloud models](docs/cloud-models.md) lists the
+  checks. The record of a request that a provider refused keeps the HTTP
+  status, because one refused with 503 is not charged here and may still be on
+  the provider's bill.
 - Budgets for cloud models, in US dollars, tokens, images or requests, for a
   day, a week, a month, a number of days or in total. A budget covers a
   provider, a caller, a user label or everything. What a request can cost at

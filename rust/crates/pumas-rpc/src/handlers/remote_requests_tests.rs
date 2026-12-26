@@ -648,6 +648,8 @@ async fn a_refusal_is_told_once_without_the_key_and_with_when_to_come_back() {
                 assert_eq!(totals.unsettled.is_none(), released, "{what}");
             }
             assert!(!holds(&pumas.files(), KEY), "{what}");
+            let said = format!("\"refused_with\":{status}");
+            assert_eq!(holds(&pumas.files(), &said), released, "{what}");
             let shown = format!("{:?}", pumas.state.remote_providers.list().await);
             assert!(!shown.contains(KEY), "{what}: {shown}");
             // A read that works ends the state the refusal left.

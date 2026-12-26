@@ -171,6 +171,7 @@ GROUPS = (
             f("model_library::library::volume_moves::volume_moves_tests::", UNIX),
             # Models at home on a volume, stopped at every step (ADR 0019).
             f("model_library::library::volume_moves::volume_homes_tests::", UNIX),
+            f("model_library::library::volume_moves::volume_migration_tests::", UNIX),
             f("model_library::library::volume_moves::volume_platform_tests::"),
         ),
         test_args=("--nocapture",),

@@ -65,6 +65,9 @@ impl Stamp {
 pub(crate) struct Settled {
     #[serde(default)]
     files: BTreeMap<PathBuf, SettledFile>,
+    /// Weights that were renamed with their folder and not read since.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    to_hash: BTreeSet<PathBuf>,
     /// Weights whose content is not the one recorded for them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub other_content: BTreeSet<PathBuf>,
@@ -109,6 +112,21 @@ impl Settled {
         self.files
             .get(relative)
             .is_some_and(|known| stamp(&home.join(relative)).is_ok_and(|now| now == known.home))
+    }
+
+    pub(crate) fn hash_later(&mut self, files: impl IntoIterator<Item = PathBuf>) {
+        self.to_hash.extend(files);
+    }
+
+    pub(crate) fn to_hash(&self) -> &BTreeSet<PathBuf> {
+        &self.to_hash
+    }
+
+    pub(crate) fn hashed(&mut self, relative: &Path, other_content: bool) {
+        self.to_hash.remove(relative);
+        if other_content {
+            self.other_content.insert(relative.to_path_buf());
+        }
     }
 }
 

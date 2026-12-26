@@ -139,8 +139,9 @@ volume keeps copies of the small files and the records, and a symbolic link for
 each weight file, so the model's ID, links and runtime routes do not change.
 A change is stored in the home first, and refused with the reason while the
 home is away; the model stays listed. `ModelIndex::commit_records` is the one
-place that writes records. Moves are journaled and recovered at startup. See
-[ADR 0013](adr/0013-library-volumes.md) and
+place that writes records. Moves are journaled and recovered at startup.
+v0.9.0 kept only the weights on a volume; Pumas completes those models by
+itself, in the background. See [ADR 0013](adr/0013-library-volumes.md) and
 [ADR 0019](adr/0019-self-contained-library-volumes.md).
 
 Pumas also looks for library drives it does not use: at the top of each local

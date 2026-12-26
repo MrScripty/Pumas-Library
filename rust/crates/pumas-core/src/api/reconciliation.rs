@@ -582,7 +582,7 @@ pub(crate) async fn reconcile_required_model_index(
         .map(|_| ())
 }
 
-type ReconciliationReceiver = tokio::sync::oneshot::Receiver<Result<Result<Vec<(String, String)>>>>;
+type ReconciliationReceiver = tokio::sync::oneshot::Receiver<Result<Vec<(String, String)>>>;
 
 fn start_owned_reconciliation(
     primary: &PrimaryState,
@@ -600,12 +600,9 @@ fn start_reconciliation_with_inputs(
     run: ReconciliationRunToken,
 ) -> ReconciliationReceiver {
     let runtime_tasks = inputs.runtime_tasks.clone();
-    let started =
-        runtime_tasks.start_owned("reconcile local model library", move |context| async move {
-            settle_for_runtime_owner(
-                execute_reconciliation(inputs, scope, reason, run, context).await,
-            )
-        });
+    let started = runtime_tasks.start_repeatable("reconcile local model library", move |context| {
+        execute_reconciliation(inputs, scope, reason, run, context)
+    });
     match started {
         Ok(result) => result,
         Err(error) => {
@@ -614,33 +611,6 @@ fn start_reconciliation_with_inputs(
             result
         }
     }
-}
-
-/// Split a reconciliation outcome between its waiting caller and the runtime
-/// owner. Expected refusals reach a waiting caller as errors, while the owner
-/// observes a settled operation; only real failures fail the owned task (and
-/// with it, instance shutdown).
-fn settle_for_runtime_owner(
-    outcome: Result<Vec<(String, String)>>,
-) -> Result<Result<Vec<(String, String)>>> {
-    match outcome {
-        // Busy download custody is an expected authority conflict.
-        Err(error @ PumasError::DownloadRootBusy) => Ok(Err(error)),
-        // A copied publication that cannot be verified is refused and left
-        // unadopted for diagnosis. A background pass (for example one the
-        // file watcher starts after a folder is moved by hand) observes that
-        // state; it is not a failed operation.
-        Err(error @ PumasError::Validation { .. }) if is_unadopted_publication(&error) => {
-            tracing::warn!(%error, "Reconciliation left a copied publication unadopted");
-            Ok(Err(error))
-        }
-        Err(error) => Err(error),
-        Ok(changes) => Ok(Ok(changes)),
-    }
-}
-
-fn is_unadopted_publication(error: &PumasError) -> bool {
-    matches!(error, PumasError::Validation { field, .. } if field == "import_publication")
 }
 
 async fn execute_reconciliation(
@@ -708,7 +678,7 @@ async fn execute_reconciliation(
         Err(PumasError::DownloadRootBusy) if run.intent == ReconcileIntent::Opportunistic => {
             // The mutation authority refuses before acquiring a destructive
             // claim or changing bytes. Busy download custody is a deferred
-            // observation, not an unverified mutation that poisons shutdown.
+            // observation, not a failure.
             //
             // Only a held root (or a user action waiting for it) should end
             // a background pass here: a pass records each change download
@@ -734,7 +704,7 @@ pub(crate) fn start_index_upkeep(
 ) {
     let index = library.index().clone();
     let started =
-        runtime_tasks.start_owned("keep the library index small", move |context| async move {
+        runtime_tasks.start_repeatable("keep the library index small", move |context| async move {
             let owner = context.clone();
             context
                 .run_blocking("shrink the library index", move || {
@@ -751,7 +721,7 @@ pub(crate) fn start_index_upkeep(
 pub(crate) fn start_intent_reconciliation(primary: Arc<PrimaryState>) {
     let inputs = ReconciliationInputs::from(primary.as_ref());
     let runtime_tasks = inputs.runtime_tasks.clone();
-    let started = runtime_tasks.start_owned(
+    let started = runtime_tasks.start_repeatable(
         "inspect retained intents at startup",
         move |context| async move {
             if !inputs
@@ -1064,7 +1034,7 @@ fn schedule_desired_retry(inputs: ReconciliationInputs, needs_retry: bool) {
 async fn await_reconciliation(result: ReconciliationReceiver) -> Result<Vec<(String, String)>> {
     result.await.map_err(|_| {
         PumasError::Other("Model reconciliation ended before reporting its outcome".to_string())
-    })??
+    })?
 }
 
 /// Start a cross-platform model-library watcher and route events into reconciliation.
@@ -2340,36 +2310,6 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn unadopted_publication_refusal_settles_for_the_runtime_owner() {
-        let refusal = PumasError::Validation {
-            field: "import_publication".into(),
-            message: "Copied publication could not be verified; left unadopted for diagnosis"
-                .into(),
-        };
-        // The waiting caller still receives the refusal...
-        let settled = settle_for_runtime_owner(Err(refusal)).expect("owner sees a settled run");
-        assert!(matches!(
-            settled,
-            Err(PumasError::Validation { ref field, .. }) if field == "import_publication"
-        ));
-        assert!(matches!(
-            settle_for_runtime_owner(Err(PumasError::DownloadRootBusy)),
-            Ok(Err(PumasError::DownloadRootBusy))
-        ));
-        // ...while any other validation or failure still fails the owned task.
-        let other = PumasError::Validation {
-            field: "model_id".into(),
-            message: "bad".into(),
-        };
-        assert!(settle_for_runtime_owner(Err(other)).is_err());
-        assert!(settle_for_runtime_owner(Err(PumasError::Other("io".into()))).is_err());
-        assert!(matches!(
-            settle_for_runtime_owner(Ok(Vec::new())),
-            Ok(Ok(_))
-        ));
-    }
-
-    #[test]
     fn desired_retry_wakes_coalesce_and_stop_after_three_attempts() {
         let mut retry = DesiredRetryState::default();
         for expected in DESIRED_RETRY_DELAYS {
@@ -3319,6 +3259,110 @@ mod tests {
             .all
             .active_run
             .is_none());
+    }
+
+    /// An instance with its own registry, to see whether its entry goes.
+    async fn registered_instance() -> (TempDir, crate::PumasApi, crate::registry::LibraryRegistry) {
+        let temp = TempDir::new().unwrap();
+        let registry =
+            crate::registry::LibraryRegistry::open_at(&temp.path().join("registry.db")).unwrap();
+        let api = crate::PumasApi::builder(temp.path().join("root"))
+            .auto_create_dirs(true)
+            .with_registry(registry.clone())
+            .with_hf_client(false)
+            .with_process_manager(false)
+            .with_connectivity_probe(false)
+            .build()
+            .await
+            .unwrap();
+        assert_eq!(registry.list_instances().unwrap().len(), 1);
+        (temp, api, registry)
+    }
+
+    async fn start_scan(api: &crate::PumasApi, scope: ReconcileScope) -> ReconciliationReceiver {
+        let primary = api.primary();
+        let StartOutcome::Started(run) = primary
+            .reconciliation
+            .try_start(&scope, ReconcileIntent::Forced)
+            .await
+        else {
+            panic!("no other scan runs");
+        };
+        start_owned_reconciliation(primary, scope, "test", run)
+    }
+
+    #[tokio::test]
+    async fn closing_during_a_scan_releases_the_instance() {
+        let (_temp, api, registry) = registered_instance().await;
+        let model_id = "llm/test/new";
+        let folder = api.primary().model_library.library_root().join(model_id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("new.gguf"), b"GGUF").unwrap();
+        // Nothing here yields to the scan, so it runs only after the close and
+        // is refused the work that adopts the model.
+        let scan = start_scan(&api, ReconcileScope::Model(model_id.into())).await;
+        api.primary().runtime_tasks.close();
+        let error = scan.await.unwrap().unwrap_err().to_string();
+        assert!(error.contains("runtime task owner is closed"), "{error}");
+        api.shutdown_instance().await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_failed_earlier_does_not_block_closing() {
+        let (_temp, api, registry) = registered_instance().await;
+        *api.primary()
+            .reconciliation
+            .cleanup_observer
+            .lock()
+            .unwrap() = Some(Arc::new(|_| panic!("synthetic scan failure")));
+        assert!(start_scan(&api, ReconcileScope::AllModels)
+            .await
+            .await
+            .unwrap()
+            .is_err());
+        // A file where a model's folder belongs.
+        #[cfg(unix)]
+        {
+            let family = api.primary().model_library.library_root().join("llm/test");
+            std::fs::create_dir_all(&family).unwrap();
+            std::fs::write(family.join("stray.gguf"), b"GGUF").unwrap();
+            let scan = start_scan(&api, ReconcileScope::Model("llm/test/stray.gguf".into()));
+            assert!(scan.await.await.unwrap().is_err());
+        }
+        api.shutdown_instance().await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_instance_stays_registered_while_a_scan_still_works() {
+        let (_temp, api, registry) = registered_instance().await;
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let entered_tx = StdMutex::new(Some(entered_tx));
+        let release_rx = StdMutex::new(release_rx);
+        *api.primary()
+            .reconciliation
+            .cleanup_observer
+            .lock()
+            .unwrap() = Some(Arc::new(move |phase| {
+            if matches!(phase, CleanupPhase::Entered) {
+                let _ = entered_tx.lock().unwrap().take().unwrap().send(());
+                let _ = release_rx.lock().unwrap().recv();
+            }
+        }));
+        drop(start_scan(&api, ReconcileScope::AllModels).await);
+        entered_rx.await.unwrap();
+        let mut closing = Box::pin(api.shutdown_instance());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut closing)
+                .await
+                .is_err()
+        );
+        assert_eq!(registry.list_instances().unwrap().len(), 1);
+        drop(release_tx);
+        closing.await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
     }
 
     #[tokio::test]

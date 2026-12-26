@@ -321,6 +321,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Repairing a llama.cpp CUDA install stops with the reason when the system
   cannot supply random numbers. Before, it carried on with a predictable
   directory name.
+- Closing Pumas works while a library scan runs, and after one failed. It ended
+  with "instance shutdown incomplete" and left an instance entry that blocked
+  the next start.
 
 ### Documentation
 

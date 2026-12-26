@@ -3511,13 +3511,34 @@ mod tests {
     #[tokio::test]
     async fn a_move_that_moved_nothing_is_done_by_the_next_full_scan() {
         let (_temp, api, _registry) = registered_instance().await;
+        // The files of a model that was at the new place are missing.
+        let library = api.primary().model_library.clone();
+        let index = library.index();
+        let missing = "audio/openai/whisper";
+        index
+            .upsert(&crate::index::ModelRecord {
+                id: missing.into(),
+                path: library.library_root().join(missing).display().to_string(),
+                cleaned_name: "whisper".into(),
+                official_name: "the missing model".into(),
+                model_type: "audio".into(),
+                tags: Vec::new(),
+                hashes: Default::default(),
+                metadata: serde_json::json!({}),
+                updated_at: String::new(),
+            })
+            .unwrap();
+        library.settle_unfound_model_id(missing).await.unwrap();
+        assert!(index.get(missing).unwrap().unwrap().files_missing());
         let Some((old, new)) = failed_move(&api).await else {
             return;
         };
+        assert!(index.get(missing).unwrap().unwrap().files_missing());
         let scan = start_scan(&api, ReconcileScope::AllModels).await;
         scan.await.unwrap().unwrap();
         assert!(!old.exists() && new.join("model.safetensors").exists());
-        let index = api.primary().model_library.index();
+        assert!(index.get("audio/old/whisper").unwrap().is_none());
+        assert!(!index.get(missing).unwrap().unwrap().files_missing());
         assert!(index
             .list_intent_model_deletion_claims()
             .unwrap()

@@ -5658,8 +5658,6 @@ impl ModelLibrary {
             unchanged.store(settled, Ordering::Release);
             return Err(error);
         }
-        // Only a missing model that nobody recorded anything about is left here.
-        self.index.delete(&new_model_id)?;
 
         metadata.model_id = Some(new_model_id.clone());
         metadata.model_type = Some(normalize_name(&new_type));
@@ -5675,6 +5673,8 @@ impl ModelLibrary {
             })
             .await??;
         if let Some(expected) = expected_publication {
+            // Only a missing model that nobody recorded anything about is left.
+            self.index.delete(&new_model_id)?;
             self.project_owned_import_move(&expected, &moved_destination, &moved_metadata)?;
         } else {
             self.settle_relocated_index(&old_model_id, &new_model_id, &new_dir, &moved_metadata)
@@ -5726,8 +5726,11 @@ impl ModelLibrary {
         metadata: &ModelMetadata,
     ) -> Result<()> {
         // The relocation refused a stale row at the target before it moved
-        // anything, so the target identity is free here.
+        // anything: only a missing model that nobody recorded anything about is
+        // left there. Without the old row, a scan that saw the moved folder has
+        // carried it over already, and the row at the target is the model's own.
         if self.index.get(old_model_id)?.is_some() {
+            self.index.delete(new_model_id)?;
             let record = projection::metadata_to_record(new_model_id, new_dir, metadata);
             self.index
                 .replace_model_id_preserving_references(old_model_id, &record)?;

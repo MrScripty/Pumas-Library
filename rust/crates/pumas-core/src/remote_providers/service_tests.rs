@@ -270,6 +270,7 @@ impl Bench {
             cache_writes: CacheWrites::Short,
             tier: None,
             uncounted: None,
+            unmetered: None,
         };
         let quote = Quote::new(pricing.as_ref(), &shape, chrono::Utc::now());
         upper_bound(quote.as_ref(), &shape, "USD", None)
@@ -550,6 +551,7 @@ async fn openrouter_reads_its_public_list_without_the_key_and_checks_the_key_apa
     let auto = bench.entry("example/auto").model;
     assert!(auto.pricing.is_none());
     assert!(auto.pricing_reason.unwrap().contains("each request"));
+    assert!(auto.charges_unasked.unwrap().contains("which models"));
 
     // A wrong key is found though the list needs none.
     bench
@@ -1565,10 +1567,16 @@ async fn a_list_that_cannot_be_read_ages_the_prices_in_it() {
     let old = entry.provider_pricing.unwrap();
     assert!(old.stale_reason.unwrap().contains("HTTP 500"));
     assert_eq!(bench.headline("example/one").0.as_deref(), Some("3"));
+    let decides = || bench.entry("example/auto").model.charges_unasked;
+    assert!(decides().is_some());
 
-    bench.api.on("/api/v1/models", ok(openrouter_list()));
+    let mut list = openrouter_list();
+    list["data"][1]["pricing"] = json!({"prompt": "0.000001", "completion": "0.000001"});
+    bench.api.on("/api/v1/models", ok(list));
     bench.refreshed().await;
     assert_eq!(bench.headline("example/one"), amounts("2", "4"));
+    // The list says now that it is a model like the others.
+    assert_eq!(decides(), None);
 }
 
 #[tokio::test]
@@ -1852,4 +1860,59 @@ async fn sharing_is_accepted_for_each_provider_and_connector_and_kept() {
     let after = bench.restarted();
     assert!(sharing(&after, "one").unwrap().notice.accepted);
     assert!(bench.service.sharing("nobody", &with("one")).is_none());
+}
+
+/// A model that searches by itself is known as one until its provider's list
+/// says otherwise, whatever its price is.
+#[tokio::test]
+async fn what_a_model_is_charged_for_unasked_outlives_its_price() {
+    let bench = Bench::new(shipped!("openai")).await;
+    let list = json!({"data": [{"id": "example-search"}, {"id": "example-mini"},
+        {"id": "example-search-2026-01-31"}], "has_more": false});
+    bench.api.on("/v1/models", ok(list));
+    let page = include_str!("fixtures/openai-pricing.md");
+    bench.page.on("/pricing", ok(page));
+    bench.turned_on().await;
+    let why = |id: &str| bench.entry(id).model.charges_unasked;
+    assert!(why("example-search").unwrap().contains("searches the web"));
+    assert_eq!(why("example-mini"), None);
+    // A version of it has no row of its own.
+    let version = bench.entry("example-search-2026-01-31").model;
+    assert!(version.pricing.is_none() && version.charges_unasked.is_some());
+
+    let price = OwnerPriceInput {
+        mode: OwnerPriceMode::Override,
+        prices: vec![OwnerAmount {
+            unit: PriceUnit::InputToken,
+            amount: "3".into(),
+        }],
+    };
+    let owner_prices = BTreeMap::from([("example-search".to_string(), Some(price))]);
+    let change = RemoteProviderChange {
+        owner_prices,
+        ..Default::default()
+    };
+    bench.set(change).await.unwrap();
+    assert!(why("example-search").is_some());
+
+    // The page has moved, or no longer has the table.
+    let moved = page.replace("specialized-models", "other-models");
+    // A version that is new then is known by the model it is one of.
+    let list = json!({"data": [{"id": "example-search"}, {"id": "example-mini"},
+        {"id": "example-search-2026-02-28"}, {"id": "example-mini-2026-02-28"}],
+        "has_more": false});
+    bench.api.on("/v1/models", ok(list));
+    for answer in [answer(500, ""), ok(moved)] {
+        bench.page.on("/pricing", answer);
+        bench.refreshed().await;
+        assert!(why("example-search").is_some());
+        assert!(why("example-search-2026-02-28").is_some());
+        assert_eq!(why("example-mini-2026-02-28"), None);
+        assert_eq!(why("example-mini"), None);
+    }
+    // Its row was read, and other tables that the manifest names were not.
+    let part = page.replace("| Search |", "| Other |");
+    bench.page.on("/pricing", ok(part));
+    bench.refreshed().await;
+    assert!(why("example-search").is_some());
 }

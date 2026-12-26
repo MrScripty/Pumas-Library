@@ -1,10 +1,14 @@
 //! Each rule of ADR 0017 section 4, against a stub serving path.
 
+use super::routes::READERS;
 use super::*;
+use crate::handlers::samples;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures::future::BoxFuture;
+use image::ImageFormat;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -83,12 +87,38 @@ impl ConnectorServingPath for StubPath {
             let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             // llama.cpp names the model by its library path.
             let path_model = "/library/llm/secret-model/model-q4.gguf";
-            if request["fail"] == json!(true) {
+            if request["user"] == json!("fail") {
                 return (
                     StatusCode::NOT_FOUND,
                     axum::Json(
                         json!({"error": {"message": format!("model is not served: {path_model}")}}),
                     ),
+                )
+                    .into_response();
+            }
+            if request["user"] == json!("whole error") {
+                let error = json!({"message": format!("cannot read {path_model}")});
+                return axum::Json(json!({"error": error})).into_response();
+            }
+            if request["stream"] == json!("fails") {
+                return (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    ": /library/llm\n\n\
+                     data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n\
+                     event: error\ndata: {\"error\":{\"message\":\"cannot read /library/llm/a.gguf\"}}\n\n\
+                     error: {\"message\":\"/library/llm/a.gguf\"}\n\n\
+                     data: {\"object\":\"error\",\"message\":\"/library/llm\"}\n\n\
+                     data: failed at /library/llm\n\ndata: [DONE]\n\ndata: {\"error\":\"/library",
+                )
+                    .into_response();
+            }
+            if let Some(said) = request["stream"]
+                .as_str()
+                .and_then(|stream| stream.strip_prefix("says "))
+            {
+                return (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    format!("data: {said}\n\ndata: [DONE]\n\n"),
                 )
                     .into_response();
             }
@@ -587,6 +617,491 @@ async fn tool_fields_are_refused_unless_allowed_and_integrations_always() {
 }
 
 #[tokio::test]
+async fn what_makes_a_runtime_open_a_file_or_an_address_is_refused_on_every_shared_route() {
+    let every = ConnectorEndpoint::ALL;
+    let fixture = Fixture::open(&every).await;
+    let mut allowed = config(&every);
+    allowed.allow_tools = true;
+    fixture.handle.update(allowed).unwrap();
+    let user = |part: Value| json!({"messages": [{"role": "user", "content": [part]}]});
+    let mut bodies = Vec::new();
+    for address in [
+        "http://127.0.0.1:9/a.png",
+        "https://example.org/a.png",
+        "HTTP://127.0.0.1/a",
+        "file:///etc/hostname",
+        "/etc/hostname",
+        "ftp://127.0.0.1/a",
+        "//127.0.0.1/a",
+        "data:image/svg+xml;base64,PHN2Zy8+",
+    ] {
+        for part in [
+            json!({"type": "image_url", "image_url": {"url": address}}),
+            json!({"type": "image_url", "image_url": address}),
+            json!({"type": "input_image", "image_url": address}),
+            json!({"type": "input_audio", "input_audio": {"data": address, "format": "wav"}}),
+            json!({"type": "input_audio", "input_audio": {"url": address}}),
+            json!({"type": "audio_url", "audio_url": {"url": address}}),
+            json!({"type": "video_url", "video_url": {"url": address}}),
+            json!({"type": "input_video", "input_video": {"data": address}}),
+            json!({"type": "image", "image": address}),
+            json!({"type": "file", "file": {"file_data": address}}),
+        ] {
+            bodies.push(("/v1/chat/completions", user(part)));
+        }
+        bodies.extend([
+            (
+                "/v1/chat/completions",
+                json!({"messages": [{"role": "tool", "tool_call_id": "1", "content":
+                    [{"type": "image_url", "image_url": {"url": address}}]}]}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "images": [[address]]}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "options": {"image": address, "images": [address]}}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "tools": [{"type": "function",
+                    "function": {"name": "f", "parameters": {"$ref": address}}}]}),
+            ),
+            (
+                "/v1/chat/completions",
+                json!({"messages": [], "functions":
+                    [{"name": "f", "parameters": {"$ref": address}}]}),
+            ),
+            (
+                "/v1/images/generations",
+                json!({"prompt": "a", "image": address}),
+            ),
+            (
+                "/v1/audio/speech",
+                json!({"input": "a", "ref_audio": address}),
+            ),
+        ]);
+    }
+    for (path, mut body) in bodies {
+        body["model"] = json!("llama");
+        let response = fixture
+            .request(reqwest::Method::POST, path)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let answer: Value = response.json().await.unwrap();
+        assert_eq!(status, 400, "{path} {body}: {answer}");
+        assert_eq!(
+            answer["error"]["code"], "field_not_allowed",
+            "{path} {body}"
+        );
+    }
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn what_community_tokens_callers_send_is_passed_on() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat, ConnectorEndpoint::Images]).await;
+    let mut allowed = config(&[ConnectorEndpoint::Chat, ConnectorEndpoint::Images]);
+    allowed.allow_tools = true;
+    fixture.handle.update(allowed).unwrap();
+    let picture = data_url(ImageFormat::Png);
+    let function = json!({"name": "f", "description": "d", "parameters": {"type": "object"}});
+    let calls = json!([{"id": "1", "type": "function",
+        "function": {"name": "f", "arguments": "{}"}}]);
+    for (path, body) in [
+        (
+            "/v1/chat/completions",
+            // What ct-agent caps and sets, and its page sends.
+            json!({"messages": [{"role": "user", "content": "hi"}],
+                "max_tokens": 5, "max_completion_tokens": 5,
+                "options": {"num_predict": 5}, "n": 1, "stream": false,
+                "think": false, "reasoning_effort": "none",
+                "chat_template_kwargs": {"enable_thinking": false},
+                "temperature": 0.5, "top_p": 0.9, "stop": ["a"], "seed": 3,
+                "response_format": {"type": "json_object"}}),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({"messages": [
+                {"role": "user", "content": [
+                    {"type": "text", "text": "see http://127.0.0.1/a"},
+                    {"type": "image_url", "image_url": {"url": picture, "detail": "low"}},
+                    {"type": "input_image", "image_url": picture}]},
+                {"role": "assistant", "content": null, "tool_calls": calls},
+                {"role": "tool", "tool_call_id": "1", "content": "https://example.org"}],
+                "tools": [{"type": "function", "function": function}], "tool_choice": "auto"}),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({"messages": [{"role": "assistant", "content": null,
+                    "function_call": {"name": "f", "arguments": "{}"}}],
+                "functions": [function], "function_call": {"name": "f"},
+                "metadata": {"a": "b"}, "service_tier": "auto", "mirostat": 2, "typical_p": 0.9,
+                "thinking": {"type": "disabled"}, "options": {"stop": ["a"], "seed": 1},
+                "response_format": {"type": "json_object", "schema": {"type": "object"}},
+                "logit_bias": [[5, -1]]}),
+        ),
+        (
+            "/v1/images/generations",
+            json!({"prompt": "a", "n": 1, "response_format": "b64_json", "stream": true}),
+        ),
+    ] {
+        let mut body = body;
+        body["model"] = json!("llama");
+        let response = fixture
+            .request(reqwest::Method::POST, path)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let answer = response.text().await.unwrap();
+        // The model here makes no pictures: only the body's rules are asked.
+        assert!(!answer.contains("field_not_allowed"), "{body}: {answer}");
+        if path == "/v1/chat/completions" {
+            assert_eq!(status, 200, "{body}: {answer}");
+            let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+            let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+            for (name, value) in body.as_object().unwrap() {
+                if !matches!(name.as_str(), "model" | "messages" | "stream_options") {
+                    assert_eq!(&sent[name], value, "{name}");
+                }
+            }
+            // An answer without text still says that it has none.
+            for (sent, message) in sent["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(body["messages"].as_array().unwrap())
+            {
+                assert_eq!(
+                    sent.get("content").is_some(),
+                    message.get("content").is_some()
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_engine_s_own_words_about_an_error_in_a_stream_are_not_passed_on() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let response = fixture
+        .request(reqwest::Method::POST, "/v1/chat/completions")
+        .json(&json!({"model": "llama", "messages": [], "stream": "fails"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let told = response.text().await.unwrap();
+    assert!(!told.contains("library"), "{told}");
+    assert!(told.contains("\"hi\"") && told.contains("[DONE]"), "{told}");
+    assert_eq!(told.matches("call_failed").count(), 4, "{told}");
+    let failed = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Failed);
+    assert_eq!(failed, 1);
+}
+
+#[tokio::test]
+async fn a_field_that_is_not_listed_never_reaches_the_engine() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let listed = json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 5});
+    let mut body = listed.clone();
+    for (name, value) in [
+        ("session_id", json!("a")),
+        ("lora_path", json!("/etc/hostname")),
+        ("some", json!({"thing": "http://127.0.0.1:9/a"})),
+        ("num_predict", json!(5)),
+        ("n_cmpl", json!(4)),
+        ("best_of", json!(4)),
+        ("store", json!(false)),
+        ("a_new_list", json!([1, [2]])),
+    ] {
+        body[name] = value;
+    }
+    let (status, answer) = fixture.chat(body).await;
+    assert_eq!(status, 200, "{answer}");
+    let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+    let mut sent: Value = serde_json::from_slice(&sent.body).unwrap();
+    sent["model"] = json!("llama");
+    assert_eq!(sent, listed);
+}
+
+#[tokio::test]
+async fn a_listed_field_is_checked_and_one_that_holds_nothing_is_left_out() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    for (field, value) in [
+        ("n", json!(2)),
+        ("messages", json!([1])),
+        (
+            "response_format",
+            json!({"type": "json_object", "schema": {"$ref": "other.json"}}),
+        ),
+        ("options", json!({"stop": {"b": 1}})),
+    ] {
+        let mut body = json!({"model": "llama", "messages": []});
+        body[field] = value;
+        let (status, answer) = fixture.chat(body).await;
+        assert_eq!(status, 400, "{field}: {answer}");
+        assert_eq!(answer["error"]["code"], "field_not_allowed", "{field}");
+    }
+    let empty = json!({"model": "llama", "messages": [{"role": "user", "content": "a"}],
+        "options": {}, "response_format": {}, "something": {}});
+    assert_eq!(fixture.chat(empty).await.0, 200);
+    let refused = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Refused);
+    assert_eq!(refused, 4);
+}
+
+fn data_url(format: ImageFormat) -> String {
+    let file = samples::encoded(&samples::picture(), format);
+    format!("data:image/png;base64,{}", STANDARD.encode(file))
+}
+
+/// The engine never reads a caller's file, only one with the same picture or
+/// sound that Pumas wrote.
+#[tokio::test]
+async fn the_engine_gets_the_files_that_pumas_wrote() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let sent_on = async |part: Value| {
+        let body = json!({"model": "llama", "messages": [{"role": "user", "content": [part]}]});
+        let (status, answer) = fixture.chat(body.clone()).await;
+        assert_eq!(status, 200, "{answer}");
+        let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+        let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+        let mut own = body;
+        let object = own.as_object_mut().unwrap();
+        let files = crate::request_rules::files(object);
+        crate::handlers::rewrite_files(files, 0, &READERS)
+            .await
+            .unwrap();
+        assert_eq!(sent["messages"], own["messages"]);
+        sent["messages"][0]["content"][0].clone()
+    };
+    use ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
+    for format in [Png, Jpeg, WebP, Gif, Bmp] {
+        let url = data_url(format);
+        let part = sent_on(json!({"type": "image_url", "image_url": {"url": url}})).await;
+        let written = part["image_url"]["url"].as_str().unwrap();
+        let data = written.strip_prefix("data:image/png;base64,").unwrap();
+        let png = STANDARD.decode(data).unwrap();
+        let read = image::load_from_memory_with_format(&png, Png).unwrap();
+        for (read, own) in read.into_rgb8().pixels().zip(samples::picture().pixels()) {
+            let near = read
+                .0
+                .iter()
+                .zip(own.0)
+                .all(|(read, own)| read.abs_diff(own) < 10);
+            assert!(near, "{format:?}: {read:?} {own:?}");
+        }
+    }
+    let mut wav = vec![0; 3_200];
+    wav.splice(..0, *b"RIFF\xa4\x0c\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x80\x0c\0\0");
+    let mut recordings = vec![("a.wav", Some(wav))];
+    for (name, codec) in [
+        ("a.mp3", "libmp3lame"),
+        ("a.ogg", "libopus"),
+        ("a.flac", "flac"),
+        ("a.m4a", "aac"),
+    ] {
+        recordings.push((name, samples::recording(name, codec).await));
+    }
+    for (name, file) in recordings {
+        let Some(file) = file else {
+            eprintln!("skipping {name}: no ffmpeg on PATH");
+            continue;
+        };
+        let audio = json!({"data": STANDARD.encode(file), "format": &name[2..]});
+        let part = sent_on(json!({"type": "input_audio", "input_audio": audio})).await;
+        assert_eq!(part["input_audio"]["format"], "wav", "{name}");
+        let written = STANDARD.decode(part["input_audio"]["data"].as_str().unwrap());
+        assert!(written.unwrap().starts_with(b"RIFF"), "{name}");
+    }
+
+    let words = format!("data:image/png;base64,{}", STANDARD.encode("words"));
+    let part = json!({"type": "image_url", "image_url": {"url": words}});
+    let body = json!({"model": "llama", "messages": [{"role": "user", "content": [part]}]});
+    let (status, answer) = fixture.chat(body).await;
+    assert_eq!(status, 400, "{answer}");
+    let reason = answer["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("could not be read"), "{reason}");
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    let refused = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Refused);
+    assert_eq!(refused, 1);
+}
+
+#[tokio::test]
+async fn photos_arrive_smaller_and_upright_and_a_chat_may_hold_many_pictures() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let pictures_of = async |urls: Vec<String>| -> Vec<image::RgbImage> {
+        let message = |url| {
+            json!({"role": "user",
+                "content": [{"type": "image_url", "image_url": {"url": url}}]})
+        };
+        let messages: Vec<Value> = urls.into_iter().map(message).collect();
+        let body = json!({"model": "llama", "messages": messages});
+        let (status, answer) = fixture.chat(body).await;
+        assert_eq!(status, 200, "{answer}");
+        let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+        let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+        let read = |message: &Value| {
+            let url = message["content"][0]["image_url"]["url"].as_str().unwrap();
+            let data = url.strip_prefix("data:image/png;base64,").unwrap();
+            let file = STANDARD.decode(data).unwrap();
+            let read = image::load_from_memory_with_format(&file, ImageFormat::Png);
+            read.unwrap().into_rgb8()
+        };
+        sent["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(read)
+            .collect()
+    };
+    // Of 12 and 48 megapixels.
+    for (width, height) in [(4000, 3000), (8000, 6000)] {
+        let photo = STANDARD.encode(samples::photo(width, height));
+        let read = pictures_of(vec![format!("data:image/jpeg;base64,{photo}")]).await;
+        assert_eq!(read[0].dimensions(), (1773, 2364));
+        assert!(samples::is_upright(&read[0]));
+    }
+    let read = pictures_of(vec![data_url(ImageFormat::Png); 6]).await;
+    assert_eq!(read, vec![samples::picture(); 6]);
+}
+
+#[tokio::test]
+async fn a_chat_looks_back_no_further_than_the_context_of_its_model() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let (status, answer) = fixture
+        .chat(
+            json!({"model": "llama", "messages": [], "repeat_last_n": 2_000_000_000,
+            "dry_penalty_last_n": -1, "options": {"repeat_last_n": -1}}),
+        )
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+    let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(sent["repeat_last_n"], 8192);
+    assert_eq!(sent["dry_penalty_last_n"], 8192);
+    assert_eq!(sent["options"]["repeat_last_n"], -1);
+
+    let (status, answer) = fixture
+        .chat(json!({"model": "llama", "messages": [], "top_logprobs": 5000}))
+        .await;
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(answer["error"]["code"], "field_not_allowed");
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+/// Its own files are not at fault, so the caller is told to come back.
+#[tokio::test]
+async fn a_call_that_waits_too_long_for_the_files_of_others_is_told_the_box_is_busy() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let part = json!({"type": "image_url", "image_url": {"url": data_url(ImageFormat::Png)}});
+    let body = json!({"model": "llama", "messages": [{"role": "user", "content": [part]}]});
+    let _all = READERS.all().await;
+    let mut in_flight = fixture.handle.watch_in_flight();
+    let request = fixture.request(reqwest::Method::POST, "/v1/chat/completions");
+    let call = tokio::spawn(request.json(&body).send());
+    in_flight.wait_for(|count| *count == 1).await.unwrap();
+    // As if the time to wait were over, however far the request had come.
+    while !call.is_finished() {
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        tokio::time::resume();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let answer = call.await.unwrap().unwrap();
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer.headers().contains_key("retry-after"));
+    let answer: Value = answer.json().await.unwrap();
+    assert_eq!(answer["error"]["code"], "box_busy");
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    let refused = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Busy);
+    assert_eq!(refused, 1);
+}
+
+/// While a call waits for its picture to be read, nothing else would end it.
+#[tokio::test]
+async fn a_call_whose_files_are_being_read_ends_with_its_caller_and_its_connector() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let url = data_url(ImageFormat::Png);
+    let part = json!({"type": "image_url", "image_url": {"url": url}});
+    let body = json!({"model": "llama", "messages": [{"role": "user", "content": [part]}]});
+    let _all = READERS.all().await;
+    let call = || {
+        let request = fixture.request(reqwest::Method::POST, "/v1/chat/completions");
+        tokio::spawn(request.json(&body).send())
+    };
+    let calls_run = |calls| {
+        let mut in_flight = fixture.handle.watch_in_flight();
+        async move {
+            in_flight
+                .wait_for(|count| *count == calls)
+                .await
+                .map(|_| ())
+        }
+    };
+    let within = std::time::Duration::from_secs(30);
+
+    let left = call();
+    calls_run(1).await.unwrap();
+    left.abort();
+    let ended = tokio::time::timeout(within, calls_run(0)).await;
+    ended.expect("the caller has left").unwrap();
+
+    let stopped = call();
+    calls_run(1).await.unwrap();
+    fixture.handle.close_admission();
+    let answer = tokio::time::timeout(within, stopped).await;
+    let answer = answer.expect("the connector has stopped").unwrap().unwrap();
+    assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let cancelled = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Cancelled);
+    assert_eq!(cancelled, 2);
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn whatever_is_replaced_in_a_stream_counts_as_a_failed_call() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let mut calls = 0;
+    for said in [
+        "failed at /library/llm",
+        r#"{"object":"error","message":"/library/llm"}"#,
+        r#"{"type":"error","message":"/library/llm"}"#,
+        r#"{"error":{"message":"/library/llm"}}"#,
+        r#"["/library/llm"]"#,
+    ] {
+        let call = json!({"model": "llama", "messages": [], "stream": format!("says {said}")});
+        let request = fixture.request(reqwest::Method::POST, "/v1/chat/completions");
+        let answer = request.json(&call).send().await.unwrap();
+        let told = answer.text().await.unwrap();
+        assert!(told.contains("call_failed"), "{said}: {told}");
+        assert!(!told.contains("library"), "{said}: {told}");
+        calls += 1;
+        let failed = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Failed);
+        assert_eq!(failed, calls, "{said}");
+    }
+    assert_eq!(fixture.total_calls(), calls);
+}
+
+#[tokio::test]
+async fn an_error_that_is_the_whole_answer_is_replaced_and_counted_as_failed() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let call = json!({"model": "llama", "messages": [], "user": "whole error"});
+    let (status, answer) = fixture.chat(call).await;
+    assert_eq!(status, 200);
+    assert_eq!(answer["error"]["code"], "call_failed", "{answer}");
+    assert!(!answer.to_string().contains("library"), "{answer}");
+    let failed = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Failed);
+    assert_eq!(failed, 1);
+    assert_eq!(fixture.total_calls(), 1);
+}
+
+#[tokio::test]
 async fn an_owner_generation_pauses_sharing_with_box_busy_and_sharing_resumes_after_it() {
     let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
     let owner = fixture.owner.enter();
@@ -820,7 +1335,7 @@ async fn the_production_path_serves_the_gateway_handlers_on_the_servers_state() 
 async fn a_pipeline_error_reaches_the_caller_only_as_a_neutral_code() {
     let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
     let (status, body) = fixture
-        .chat(json!({"model": "llama", "messages": [], "fail": true}))
+        .chat(json!({"model": "llama", "messages": [], "user": "fail"}))
         .await;
     assert_eq!(status, 404);
     assert_eq!(body["error"]["code"], "call_failed");

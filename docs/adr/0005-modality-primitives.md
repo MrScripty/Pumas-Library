@@ -90,12 +90,22 @@ llama.cpp already reports what a loaded model accepts and produces:
   used.
 - Audio containers are converted at the edges with the host's FFmpeg
   (amended 2026-12-01, owner decision). Any audio input may be a file
-  (`encoding: "file"`) in any format the host's FFmpeg decodes; Pumas decodes
-  it to the PCM primitive before validation, so every runtime receives the
-  same samples. Speech on the OpenAI-compatible route is answered as WAV or
-  raw PCM without FFmpeg, or encoded to MP3, Opus, FLAC or AAC with it.
+  (`encoding: "file"`) in one of the containers that hold their own sound.
+  Pumas knows it by its first bytes and tells FFmpeg which one it reads: left to
+  guess, FFmpeg opens the files and addresses that a playlist or manifest names.
+  Pumas decodes it to the PCM primitive for a request that the model takes, so
+  every runtime receives the same samples. Speech on the OpenAI-compatible route
+  is answered as WAV or raw PCM without FFmpeg, or encoded to MP3, Opus, FLAC or
+  AAC with it.
   FFmpeg is host-owned, with the discovery and reason of ADR 0010: without it
   WAV still works and other formats are refused with a reason naming FFmpeg.
+- No runtime reads a media file of a connector's caller as it was sent (amended
+  2026-12-26). Pumas decodes each inline picture and recording itself and
+  passes on a PNG or a WAV that it wrote
+  (`handlers/model_operations/fresh_media.rs`). It scales a large picture down
+  rather than refuse it, since clients send photos as cameras write them.
+  Video, which Pumas cannot decode, and unreadable files are refused with a
+  reason. Requests of the owner's own apps are passed on as they are.
 - Voices are declarations, not Pumas lists: a runtime's own list (llama.cpp
   `/props` voices) or the model's files (`voice_aliases`, a `voices` list or
   voices file, a speaker-id map, a `voices/` directory), read by

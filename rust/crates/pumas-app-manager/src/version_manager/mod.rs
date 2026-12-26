@@ -6673,9 +6673,7 @@ mod tests {
                 extras: Vec::new(),
                 verified_constraints: None,
                 automatic_builds: vec!["cpu".into()],
-                created: std::time::Instant::now()
-                    - torch_preview::PREVIEW_TTL
-                    - Duration::from_secs(1),
+                expires: std::time::Instant::now(),
             },
         );
         assert!(manager

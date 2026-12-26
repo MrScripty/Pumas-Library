@@ -4,7 +4,7 @@
 //! resolves the operation from the selected model's current capability
 //! descriptors. `capability` and `semantic_task` are optional selectors that
 //! narrow resolution; they never grant runtime or model authority.
-use super::{projection, types::*};
+use super::{audio::Pcm, projection, types::*};
 pub use crate::contract::model_operations::{Content, Input, ModalityRequest, Output, Part};
 
 impl Output {
@@ -97,6 +97,18 @@ pub(super) struct AudioFields<'a> {
     pub channels: &'a mut u16,
     pub sample_count: &'a mut u64,
     pub data_base64: &'a mut String,
+}
+
+impl AudioFields<'_> {
+    /// Put decoded audio in the place of what is there.
+    pub(super) fn hold(self, pcm: &Pcm) {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        *self.encoding = pcm.encoding.encoding();
+        *self.sample_rate_hz = pcm.sample_rate_hz;
+        *self.channels = pcm.channels;
+        *self.sample_count = pcm.frames();
+        *self.data_base64 = STANDARD.encode(&pcm.data);
+    }
 }
 
 macro_rules! audio_fields {

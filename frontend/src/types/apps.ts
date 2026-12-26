@@ -48,6 +48,8 @@ export interface ModelInfo {
   starred?: boolean;
   linkedApps?: string[]; // App IDs this model is linked to
   relatedAvailable?: boolean;
+  /** Why the model's files are not in the library; absent while they are. */
+  filesMissing?: string;
   isPartialDownload?: boolean;
   isDownloading?: boolean;
   downloadProgress?: number;

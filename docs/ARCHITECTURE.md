@@ -107,6 +107,26 @@ Import, download, reconciliation, migration, and deletion must keep filesystem,
 metadata, index, and event history consistent. Recovery outcomes must remain
 distinguishable from normal success.
 
+A scan derives index rows from the files and updates them in place. It never
+deletes a model that carries a person's records (review edits and their history,
+dependency bindings, link exclusions). A model whose files are not found stays,
+marked `model_files_missing`; only a person's own delete, or a move that carries
+the records along, removes it (`index/model_index/model_records.rs`).
+
+Shutdown waits for a scan that still works. A scan that failed, or that ends
+early because Pumas closes, is only logged, since the next start scans again.
+This includes a model that cannot be registered because its files cannot be read
+or its record cannot be written. A change that failed half-way, such as the move
+of a model, still fails shutdown and keeps the instance entry, also when a scan
+started it.
+
+The index grows only with its contents. `index/model_index/content_change.rs`
+decides whether something meaningful changed; without that, no history or feed
+row is written. Newer automatic rows replace the ones they supersede. When more
+than half of the file is empty, `index/model_index/space.rs` rewrites it. The
+instance does this after every start and full reconciliation, as owned work
+that a start never waits for and shutdown does.
+
 A model's category (what it is used for, such as `llm`, `decision`, `video` or
 `embedding`) is metadata. It groups models for display; re-detecting it never
 moves a model or changes its ID, only a family change does. Core

@@ -453,7 +453,10 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
         file.fetch_bytes.map(|size| total + size)
     });
     let model_id = prepared.model_ref().model_id.clone();
-    let existing_model_id = library.index().get(&model_id)?.map(|record| record.id);
+    let existing_model_id = library
+        .index()
+        .holds_model(&model_id)?
+        .then(|| model_id.clone());
     let destination = library.build_artifact_model_path(
         prepared.model_type(),
         prepared.architecture_family(),

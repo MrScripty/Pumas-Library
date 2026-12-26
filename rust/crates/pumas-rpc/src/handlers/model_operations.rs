@@ -2,6 +2,8 @@
 pub(super) mod audio;
 mod decision;
 pub(super) mod ffmpeg;
+mod fresh_media;
+mod fresh_picture;
 mod generation;
 mod mesh;
 mod modality;
@@ -21,6 +23,7 @@ mod video_tests;
 pub(super) mod vision;
 #[cfg(test)]
 mod vision_tests;
+mod webp_codes;
 
 use self::types::*;
 use super::openai_gateway::{self, OpenAiServedModelLookup};
@@ -32,6 +35,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
+#[cfg(test)]
+pub(crate) use fresh_media::samples;
+pub(crate) use fresh_media::{rewrite_files, Readers, Unread};
 use pumas_library::{
     models::{RuntimeProviderId, ServedModelStatus},
     OpenAiGatewayEndpoint,
@@ -755,9 +761,9 @@ async fn prepare_provider_request(
 }
 
 /// Decode every audio file in the request (`encoding: "file"`) into the PCM
-/// primitive with the host's FFmpeg, before validation and before any runtime
-/// sees it; WAV needs no FFmpeg. Without FFmpeg other formats are refused with
-/// the reason naming it.
+/// primitive with the host's FFmpeg, before any runtime sees it; WAV needs no
+/// FFmpeg. Without FFmpeg other formats are refused with the reason naming it.
+/// Nothing opens a file of a request that would be refused whatever it holds.
 async fn decode_audio_files(
     request: &mut modality::ModalityRequest,
     state: &AppState,
@@ -765,6 +771,9 @@ async fn decode_audio_files(
 ) -> Result<(), Rejection> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let files = request.audio_files();
+    if files.is_empty() {
+        return Ok(());
+    }
     if files.len() > parts::MAX_AUDIO_CLIPS {
         return Err(Rejection::new(
             ErrorCode::RequestLimit,
@@ -775,12 +784,25 @@ async fn decode_audio_files(
             ),
         ));
     }
-    for fields in files {
-        let file = STANDARD
-            .decode(fields.data_base64.as_bytes())
-            .map_err(|_| {
-                Rejection::invalid("an audio file's data_base64 is not standard padded base64")
-            })?;
+    let silence = audio::Pcm {
+        encoding: audio::SampleFormat::S16le,
+        sample_rate_hz: 16_000,
+        channels: 1,
+        data: vec![0; 3_200],
+    };
+    let encoded: Vec<String> = files
+        .into_iter()
+        .map(|fields| std::mem::take(fields.data_base64))
+        .collect();
+    let mut silent = request.clone();
+    for fields in silent.audio_files() {
+        fields.hold(&silence);
+    }
+    may_run(state, disconnect, silent).await?;
+    for (fields, encoded) in request.audio_files().into_iter().zip(encoded) {
+        let file = STANDARD.decode(encoded).map_err(|_| {
+            Rejection::invalid("an audio file's data_base64 is not standard padded base64")
+        })?;
         let decoded = tokio::select! {
             biased;
             () = state.shutdown_request.clone().requested() => return Err(ErrorCode::TransportLost.into()),
@@ -793,12 +815,21 @@ async fn decode_audio_files(
             }
             ffmpeg::ConversionError::Invalid(reason) => Rejection::invalid(reason),
         })?;
-        *fields.encoding = pcm.encoding.encoding();
-        *fields.sample_rate_hz = pcm.sample_rate_hz;
-        *fields.channels = pcm.channels;
-        *fields.sample_count = pcm.frames();
-        *fields.data_base64 = STANDARD.encode(&pcm.data);
+        fields.hold(&pcm);
     }
+    Ok(())
+}
+
+/// Whether the served model can do what `request` asks for.
+async fn may_run(
+    state: &AppState,
+    disconnect: Option<&Extension<RequestDisconnect>>,
+    request: modality::ModalityRequest,
+) -> Result<(), Rejection> {
+    request.validate()?;
+    let served = selected(state, &request.model, request.profile.as_deref()).await?;
+    let (modalities, declarations) = operation_descriptors(state, &served, disconnect).await?;
+    request.resolve_with(&declarations, &modalities.unavailable)?;
     Ok(())
 }
 
@@ -1535,29 +1566,8 @@ pub(super) fn semantic_task_evidence(metadata: &serde_json::Value) -> Option<&st
 pub(super) fn image_to_3d_task(task: &str) -> bool {
     matches!(task, "image-to-3d" | "image_to_3d" | "image->3d")
 }
-/// Hugging Face and normalized task names for rerankers.
-fn text_ranking_task(task: &str) -> bool {
-    matches!(task, "text-ranking" | "text_ranking" | "text->ranking")
-}
-fn text_embedding_task(task: &str) -> bool {
-    matches!(
-        task,
-        "feature-extraction"
-            | "feature_extraction"
-            | "text-embedding"
-            | "text_embedding"
-            | "sentence-similarity"
-            | "text->embedding"
-    )
-}
-/// Hugging Face and normalized task names for models that take text and
-/// images and produce text.
-fn vision_language_task(task: &str) -> bool {
-    matches!(
-        task,
-        "image-text-to-text" | "image_text_to_text" | "text+image->text" | "any-to-any"
-    )
-}
+/// Whether a served model with this task tag offers a capability, from the task
+/// reading engine matching uses. Without a tag, its library type decides.
 fn semantic_match(
     capability: Capability,
     task: Option<&str>,
@@ -1565,46 +1575,31 @@ fn semantic_match(
     provider: RuntimeProviderId,
 ) -> Option<bool> {
     if let Some(task) = task.filter(|task| !matches!(*task, "unknown" | "")) {
+        use pumas_library::{serving::task_tag_serving_tasks, ServingTask};
+        let named = task_tag_serving_tasks(task).unwrap_or_default();
+        let names = |work| named.contains(&work);
         return Some(match capability {
-            // Vision-language models (`image-text-to-text`) are chat models
-            // that also accept images; text-only requests are valid for them.
             Capability::ChatGeneration | Capability::TextGeneration => {
-                matches!(
-                    task,
-                    "text-generation"
-                        | "text_generation"
-                        | "text-to-text"
-                        | "text2text-generation"
-                        | "conversational"
-                        // Audio-language and omni models chat in text and
-                        // take audio (or any) parts their runtime declares.
-                        | "audio-text-to-text"
-                        | "any-to-any"
-                ) || vision_language_task(task)
+                names(ServingTask::Chat)
                     || (task == "text->text"
                         && matches!(model_type, Some("llm" | "language" | "text")))
             }
-            Capability::TextEmbedding => text_embedding_task(task),
+            Capability::TextEmbedding => {
+                // Tags of image embedders: `image-feature-extraction` and such.
+                names(ServingTask::Embedding) && !task.to_ascii_lowercase().starts_with("image")
+            }
             // Multimodal embedders (EmbeddingGemma 2) are published as
             // feature-extraction models; the loaded projector decides images.
-            Capability::MultimodalEmbedding => {
-                text_embedding_task(task)
-                    || matches!(task, "image-feature-extraction" | "image->embedding")
-            }
-            Capability::ImageGeneration => {
-                matches!(task, "text-to-image" | "text_to_image" | "text->image")
-            }
+            Capability::MultimodalEmbedding => names(ServingTask::Embedding),
+            Capability::ImageGeneration => names(ServingTask::ImageGeneration),
+            // The operation takes an image; no engine makes 3D from text.
             Capability::MeshGeneration => image_to_3d_task(task),
-            Capability::ImageToText => {
-                matches!(task, "image-to-text" | "image_to_text" | "image->text")
-                    || vision_language_task(task)
-            }
+            Capability::ImageToText => names(ServingTask::ImageToText),
             // Cross-encoder rerankers are published as text classifiers; the
             // recorded type comes from their single-logit head.
             Capability::Rerank => {
-                text_ranking_task(task)
-                    || (model_type == Some("reranker")
-                        && matches!(task, "text-classification" | "text_classification"))
+                names(ServingTask::Reranking)
+                    || (model_type == Some("reranker") && names(ServingTask::Decision))
             }
             _ => false,
         });

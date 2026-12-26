@@ -148,12 +148,15 @@ impl ModelImporter {
             )?;
             // A primary whose own format header cannot be read is refused with
             // the reason, as the download finalization would fail on it.
-            let type_info = identify_model_type(stage_dir.join(&primary_name)).map_err(|error| {
-                PumasError::Validation {
-                    field: "import.primary".into(),
-                    message: format!("The selected primary {primary_name} could not be read as a model file: {error}"),
-                }
-            })?;
+            let unreadable = |reason: String| PumasError::Validation {
+                field: "import.primary".into(),
+                message: format!("The selected primary {primary_name} could not be read as a model file: {reason}"),
+            };
+            let type_info = identify_model_type(stage_dir.join(&primary_name))
+                .map_err(|error| unreadable(error.to_string()))?;
+            if !type_info.header_was_read() {
+                return Err(unreadable("it is too short to hold a header".into()));
+            }
             let security_tier = type_info.format.security_tier();
             observed_tier.set(security_tier);
             if security_tier == SecurityTier::Pickle
@@ -176,7 +179,7 @@ impl ModelImporter {
             let grant = Arc::new(authority.root().try_acquire_execution_grant()?);
             let target = authority.root().resolve(&target_path)?;
             let model_id = target.library_model_id();
-            if self.library.index().get(&model_id)?.is_some() {
+            if self.library.index().holds_model(&model_id)? {
                 return Err(invalid_filename("Model identity already exists in the index; reconcile the existing asset before importing"));
             }
             let guard = authority

@@ -743,6 +743,12 @@ pub(super) async fn torch_audio_state(
         .unwrap();
         std::fs::write(model_root.join("model.safetensors"), b"weights").unwrap();
     }
+    // The library reads types from files again soon after it has opened. Without
+    // this file it takes the image model for audio, from its directory.
+    if model_type == "diffusion" {
+        let index = r#"{"_class_name":"ZImagePipeline"}"#;
+        std::fs::write(model_root.join("model_index.json"), index).unwrap();
+    }
     let library = state.api.model_library();
     library
         .save_metadata(
@@ -758,6 +764,11 @@ pub(super) async fn torch_audio_state(
         .await
         .unwrap();
     library.index_model_dir(&model_root).await.unwrap();
+    if model_type == "diffusion" {
+        library.reclassify_model(SPEECH_MODEL).await.unwrap();
+        let record = library.get_model(SPEECH_MODEL).await.unwrap().unwrap();
+        assert_eq!(record.model_type, model_type);
+    }
     state
         .api
         .record_served_model(ServedModelStatus {
@@ -848,6 +859,8 @@ async fn audio_refusals_carry_reasons_and_are_never_replayed() {
         (400, r#"{"detail":{"code":"invalid_request","message":"Audio input does not satisfy the supported PCM contract"}}"#),
         (409, r#"{"detail":{"code":"runtime_busy","message":"Audio runtime is busy"}}"#),
         (502, r#"{"detail":{"code":"backend_failure","message":"/secret/path"}}"#),
+        (502, r#"{"detail":{"code":"model_failure","message":"SomeModel could not process the recording"}}"#),
+        (503, r#"{"detail":{"code":"package_unavailable","message":"SomeProcessor could not process the recording"}}"#),
     ])
     .await;
     let (_root, state) = torch_audio_state(&endpoint, "audio").await;
@@ -894,7 +907,33 @@ async fn audio_refusals_carry_reasons_and_are_never_replayed() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
     assert_eq!(body["error"]["code"], "provider_failure");
     assert!(!body.to_string().contains("/secret/path"));
-    assert_eq!(seen.lock().unwrap().len(), 3);
+
+    // A model that ran and failed is admitted; one that never ran is not.
+    for (expected, code, outcome, owner) in [
+        (
+            StatusCode::BAD_GATEWAY,
+            "provider_failure",
+            "unknown",
+            "SomeModel",
+        ),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "capability_unavailable",
+            "not_admitted",
+            "SomeProcessor",
+        ),
+    ] {
+        let response = operation(state.clone(), audio_request()).await;
+        assert_eq!(response.status(), expected);
+        let body = json_body(response).await;
+        assert_eq!(body["error"]["code"], code, "{body}");
+        assert_eq!(body["error"]["outcome"], outcome, "{body}");
+        assert_eq!(
+            body["error"]["message"],
+            format!("{owner} could not process the recording")
+        );
+    }
+    assert_eq!(seen.lock().unwrap().len(), 5);
 }
 
 #[tokio::test]
@@ -2421,9 +2460,67 @@ fn embedding_validation_has_no_provider_independent_batch_cap() {
     );
 }
 
+/// Engine matching serves these on the engines of their category, so the
+/// served model offers that work too.
+#[test]
+fn a_tag_engine_matching_reads_offers_the_same_work() {
+    for (capability, task, model_type) in [
+        (Capability::ChatGeneration, "summarization", "llm"),
+        (Capability::TextGeneration, "translation", "llm"),
+        (Capability::ImageGeneration, "image-to-image", "diffusion"),
+        (Capability::ImageGeneration, "image-inpainting", "diffusion"),
+    ] {
+        assert_eq!(
+            semantic_match(
+                capability,
+                Some(task),
+                Some(model_type),
+                RuntimeProviderId::Torch
+            ),
+            Some(true),
+            "{task}"
+        );
+    }
+    // An image embedder embeds no text, however its tag is written.
+    for task in ["image-feature-extraction", "image_feature_extraction"] {
+        for (capability, offered) in [
+            (Capability::TextEmbedding, false),
+            (Capability::MultimodalEmbedding, true),
+        ] {
+            assert_eq!(
+                semantic_match(
+                    capability,
+                    Some(task),
+                    Some("vision"),
+                    RuntimeProviderId::Torch
+                ),
+                Some(offered),
+                "{task}"
+            );
+        }
+    }
+    // 3D generation takes an image, so a text-to-3D model does not offer it.
+    assert_eq!(
+        semantic_match(
+            Capability::MeshGeneration,
+            Some("text-to-3d"),
+            Some("diffusion"),
+            RuntimeProviderId::TrellisCpp
+        ),
+        Some(false)
+    );
+}
+
 #[test]
 fn vision_language_models_support_chat_and_image_to_text() {
-    for task in ["image-text-to-text", "text+image->text", "any-to-any"] {
+    for task in [
+        "image-text-to-text",
+        "text+image->text",
+        "any-to-any",
+        "visual-question-answering",
+        "document-question-answering",
+        "video-text-to-text",
+    ] {
         for capability in [
             Capability::ChatGeneration,
             Capability::TextGeneration,

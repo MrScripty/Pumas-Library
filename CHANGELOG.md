@@ -7,6 +7,120 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-26
+
+### Removed
+
+- The two verified combinations of Torch 2.9.1 in the install dialog. Their
+  recorded packages are outdated. Torch 2.9.1 is still offered, also with
+  Nunchaku, and installs current packages. Nunchaku has not been tried with
+  those.
+- SPDX SBOM files (`*.spdx.json`) from the release downloads.
+
+### Fixed
+
+- Rescanning or rebuilding the library no longer loses your review edits, their
+  history, dependency choices or link exclusions. Before, a deep scan removed
+  them for every model, and a normal start or rescan removed them for any model
+  whose folder was away for a moment, for example with its drive unplugged.
+- A model whose files are missing stays in the list, marked **Files missing**
+  with the reason, and returns to normal when its files do. It can be deleted,
+  and a new download or import may take its place. Before, it disappeared with
+  everything you had recorded about it.
+- A model folder you move by hand keeps its review edits, dependency choices and
+  link exclusions at the new place. A folder renamed onto a missing model is not
+  joined with it when you have recorded something about both; the log says how to
+  settle it.
+- Downloading or importing a missing model again keeps your review edits and
+  their history. The list shows the details of the new files until you review
+  the model again.
+- An interrupted download no longer leaves its temporary details behind as the
+  model's original ones.
+- The library consistency report no longer lists a model that is marked as
+  missing under `stale_index_rows`.
+- Automatic duplicate cleanup leaves a copy in place, and reports it, when you
+  have recorded something about that copy.
+- The library database (`models.db`) no longer grows while nothing changes.
+  Starting, scanning and rebuilding an unchanged library add no rows. Older
+  versions could add one row per scan for some models; one library reached
+  3.35 GB with 14 MB of contents.
+- A library database that is much larger than its contents shrinks by itself
+  right after the first start of this version. The start does not wait for it.
+  The library may answer late for about a second, longer on a slow disk. The
+  log names the table that grew. If there is not enough room for it, the
+  database stays as it is, the log says why, and Pumas tries again at the next
+  start or full reconciliation.
+- The library update feed keeps only the latest event of each kind for each
+  model. Programs that follow it still receive every change they have not seen,
+  and are still told to read the library again when their cursor cannot be
+  answered.
+- Closing Pumas while a library scan runs, or after one has failed, works. It
+  could end with "instance shutdown incomplete" and leave an instance entry that
+  blocked the next start.
+- Speech recognition on Torch works with models that take a recording inside a
+  prompt, such as Qwen3-ASR. Pumas now reads from the model's own processor how
+  it takes a recording. Every transcription with these models used to fail with
+  a 502 that gave no reason. English-only Whisper models work too; they refused
+  every recording because Pumas named a language, and now refuse only languages
+  other than English. A model that needs something Pumas does not have is refused
+  when it loads, and a recording a model cannot process is answered with the
+  reason.
+- Downloading a quant such as `Q6_K` no longer also fetches a longer-named one
+  (`Q6_K_L`) from the same repository, and its size counts only its own files.
+- An S3 import whose main GGUF file is empty or shorter than a GGUF header is
+  refused with that reason. It used to be added to the library.
+- Package facts list a package's named chat templates. They looked in
+  `chat_templates/`, but Transformers keeps them in
+  `additional_chat_templates/`. Downloads of one quant or of chosen files now
+  bring that folder too.
+- Served models tagged with tasks such as `visual-question-answering`,
+  `summarization` or `image-to-image` now offer the operations their engine
+  runs. Serving accepted them, but typed operations refused them.
+- A shared answer that is or holds an error is counted as failed, not as
+  completed, also when the runtime sent it with a status of success.
+
+### Security
+
+- zstd, which unpacks downloaded runtime archives, is updated to 1.6.0. It fixes
+  CVE-2026-124851, where damaged data could expose uninitialized memory, and
+  other memory errors. The JPEG decoder for image input gets two memory safety
+  fixes.
+- The desktop app moves from Electron 45.7.0 to 45.8.2, with Chromium
+  156.0.8078.159, Node 24.24.0 and Electron's backported fixes for Chromium, V8,
+  Skia, PDFium and ANGLE.
+- The Torch server checks its access token on every route except `/health`, also
+  with the older packages of a Torch runtime installed earlier. No reinstall is
+  needed.
+- Calls that a connector such as Community Tokens brings can no longer make a
+  runtime open a file or an address. Media must be inside the request, as strict
+  base64, and the runtime never gets it as it was sent: Pumas reads each PNG,
+  JPEG, WebP, GIF or BMP picture and each recording, and passes on a PNG or a WAV
+  of its own. It scales a picture down to 4096 pixels on a side and 4,194,304 in
+  all, and further when the request would get too large. Video, files that cannot
+  be read, and files that take more than 60 seconds to read are refused with the
+  reason. A request that waits as long for the files of others is told to retry
+  (503). Your own apps on this computer can still send addresses.
+- A connector's callers can use only the fields Pumas knows for a route, and no
+  other reaches the runtime. A request is refused, with the field's name, when
+  leaving it out would change the answer in a way Pumas knows of: media in a field
+  where the route takes none, `n` above 1, `negative_prompt`, `steps`, `guidance`,
+  `size` and the like for an image, `instructions` and `language` for speech, and
+  `json_schema`, `format` and the `guided_…` fields for a chat, which has
+  `response_format` and `grammar` for that. Every other field is left out, and the
+  caller is not told. That includes other names for a limit, such as `n_predict`
+  for `max_tokens` or `n_cmpl` for `n`, and the settings with which Ollama loads a
+  model, such as `num_ctx`.
+- Numbers of a connector's callers by which a runtime makes room are held to what
+  the model can use: `repeat_last_n` and `dry_penalty_last_n` to its context,
+  `top_logprobs` to 20, and `samplers` and `dry_sequence_breakers` to 32 names.
+- When a shared answer is an error or breaks off, a connector's caller no longer
+  gets the runtime's own words, which can hold a local path.
+- An audio file is decoded only when it is one of the known containers and the
+  model takes it, and FFmpeg is told which container it reads. The known ones are
+  WAV, MP3, AAC, AC-3, FLAC, WavPack, Ogg, M4A or MP4, WebM or Matroska, AIFF, AU,
+  CAF, W64, AMR and WMA. A conversion that takes more than 60 seconds is ended.
+  This applies to your own apps too.
+
 ## [0.9.0] - 2026-12-23
 
 ### Deprecated

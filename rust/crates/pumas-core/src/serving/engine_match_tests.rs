@@ -33,6 +33,43 @@ fn a_category_narrowed_by_its_own_tag_names_its_serving_tasks() {
     assert_eq!(audio.tasks, [ServingTask::SpeechRecognition]);
 }
 
+/// An operation offered from a tag has an engine that serving accepts: what a
+/// tag names is always part of what the match asks an engine for.
+#[test]
+fn a_tag_never_names_work_outside_its_category() {
+    for tag in [
+        "text-generation",
+        "question-answering",
+        "summarization",
+        "image-text-to-text",
+        "visual-question-answering",
+        "document-question-answering",
+        "video-text-to-text",
+        "image-to-text",
+        "feature-extraction",
+        "sentence-similarity",
+        "image-feature-extraction",
+        "text-ranking",
+        "text-classification",
+        "text-to-image",
+        "image-to-image",
+        "image-to-3d",
+        "text-to-video",
+        "automatic-speech-recognition",
+        "text-to-speech",
+    ] {
+        let named = task_tag_serving_tasks(tag).unwrap();
+        let matched = ModelServingTask::for_repository(tag);
+        assert_eq!(matched.state, ModelTaskState::Known, "{tag}");
+        assert!(
+            named.iter().all(|task| matched.tasks.contains(task)),
+            "{tag}: {named:?} is not within {:?}",
+            matched.tasks
+        );
+    }
+    assert_eq!(task_tag_serving_tasks("image-segmentation"), None);
+}
+
 #[test]
 fn a_tag_from_another_category_does_not_override_the_library_category() {
     // Real library: rerankers whose repositories are tagged text-classification.

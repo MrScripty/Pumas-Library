@@ -2,7 +2,9 @@
 
 use super::usage::{shared_answer, CallOutcome, CallRecord, InFlight, Tokens};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared};
+use crate::handlers::{Readers, Unread};
 use crate::http_transport::RequestDisconnect;
+use crate::request_rules::{self, BodyRules};
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -16,10 +18,22 @@ use tokio::sync::watch;
 /// The gateway's request-body bound applies (`server::MAX_REQUEST_BODY_BYTES`).
 const MAX_BODY_BYTES: usize = crate::server::MAX_REQUEST_BODY_BYTES;
 
+pub(super) static READERS: Readers = Readers::new();
+
 /// Tool-calling fields, refused unless the owner allows tools.
 const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
 /// Server-side integrations, always refused.
 const INTEGRATION_FIELDS: [&str; 2] = ["integrations", "mcp_servers"];
+
+/// What a call to a local model may hold.
+fn body_rules(endpoint: ConnectorEndpoint) -> BodyRules {
+    match endpoint {
+        ConnectorEndpoint::Chat => BodyRules::Chat,
+        ConnectorEndpoint::Images => BodyRules::Image,
+        ConnectorEndpoint::Speech => BodyRules::Speech,
+        ConnectorEndpoint::Transcriptions => BodyRules::Upload,
+    }
+}
 
 const BUSY: &str = "This box is busy; retry later.";
 /// A shared model no profile serves now.
@@ -402,6 +416,7 @@ async fn shared_call(
             )
         }
     };
+    let arrived = body.len();
     let mut decoded = match decode(endpoint, &parts.headers, body).await {
         Ok(decoded) => decoded,
         Err(response) => return response,
@@ -464,21 +479,33 @@ async fn shared_call(
             "That model is not offered on this box; see /v1/models.",
         );
     };
+    if let Decoded::Json(object) = &mut decoded {
+        let rules = body_rules(endpoint);
+        if let Err(reason) = request_rules::check(rules, object) {
+            return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+        }
+    }
     let served = shared
         .deps
         .serving
         .served_models()
         .await
         .unwrap_or_default();
-    if !served
+    let Some(entry) = served
         .iter()
-        .any(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
-    {
+        .find(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
+    else {
         return unserved();
+    };
+    if let (ConnectorEndpoint::Chat, Decoded::Json(object)) = (endpoint, &mut decoded) {
+        let context = entry["context_length"].as_u64();
+        if let Err(reason) = request_rules::bound_numbers(object, context) {
+            return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+        }
     }
     // Admission: lower priority than the owner. Nothing is admitted while
     // an owner generation is in flight, or after admission closed.
-    if !shared.admission_open.load(Ordering::SeqCst) || shared.deps.owner_activity.is_active() {
+    if !*shared.admission_open.borrow() || shared.deps.owner_activity.is_active() {
         shared
             .usage
             .record(endpoint, CallOutcome::Busy, Tokens::default());
@@ -504,7 +531,6 @@ async fn shared_call(
         drop(in_flight);
         return busy();
     }
-
     // The generation lifetime's disconnect path: the caller leaving, or the
     // owner's generation that cannot run beside this one.
     let (tell, preempt) = watch::channel(false);
@@ -528,6 +554,41 @@ async fn shared_call(
             std::future::pending::<()>().await;
         }
     });
+    // The engine gets files that Pumas wrote.
+    if let Decoded::Json(object) = &mut decoded {
+        let files = request_rules::files(object);
+        let read = tokio::select! {
+            biased;
+            () = RequestDisconnect::from_signal(disconnect.clone()).disconnected() => None,
+            () = shared.admission_closed() => None,
+            read = crate::handlers::rewrite_files(files, arrived, &READERS) => Some(read),
+        };
+        let refused = match read {
+            Some(Ok(_)) => None,
+            Some(Err(Unread::Busy)) => {
+                shared
+                    .usage
+                    .record(endpoint, CallOutcome::Busy, Tokens::default());
+                Some(busy())
+            }
+            Some(Err(Unread::Refused(reason))) => Some(refuse(
+                StatusCode::BAD_REQUEST,
+                "field_not_allowed",
+                &reason,
+            )),
+            None => {
+                shared
+                    .usage
+                    .record(endpoint, CallOutcome::Cancelled, Tokens::default());
+                Some(busy())
+            }
+        };
+        if let Some(refused) = refused {
+            watcher.abort();
+            drop(in_flight);
+            return refused;
+        }
+    }
     let record = CallRecord {
         endpoint,
         alias: model.alias.clone(),

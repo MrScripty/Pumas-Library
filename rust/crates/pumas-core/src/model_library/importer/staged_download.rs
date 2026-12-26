@@ -239,7 +239,7 @@ impl ModelImporter {
                 let grant = Arc::new(authority.root().try_acquire_execution_grant()?);
                 let target = authority.root().resolve(&publish_path)?;
                 let model_id = target.library_model_id();
-                if library.index().get(&model_id)?.is_some() {
+                if library.index().holds_model(&model_id)? {
                     return Err(PumasError::Validation {
                         field: "import.destination".into(),
                         message: format!("Model {model_id} already exists in the library"),

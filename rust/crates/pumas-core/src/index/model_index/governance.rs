@@ -435,12 +435,14 @@ impl ModelIndex {
     }
 
     /// Seed idempotent baseline rows for mapping/rule tables.
+    ///
+    /// Runs at every open, so it names only the rows that are not there. An
+    /// ignored insert would still use up a row number in the file each time.
     pub(super) fn seed_metadata_v2_rows(conn: &Connection) -> Result<()> {
         conn.execute_batch(
             "
-            INSERT OR IGNORE INTO task_signature_mappings (
-              signature_key, mapping_version, input_modalities_json, output_modalities_json, task_type_primary, priority, status, source
-            ) VALUES
+            INSERT OR IGNORE INTO task_signature_mappings (signature_key, mapping_version, input_modalities_json, output_modalities_json, task_type_primary, priority, status, source)
+            WITH seed (signature_key, mapping_version, input_modalities_json, output_modalities_json, task_type_primary, priority, status, source) AS (VALUES
               ('text->text', 1, '[\"text\"]', '[\"text\"]', 'text-generation', 100, 'active', 'system'),
               ('text->image', 1, '[\"text\"]', '[\"image\"]', 'text-to-image', 100, 'active', 'system'),
               ('image->image', 1, '[\"image\"]', '[\"image\"]', 'image-to-image', 100, 'active', 'system'),
@@ -465,9 +467,15 @@ impl ModelIndex {
               ('video->video', 1, '[\"video\"]', '[\"video\"]', 'video-to-video', 100, 'active', 'system'),
               ('text->decision', 1, '[\"text\"]', '[\"decision\"]', 'text-classification', 100, 'active', 'system'),
               ('text->3d', 1, '[\"text\"]', '[\"3d\"]', 'text-to-3d', 100, 'active', 'system'),
-              ('image->3d', 1, '[\"image\"]', '[\"3d\"]', 'image-to-3d', 100, 'active', 'system');
+              ('image->3d', 1, '[\"image\"]', '[\"3d\"]', 'image-to-3d', 100, 'active', 'system')
+            )
+            SELECT * FROM seed WHERE NOT EXISTS (
+              SELECT 1 FROM task_signature_mappings AS held WHERE held.signature_key = seed.signature_key
+                AND (held.mapping_version = seed.mapping_version OR held.status = 'active')
+            );
 
-            INSERT OR IGNORE INTO model_type_arch_rules (pattern, match_style, model_type, priority, status, source) VALUES
+            INSERT OR IGNORE INTO model_type_arch_rules (pattern, match_style, model_type, priority, status, source)
+            WITH seed (pattern, match_style, model_type, priority, status, source) AS (VALUES
               ('ForCausalLM', 'suffix', 'llm', 100, 'active', 'system'),
               ('ForMaskedLM', 'suffix', 'llm', 100, 'active', 'system'),
               ('ForConditionalGeneration', 'suffix', 'llm', 100, 'active', 'system'),
@@ -496,9 +504,15 @@ impl ModelIndex {
               ('AutoencoderKL', 'exact', 'diffusion', 100, 'active', 'system'),
               ('VQModel', 'exact', 'diffusion', 100, 'active', 'system'),
               ('StableDiffusion*Pipeline', 'wildcard', 'diffusion', 100, 'active', 'system'),
-              ('DiffusionPipeline', 'exact', 'diffusion', 100, 'active', 'system');
+              ('DiffusionPipeline', 'exact', 'diffusion', 100, 'active', 'system')
+            )
+            SELECT * FROM seed WHERE NOT EXISTS (
+              SELECT 1 FROM model_type_arch_rules AS held WHERE held.pattern = seed.pattern
+                AND held.match_style = seed.match_style AND held.status = 'active'
+            );
 
-            INSERT OR IGNORE INTO model_type_config_rules (config_model_type, model_type, priority, status, source) VALUES
+            INSERT OR IGNORE INTO model_type_config_rules (config_model_type, model_type, priority, status, source)
+            WITH seed (config_model_type, model_type, priority, status, source) AS (VALUES
               ('llm', 'llm', 50, 'active', 'system'),
               ('vlm', 'vlm', 50, 'active', 'system'),
               ('reranker', 'reranker', 50, 'active', 'system'),
@@ -620,7 +634,12 @@ impl ModelIndex {
               ('bge', 'embedding', 100, 'active', 'system'),
               ('e5', 'embedding', 100, 'active', 'system'),
               ('gte', 'embedding', 100, 'active', 'system'),
-              ('jina-embeddings', 'embedding', 100, 'active', 'system');
+              ('jina-embeddings', 'embedding', 100, 'active', 'system')
+            )
+            SELECT * FROM seed WHERE NOT EXISTS (
+              SELECT 1 FROM model_type_config_rules AS held WHERE held.config_model_type = seed.config_model_type
+                AND held.status = 'active'
+            );
             ",
         )?;
 

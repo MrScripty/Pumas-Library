@@ -484,6 +484,9 @@ async fn torch_call<T>(
         TorchOperationError::InvalidBackendResult => {
             Failure::Admitted(ErrorCode::InvalidProviderResult.into())
         }
+        TorchOperationError::ModelFailure(reason) => {
+            Failure::Admitted(Rejection::new(ErrorCode::ProviderFailure, reason))
+        }
         failure @ (TorchOperationError::OutOfMemory | TorchOperationError::BackendFailure) => {
             Failure::Admitted(Rejection::new(
                 ErrorCode::ProviderFailure,

@@ -254,7 +254,10 @@ impl LibraryMerger {
 
             if let Some(hash) = hash_to_check {
                 let dest_index = self.destination.index();
-                if let Ok(Some(_existing)) = dest_index.find_by_hash(hash) {
+                let held = dest_index
+                    .find_by_hash(hash)
+                    .is_ok_and(|found| found.is_some_and(|model| !model.files_missing()));
+                if held {
                     debug!("Skipping duplicate (hash match): {}", source_dir.display());
                     return Ok(MergeSingleResult::Skipped);
                 }
@@ -279,6 +282,17 @@ impl LibraryMerger {
                 .ok_or_else(|| PumasError::InvalidParams {
                     message: "Merge source directory has no canonical model identity".into(),
                 })?;
+        // The two indexes are separate databases, and a merge does not carry a
+        // person's records between them.
+        if source.index().holds_person_records(&source_model_id)? {
+            return Err(PumasError::Validation {
+                field: "model_library.merge".into(),
+                message: format!(
+                    "{source_model_id} has review edits, dependency bindings or link exclusions \
+                     that a merge does not carry over; it was left in place"
+                ),
+            });
+        }
         let destination_model_id =
             self.destination
                 .get_model_id(&dest_dir)
@@ -500,6 +514,27 @@ mod tests {
         assert_eq!(result.moved, 1);
         assert_eq!(result.skipped_duplicates, 0);
         assert!(result.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_merge_leaves_a_model_with_a_persons_records_in_place() {
+        let temp = TempDir::new().unwrap();
+        let (dest, _) = create_test_library(temp.path(), "dest").await;
+        let (source, source_path) = create_test_library(temp.path(), "source").await;
+        let dir = create_model_dir(&source_path, "llm", "family", "edited");
+        source.index_model_dir(&dir).await.unwrap();
+        source.index().give_person_records("llm/family/edited");
+        let before = source.index().record_rows("llm/family/edited");
+
+        let result = LibraryMerger::new(dest)
+            .merge_from_library(source.clone())
+            .await
+            .unwrap();
+
+        assert_eq!(result.moved, 0);
+        assert!(result.errors[0].contains("does not carry over"));
+        assert!(dir.exists());
+        assert_eq!(source.index().record_rows("llm/family/edited"), before);
     }
 
     #[tokio::test]

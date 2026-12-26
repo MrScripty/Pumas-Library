@@ -215,7 +215,14 @@ impl IntentResolver {
                 _ => {}
             }
             let count = snapshot.rows.len() as u32;
-            rows.extend(snapshot.rows);
+            // A model whose files are missing is no candidate: its download may
+            // start, and it does not stand in the way of a copy that is there.
+            rows.extend(
+                snapshot
+                    .rows
+                    .into_iter()
+                    .filter(|row| row.artifact_state != ModelArtifactState::Missing),
+            );
             offset = offset.saturating_add(count);
             if count < 1000
                 || snapshot
@@ -862,4 +869,60 @@ fn identity_model_ref(model_ref: &crate::models::PumasModelRef) -> crate::models
     let mut identity = model_ref.clone();
     identity.selected_artifact_path = None;
     identity
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A model without files is not there: it may be downloaded, and it does
+    /// not hide a copy of the same repository that is there.
+    #[tokio::test]
+    async fn a_missing_model_is_no_candidate() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = Arc::new(ModelLibrary::new(temp.path()).await.unwrap());
+        let record = |id: &str| crate::index::ModelRecord {
+            id: id.into(),
+            path: id.into(),
+            cleaned_name: "model".into(),
+            official_name: "model".into(),
+            model_type: "llm".into(),
+            tags: vec![],
+            hashes: Default::default(),
+            metadata: serde_json::json!({"model_id": id, "repo_id": "acme/model"}),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        };
+        let gone = record("llm/acme/gone");
+        library.index().upsert(&gone).unwrap();
+        library
+            .index()
+            .settle_model_without_files(&gone, "its folder is not there")
+            .unwrap();
+        let requirement = ModelRequirement {
+            selector: ModelSelector::UpstreamRepository {
+                repository_id: "acme/model".into(),
+                revision: None,
+            },
+            artifact: ArtifactRequirement {
+                format: None,
+                quantization: None,
+                selected_artifact_id: None,
+            },
+            acquisition_policy: AcquisitionPolicy::AllowUpstream,
+        };
+        let resolver = IntentResolver::new(library.clone());
+        let observed = resolver.resolve_local(&requirement).await.unwrap();
+        assert!(
+            matches!(observed, ObservedModelState::Missing { .. }),
+            "{observed:?}"
+        );
+
+        library.index().upsert(&record("llm/acme/there")).unwrap();
+        let QueryModelsOutcome::Matches { candidates } =
+            resolver.query_models(&requirement).await.unwrap()
+        else {
+            panic!("no matches");
+        };
+        assert_eq!(candidates.len(), 1);
+    }
 }

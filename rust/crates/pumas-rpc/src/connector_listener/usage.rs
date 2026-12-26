@@ -6,7 +6,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderMap};
 use futures::StreamExt;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -183,6 +183,56 @@ impl Drop for InFlight {
     }
 }
 
+/// What a shared caller is told when an answer breaks off. An engine's own
+/// words can hold a local path.
+fn failed() -> Value {
+    json!({"error": {"code": "call_failed", "message": "The model could not finish this answer."}})
+}
+
+/// Whether an engine's answer is an error, in any of the shapes engines use.
+fn is_error(answer: &Value) -> bool {
+    !answer.is_object()
+        || answer.get("error").is_some_and(|error| !error.is_null())
+        || answer["object"] == "error"
+        || answer["type"] == "error"
+}
+
+/// Whether an event of an engine is part of an answer. The caller does not get
+/// one that is not.
+fn is_answer(data: &[u8]) -> bool {
+    data == b"[DONE]" || serde_json::from_slice(data).is_ok_and(|event| !is_error(&event))
+}
+
+/// The complete `lines` of a local engine's event stream, without what the
+/// engine says about itself: its errors and comments.
+fn local_events(lines: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(lines.len());
+    for line in lines.split_inclusive(|byte| *byte == b'\n') {
+        let content = line.trim_ascii();
+        if let Some(data) = content.strip_prefix(b"data:") {
+            if is_answer(data.trim_ascii()) {
+                out.extend_from_slice(line);
+            } else {
+                out.extend_from_slice(format!("data: {}\n", failed()).as_bytes());
+            }
+        } else if content.starts_with(b":") {
+            // It keeps the connection open.
+            out.extend_from_slice(b":\n");
+        } else if content.is_empty() || is_event_name(content) {
+            out.extend_from_slice(line);
+        }
+    }
+    out
+}
+
+fn is_event_name(line: &[u8]) -> bool {
+    line.strip_prefix(b"event:").is_some_and(|name| {
+        name.trim_ascii()
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
+    })
+}
+
 struct Recorder {
     record: CallRecord,
     tokens: Tokens,
@@ -204,10 +254,12 @@ impl Recorder {
 
     fn scan_events(&mut self, lines: &[u8]) {
         for line in lines.split(|byte| *byte == b'\n') {
-            let Some(payload) = line.strip_prefix(b"data:") else {
+            let Some(payload) = line.trim_ascii().strip_prefix(b"data:") else {
                 continue;
             };
-            if let Ok(answer) = serde_json::from_slice::<Value>(payload.trim_ascii()) {
+            let payload = payload.trim_ascii();
+            self.record.success &= is_answer(payload);
+            if let Ok(answer) = serde_json::from_slice::<Value>(payload) {
                 if let Some(tokens) = Tokens::from_answer(&answer) {
                     self.tokens = tokens;
                 }
@@ -272,6 +324,7 @@ pub(crate) fn shared_answer(
                         Shape::Events(echo) => {
                             let out = echo.push(&chunk);
                             recorder.scan_events(&out);
+                            let out = local_events(&out);
                             if !out.is_empty() {
                                 return Ok(Some((
                                     Bytes::from(out),
@@ -294,18 +347,23 @@ pub(crate) fn shared_answer(
                             Shape::Opaque => Vec::new(),
                             Shape::Json(buffer) => {
                                 let buffer = std::mem::take(buffer);
-                                if let Ok(answer) = serde_json::from_slice::<Value>(&buffer) {
-                                    if let Some(tokens) = Tokens::from_answer(&answer) {
-                                        recorder.tokens = tokens;
-                                    }
+                                let answer: Value =
+                                    serde_json::from_slice(&buffer).unwrap_or_default();
+                                if let Some(tokens) = Tokens::from_answer(&answer) {
+                                    recorder.tokens = tokens;
                                 }
-                                crate::handlers::echo_in_json(&buffer, &recorder.record.alias)
-                                    .unwrap_or(buffer)
+                                if is_error(&answer) {
+                                    recorder.record.success = false;
+                                    failed().to_string().into_bytes()
+                                } else {
+                                    crate::handlers::echo_in_json(&buffer, &recorder.record.alias)
+                                        .unwrap_or(buffer)
+                                }
                             }
                             Shape::Events(echo) => {
                                 let rest = echo.finish();
                                 recorder.scan_events(&rest);
-                                rest
+                                local_events(&rest)
                             }
                         };
                         let outcome = if recorder.record.success {

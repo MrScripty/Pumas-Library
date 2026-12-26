@@ -124,7 +124,8 @@ versions for the user, so it does not own their advisories.
 the package versions present at the time. It is evidence, never an install
 constraint: the install dialog offers each record as a shortcut, and an
 installed runtime shows a record as its evidence only when its packages still
-carry the recorded versions. A Torch release does not
+carry the recorded versions. There is no record at present: those of Torch
+2.9.1 were outdated and were withdrawn. A Torch release does not
 declare one Python version for every install: its official wheels declare
 compatible Python ABI and platform tags. For an upstream release, Pumas
 provisions the newest stable native CPython candidate from its pinned provider

@@ -72,6 +72,18 @@ impl RetrySource {
                 } else {
                     "desktop-v1"
                 };
+                // A retry continues after the bytes it kept.
+                let offset = request
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("range: bytes=")?
+                            .split('-')
+                            .next()?
+                            .parse()
+                            .ok()
+                    })
+                    .unwrap_or(0_usize);
                 captured.lock().unwrap().push(request);
                 let mode = m.load(Ordering::SeqCst);
                 if !head && (mode == 1 || (mode == 3 && auxiliary)) {
@@ -79,10 +91,14 @@ impl RetrySource {
                     continue;
                 }
                 let bytes = if auxiliary { b"{}".to_vec() } else { gguf() };
-                write!(socket,"HTTP/1.1 {}\r\nContent-Length: {}\r\n{}Last-Modified: Wed, 01 Jan 2025 00:00:00 GMT\r\nx-amz-version-id: {}\r\nETag: \"selected\"\r\nConnection: close\r\n\r\n",if head {"200 OK"} else {"206 Partial Content"},bytes.len(),if head {String::new()} else {format!("Content-Range: bytes 0-{}/{}\r\n",bytes.len()-1,bytes.len())},version).unwrap();
+                write!(socket,"HTTP/1.1 {}\r\nContent-Length: {}\r\n{}Last-Modified: Wed, 01 Jan 2025 00:00:00 GMT\r\nx-amz-version-id: {}\r\nETag: \"selected\"\r\nConnection: close\r\n\r\n",if head {"200 OK"} else {"206 Partial Content"},bytes.len()-offset,if head {String::new()} else {format!("Content-Range: bytes {offset}-{}/{}\r\n",bytes.len()-1,bytes.len())},version).unwrap();
                 if !head {
                     socket
-                        .write_all(if mode == 2 { &bytes[..1] } else { &bytes })
+                        .write_all(if mode == 2 {
+                            &bytes[offset..=offset]
+                        } else {
+                            &bytes[offset..]
+                        })
                         .unwrap();
                     socket.flush().unwrap();
                     if mode == 2 {

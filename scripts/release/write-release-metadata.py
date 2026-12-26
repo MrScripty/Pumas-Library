@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Describe every final candidate artifact; never grant publication acceptance."""
+"""Add the license, notices and checksums to a complete candidate; never grant publication acceptance."""
 
 import argparse
-import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -27,7 +26,7 @@ def release_metadata_filenames(plan, version):
     }
 
 
-def write_metadata(directory, build_id, repository=ROOT):
+def write_metadata(directory, repository=ROOT):
     directory, repository = Path(directory), Path(repository)
     version = json.loads((repository / "package.json").read_text(encoding="utf-8"))["version"]
     plan = json.loads(
@@ -39,7 +38,7 @@ def write_metadata(directory, build_id, repository=ROOT):
     metadata_names = release_metadata_filenames(plan, version)
     checksums_name = metadata_names["checksums"]
     # The existing checker has already collected the complete flat artifact set.
-    # Reject missing/foreign files here too before emitting partial descriptions.
+    # Reject missing/foreign files here too before writing partial metadata.
     present = {p.name for p in directory.iterdir() if p.name != checksums_name}
     if present != set(artifacts):
         raise ValueError("metadata requires the exact fresh artifact-plan inventory")
@@ -49,77 +48,13 @@ def write_metadata(directory, build_id, repository=ROOT):
             raise ValueError("metadata requires regular nonempty final artifacts")
     # The attribution generated for this build from the same checkout; the
     # generated files are attached, never committed.
-    inventories, notices = {}, []
+    notices = []
     for profile in release_attribution.PROFILES:
-        inventory, text = release_attribution.load_current(repository, profile)
-        inventories[profile] = inventory
+        _, text = release_attribution.load_current(repository, profile)
         notices.append(text.read_bytes())
     # No artifact bundles an inference runtime: Pumas downloads ONNX Runtime,
-    # llama.cpp and Torch on request, so SBOMs list none and the collected
-    # notices already describe them as downloaded, not bundled.
-    created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    for filename, artifact in sorted(artifacts.items()):
-        sha = digest(directory / filename)
-        profile = "s3" if artifact.get("variant") == "headless-inference" else "default"
-        packages = [
-            {
-                "name": "Pumas Library",
-                "SPDXID": "SPDXRef-Pumas",
-                "versionInfo": version,
-                "downloadLocation": "NOASSERTION",
-                "filesAnalyzed": False,
-                "licenseDeclared": "MIT",
-                "licenseConcluded": "NOASSERTION",
-                "copyrightText": "NOASSERTION",
-                "checksums": [{"algorithm": "SHA256", "checksumValue": sha}],
-                "sourceInfo": f"Artifact {artifact['id']}; target {artifact['target']}; build {build_id}",
-            }
-        ]
-        relationships = [
-            {
-                "spdxElementId": "SPDXRef-DOCUMENT",
-                "relationshipType": "DESCRIBES",
-                "relatedSpdxElement": "SPDXRef-Pumas",
-            }
-        ]
-        for index, dependency in enumerate(inventories[profile]["packages"]):
-            ident = f"SPDXRef-Dependency-{index}"
-            packages.append(
-                {
-                    "SPDXID": ident,
-                    "name": dependency["name"],
-                    "versionInfo": dependency["version"],
-                    "downloadLocation": dependency["source"],
-                    "filesAnalyzed": False,
-                    "licenseDeclared": "NOASSERTION",
-                    "licenseConcluded": "NOASSERTION",
-                    "copyrightText": "NOASSERTION",
-                    "sourceInfo": dependency["scope"]
-                    + "; declares "
-                    + str(dependency["license_declared"]),
-                }
-            )
-            relationships.append(
-                {
-                    "spdxElementId": "SPDXRef-Pumas",
-                    "relationshipType": "OTHER",
-                    "relatedSpdxElement": ident,
-                    "comment": "Attribution input closure; includes build-only/other-target packages. Not runtime inclusion proof.",
-                }
-            )
-        document = {
-            "spdxVersion": "SPDX-2.3",
-            "dataLicense": "CC0-1.0",
-            "SPDXID": "SPDXRef-DOCUMENT",
-            "name": filename,
-            "documentNamespace": "https://pumas-library.local/spdx/" + sha,
-            "creationInfo": {"created": created, "creators": ["Tool: pumas-release-metadata"]},
-            "comment": "Artifact-level inventory bound to final bytes. Extracted files and native transitive components are not exhaustively analyzed. Unsigned candidate; maintainer inspection/license review remains required.",
-            "packages": packages,
-            "relationships": relationships,
-        }
-        with (directory / (filename + ".spdx.json")).open("x", encoding="utf-8") as stream:
-            stream.write(json.dumps(document, indent=2) + "\n")
+    # llama.cpp and Torch on request, so the collected notices describe them
+    # as downloaded, not bundled.
     shutil.copyfile(repository / "LICENSE", directory / metadata_names["project-license"])
     (directory / metadata_names["third-party-notices"]).write_bytes(b"\n\n".join(notices))
     final = sorted(p for p in directory.iterdir() if p.name != checksums_name)
@@ -133,7 +68,6 @@ def write_metadata(directory, build_id, repository=ROOT):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--build-id", required=True)
     args = parser.parse_args()
 
     def git(*arguments):
@@ -143,7 +77,7 @@ def main():
 
     if git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("candidate metadata requires unchanged tracked source inputs")
-    write_metadata(args.directory, args.build_id)
+    write_metadata(args.directory)
 
 
 if __name__ == "__main__":

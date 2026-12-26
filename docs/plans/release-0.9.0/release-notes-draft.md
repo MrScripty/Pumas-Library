@@ -1,12 +1,7 @@
-# Pumas Library v0.9.0 (draft release notes)
+# Pumas Library v0.9.0 release notes
 
-> **Draft.** These notes are for the owner to review before tagging. They are
-> drawn from the
-> [changelog's 0.9.0 section](https://github.com/MrScripty/Pumas-Library/blob/main/CHANGELOG.md)
-> and the
-> [release plan's known limitations](https://github.com/MrScripty/Pumas-Library/blob/main/docs/plans/release-0.9.0/plan.md#known-limitations-for-the-release-notes).
-> When final, they move to `docs/release-notes-0.9.0.md` beside the
-> [0.8.2 notes](https://github.com/MrScripty/Pumas-Library/blob/main/docs/release-notes-0.8.2.md).
+> **Published 2026-12-24.** This is the text of the
+> [v0.9.0 release](https://github.com/MrScripty/Pumas-Library/releases/tag/v0.9.0).
 
 ![The Pumas Library 0.9.0 desktop app, split diagonally to show the dark theme on the left and the light theme on the right: the library lists language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, with the run panel open on a llama.cpp model](https://raw.githubusercontent.com/MrScripty/Pumas-Library/main/docs/images/pumas-library-hero.jpg)
 
@@ -79,6 +74,9 @@ install through the version manager.
   encoders are stored once. FLUX.3 Image Klein is proven live on an RTX 5090,
   both fully on the GPU and split between GPU and CPU. LTX-2.5 and
   MiniMax-H3-Image are included without a live proof (see Known limitations).
+
+  **FLUX.3 Image Klein works through the Pumas endpoint, but cannot be set
+  up in the desktop app yet.** See Known limitations for the steps.
 - **Strata** (new;
   [ADR 0012](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0012-strata-runtime.md),
   [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/strata.md),
@@ -437,6 +435,25 @@ size and a **Remove prepared files** action
   `custom_sigmas` list keeps the sampler's own schedule is also unproven.
   Only FLUX.3 Image Klein is proven live
   ([evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json)).
+- **FLUX.3 is set up through the endpoint, not the desktop app.** FLUX.3
+  Image Klein loads from three files: the diffusion model, a Qwen3-VL-4B
+  text encoder and the FLUX.2 VAE. The app has no screen for choosing them.
+  Until they are recorded, serving is refused with "declares no components".
+  To use FLUX.3:
+  1. Download all three into your library, and install and activate a
+     stable-diffusion.cpp build.
+  2. Record the files once by sending `set_model_components` to `POST /rpc`
+     at the Pumas address. The guide has a
+     [FLUX.3 example](https://github.com/MrScripty/Pumas-Library/blob/v0.9.0/docs/runtimes/stable-diffusion-cpp.md#declare-the-components).
+  3. Serve the model with a stable-diffusion.cpp preset. A llama.cpp preset
+     cannot load it.
+  4. Generate with `POST /v1/model-operations`, using the `image_generation`
+     capability ([contract](https://github.com/MrScripty/Pumas-Library/blob/v0.9.0/docs/contracts/model-operations-v1.md)).
+     `POST /v1/images/generations` does not serve stable-diffusion.cpp
+     models.
+
+  Other models on stable-diffusion.cpp need their files recorded the same
+  way.
 - **stable-diffusion.cpp on Windows and macOS.** Pumas's install, launch,
   health and stop handling is verified in CI against a stub; it has never
   run real sd.cpp or a GPU on these platforms
@@ -522,11 +539,10 @@ The release also carries:
 
 - `PumasLibrary_0.9.0_Checksums_SHA256.txt`, the SHA-256 of every other file;
 - `PumasLibrary_0.9.0_ThirdPartyNotices.txt`;
-- `LICENSE.txt`;
-- one `.spdx.json` inventory per download.
+- `LICENSE.txt`.
 
-That makes 35 assets in all. The release no longer carries a provenance
-(`_Provenance.jsonl`) file. The release scripts that build and check them
+That makes 19 files in all. The release no longer carries a provenance
+(`_Provenance.jsonl`) file or `.spdx.json` package lists. The release scripts that build and check them
 now read and write all text as UTF-8 on every platform, and a test guards
 every script
 ([#363](https://github.com/MrScripty/Pumas-Library/pull/363)).

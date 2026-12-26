@@ -19,15 +19,15 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 use serde_json::Value;
 use tokio::fs;
-use walkdir::WalkDir;
 
 use crate::config::NetworkConfig;
 use crate::error::{PumasError, Result};
 use crate::index::ModelIndex;
 use crate::model_library::download_store::PersistedDownload;
 use crate::model_library::{
-    resolve_model_type_with_rules, CustodyRefusal, InPlaceImportSpec, ModelLibraryWatcher,
-    ModelMetadata, ModelType, MutationTargets, ReclassifyPlacement, RepoFileTree,
+    has_download_leftovers, has_importable_model_files, resolve_model_type_with_rules,
+    CustodyRefusal, InPlaceImportSpec, ModelLibraryWatcher, ModelMetadata, ModelType,
+    MutationTargets, ReclassifyPlacement, RepoFileTree, ANOTHER_MODELS_FOLDER,
 };
 
 use super::runtime_tasks::{RuntimeTaskContext, RuntimeTasks};
@@ -582,7 +582,7 @@ pub(crate) async fn reconcile_required_model_index(
         .map(|_| ())
 }
 
-type ReconciliationReceiver = tokio::sync::oneshot::Receiver<Result<Result<Vec<(String, String)>>>>;
+type ReconciliationReceiver = tokio::sync::oneshot::Receiver<Result<Vec<(String, String)>>>;
 
 fn start_owned_reconciliation(
     primary: &PrimaryState,
@@ -600,12 +600,9 @@ fn start_reconciliation_with_inputs(
     run: ReconciliationRunToken,
 ) -> ReconciliationReceiver {
     let runtime_tasks = inputs.runtime_tasks.clone();
-    let started =
-        runtime_tasks.start_owned("reconcile local model library", move |context| async move {
-            settle_for_runtime_owner(
-                execute_reconciliation(inputs, scope, reason, run, context).await,
-            )
-        });
+    let started = runtime_tasks.start_repeatable("reconcile local model library", move |context| {
+        execute_reconciliation(inputs, scope, reason, run, context)
+    });
     match started {
         Ok(result) => result,
         Err(error) => {
@@ -614,33 +611,6 @@ fn start_reconciliation_with_inputs(
             result
         }
     }
-}
-
-/// Split a reconciliation outcome between its waiting caller and the runtime
-/// owner. Expected refusals reach a waiting caller as errors, while the owner
-/// observes a settled operation; only real failures fail the owned task (and
-/// with it, instance shutdown).
-fn settle_for_runtime_owner(
-    outcome: Result<Vec<(String, String)>>,
-) -> Result<Result<Vec<(String, String)>>> {
-    match outcome {
-        // Busy download custody is an expected authority conflict.
-        Err(error @ PumasError::DownloadRootBusy) => Ok(Err(error)),
-        // A copied publication that cannot be verified is refused and left
-        // unadopted for diagnosis. A background pass (for example one the
-        // file watcher starts after a folder is moved by hand) observes that
-        // state; it is not a failed operation.
-        Err(error @ PumasError::Validation { .. }) if is_unadopted_publication(&error) => {
-            tracing::warn!(%error, "Reconciliation left a copied publication unadopted");
-            Ok(Err(error))
-        }
-        Err(error) => Err(error),
-        Ok(changes) => Ok(Ok(changes)),
-    }
-}
-
-fn is_unadopted_publication(error: &PumasError) -> bool {
-    matches!(error, PumasError::Validation { field, .. } if field == "import_publication")
 }
 
 async fn execute_reconciliation(
@@ -708,7 +678,7 @@ async fn execute_reconciliation(
         Err(PumasError::DownloadRootBusy) if run.intent == ReconcileIntent::Opportunistic => {
             // The mutation authority refuses before acquiring a destructive
             // claim or changing bytes. Busy download custody is a deferred
-            // observation, not an unverified mutation that poisons shutdown.
+            // observation, not a failure.
             //
             // Only a held root (or a user action waiting for it) should end
             // a background pass here: a pass records each change download
@@ -726,11 +696,32 @@ async fn execute_reconciliation(
     }
 }
 
+/// Give empty space of the library index back to the disk. The instance owns the
+/// work, so shutdown waits for it, and nobody else does.
+pub(crate) fn start_index_upkeep(
+    runtime_tasks: &RuntimeTasks,
+    library: &crate::model_library::ModelLibrary,
+) {
+    let index = library.index().clone();
+    let started =
+        runtime_tasks.start_repeatable("keep the library index small", move |context| async move {
+            let owner = context.clone();
+            context
+                .run_blocking("shrink the library index", move || {
+                    index.keep_file_small(|| owner.owner_is_closing())
+                })
+                .await
+        });
+    if let Err(error) = started {
+        tracing::debug!(%error, "Library index upkeep was not admitted");
+    }
+}
+
 /// Admit startup inspection without changing startup behavior for empty stores.
 pub(crate) fn start_intent_reconciliation(primary: Arc<PrimaryState>) {
     let inputs = ReconciliationInputs::from(primary.as_ref());
     let runtime_tasks = inputs.runtime_tasks.clone();
-    let started = runtime_tasks.start_owned(
+    let started = runtime_tasks.start_repeatable(
         "inspect retained intents at startup",
         move |context| async move {
             if !inputs
@@ -1043,7 +1034,7 @@ fn schedule_desired_retry(inputs: ReconciliationInputs, needs_retry: bool) {
 async fn await_reconciliation(result: ReconciliationReceiver) -> Result<Vec<(String, String)>> {
     result.await.map_err(|_| {
         PumasError::Other("Model reconciliation ended before reporting its outcome".to_string())
-    })??
+    })?
 }
 
 /// Start a cross-platform model-library watcher and route events into reconciliation.
@@ -1278,21 +1269,6 @@ fn infer_in_place_spec(model_dir: PathBuf, model_id: &str) -> InPlaceImportSpec 
         license_status: None,
         source_unavailable: None,
     }
-}
-
-fn has_pending_download_artifacts(model_dir: &Path) -> bool {
-    WalkDir::new(model_dir)
-        .min_depth(1)
-        .max_depth(2)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .any(|entry| {
-            if !entry.file_type().is_file() {
-                return false;
-            }
-            let name = entry.file_name().to_string_lossy();
-            name.ends_with(".part") || name == ".pumas_download"
-        })
 }
 
 #[derive(Debug, Clone)]
@@ -1663,10 +1639,10 @@ async fn stage_partial_candidate(
     if path_exists(&metadata_path).await? {
         return Ok(());
     }
-    if !path_exists(&candidate.model_dir).await?
-        || !has_pending_download_artifacts(&candidate.model_dir)
-    {
-        let _ = primary.model_library.index().delete(&candidate.model_id);
+    if !path_exists(&candidate.model_dir).await? || !has_download_leftovers(&candidate.model_dir) {
+        primary
+            .model_library
+            .settle_unusable_model(&candidate.model_id, "its download left no unfinished files")?;
         return Ok(());
     }
 
@@ -1919,30 +1895,6 @@ async fn stage_partial_download_row_for_model(
     stage_partial_candidate(primary, context, candidate).await
 }
 
-fn has_importable_model_files(model_dir: &Path) -> bool {
-    WalkDir::new(model_dir)
-        .min_depth(1)
-        .max_depth(2)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .any(|entry| {
-            if !entry.file_type().is_file() {
-                return false;
-            }
-            let path = entry.path();
-            let filename = entry.file_name().to_string_lossy();
-            if filename == "metadata.json" || filename == "overrides.json" {
-                return false;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            crate::model_library::MODEL_FILE_EXTENSIONS.contains(&ext.as_str())
-        })
-}
-
 fn is_non_fatal_adoption_error(message: &str) -> bool {
     message.contains("No model files found in directory")
         || message.contains("Incomplete shard set")
@@ -1969,12 +1921,32 @@ async fn reconcile_model_scope(
     let model_dir = primary.model_library.library_root().join(model_id);
 
     if !path_exists(&model_dir).await? {
-        // Remove stale DB row if the model path no longer exists.
-        let _ = primary.model_library.index().delete(model_id)?;
+        primary
+            .model_library
+            .settle_unfound_model_id(model_id)
+            .await?;
         return Ok(Vec::new());
     }
 
     if path_exists(&model_dir.join("metadata.json")).await? {
+        let library = primary.model_library.clone();
+        let (scope_id, scope_dir) = (model_id.to_string(), model_dir.clone());
+        match context
+            .run_blocking("check whose folder a model has", move || {
+                library.refuse_another_models_folder(&scope_id, &scope_dir)
+            })
+            .await?
+        {
+            Err(PumasError::Validation { field, message }) if field == ANOTHER_MODELS_FOLDER => {
+                tracing::warn!(model_id, message, "Reconcile(model): left as it is");
+                primary.model_library.settle_unusable_model(
+                    model_id,
+                    "the folder of another model took its place",
+                )?;
+                return Ok(Vec::new());
+            }
+            outcome => outcome?,
+        }
         if primary
             .model_library
             .model_scope_is_current(&model_dir)
@@ -2043,15 +2015,18 @@ async fn reconcile_model_scope(
             .collect());
     }
 
-    if has_pending_download_artifacts(&model_dir) {
+    if has_download_leftovers(&model_dir) {
         // Partial downloads are indexed directly in SQLite as source-of-truth rows,
         // even when metadata.json is absent.
         stage_partial_download_row_for_model(primary, context, model_id, &model_dir).await?;
         return Ok(Vec::new());
     }
     if !has_importable_model_files(&model_dir) {
-        // Empty/non-model directory under library layout; remove any stale index row.
-        let _ = primary.model_library.index().delete(model_id);
+        // Empty/non-model directory under library layout.
+        primary
+            .model_library
+            .settle_unfound_model_id(model_id)
+            .await?;
         return Ok(Vec::new());
     }
 
@@ -2084,7 +2059,9 @@ async fn reconcile_model_scope(
             .error
             .unwrap_or_else(|| "model reconcile adoption failed".to_string());
         if is_non_fatal_adoption_error(&message) {
-            let _ = primary.model_library.index().delete(model_id);
+            primary
+                .model_library
+                .settle_unusable_model(model_id, &message)?;
             return Ok(Vec::new());
         }
         return Err(PumasError::Other(message));
@@ -2301,6 +2278,7 @@ async fn run_scope(
 
             let _ = primary.model_library.rebuild_index().await?;
             stage_partial_download_rows(primary, context).await?;
+            start_index_upkeep(&primary.runtime_tasks, &primary.model_library);
             Ok(reclassify.changes)
         }
         ReconcileScope::Model(model_id) => {
@@ -2314,7 +2292,10 @@ async fn run_scope(
                         .await? =>
                 {
                     tracing::debug!("Reconcile(model): {model_id} moved during reconciliation");
-                    let _ = primary.model_library.index().delete(model_id)?;
+                    primary
+                        .model_library
+                        .settle_unfound_model_id(model_id)
+                        .await?;
                     Ok(Vec::new())
                 }
                 result => result,
@@ -2327,36 +2308,6 @@ async fn run_scope(
 mod tests {
     use super::*;
     use tempfile::TempDir;
-
-    #[test]
-    fn unadopted_publication_refusal_settles_for_the_runtime_owner() {
-        let refusal = PumasError::Validation {
-            field: "import_publication".into(),
-            message: "Copied publication could not be verified; left unadopted for diagnosis"
-                .into(),
-        };
-        // The waiting caller still receives the refusal...
-        let settled = settle_for_runtime_owner(Err(refusal)).expect("owner sees a settled run");
-        assert!(matches!(
-            settled,
-            Err(PumasError::Validation { ref field, .. }) if field == "import_publication"
-        ));
-        assert!(matches!(
-            settle_for_runtime_owner(Err(PumasError::DownloadRootBusy)),
-            Ok(Err(PumasError::DownloadRootBusy))
-        ));
-        // ...while any other validation or failure still fails the owned task.
-        let other = PumasError::Validation {
-            field: "model_id".into(),
-            message: "bad".into(),
-        };
-        assert!(settle_for_runtime_owner(Err(other)).is_err());
-        assert!(settle_for_runtime_owner(Err(PumasError::Other("io".into()))).is_err());
-        assert!(matches!(
-            settle_for_runtime_owner(Ok(Vec::new())),
-            Ok(Ok(_))
-        ));
-    }
 
     #[test]
     fn desired_retry_wakes_coalesce_and_stop_after_three_attempts() {
@@ -3310,6 +3261,164 @@ mod tests {
             .is_none());
     }
 
+    /// An instance with its own registry, to see whether its entry goes.
+    async fn registered_instance() -> (TempDir, crate::PumasApi, crate::registry::LibraryRegistry) {
+        let temp = TempDir::new().unwrap();
+        let registry =
+            crate::registry::LibraryRegistry::open_at(&temp.path().join("registry.db")).unwrap();
+        let api = crate::PumasApi::builder(temp.path().join("root"))
+            .auto_create_dirs(true)
+            .with_registry(registry.clone())
+            .with_hf_client(false)
+            .with_process_manager(false)
+            .with_connectivity_probe(false)
+            // Only the scans that a test starts.
+            .with_model_library_watcher(false)
+            .build()
+            .await
+            .unwrap();
+        assert_eq!(registry.list_instances().unwrap().len(), 1);
+        (temp, api, registry)
+    }
+
+    async fn start_scan(api: &crate::PumasApi, scope: ReconcileScope) -> ReconciliationReceiver {
+        let primary = api.primary();
+        let StartOutcome::Started(run) = primary
+            .reconciliation
+            .try_start(&scope, ReconcileIntent::Forced)
+            .await
+        else {
+            panic!("no other scan runs");
+        };
+        start_owned_reconciliation(primary, scope, "test", run)
+    }
+
+    #[tokio::test]
+    async fn closing_during_a_scan_releases_the_instance() {
+        let (_temp, api, registry) = registered_instance().await;
+        let model_id = "llm/test/new";
+        let folder = api.primary().model_library.library_root().join(model_id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("new.gguf"), b"GGUF").unwrap();
+        // Nothing here yields to the scan, so it runs only after the close and
+        // is refused the work that adopts the model.
+        let scan = start_scan(&api, ReconcileScope::Model(model_id.into())).await;
+        api.primary().runtime_tasks.close();
+        let error = scan.await.unwrap().unwrap_err().to_string();
+        assert!(error.contains("runtime task owner is closed"), "{error}");
+        api.shutdown_instance().await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_failed_earlier_does_not_block_closing() {
+        let (_temp, api, registry) = registered_instance().await;
+        *api.primary()
+            .reconciliation
+            .cleanup_observer
+            .lock()
+            .unwrap() = Some(Arc::new(|_| panic!("synthetic scan failure")));
+        assert!(start_scan(&api, ReconcileScope::AllModels)
+            .await
+            .await
+            .unwrap()
+            .is_err());
+        // A file where a model's folder belongs.
+        #[cfg(unix)]
+        {
+            let family = api.primary().model_library.library_root().join("llm/test");
+            std::fs::create_dir_all(&family).unwrap();
+            std::fs::write(family.join("stray.gguf"), b"GGUF").unwrap();
+            let scan = start_scan(&api, ReconcileScope::Model("llm/test/stray.gguf".into()));
+            assert!(scan.await.await.unwrap().is_err());
+        }
+        // A model that is still being copied into the library: its header is
+        // cut off.
+        let copied = api
+            .primary()
+            .model_library
+            .library_root()
+            .join("llm/test/copied");
+        std::fs::create_dir_all(&copied).unwrap();
+        let mut cut_off = 4096_u64.to_le_bytes().to_vec();
+        cut_off.extend(br#"{"model.embed_tokens.weight":"#);
+        std::fs::write(copied.join("model.safetensors"), cut_off).unwrap();
+        let scan = start_scan(&api, ReconcileScope::Model("llm/test/copied".into()));
+        assert!(scan.await.await.unwrap().is_err());
+        assert!(!copied.join("metadata.json").exists());
+        // Folders that Pumas cannot write to: a new model, and a known one
+        // whose record a scan would update.
+        #[cfg(unix)]
+        for known in [false, true] {
+            use std::os::unix::fs::PermissionsExt;
+            let id = format!("llm/test/read-only-{known}");
+            let folder = api.primary().model_library.library_root().join(&id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("model.onnx"), b"data").unwrap();
+            let record = folder.join("metadata.json");
+            if known {
+                let metadata = ModelMetadata {
+                    model_id: Some(id.clone()),
+                    model_type: Some("llm".into()),
+                    family: Some("test".into()),
+                    ..Default::default()
+                };
+                std::fs::write(&record, serde_json::to_vec(&metadata).unwrap()).unwrap();
+            }
+            let before = std::fs::read(&record).ok();
+            let access = |mode| {
+                std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            access(0o555);
+            // Permissions do not stop root.
+            let probe = folder.join("probe");
+            if std::fs::write(&probe, b"").is_ok() {
+                access(0o755);
+                std::fs::remove_dir_all(&folder).unwrap();
+                continue;
+            }
+            let scan = start_scan(&api, ReconcileScope::Model(id)).await.await;
+            access(0o755);
+            let error = scan.unwrap().unwrap_err().to_string();
+            assert!(error.contains("metadata.json"), "{error}");
+            assert_eq!(std::fs::read(&record).ok(), before);
+        }
+        let _ = start_scan(&api, ReconcileScope::AllModels).await.await;
+        api.shutdown_instance().await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_instance_stays_registered_while_a_scan_still_works() {
+        let (_temp, api, registry) = registered_instance().await;
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let entered_tx = StdMutex::new(Some(entered_tx));
+        let release_rx = StdMutex::new(release_rx);
+        *api.primary()
+            .reconciliation
+            .cleanup_observer
+            .lock()
+            .unwrap() = Some(Arc::new(move |phase| {
+            if matches!(phase, CleanupPhase::Entered) {
+                let _ = entered_tx.lock().unwrap().take().unwrap().send(());
+                let _ = release_rx.lock().unwrap().recv();
+            }
+        }));
+        drop(start_scan(&api, ReconcileScope::AllModels).await);
+        entered_rx.await.unwrap();
+        let mut closing = Box::pin(api.shutdown_instance());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut closing)
+                .await
+                .is_err()
+        );
+        assert_eq!(registry.list_instances().unwrap().len(), 1);
+        drop(release_tx);
+        closing.await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn rebuild_propagates_blocking_cleanup_failure_and_allows_retry() {
         let temp = TempDir::new().unwrap();
@@ -3644,7 +3753,7 @@ mod tests {
         std::fs::create_dir_all(&model_dir).unwrap();
         std::fs::write(model_dir.join("model.gguf.part"), b"partial").unwrap();
 
-        assert!(has_pending_download_artifacts(&model_dir));
+        assert!(has_download_leftovers(&model_dir));
         assert!(!has_importable_model_files(&model_dir));
     }
 
@@ -3655,7 +3764,7 @@ mod tests {
         std::fs::create_dir_all(&model_dir).unwrap();
         std::fs::write(model_dir.join("model.gguf"), b"ok").unwrap();
 
-        assert!(!has_pending_download_artifacts(&model_dir));
+        assert!(!has_download_leftovers(&model_dir));
         assert!(has_importable_model_files(&model_dir));
     }
 
@@ -3737,6 +3846,249 @@ mod tests {
             .contains_key(".tmp_import_discovery-regression/config/tokenizer_config.json"));
         assert!(primary.model_library.index().list_all().unwrap().is_empty());
         assert_eq!(std::fs::read(config).unwrap(), b"{}");
+    }
+
+    /// Starting, scanning, reconciling and rebuilding an unchanged library any
+    /// number of times leaves the index file byte for byte as large, with the
+    /// same rows and the same row numbers.
+    #[tokio::test]
+    async fn an_unchanged_library_never_grows_its_index() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let inputs = ReconciliationInputs::from(primary.as_ref());
+        let library = &primary.model_library;
+        let add = |id: &str, files: &[(&str, &str)], metadata: Option<ModelMetadata>| {
+            let dir = library.library_root().join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, content) in files {
+                std::fs::write(dir.join(name), content).unwrap();
+            }
+            if let Some(mut metadata) = metadata {
+                let parts: Vec<_> = id.split('/').collect();
+                metadata.model_id = Some(id.into());
+                metadata.model_type = Some(parts[0].into());
+                metadata.family = Some(parts[1].into());
+                metadata.cleaned_name = Some(parts[2].into());
+                metadata.official_name = Some(parts[2].into());
+                std::fs::write(
+                    dir.join("metadata.json"),
+                    serde_json::to_vec(&metadata).unwrap(),
+                )
+                .unwrap();
+            }
+            dir
+        };
+        let two_hashes = ModelMetadata {
+            hashes: Some(crate::models::ModelHashes {
+                sha256: Some("aa".into()),
+                blake3: Some("bb".into()),
+            }),
+            ..Default::default()
+        };
+        add(
+            "llm/family/plain",
+            &[("model.gguf", "x")],
+            Some(two_hashes.clone()),
+        );
+        add(
+            "llm/family/edited",
+            &[("model.gguf", "y")],
+            Some(two_hashes),
+        );
+        // Pumas attaches this model's runtime binding by itself.
+        add(
+            "audio/kittenml/kitten-tts-mini-0_8",
+            &[
+                (
+                    "config.json",
+                    r#"{"name":"Kitten TTS Mini","model_file":"kitten.onnx","voices":"voices.npz",
+                        "voice_aliases":{"Bella":"expr-voice-2-f","Leo":"expr-voice-5-m"}}"#,
+                ),
+                ("kitten.onnx", "onnx"),
+                ("voices.npz", "voices"),
+            ],
+            Some(ModelMetadata {
+                schema_version: Some(2),
+                repo_id: Some("KittenML/kitten-tts-mini-0.8".into()),
+                ..Default::default()
+            }),
+        );
+        add(
+            "llm/family/unfinished",
+            &[
+                ("model.gguf.part", "z"),
+                (".pumas_download", r#"{"repo_id":"family/unfinished"}"#),
+            ],
+            None,
+        );
+        let gone = add(
+            "llm/family/gone",
+            &[("model.gguf", "w")],
+            Some(ModelMetadata::default()),
+        );
+        library.rebuild_index().await.unwrap();
+        library.index().give_person_records("llm/family/edited");
+        std::fs::remove_dir_all(gone).unwrap();
+
+        let path = library.index().db_path().to_path_buf();
+        let round = || async {
+            // What a start does to the index, then every pass over the library.
+            drop(ModelIndex::new(&path).unwrap());
+            library.rebuild_index().await.unwrap();
+            library
+                .deep_scan_rebuild(false, Some(|_| ()))
+                .await
+                .unwrap();
+            let run = inputs.clone();
+            primary
+                .runtime_tasks
+                .run_owned("reconcile everything", move |context| async move {
+                    run_scope(
+                        &run,
+                        &context,
+                        &ReconcileScope::AllModels,
+                        false,
+                        ReconcileIntent::Forced,
+                    )
+                    .await
+                })
+                .await
+                .unwrap();
+            library.index().checkpoint_wal().unwrap();
+        };
+        // The first rounds settle what a new library still has to learn.
+        round().await;
+        round().await;
+        let observer = rusqlite::Connection::open(&path).unwrap();
+        let observe = || {
+            let number =
+                |sql: &str| -> i64 { observer.query_row(sql, [], |row| row.get(0)).unwrap() };
+            let mut tables = observer
+                .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+                .unwrap();
+            let mut rows: Vec<String> = tables
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|name| {
+                    let name = name.unwrap();
+                    format!(
+                        "{name}: {}",
+                        number(&format!("SELECT COUNT(*) FROM \"{name}\""))
+                    )
+                })
+                .collect();
+            let mut sequences = observer
+                .prepare("SELECT name || ' at ' || seq FROM sqlite_sequence ORDER BY name")
+                .unwrap();
+            rows.extend(
+                sequences
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .map(|row| row.unwrap()),
+            );
+            rows.push(format!(
+                "bytes: {}",
+                std::fs::metadata(&path).unwrap().len()
+            ));
+            rows
+        };
+        let before = observe();
+        assert!(before.iter().any(|row| row == "models: 5"), "{before:?}");
+        assert!(before
+            .iter()
+            .any(|row| row == "model_dependency_bindings: 2"));
+        for _ in 0..10 {
+            round().await;
+        }
+        assert_eq!(observe(), before);
+        primary.runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    /// A person's records survive every way a reconciliation finds a model's
+    /// files gone; a row nobody edited is kept too, unless it only stood for
+    /// a download that never finished.
+    #[tokio::test]
+    async fn reconciliation_never_drops_the_records_of_a_model_without_files() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let inputs = ReconciliationInputs::from(primary.as_ref());
+        let library = &primary.model_library;
+        let context = primary.runtime_tasks.clone();
+        let index_row = |id: &str, match_source: &str| {
+            let metadata = ModelMetadata {
+                model_id: Some(id.into()),
+                model_type: Some("llm".into()),
+                match_source: Some(match_source.into()),
+                ..Default::default()
+            };
+            library
+                .upsert_index_from_metadata(&library.library_root().join(id), &metadata)
+                .unwrap();
+        };
+        // No folder, an emptied folder, and a folder left with one shard.
+        let cases = [
+            ("llm/family/gone", None),
+            ("llm/family/emptied", Some("notes.txt")),
+            (
+                "llm/family/one-shard",
+                Some("model-00001-of-00002.safetensors"),
+            ),
+        ];
+        for (id, file) in cases {
+            index_row(id, "manual");
+            library.index().give_person_records(id);
+            if let Some(file) = file {
+                let dir = library.library_root().join(id);
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join(file), b"x").unwrap();
+            }
+            let before = library.index().record_rows(id);
+            let scope = id.to_string();
+            let run = inputs.clone();
+            context
+                .run_owned("reconcile without files", move |context| async move {
+                    reconcile_model_scope(&run, &context, &scope, true).await
+                })
+                .await
+                .unwrap();
+            assert_eq!(library.index().record_rows(id), before, "{id}");
+        }
+
+        // An unfinished download that is gone: a row with a person's records
+        // stays, and one without them leaves the list.
+        for (id, edited) in [
+            ("llm/family/partial-edited", true),
+            ("llm/family/partial", false),
+        ] {
+            index_row(id, "download_partial");
+            if edited {
+                library.index().give_person_records(id);
+            }
+            let before = library.index().record_rows(id);
+            let candidate = PartialDownloadCandidate {
+                model_id: id.into(),
+                model_dir: library.library_root().join(id),
+                repo_id: None,
+                model_type_hint: None,
+                pipeline_tag_hint: None,
+                family: None,
+                official_name: None,
+                expected_files: Vec::new(),
+                created_at: None,
+            };
+            let run = inputs.clone();
+            context
+                .run_owned("stage a partial that is gone", move |context| async move {
+                    stage_partial_candidate(&run, &context, candidate).await
+                })
+                .await
+                .unwrap();
+            assert_eq!(library.index().record_rows(id), before, "{id}");
+            assert_eq!(library.index().get(id).unwrap().is_some(), edited, "{id}");
+        }
+        primary.runtime_tasks.shutdown_owned().await.unwrap();
     }
 
     #[tokio::test]

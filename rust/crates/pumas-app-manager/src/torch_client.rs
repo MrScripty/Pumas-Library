@@ -739,6 +739,8 @@ pub enum TorchOperationError {
     OutOfMemory,
     /// The operation stopped (client disconnect or cancellation).
     Cancelled,
+    /// The model failed on input it was given, with the sidecar's reason.
+    ModelFailure(String),
     /// The sidecar reported an unclassified failure.
     BackendFailure,
     /// The sidecar response was not the operation's typed result.
@@ -760,6 +762,7 @@ impl TorchOperationError {
             Self::InvalidRequest(_) => "invalid_request",
             Self::OutOfMemory => "out_of_memory",
             Self::Cancelled => "cancelled",
+            Self::ModelFailure(_) => "model_failure",
             Self::BackendFailure => "backend_failure",
             Self::InvalidBackendResult => "invalid_backend_result",
             Self::Transport => "transport",
@@ -773,6 +776,7 @@ impl std::fmt::Display for TorchOperationError {
         match self {
             Self::InvalidRequest(reason) => write!(f, "invalid_request: {reason}"),
             Self::Unavailable(reason) => write!(f, "unavailable: {reason}"),
+            Self::ModelFailure(reason) => write!(f, "model_failure: {reason}"),
             other => f.write_str(other.code()),
         }
     }
@@ -821,6 +825,10 @@ fn decode_operation_error(status: reqwest::StatusCode, body: &[u8]) -> TorchOper
                     .collect(),
             )
         }
+        Some("model_failure") => match field("message") {
+            Some(reason) => TorchOperationError::ModelFailure(reason.chars().take(512).collect()),
+            None => TorchOperationError::BackendFailure,
+        },
         _ => TorchOperationError::BackendFailure,
     }
 }
@@ -2823,6 +2831,30 @@ mod tests {
             .await
             .unwrap()
             .starts_with("post /api/audio/transcriptions "));
+    }
+
+    #[test]
+    fn a_speech_model_that_does_not_process_a_recording_answers_with_the_reason() {
+        let reason = "SomeModel could not process the recording";
+        for (code, expected) in [
+            (
+                "package_unavailable",
+                TorchOperationError::Unavailable(reason.into()),
+            ),
+            (
+                "model_failure",
+                TorchOperationError::ModelFailure(reason.into()),
+            ),
+        ] {
+            let body = serde_json::json!({"detail": {"code": code, "message": reason}});
+            assert_eq!(
+                decode_operation_error(
+                    reqwest::StatusCode::BAD_GATEWAY,
+                    body.to_string().as_bytes(),
+                ),
+                expected
+            );
+        }
     }
 
     #[test]

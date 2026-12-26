@@ -70,9 +70,9 @@ mod system;
 pub use builder::PumasApiBuilder;
 pub use declarations::DeclarationResolution;
 pub(crate) use reconciliation::{
-    reconcile_on_demand, reconcile_required_model_index, start_intent_reconciliation,
-    start_model_library_watcher, ReconcileScope, ReconciliationCoordinator, WatcherWriteSuppressor,
-    WATCHER_WRITE_SUPPRESSION_TTL,
+    reconcile_on_demand, reconcile_required_model_index, start_index_upkeep,
+    start_intent_reconciliation, start_model_library_watcher, ReconcileScope,
+    ReconciliationCoordinator, WatcherWriteSuppressor, WATCHER_WRITE_SUPPRESSION_TTL,
 };
 pub(crate) use runtime_tasks::{RuntimeTaskContext, RuntimeTasks};
 pub(crate) use state::PrimaryState;

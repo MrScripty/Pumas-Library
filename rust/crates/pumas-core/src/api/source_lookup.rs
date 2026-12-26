@@ -217,6 +217,7 @@ async fn eligible_records(library: &ModelLibrary) -> crate::Result<Vec<String>> 
         .list_models()
         .await?
         .into_iter()
+        .filter(|record| !record.files_missing())
         .filter(|record| {
             serde_json::from_value::<ModelMetadata>(record.metadata.clone())
                 .is_ok_and(|metadata| is_selected(&metadata, RecordSelection::NeverLookedUp))

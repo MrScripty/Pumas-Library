@@ -555,7 +555,7 @@ async fn admitted_watcher_callback_updates_index_and_drains_before_reopen() {
     let callback =
         pumas_library::model_library::test_support::watcher_callback_fixture(&api, Box::new(|| {}));
     // The stale row exists only in SQLite; native watcher DB events are filtered.
-    // This callback must actually run reconciliation to remove it.
+    // This callback must actually run reconciliation to mark it as missing.
     std::thread::spawn(move || callback(vec![missing]))
         .join()
         .unwrap();
@@ -566,9 +566,10 @@ async fn admitted_watcher_callback_updates_index_and_drains_before_reopen() {
     assert_eq!(update.model_id, model_id);
     assert_eq!(
         update.change_kind,
-        pumas_library::models::ModelLibraryChangeKind::ModelRemoved
+        pumas_library::models::ModelLibraryChangeKind::MetadataModified
     );
-    assert!(api.model_library().index().get(model_id).unwrap().is_none());
+    let kept = api.model_library().index().get(model_id).unwrap().unwrap();
+    assert!(kept.files_missing());
     api.shutdown_instance().await.unwrap();
     drop(updates);
     drop(api);

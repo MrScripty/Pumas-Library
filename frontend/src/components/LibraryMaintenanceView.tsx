@@ -14,6 +14,7 @@ import { SourceLookupPanel } from './SourceLookupPanel';
 import { S3SavedSourcesPanel } from './S3SavedSourcesPanel';
 import { GeneratedArtifactsPanel } from './GeneratedArtifactsPanel';
 import { HfCacheSizePanel } from './HfCacheSizePanel';
+import { LocalOllamaPanel } from './LocalOllamaPanel';
 
 interface LibraryMaintenanceViewProps {
   /** The page is on screen. It stays mounted while hidden so panel runs keep going. */
@@ -21,10 +22,14 @@ interface LibraryMaintenanceViewProps {
   /** Active version tag for the link health check. */
   activeVersion?: string | null;
   onModelsImported?: () => Promise<void> | void;
+  /** The build runs models itself, so it may have run a local Ollama. */
+  runsModels?: boolean;
+  /** Opens an engine's page at its versions. */
+  onOpenRuntimeInstall?: (appId: string) => void;
   onBack: () => void;
 }
 
-export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImported, onBack }: LibraryMaintenanceViewProps) {
+export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImported, runsModels = false, onOpenRuntimeInstall, onBack }: LibraryMaintenanceViewProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   // The control that opened this page is now hidden, so focus starts at its heading.
@@ -61,6 +66,7 @@ export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImporte
           <S3SavedSourcesPanel onImported={onModelsImported} />
           <GeneratedArtifactsPanel />
           <HfCacheSizePanel />
+          {runsModels && <LocalOllamaPanel isShown={isShown} onOpenRuntimeInstall={onOpenRuntimeInstall} />}
         </div>
       </div>
     </>

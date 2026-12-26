@@ -106,6 +106,8 @@ export interface ModelRuntimeRoute {
   model_id: string;
   profile_id?: string | null;
   auto_load: boolean;
+  /** The name clients call the model by when a serve request gives none. */
+  model_alias?: string | null;
 }
 
 // Declared once by the backend (`RuntimeProfileStatus`) and generated.

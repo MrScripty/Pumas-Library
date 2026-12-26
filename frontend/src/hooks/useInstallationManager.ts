@@ -139,8 +139,8 @@ export function useInstallationManager({
   activeInstall = null,
   onRefreshVersions,
 }: UseInstallationManagerOptions): UseInstallationManagerResult {
-  const resolvedAppId = appId ?? 'ollama';
-  const isEnabled = enabled;
+  const resolvedAppId = appId ?? '';
+  const isEnabled = enabled && resolvedAppId !== '';
   const [installingTag, setInstallingTag] = useState<string | null>(null);
   const [installationProgress, setInstallationProgress] = useState<InstallationProgress | null>(null);
   const [installNetworkStatus, setInstallNetworkStatus] = useState<InstallNetworkStatus>('idle');

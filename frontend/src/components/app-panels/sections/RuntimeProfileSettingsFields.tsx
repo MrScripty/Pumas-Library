@@ -221,8 +221,7 @@ function EndpointFields({
         />
         {isManagedProfile && (
           <span className="block text-[hsl(var(--launcher-text-muted)/0.75)]">
-            Leave blank for a unique auto-assigned port. Do not reuse 11434 unless replacing the
-            default Ollama profile.
+            Leave blank for a unique auto-assigned port.
           </span>
         )}
       </label>

@@ -87,13 +87,14 @@ pub(super) async fn spawn_runtime() -> (String, Seen) {
 pub(super) async fn serve(api: &PumasApi, endpoint: &str, id: &str, alias: &str) {
     let profile = RuntimeProfileId::parse(alias).unwrap();
     let endpoint = RuntimeEndpointUrl::parse(endpoint).unwrap();
-    let mut config = RuntimeProfileConfig::default_ollama();
-    config.profile_id = profile.clone();
-    config.provider = RuntimeProviderId::LlamaCpp;
-    config.provider_mode = RuntimeProviderMode::LlamaCppDedicated;
+    let mut config = RuntimeProfileConfig::managed(
+        profile.clone(),
+        RuntimeProviderId::LlamaCpp,
+        RuntimeProviderMode::LlamaCppDedicated,
+        alias,
+    );
     config.management_mode = RuntimeManagementMode::External;
     config.endpoint_url = Some(endpoint.clone());
-    config.port = None;
     api.upsert_runtime_profile(config).await.unwrap();
     api.record_served_model(ServedModelStatus {
         model_id: id.into(),

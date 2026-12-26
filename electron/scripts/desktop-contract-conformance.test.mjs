@@ -1053,7 +1053,7 @@ test('update-stream payloads made by Rust decode exactly and stay closed', () =>
     models: [{...model, modelCard: {...model.modelCard, anything: [1, 'two']}}]}).status, 'valid');
   // The engine answer: chat engines run a text GGUF, the 3D engine refuses its task.
   assert.deepEqual(model.runtimeProviders.filter((entry) => entry.runnable).map((entry) => entry.provider),
-    ['ollama', 'llama_cpp']);
+    ['llama_cpp']);
   const trellis = model.runtimeProviders.find((entry) => entry.provider === 'trellis_cpp');
   assert.equal(trellis.refusal.code, 'unsupported_task');
   assert.equal(model.servingTask.state, 'known');
@@ -1284,7 +1284,7 @@ test('model-library and link requests never admit what the backend refuses (SF-0
     'every method has an admitted canonical request');
 });
 
-test('runtime, serving, model-operation, artifact, Ollama, plugin and version replies made by Rust decode exactly and stay closed', () => {
+test('runtime, serving, model-operation, artifact, local Ollama, plugin and version replies made by Rust decode exactly and stay closed', () => {
   const replies = [
     ['disk_space', contract.decodeDiskSpaceResponse],
     ['launcher_version', contract.decodeLauncherVersionOutcome],
@@ -1329,10 +1329,8 @@ test('runtime, serving, model-operation, artifact, Ollama, plugin and version re
     ['generated_artifacts_refused', contract.decodeGeneratedArtifactsReply],
     ['generated_artifact_deleted', contract.decodeDeleteGeneratedArtifactReply],
     ['generated_artifact_not_deleted', contract.decodeDeleteGeneratedArtifactReply],
-    ['ollama_models', contract.decodeOllamaModelsOutcome],
-    ['ollama_running_models', contract.decodeOllamaRunningModelsOutcome],
-    ['ollama_model_created', contract.decodeOllamaCreateModelOutcome],
-    ['ollama_model_refused', contract.decodeOllamaCreateModelOutcome],
+    ['local_ollama.removal', contract.decodeLocalOllamaRemovalOutcome],
+    ['local_ollama.versions_removed', contract.decodeLocalOllamaVersionsRemovedOutcome],
     ['release_size', contract.decodeReleaseSize],
     ['release_size_archive_only', contract.decodeReleaseSize],
   ];
@@ -1350,11 +1348,10 @@ test('runtime, serving, model-operation, artifact, Ollama, plugin and version re
   }
   // Envelopes whose producer always succeeds, and a refusal without its reason.
   for (const [value, decode] of [
-    [{...fixtures.ollama_models, success: false}, contract.decodeOllamaModelsOutcome],
+    [{...fixtures.local_ollama.removal, success: false}, contract.decodeLocalOllamaRemovalOutcome],
     [{...fixtures.plugins, success: false}, contract.decodePluginsOutcome],
     [{success: false}, contract.decodeOperationStatusOutcome],
     [{success: true, error: 'contradiction'}, contract.decodeOperationStatusOutcome],
-    [{success: false}, contract.decodeOllamaCreateModelOutcome],
     [{deleted: false}, contract.decodeDeleteGeneratedArtifactReply],
     [{error: {code: 'unknown', message: 'x'}}, contract.decodeGeneratedArtifactsReply],
     [{...fixtures.release_size, total_size: -1}, contract.decodeReleaseSize],

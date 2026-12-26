@@ -9,7 +9,7 @@ function profile(id: string, provider: RuntimeProfileConfig['provider']): Runtim
   return {
     profile_id: id,
     provider,
-    provider_mode: provider === 'llama_cpp' ? 'llama_cpp_router' : 'ollama_serve',
+    provider_mode: provider === 'llama_cpp' ? 'llama_cpp_router' : 'torch_serve',
     management_mode: 'managed',
     name: id,
     enabled: true,
@@ -36,18 +36,17 @@ describe('projectEngines', () => {
     profiles: [profile('llama', 'llama_cpp')],
     statuses: [],
     servedModels: [],
-    installedVersionsByAppId: { 'llama-cpp': ['b1'], ollama: [] },
+    installedVersionsByAppId: { 'llama-cpp': ['b1'], torch: [] },
     legacyIconStates: {},
     theme: 'dark' as const,
   };
 
   it('lists every registered provider in registry order with the name and image the backend gives', () => {
     const engines = projectEngines(base);
-    expect(engines.map((engine) => engine.provider)).toEqual(['ollama', 'llama_cpp', 'onnx_runtime', 'torch']);
-    expect(engines.map((engine) => engine.name)).toEqual(['Ollama', 'llama.cpp', 'ONNX Runtime', 'Torch']);
-    expect(engines[1]?.description).toBe('Native GGUF runtime and OpenAI-compatible model server');
+    expect(engines.map((engine) => engine.provider)).toEqual(['llama_cpp', 'onnx_runtime', 'torch']);
+    expect(engines.map((engine) => engine.name)).toEqual(['llama.cpp', 'ONNX Runtime', 'Torch']);
+    expect(engines[0]?.description).toBe('Native GGUF runtime and OpenAI-compatible model server');
     expect(engines.map((engine) => engine.iconSrc)).toEqual([
-      './ollama-icon.svg',
       './llama-cpp-icon.svg',
       './onnx-runtime-icon.svg',
       './torch-icon.svg',
@@ -85,16 +84,16 @@ describe('projectEngines', () => {
   });
 
   it('derives state from installed versions, preset statuses and the shell-started process', () => {
-    expect(projectEngines(base).map((engine) => engine.state)).toEqual(['missing', 'stopped', 'stopped', 'stopped']);
+    expect(projectEngines(base).map((engine) => engine.state)).toEqual(['stopped', 'stopped', 'missing']);
     const running = projectEngines({ ...base, statuses: [{ profile_id: 'llama', state: 'running', endpoint_url: 'http://x' }] });
-    expect(running[1]?.state).toBe('running');
-    expect(running[1]?.endpointUrl).toBe('http://x');
+    expect(running[0]?.state).toBe('running');
+    expect(running[0]?.endpointUrl).toBe('http://x');
     const failed = projectEngines({ ...base, statuses: [{ profile_id: 'llama', state: 'failed', last_error: 'port busy' }] });
-    expect(failed[1]?.state).toBe('error');
-    expect(failed[1]?.pip).toBe('error');
-    expect(failed[1]?.lastError).toBe('port busy');
-    const legacy = projectEngines({ ...base, legacyIconStates: { ollama: 'running' } });
-    expect(legacy[0]?.state).toBe('running');
+    expect(failed[0]?.state).toBe('error');
+    expect(failed[0]?.pip).toBe('error');
+    expect(failed[0]?.lastError).toBe('port busy');
+    const legacy = projectEngines({ ...base, legacyIconStates: { torch: 'running' } });
+    expect(legacy[2]?.state).toBe('running');
   });
 
   it('keeps only active served rows, shows the loaded dot and treats a loaded model as running', () => {
@@ -102,9 +101,9 @@ describe('projectEngines', () => {
       ...base,
       servedModels: [served({}), served({ model_id: 'llm/b', load_state: 'failed' })],
     });
-    expect(engines[1]?.served.map((row) => row.model_id)).toEqual(['llm/a']);
-    expect(engines[1]?.pip).toBe('loaded');
-    const llama = engines[1];
+    expect(engines[0]?.served.map((row) => row.model_id)).toEqual(['llm/a']);
+    expect(engines[0]?.pip).toBe('loaded');
+    const llama = engines[0];
     if (!llama) throw new ValidationError('missing llama.cpp engine', 'engines');
     expect(engineStateText(llama)).toBe('Running, 1 loaded');
   });
@@ -121,7 +120,7 @@ describe('served memory attribution', () => {
   });
 
   it('sums an engine’s attributed memory per pool', () => {
-    const [, llama] = projectEngines({
+    const [llama] = projectEngines({
       providers: TEST_RUNTIME_PROVIDERS,
       profiles: [],
       statuses: [],

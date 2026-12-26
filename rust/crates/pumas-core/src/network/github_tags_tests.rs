@@ -820,7 +820,7 @@ async fn a_listing_of_an_older_schema_of_its_repository_is_refreshed() {
         ttl: 3600,
         releases: Vec::new(),
     };
-    for repo in [REPO, AppId::Ollama.github_repo()] {
+    for repo in [REPO, AppId::SdCpp.github_repo()] {
         let path = client.cache.disk_cache_path(repo);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
@@ -838,7 +838,7 @@ async fn a_listing_of_an_older_schema_of_its_repository_is_refreshed() {
     assert!(!client.get_cache_status(REPO).await.is_valid);
     assert!(
         client
-            .get_cache_status(AppId::Ollama.github_repo())
+            .get_cache_status(AppId::SdCpp.github_repo())
             .await
             .is_valid
     );
@@ -1296,14 +1296,14 @@ fn a_listing_costs_its_pages_until_it_is_fresh_past_the_reset() {
         listing_schema: 0,
     };
     let torch = AppId::Torch.github_repo();
-    let ollama = AppId::Ollama.github_repo();
+    let sd_cpp = AppId::SdCpp.github_repo();
     // Not listed yet: its first page.
-    assert_eq!(refresh_cost(ollama, None, false, Some(now + 600), now), 1);
+    assert_eq!(refresh_cost(sd_cpp, None, false, Some(now + 600), now), 1);
     // Due before the reset: its pages; Torch's needs one more, short page
     // to know it is complete.
     let stale = entry(100, now as i64 - 7200, 3600);
     assert_eq!(
-        refresh_cost(ollama, Some(&stale), false, Some(now + 600), now),
+        refresh_cost(sd_cpp, Some(&stale), false, Some(now + 600), now),
         1
     );
     assert_eq!(
@@ -1317,7 +1317,7 @@ fn a_listing_costs_its_pages_until_it_is_fresh_past_the_reset() {
     // Fresh, but expiring before the reset: still due.
     let expiring = entry(100, now as i64 - 3300, 3600);
     assert_eq!(
-        refresh_cost(ollama, Some(&expiring), true, Some(now + 600), now),
+        refresh_cost(sd_cpp, Some(&expiring), true, Some(now + 600), now),
         1
     );
     // Fresh past the reset: nothing.

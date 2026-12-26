@@ -210,11 +210,12 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let port = listener.local_addr().unwrap().port();
-        let mut profile = pumas_library::models::RuntimeProfileConfig::default_ollama();
-        profile.profile_id =
-            pumas_library::models::RuntimeProfileId::parse("torch-stopped").unwrap();
-        profile.provider = RuntimeProviderId::Torch;
-        profile.provider_mode = RuntimeProviderMode::TorchServe;
+        let mut profile = pumas_library::models::RuntimeProfileConfig::managed(
+            pumas_library::models::RuntimeProfileId::parse("torch-stopped").unwrap(),
+            RuntimeProviderId::Torch,
+            RuntimeProviderMode::TorchServe,
+            "Torch",
+        );
         profile.endpoint_url = Some(RuntimeEndpointUrl::parse(&endpoint).unwrap());
         profile.port = Some(pumas_library::models::RuntimePort::parse(port).unwrap());
         state.api.upsert_runtime_profile(profile).await.unwrap();

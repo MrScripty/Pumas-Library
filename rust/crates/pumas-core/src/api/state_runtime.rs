@@ -73,64 +73,36 @@ pub(super) async fn status_response(
         mgr_lock.clone()
     };
 
-    let (ollama_running, torch_running, last_launch_error, last_launch_log, app_resources) =
-        if let Some(mgr) = process_manager {
-            tokio::task::spawn_blocking(move || {
-                let ollama_running = mgr.is_ollama_running();
-                let torch_running = mgr.is_torch_running();
-                let last_launch_error = mgr.last_launch_error();
-                let last_launch_log = mgr
-                    .last_launch_log()
-                    .map(|p| p.to_string_lossy().to_string());
+    let (torch_running, last_launch_error, last_launch_log) = if let Some(mgr) = process_manager {
+        tokio::task::spawn_blocking(move || {
+            let torch_running = mgr.is_torch_running();
+            let last_launch_error = mgr.last_launch_error();
+            let last_launch_log = mgr
+                .last_launch_log()
+                .map(|p| p.to_string_lossy().to_string());
 
-                let ollama_resources = if ollama_running {
-                    mgr.aggregate_ollama_resources()
-                        .map(|r| models::AppResourceUsage {
-                            gpu_memory: Some((r.gpu_memory * 1024.0 * 1024.0 * 1024.0) as u64),
-                            ram_memory: Some((r.ram_memory * 1024.0 * 1024.0 * 1024.0) as u64),
-                        })
-                } else {
-                    None
-                };
-
-                let app_resources = if ollama_resources.is_some() {
-                    Some(models::AppResources {
-                        ollama: ollama_resources,
-                    })
-                } else {
-                    None
-                };
-
-                (
-                    ollama_running,
-                    torch_running,
-                    last_launch_error,
-                    last_launch_log,
-                    app_resources,
-                )
-            })
-            .await
-            .map_err(|e| PumasError::Other(format!("Failed to join status_response task: {}", e)))?
-        } else {
-            (false, false, None, None, None)
-        };
+            (torch_running, last_launch_error, last_launch_log)
+        })
+        .await
+        .map_err(|e| PumasError::Other(format!("Failed to join status_response task: {}", e)))?
+    } else {
+        (false, None, None)
+    };
 
     Ok(models::StatusResponse {
         success: true,
         error: None,
         version: env!("CARGO_PKG_VERSION").to_string(),
-        message: if ollama_running {
-            "Ollama running".to_string()
-        } else if torch_running {
+        message: if torch_running {
             "Torch running".to_string()
         } else {
             "Ready".to_string()
         },
-        ollama_running,
+        ollama_running: false,
         torch_running,
         last_launch_error,
         last_launch_log,
-        app_resources,
+        app_resources: None,
         notices: degraded_notices(primary),
     })
 }

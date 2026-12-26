@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type {
   LinkHealthResponse,
+  LinkLeftInPlace,
   HealthStatus,
 } from '../types/api';
 import { getLogger } from '../utils/logger';
@@ -47,6 +48,9 @@ const statusConfig: Record<
     label: 'Issues detected',
   },
 };
+
+const withLeft = (done: string, left: LinkLeftInPlace[] = []) =>
+  [done, ...left.map(({ path, reason }) => `Could not remove ${path}: ${reason}`)].join('. ');
 
 export const LinkHealthStatus: React.FC<LinkHealthStatusProps> = (props) => (
   // Each version owns its report and actions, including a later return to an earlier version.
@@ -126,7 +130,7 @@ const ScopedLinkHealthStatus: React.FC<LinkHealthStatusProps> = ({
       const result = await api.clean_broken_links();
       if (scope.current !== invocationScope) return 'superseded';
       if (result.success) {
-        setLastAction(`Cleaned ${result.cleaned} broken link${result.cleaned !== 1 ? 's' : ''}`);
+        setLastAction(withLeft(`Cleaned ${result.cleaned} broken link${result.cleaned !== 1 ? 's' : ''}`, result.left));
         return await fetchHealth();
       } else {
         logger.error('Failed to clean broken links', { error: result.error });
@@ -154,7 +158,7 @@ const ScopedLinkHealthStatus: React.FC<LinkHealthStatusProps> = ({
       const result = await api.remove_orphaned_links(activeVersion);
       if (scope.current !== invocationScope) return 'superseded';
       if (result.success) {
-        setLastAction(`Removed ${result.removed} orphaned link${result.removed !== 1 ? 's' : ''}`);
+        setLastAction(withLeft(`Removed ${result.removed} orphaned link${result.removed !== 1 ? 's' : ''}`, result.left));
         return await fetchHealth();
       } else {
         logger.error('Failed to remove orphaned links', { error: result.error });

@@ -12,8 +12,7 @@ use super::state_hf::{
     search_hf_models, search_hf_models_with_hydration, set_hf_token, start_hf_download,
 };
 use super::state_process::{
-    get_last_launch_error, get_last_launch_log, is_ollama_running, is_torch_running, launch_ollama,
-    launch_torch, stop_ollama, stop_torch,
+    get_last_launch_error, get_last_launch_log, is_torch_running, launch_torch, stop_torch,
 };
 use super::state_runtime::{
     disk_space_response, network_status_response, status_response, system_resources_response,
@@ -39,14 +38,6 @@ async fn path_exists(path: &Path) -> std::result::Result<bool, PumasError> {
     fs::try_exists(path)
         .await
         .map_err(|err| PumasError::io_with_path(err, path))
-}
-
-async fn path_is_symlink(path: &Path) -> std::result::Result<bool, PumasError> {
-    match fs::symlink_metadata(path).await {
-        Ok(metadata) => Ok(metadata.file_type().is_symlink()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(PumasError::io_with_path(err, path)),
-    }
 }
 
 fn normalize_absolute_local_path(
@@ -1015,21 +1006,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let registry = self.model_library.link_registry().read().await;
                 Ok(serde_json::to_value(boxed(|| registry.health()).await?)?)
             }
-            "clean_broken_links" => {
-                let registry = self.model_library.link_registry().write().await;
-                let broken = boxed(|| registry.cleanup_broken()).await?;
-                for entry in &broken {
-                    if boxed(|| path_exists(&entry.target)).await?
-                        || boxed(|| path_is_symlink(&entry.target)).await?
-                    {
-                        let _ = boxed(|| self.model_library.remove_link_file(&entry.target)).await;
-                    }
-                }
-                Ok(serde_json::to_value(models::CleanBrokenLinksResponse {
-                    success: true,
-                    cleaned: broken.len(),
-                })?)
-            }
+            "clean_broken_links" => Ok(serde_json::to_value(
+                boxed(|| self.clean_broken_links()).await?,
+            )?),
             "get_links_for_model" => {
                 let model_id =
                     params["model_id"]
@@ -1370,30 +1349,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let response = boxed(|| system_resources_response(self)).await?;
                 Ok(serde_json::to_value(response)?)
             }
-            "is_ollama_running" => Ok(serde_json::to_value(
-                boxed(|| is_ollama_running(self)).await,
-            )?),
-            "stop_ollama" => {
-                let stopped = boxed(|| stop_ollama(self)).await?;
-                Ok(serde_json::to_value(stopped)?)
-            }
-            "launch_ollama" => {
-                let tag = params["tag"]
-                    .as_str()
-                    .ok_or_else(|| PumasError::InvalidParams {
-                        message: "tag is required".to_string(),
-                    })?;
-                let version_dir =
-                    params["version_dir"]
-                        .as_str()
-                        .ok_or_else(|| PumasError::InvalidParams {
-                            message: "version_dir is required".to_string(),
-                        })?;
-                let version_dir =
-                    boxed(|| validate_local_directory_target_path(version_dir, "version_dir"))
-                        .await?;
-                let response = boxed(|| launch_ollama(self, tag, version_dir.as_path())).await?;
-                Ok(serde_json::to_value(response)?)
+            // Pumas no longer runs a local Ollama; an older client learns why.
+            "is_ollama_running" | "stop_ollama" | "launch_ollama" => {
+                Err(crate::local_ollama::refusal())
             }
             "launch_runtime_profile" => {
                 let profile_id: models::RuntimeProfileId =
@@ -1508,12 +1466,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let result = boxed(|| updater.check_for_updates(force_refresh)).await;
                 Ok(serde_json::to_value(result)?)
             }
-            "apply_launcher_update" => {
-                let updater =
-                    crate::launcher::LauncherUpdater::new(launcher_root_from_primary(self));
-                let result = boxed(|| updater.apply_update()).await;
-                Ok(serde_json::to_value(result)?)
-            }
+            "apply_launcher_update" => Ok(serde_json::to_value(
+                boxed(|| self.apply_launcher_update(launcher_root_from_primary(self))).await,
+            )?),
             "ping" => Ok(serde_json::json!("pong")),
             // Conversion methods
             "start_conversion" => {
@@ -1694,6 +1649,29 @@ impl PrimaryState {
 pub(crate) struct ApiState {
     /// Whether background fetch has completed
     pub(crate) background_fetch_completed: bool,
+}
+
+impl PrimaryState {
+    /// Pull, build and, when that fails, roll back. Shutdown waits for it: a
+    /// pull without its build would look up to date to the next update.
+    pub(crate) async fn apply_launcher_update(
+        &self,
+        launcher_root: PathBuf,
+    ) -> crate::launcher::UpdateApplyResult {
+        let updater = crate::launcher::LauncherUpdater::new(launcher_root);
+        self.runtime_tasks
+            .run_owned("apply launcher update", move |_| async move {
+                Ok(updater.apply_update().await)
+            })
+            .await
+            .unwrap_or_else(|error| crate::launcher::UpdateApplyResult {
+                success: false,
+                message: None,
+                new_commit: None,
+                previous_commit: None,
+                error: Some(error.to_string()),
+            })
+    }
 }
 
 pub(super) fn launcher_root_from_primary(primary: &PrimaryState) -> PathBuf {

@@ -497,6 +497,21 @@ fn requests_the_runtime_does_not_declare_are_refused_with_the_reason() {
 }
 
 #[test]
+fn an_option_is_described_once_with_the_size_of_the_output() {
+    for bounds in [image_bounds(&klein()), video_bounds(&ltx())] {
+        for (index, bound) in bounds.iter().enumerate() {
+            assert!(
+                bounds[..index]
+                    .iter()
+                    .all(|other| other.option != bound.option),
+                "{:?} is listed twice",
+                bound.option
+            );
+        }
+    }
+}
+
+#[test]
 fn bounds_report_the_declared_alignment_and_defaults() {
     let bounds = video_bounds(&ltx());
     let frames = bounds
@@ -584,7 +599,7 @@ fn the_runtime_reports_its_samplers_and_schedulers_with_the_models_defaults() {
     let default = |name: &str| {
         bounds
             .iter()
-            .find(|bound| serde_json::to_value(&bound.option).unwrap() == name)
+            .find(|bound| serde_json::to_value(bound.option).unwrap() == name)
             .and_then(|bound| bound.default)
     };
     // The fixed schedule's six steps and the recipe's guidance.

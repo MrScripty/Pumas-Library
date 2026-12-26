@@ -217,7 +217,7 @@ pub(super) fn image_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
         });
     }
     if accepts_image(facts, Capability::ImageGeneration) {
-        bounds.extend(super::parts::image_bounds(1, false));
+        bounds.extend(super::parts::source_image_bounds());
     }
     bounds
 }
@@ -254,7 +254,7 @@ pub(super) fn video_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
         ),
     ];
     if accepts_image(facts, Capability::VideoGeneration) {
-        bounds.extend(super::parts::image_bounds(1, false));
+        bounds.extend(super::parts::source_image_bounds());
     }
     bounds
 }

@@ -10,8 +10,6 @@
 //! - `version_manager` - Install, manage, and launch application versions
 
 pub mod api_proxy;
-pub mod ollama_client;
-mod provider_http;
 pub mod release_binary;
 pub mod source_build;
 pub mod torch_client;
@@ -19,9 +17,6 @@ pub mod version_manager;
 
 // Re-export commonly used types
 pub use api_proxy::PluginApiProxy;
-pub use ollama_client::{
-    derive_ollama_name, OllamaClient, OllamaHttpClients, OllamaModel, RunningModel,
-};
 pub use torch_client::{
     ComputeDevice, DeviceInfo, ModelSlot, SlotState, TorchClient, TorchCompatibilityError,
     TorchHandshake, TorchHandshakeFailure, TorchImageError, TorchImageRequest, TorchImageResult,
@@ -29,7 +24,8 @@ pub use torch_client::{
     SUPPORTED_TORCH_PROTOCOL, TORCH_IMAGE_GENERATION_CAPABILITY, TORCH_IMAGE_SAMPLING_CAPABILITY,
 };
 pub use version_manager::{
-    ProgressUpdate, ReleaseSize, SizeBreakdown, SizeCalculator, VersionManager,
+    ProgressUpdate, ReleaseSize, SizeBreakdown, SizeCalculator, TorchIdentityFailure,
+    VersionManager,
 };
 
 // Re-export pumas-core types that are commonly needed with app manager

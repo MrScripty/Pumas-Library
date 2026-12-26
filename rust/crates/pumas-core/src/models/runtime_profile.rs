@@ -118,6 +118,9 @@ impl RuntimePort {
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeProviderId {
     Torch,
+    // Retired: Pumas ran a local Ollama until v0.9.0. Kept so profiles and
+    // routes written then still load; see `local_ollama`. A plain comment
+    // keeps the contract schema a single enum.
     Ollama,
     LlamaCpp,
     OnnxRuntime,
@@ -148,6 +151,7 @@ pub enum RuntimeProviderId {
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeProviderMode {
     TorchServe,
+    // Retired with `RuntimeProviderId::Ollama`.
     OllamaServe,
     LlamaCppRouter,
     LlamaCppDedicated,
@@ -268,8 +272,7 @@ pub struct RuntimeSchedulerSettings {
     pub keep_alive_seconds: Option<u64>,
     /// Requests the preset's runtime serves at once for each model (its
     /// slots), for runtimes that take them per process: the llama.cpp
-    /// router, Ollama (`OLLAMA_NUM_PARALLEL`) and Basalt (`--parallel`). A
-    /// dedicated llama.cpp run uses it when the run sets none. Unset lets
+    /// router and Basalt (`--parallel`). A dedicated llama.cpp run uses it when the run sets none. Unset lets
     /// Pumas choose (see `serving::parallel_requests`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_requests: Option<u32>,
@@ -330,16 +333,24 @@ pub enum PresetOptionValue {
 }
 
 impl RuntimeProfileConfig {
-    pub fn default_ollama() -> Self {
+    /// A profile whose process Pumas launches, on the default device and
+    /// scheduling settings, following the runtime's active version, with its
+    /// port chosen at launch.
+    pub fn managed(
+        profile_id: RuntimeProfileId,
+        provider: RuntimeProviderId,
+        provider_mode: RuntimeProviderMode,
+        name: impl Into<String>,
+    ) -> Self {
         Self {
-            profile_id: RuntimeProfileId("ollama-default".to_string()),
-            provider: RuntimeProviderId::Ollama,
-            provider_mode: RuntimeProviderMode::OllamaServe,
+            profile_id,
+            provider,
+            provider_mode,
             management_mode: RuntimeManagementMode::Managed,
-            name: "Ollama Default".to_string(),
+            name: name.into(),
             enabled: true,
-            endpoint_url: RuntimeEndpointUrl::parse("http://127.0.0.1:11434").ok(),
-            port: RuntimePort::parse(11434).ok(),
+            endpoint_url: None,
+            port: None,
             device: RuntimeDeviceSettings::default(),
             scheduler: RuntimeSchedulerSettings::default(),
             runtime_version: None,
@@ -362,6 +373,10 @@ pub struct ModelRuntimeRoute {
     pub profile_id: Option<RuntimeProfileId>,
     #[serde(default)]
     pub auto_load: bool,
+    /// The name clients call the model by when it is served on this route and
+    /// the serve request names no alias of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_alias: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -426,13 +441,14 @@ pub struct RuntimeProfilesConfigFile {
 }
 
 impl RuntimeProfilesConfigFile {
+    /// A new install's configuration: no profile until a runtime is installed
+    /// (`RuntimeProfileService::seed_default_profiles`).
     pub fn default_seed() -> Self {
-        let default_profile = RuntimeProfileConfig::default_ollama();
         Self {
             schema_version: RUNTIME_PROFILES_SCHEMA_VERSION,
             cursor: RUNTIME_PROFILE_CURSOR_ZERO.to_string(),
-            default_profile_id: Some(default_profile.profile_id.clone()),
-            profiles: vec![default_profile],
+            default_profile_id: None,
+            profiles: Vec::new(),
             routes: Vec::new(),
             seeded_default_providers: Vec::new(),
         }
@@ -447,17 +463,21 @@ impl RuntimeProfilesConfigFile {
             statuses: self
                 .profiles
                 .iter()
-                .map(|profile| RuntimeProfileStatus {
-                    profile_id: profile.profile_id.clone(),
-                    state: match profile.management_mode {
-                        RuntimeManagementMode::Managed => RuntimeLifecycleState::Stopped,
-                        RuntimeManagementMode::External => RuntimeLifecycleState::External,
-                    },
-                    endpoint_url: profile.endpoint_url.clone(),
-                    pid: None,
-                    log_path: None,
-                    last_error: None,
-                    runtime_version: None,
+                .map(|profile| {
+                    let retired = profile.provider == RuntimeProviderId::Ollama;
+                    RuntimeProfileStatus {
+                        profile_id: profile.profile_id.clone(),
+                        state: match profile.management_mode {
+                            _ if retired => RuntimeLifecycleState::Stopped,
+                            RuntimeManagementMode::Managed => RuntimeLifecycleState::Stopped,
+                            RuntimeManagementMode::External => RuntimeLifecycleState::External,
+                        },
+                        endpoint_url: profile.endpoint_url.clone(),
+                        pid: None,
+                        log_path: None,
+                        last_error: retired.then(|| crate::local_ollama::REMOVED_REASON.into()),
+                        runtime_version: None,
+                    }
                 })
                 .collect(),
             default_profile_id: self.default_profile_id.clone(),
@@ -584,10 +604,10 @@ mod tests {
 
     #[test]
     fn runtime_profile_id_rejects_empty_or_unsafe_values() {
-        assert!(RuntimeProfileId::parse("ollama-default").is_ok());
+        assert!(RuntimeProfileId::parse("llama-cpp-default").is_ok());
         assert!(RuntimeProfileId::parse("").is_err());
-        assert!(RuntimeProfileId::parse("../ollama").is_err());
-        assert!(RuntimeProfileId::parse("ollama default").is_err());
+        assert!(RuntimeProfileId::parse("../torch").is_err());
+        assert!(RuntimeProfileId::parse("torch default").is_err());
     }
 
     #[test]
@@ -617,15 +637,24 @@ mod tests {
 
     #[test]
     fn runtime_contract_serializes_with_snake_case_fields() {
-        let profile = RuntimeProfileConfig::default_ollama();
+        let profile = RuntimeProfileConfig {
+            endpoint_url: RuntimeEndpointUrl::parse("http://127.0.0.1:18080").ok(),
+            port: RuntimePort::parse(18080).ok(),
+            ..RuntimeProfileConfig::managed(
+                RuntimeProfileId::parse("llama-cpp-default").unwrap(),
+                RuntimeProviderId::LlamaCpp,
+                RuntimeProviderMode::LlamaCppRouter,
+                "llama.cpp Default",
+            )
+        };
         let encoded = serde_json::to_value(&profile).unwrap();
 
-        assert_eq!(encoded["profile_id"], json!("ollama-default"));
-        assert_eq!(encoded["provider"], json!("ollama"));
-        assert_eq!(encoded["provider_mode"], json!("ollama_serve"));
+        assert_eq!(encoded["profile_id"], json!("llama-cpp-default"));
+        assert_eq!(encoded["provider"], json!("llama_cpp"));
+        assert_eq!(encoded["provider_mode"], json!("llama_cpp_router"));
         assert_eq!(encoded["management_mode"], json!("managed"));
-        assert_eq!(encoded["endpoint_url"], json!("http://127.0.0.1:11434/"));
-        assert_eq!(encoded["port"], json!(11434));
+        assert_eq!(encoded["endpoint_url"], json!("http://127.0.0.1:18080/"));
+        assert_eq!(encoded["port"], json!(18080));
     }
 
     #[test]
@@ -635,6 +664,7 @@ mod tests {
             model_id: "llm/example/model".to_string(),
             profile_id: Some(RuntimeProfileId::parse("llama-default").unwrap()),
             auto_load: true,
+            model_alias: None,
         };
         let encoded = serde_json::to_value(&route).unwrap();
 
@@ -658,20 +688,12 @@ mod tests {
     }
 
     #[test]
-    fn default_runtime_config_seeds_ollama_profile_snapshot() {
-        let config = RuntimeProfilesConfigFile::default_seed();
-        let snapshot = config.snapshot();
+    fn a_new_install_starts_without_a_profile_or_a_default() {
+        let snapshot = RuntimeProfilesConfigFile::default_seed().snapshot();
 
         assert_eq!(snapshot.schema_version, RUNTIME_PROFILES_SCHEMA_VERSION);
-        assert_eq!(snapshot.profiles.len(), 1);
-        assert_eq!(
-            snapshot
-                .default_profile_id
-                .as_ref()
-                .map(RuntimeProfileId::as_str),
-            Some("ollama-default")
-        );
-        assert_eq!(snapshot.statuses.len(), 1);
-        assert_eq!(snapshot.statuses[0].state, RuntimeLifecycleState::Stopped);
+        assert!(snapshot.profiles.is_empty());
+        assert!(snapshot.statuses.is_empty());
+        assert_eq!(snapshot.default_profile_id, None);
     }
 }

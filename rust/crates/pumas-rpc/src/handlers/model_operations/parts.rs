@@ -74,6 +74,16 @@ pub(super) fn image_bounds(min_images: usize, messages: bool) -> Vec<super::type
     bounds
 }
 
+/// The decode bounds of an image beside options whose width and height name
+/// the output's size. The source's own per-side limit is left out, so each
+/// option is described once; a source past it is refused by name.
+pub(super) fn source_image_bounds() -> Vec<super::types::OptionBound> {
+    use super::types::OptionName;
+    let mut bounds = image_bounds(1, false);
+    bounds.retain(|bound| !matches!(bound.option, OptionName::Width | OptionName::Height));
+    bounds
+}
+
 /// The message and content-part bounds for media-bearing messages.
 pub(super) fn message_bounds() -> Vec<super::types::OptionBound> {
     use super::types::OptionName;

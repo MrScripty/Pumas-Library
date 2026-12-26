@@ -3,7 +3,7 @@
 //!
 //! The manifests in `launcher-data/plugins/` are compiled in here, and this
 //! module builds the registry from them once. Registry order is embedding
-//! order, which matches `ProviderRegistry::builtin()`: Ollama, llama.cpp,
+//! order, which matches `ProviderRegistry::builtin()`: llama.cpp,
 //! ONNX Runtime, Torch, trellis.cpp, stable-diffusion.cpp, Strata, then Basalt, then the
 //! Tier 1 servers that have no builtin constructor (vLLM, SGLang), then the
 //! connectors (Community Tokens), then the remote providers (OpenAI,
@@ -28,7 +28,6 @@ macro_rules! manifest {
 pub(crate) fn embedded_manifests() -> Vec<ManifestSource<'static>> {
     #[allow(unused_mut)]
     let mut manifests = vec![
-        manifest!("ollama.json"),
         manifest!("llama-cpp.json"),
         manifest!("onnx-runtime.json"),
         manifest!("torch.json"),

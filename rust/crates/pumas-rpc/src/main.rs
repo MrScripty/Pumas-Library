@@ -61,9 +61,10 @@ use tracing_subscriber::{EnvFilter, FmtSubscriber};
 
 const RPC_WORKER_THREADS: usize = 4;
 const RPC_MAX_BLOCKING_THREADS: usize = 16;
+/// How long exit waits for blocking work after everything owned has ended.
+const BLOCKING_WORK_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(feature = "inference-plugins")]
 const VERSION_MANAGED_APPS: &[AppId] = &[
-    AppId::Ollama,
     AppId::Torch,
     AppId::LlamaCpp,
     AppId::OnnxRuntime,
@@ -283,7 +284,11 @@ fn main() -> Result<()> {
         .thread_name("pumas-rpc")
         .build()?;
 
-    runtime.block_on(run(args, host, http_policy))
+    let result = runtime.block_on(run(args, host, http_policy));
+    // The receipt above covers everything that must finish. What may still run
+    // is blocking work nobody waits for, such as hashing a large file.
+    runtime.shutdown_timeout(BLOCKING_WORK_EXIT_GRACE);
+    result
 }
 
 /// Release exactly the confirmed stale entry, re-checking it first.
@@ -589,7 +594,6 @@ mod tests {
         assert_eq!(
             VERSION_MANAGED_APPS,
             &[
-                AppId::Ollama,
                 AppId::Torch,
                 AppId::LlamaCpp,
                 AppId::OnnxRuntime,

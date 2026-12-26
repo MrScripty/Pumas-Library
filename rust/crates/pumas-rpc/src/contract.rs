@@ -22,8 +22,8 @@ use pumas_library::{
     models::{
         BaseResponse, CleanBrokenLinksResponse, DeleteModelResponse, DiskSpaceResponse,
         DownloadStatus, LibraryStatusResponse, LinkExclusionsResponse, LinkHealthResponse,
-        LinksForModelResponse, ModelDownloadProgress, NetworkStatusResponse, PartialDownloadAction,
-        StatusResponse, StatusTelemetrySnapshot, SystemResourcesResponse,
+        LinkLeftInPlace, LinksForModelResponse, ModelDownloadProgress, NetworkStatusResponse,
+        PartialDownloadAction, StatusResponse, StatusTelemetrySnapshot, SystemResourcesResponse,
     },
     DownloadRequest, HfAuthStatus, ModelRecord, PumasError, SystemCheckResult, UpdateApplyResult,
     UpdateCheckResult,
@@ -387,13 +387,7 @@ pub(crate) enum RpcCommand {
         operation_id: String,
     },
     #[cfg(feature = "inference-plugins")]
-    IsOllamaRunning,
-    #[cfg(feature = "inference-plugins")]
     IsTorchRunning,
-    #[cfg(feature = "inference-plugins")]
-    LaunchOllama,
-    #[cfg(feature = "inference-plugins")]
-    StopOllama,
     #[cfg(feature = "inference-plugins")]
     StopTorch,
     #[cfg(feature = "inference-plugins")]
@@ -735,13 +729,7 @@ impl RpcCommand {
             Self::GetS3ModelImport { .. } => "get_s3_model_import",
             Self::CancelS3ModelImport { .. } => "cancel_s3_model_import",
             #[cfg(feature = "inference-plugins")]
-            Self::IsOllamaRunning => "is_ollama_running",
-            #[cfg(feature = "inference-plugins")]
             Self::IsTorchRunning => "is_torch_running",
-            #[cfg(feature = "inference-plugins")]
-            Self::LaunchOllama => "launch_ollama",
-            #[cfg(feature = "inference-plugins")]
-            Self::StopOllama => "stop_ollama",
             #[cfg(feature = "inference-plugins")]
             Self::StopTorch => "stop_torch",
             #[cfg(feature = "inference-plugins")]
@@ -1641,6 +1629,9 @@ impl From<pumas_library::GitHubTokenStatus> for GitHubTokenOutcome {
 pub(crate) struct RemoveOrphanedLinksOutcome {
     success: bool,
     removed: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "export-contract", schemars(default))]
+    left: Vec<LinkLeftInPlace>,
 }
 
 /// Validated desktop projection retaining the standalone core report shape.
@@ -1673,10 +1664,11 @@ impl TryFrom<LinkHealthResponse> for LinkHealthOutcome {
 }
 
 impl RemoveOrphanedLinksOutcome {
-    pub(crate) const fn new(removed: usize) -> Self {
+    pub(crate) const fn new(removed: usize, left: Vec<LinkLeftInPlace>) -> Self {
         Self {
             success: true,
             removed,
+            left,
         }
     }
 }
@@ -4061,7 +4053,7 @@ fn inference_settings_view(
 }
 
 /// Settings Pumas applies: a GGUF text model whose chat template toggles
-/// thinking, with one saved value.
+/// thinking, with one saved value and one setting stored for other apps.
 #[cfg(any(test, feature = "export-contract"))]
 fn applied_inference_settings_fixture() -> Vec<pumas_library::models::InferenceParamSchema> {
     let surface = pumas_library::models::InferenceSurface::GgufText {
@@ -4069,6 +4061,11 @@ fn applied_inference_settings_fixture() -> Vec<pumas_library::models::InferenceP
     };
     let mut settings = surface.settings();
     settings[1].default = serde_json::json!(0.6);
+    let stored = pumas_library::models::InferenceParamSchema {
+        key: "gpu_layers".into(),
+        ..settings[1].clone()
+    };
+    settings.extend(surface.stored_for_other_apps(Some(&[stored]), None));
     settings
 }
 
@@ -4098,12 +4095,6 @@ mod inference_settings_tests {
             top_k["runtimes"],
             serde_json::json!([
                 {"provider": "llama_cpp", "applied": true},
-                {
-                    "provider": "ollama",
-                    "applied": false,
-                    "refusal": "not_accepted_by_runtime",
-                    "note": "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting"
-                },
                 {"provider": "strata", "applied": true}
             ])
         );
@@ -6868,7 +6859,7 @@ pub(crate) fn runtime_launch_requests() -> Vec<(Option<Value>, bool)> {
         (Some(json!(true)), false),
         (Some(json!(1)), false),
         (Some(json!("")), false),
-        (Some(json!({"app_id":"ollama"})), false),
+        (Some(json!({"app_id":"torch"})), false),
         (Some(json!({"tag":"v1"})), false),
         (Some(json!({"extra":true})), false),
     ]
@@ -6928,12 +6919,11 @@ mod runtime_running_tests {
             let expected = json!(raw);
             // The original handler serialized the core boolean directly.
             let handler_wire = serde_json::to_value(raw).unwrap();
-            for method in ["is_ollama_running", "is_torch_running"] {
-                assert_eq!(
-                    crate::wrapper::wrap_response(method, handler_wire.clone()),
-                    expected
-                );
-            }
+            let method = "is_torch_running";
+            assert_eq!(
+                crate::wrapper::wrap_response(method, handler_wire.clone()),
+                expected
+            );
             let outcome = RuntimeRunningOutcome::new(raw);
             assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
             #[cfg(feature = "inference-plugins")]
@@ -6959,12 +6949,11 @@ mod runtime_stop_tests {
             // The old handler wrapped the core bool before the passthrough wrapper.
             let handler_wire = json!({"success":raw});
             assert_eq!(handler_wire, expected);
-            for method in ["stop_ollama", "stop_torch"] {
-                assert_eq!(
-                    crate::wrapper::wrap_response(method, handler_wire.clone()),
-                    expected
-                );
-            }
+            let method = "stop_torch";
+            assert_eq!(
+                crate::wrapper::wrap_response(method, handler_wire.clone()),
+                expected
+            );
             let outcome = RuntimeStopOutcome::new(raw);
             assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
             #[cfg(feature = "inference-plugins")]
@@ -6983,7 +6972,7 @@ mod runtime_stop_tests {
             skipped: vec![
                 RuntimeStopSkip {
                     pid: Some(4242),
-                    pid_file: "/private/ollama.pid".into(),
+                    pid_file: "/private/torch-2.pid".into(),
                     reason: "skipped: not owned by Pumas".into(),
                 },
                 RuntimeStopSkip {
@@ -7036,9 +7025,8 @@ mod runtime_launch_tests {
         for ((_, response), expected) in runtime_launch_responses().into_iter().zip(expected) {
             let raw = serde_json::to_value(&response).unwrap();
             assert_eq!(raw, expected);
-            for method in ["launch_ollama", "launch_torch"] {
-                assert_eq!(crate::wrapper::wrap_response(method, raw.clone()), expected);
-            }
+            let method = "launch_torch";
+            assert_eq!(crate::wrapper::wrap_response(method, raw.clone()), expected);
             let outcome = RuntimeLaunchOutcome::from(response);
             assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
             #[cfg(feature = "inference-plugins")]
@@ -8311,12 +8299,52 @@ fn parse_request_id(object: &Map<String, Value>) -> Result<Option<Value>, RpcAdm
     }
 }
 
+/// Every method that worked on the local Ollama Pumas ran until v0.9.0. They
+/// answer with why they no longer do, not as unknown methods.
+pub(crate) const LOCAL_OLLAMA_METHODS: [&str; 14] = [
+    "is_ollama_running",
+    "launch_ollama",
+    "stop_ollama",
+    "ollama_list_models",
+    "ollama_list_models_for_profile",
+    "ollama_create_model",
+    "ollama_create_model_for_profile",
+    "ollama_delete_model",
+    "ollama_delete_model_for_profile",
+    "ollama_load_model",
+    "ollama_load_model_for_profile",
+    "ollama_unload_model",
+    "ollama_unload_model_for_profile",
+    "ollama_list_running",
+];
+
+/// Whether a request is for the removed local Ollama: one of its methods, or
+/// a runtime method for the app id it had. The methods that keep an app's
+/// link exclusions take any app id and still read what was saved for it, and
+/// its status is a plain "not running".
+fn names_local_ollama(method: &str, params: Option<&Value>) -> bool {
+    if LOCAL_OLLAMA_METHODS.contains(&method) {
+        return true;
+    }
+    let app_id = params.and_then(|params| params.get("app_id").or_else(|| params.get("appId")));
+    app_id.and_then(Value::as_str) == Some(pumas_library::local_ollama::APP_ID)
+        && !matches!(
+            method,
+            "set_model_link_exclusion" | "get_link_exclusions" | "get_app_status"
+        )
+}
+
 fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, PublicError> {
     let empty = || parse_params::<RuntimeLaunchParams>(params).map(|_| ());
     let download_request = || {
         parse_params::<DownloadModelFromHfParams>(params)
             .and_then(DownloadModelFromHfParams::into_request)
     };
+    if names_local_ollama(method, params) {
+        return Err(PublicError::unavailable_because(
+            pumas_library::local_ollama::REMOVED_REASON,
+        ));
+    }
     match method {
         "get_s3_transfer_retry" => {
             let request = parse_params::<S3ImportStatusParams>(params)?;
@@ -8747,19 +8775,13 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             })
         }
         #[cfg(feature = "inference-plugins")]
-        "is_ollama_running" => empty().map(|()| RpcCommand::IsOllamaRunning),
-        #[cfg(feature = "inference-plugins")]
         "is_torch_running" => empty().map(|()| RpcCommand::IsTorchRunning),
         #[cfg(not(feature = "inference-plugins"))]
-        "is_ollama_running" | "is_torch_running" => Err(PublicError::method_not_found()),
-        #[cfg(feature = "inference-plugins")]
-        "stop_ollama" => empty().map(|()| RpcCommand::StopOllama),
+        "is_torch_running" => Err(PublicError::method_not_found()),
         #[cfg(feature = "inference-plugins")]
         "stop_torch" => empty().map(|()| RpcCommand::StopTorch),
         #[cfg(not(feature = "inference-plugins"))]
-        "stop_ollama" | "stop_torch" => Err(PublicError::method_not_found()),
-        #[cfg(feature = "inference-plugins")]
-        "launch_ollama" => empty().map(|()| RpcCommand::LaunchOllama),
+        "stop_torch" => Err(PublicError::method_not_found()),
         #[cfg(feature = "inference-plugins")]
         "launch_torch" => empty().map(|()| RpcCommand::LaunchTorch),
         #[cfg(feature = "inference-plugins")]
@@ -8770,7 +8792,7 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             })
         }
         #[cfg(not(feature = "inference-plugins"))]
-        "launch_ollama" | "launch_torch" | "switch_version" => Err(PublicError::method_not_found()),
+        "launch_torch" | "switch_version" => Err(PublicError::method_not_found()),
         "lookup_model" => parse_params::<ModelLookupParams>(params).and_then(|params| {
             validate_lookup_model_id(params.model_id)
                 .map(|model_id| RpcCommand::LookupModel { model_id })
@@ -9940,7 +9962,8 @@ mod tests {
 
     #[test]
     fn link_outcomes_have_typed_non_defaulting_shapes() {
-        let removed = RpcOutcome::RemoveOrphanedLinks(RemoveOrphanedLinksOutcome::new(3));
+        let removed =
+            RpcOutcome::RemoveOrphanedLinks(RemoveOrphanedLinksOutcome::new(3, Vec::new()));
         assert!(!removed.uses_response_wrapper());
         assert_eq!(
             removed.into_value().unwrap(),

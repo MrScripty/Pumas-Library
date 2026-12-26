@@ -11,34 +11,6 @@ import type {
  */
 export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
   {
-    provider: 'ollama',
-    display_name: 'Ollama',
-    description: 'Local LLM runtime and model server',
-    engine_image: 'ollama-icon.svg',
-    provider_mode_labels: [{ provider_mode: 'ollama_serve', label: 'Serve' }],
-    app_id: 'ollama',
-    version_managed: true,
-    provider_modes: ['ollama_serve'],
-    device_modes: ['auto', 'cpu', 'gpu', 'hybrid'],
-    default_device_mode: 'auto',
-    default_device_mode_reason: "The installed runtime records no device support, so the default follows the runtime's declared device order.",
-    supports_managed_profiles: true,
-    supports_external_profiles: true,
-    artifact_formats: ['gguf'],
-    serving_tasks: ['chat', 'completion', 'embedding'],
-    launch_on_serve_modes: [],
-    request_controls: [{ provider_mode: 'ollama_serve', controls: [] }],
-    preset_parallel_requests: [
-      {
-        provider_mode: 'ollama_serve',
-        scope: 'preset',
-        default_slots: 1,
-        maximum: null,
-        description: 'Requests Ollama serves at once for each model it loads (OLLAMA_NUM_PARALLEL).',
-      },
-    ],
-  },
-  {
     provider: 'llama_cpp',
     display_name: 'llama.cpp',
     description: 'Native GGUF runtime and OpenAI-compatible model server',

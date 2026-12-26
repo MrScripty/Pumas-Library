@@ -234,7 +234,7 @@ each field omitted when unknown:
 
 | Field | Meaning |
 | --- | --- |
-| `engine` | `{"name", "version"}`: the runtime serving the model as its provider names it (`llama.cpp`, `Ollama`, `ONNX Runtime`, `Basalt`, `Torch`, `trellis.cpp`, `Strata`, `stable-diffusion.cpp`) and the installed runtime version the serving instance was launched from. Each is at most 64 bytes; a longer value is omitted, not cut. `version` is omitted when Pumas did not launch the instance or does not know it. |
+| `engine` | `{"name", "version"}`: the runtime serving the model as its provider names it (`llama.cpp`, `ONNX Runtime`, `Basalt`, `Torch`, `trellis.cpp`, `Strata`, `stable-diffusion.cpp`) and the installed runtime version the serving instance was launched from. Each is at most 64 bytes; a longer value is omitted, not cut. `version` is omitted when Pumas did not launch the instance or does not know it. |
 | `capabilities` | The OpenAI chat and media endpoints the model can be called through now, using only these names: `chat` (`/v1/chat/completions`), `images` (`/v1/images/generations`), `transcriptions` (`/v1/audio/transcriptions`) and `speech` (`/v1/audio/speech`). They are the capabilities this contract reports `available` for the model, whose endpoint this gateway serves for its provider. `videos` is reserved for an OpenAI video route, which this gateway does not have. `capabilities` also holds the work label of each available capability, from one closed vocabulary that is the same on every runtime: `image_generation`, `video_generation`, `audio_transcription`, `speech_generation`, `text_embedding`, `rerank` and `mesh_generation` (trellis.cpp), each the capability's name in this contract. A capability is available when the model declares the work (its modalities or task) and the serving runtime's provider manifest declares the serving task (`get_runtime_providers` `serving_tasks`: `image_generation`, `video_generation`, `speech_generation`, `speech_recognition`, `embedding`, `reranking`), so any runtime that serves a speech or video model reports the same label. A Torch model's entry keeps its slot's label first, as before; see [image generation](image-generation.md). |
 | `operations` | Every other capability available now, by its name in this contract, such as `text_generation`, `text_embedding`, `rerank`, `mesh_generation`, `video_generation` or `decision`. Each can be called through `POST /v1/model-operations`, and the text ones also through their OpenAI endpoint. A work label in `capabilities` is listed here too when the capability has no endpoint name, so `operations` reads the same on every runtime. Models are described at once; each runtime status probe is bounded by its own budget and then answered from the session's last answer, so the list waits at most as long as `/v1/capabilities` does for its slowest model. |
 | `context_length` | The context window in tokens, as an integer, that the model is served with: the context size its serving was launched with, which is what `context_tokens` reports here. Omitted when the serving does not set one (the runtime's own default applies). |
@@ -369,8 +369,8 @@ Limits come from the serving runtime, not from Pumas. Each descriptor's
 `option_bounds` reports them: `max_tokens` is bounded by the served context
 window when the runtime reports one. Text options are optional positive
 `max_tokens`, `temperature` in [0, 2], and `top_p` in [0, 1]. Embedding options
-accept optional positive `dimensions`; when the provider ignores it (llama.cpp,
-Ollama), Pumas keeps the leading values and renormalizes (Matryoshka
+accept optional positive `dimensions`; when the provider ignores it (such as
+llama.cpp), Pumas keeps the leading values and renormalizes (Matryoshka
 truncation), and a request for more dimensions than the model produces fails.
 ONNX Runtime pools and normalizes embeddings as the model's recorded
 sentence-transformers declarations say (mean, CLS, last token or max; see
@@ -541,7 +541,9 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "sampling_method"?,"scheduler"?}`, `image_generation` options are
 `{"kind":"image_generation","width","height","seed"?,"steps"?,"guidance"?,
 "sampling_method"?,"scheduler"?,"strength"?}` (the fields after `seed` are additive and
-refused, with the reason, by runtimes that do not offer them), and `mesh_generation` options are
+refused, with the reason, by runtimes that do not offer them; Torch takes
+`steps` and `guidance`, over the model's saved ones, and refuses `guidance` for a
+pipeline that has none), and `mesh_generation` options are
 `{"kind":"mesh_generation","seed"?,"resolution"?,"background_removal"?,
 "uv_unwrap"?,"texture_format"?}`. An option bound may carry
 `multiple_of` when the adapter accepts only multiples of a step, and
@@ -711,7 +713,7 @@ speech task, is a decision model, or its recorded task or runtime
 declaration rules the operation out; `runtime_unavailable` while the runtime,
 slot or session is not ready (llama.cpp: no audio projector loaded, or no
 voices listed); `unsupported_adapter` for providers without a speech adapter
-(Ollama, ONNX Runtime).
+(ONNX Runtime).
 
 **Transcription input** is `kind: "audio"`, `encoding` (`pcm_s16le` or
 `pcm_f32le`), `sample_rate_hz`, `channels`, `sample_count` (frames per
@@ -884,7 +886,7 @@ records, so deleting records also lowers them.
 
 A loaded Basalt profile advertises chat generation and the modalities its owned session reports. Set per-model defaults through the model inference settings JSON-RPC methods. For a single operation, `options.kind` is `text_generation`. Alongside `temperature`, `top_p`, and `max_tokens`, the optional `sampling` object accepts `reasoning_effort`, `top_k`, `min_p`, `repetition_penalty`, `presence_penalty`, `frequency_penalty`, and `seed`. Pumas rejects sampling objects for providers that have not enabled these settings. Explicit values override saved settings. See [Managed Basalt](../runtimes/basalt.md).
 
-Saved settings also apply to typed operations served by llama.cpp, Ollama, Strata and Torch: `text_generation` requests receive the saved sampling and Thinking Level, and `image_generation` and `video_generation` options the request omits take the saved values. `options.sampling` stays Basalt-only. See [Saved inference settings](../runtimes/inference-settings.md).
+Saved settings also apply to typed operations served by llama.cpp, Strata and Torch: `text_generation` requests receive the saved sampling and Thinking Level, and `image_generation` and `video_generation` options the request omits take the saved values. `options.sampling` stays Basalt-only. See [Saved inference settings](../runtimes/inference-settings.md).
 
 ## Masks
 

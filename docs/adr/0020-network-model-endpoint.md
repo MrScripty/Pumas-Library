@@ -36,7 +36,8 @@ containers on it, the devices of a network or VPN, or the internet. Nothing is
 preselected, and there is no "all interfaces": `0.0.0.0` and `::` are refused.
 
 The setting names the interface as well as the address. If the pair is not
-present, Pumas does not listen, says so, and starts once it is back.
+present, Pumas does not listen, says so, and starts once it is back. Access that
+was on when Pumas closed is on again at the next start.
 
 - *To change:* listening on several addresses needs a list in the settings and
   one listener for each. "All interfaces" would also need the plain-HTTP rule
@@ -105,6 +106,8 @@ how to check, for the platform it runs on.
 `pumas-rpc` takes the same settings as flags. Flags apply to that run, are not
 saved, and cannot be changed from the window. If they cannot be met, `pumas-rpc`
 exits with the reason instead of running without the access it was asked for.
+A certificate and key given as files are read at start and not copied: the
+person already keeps that key in a file of their own.
 
 - *To change:* saving the flags means writing them to the settings file at
   start.

@@ -16,6 +16,8 @@ pub(crate) mod model_card_assets;
 mod model_operations;
 mod models;
 #[cfg(feature = "inference-plugins")]
+mod network_endpoint;
+#[cfg(feature = "inference-plugins")]
 mod openai_gateway;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_audio;
@@ -2346,6 +2348,22 @@ async fn dispatch_method(
         "rotate_endpoint_key" => boxed(|| access::rotate_endpoint_key(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "revoke_endpoint_key" => boxed(|| access::revoke_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_network_endpoint" => {
+            boxed(|| network_endpoint::get_network_endpoint(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "set_network_endpoint" => {
+            boxed(|| network_endpoint::set_network_endpoint(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "create_network_certificate" => {
+            boxed(|| network_endpoint::create_network_certificate(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "use_network_certificate" => {
+            boxed(|| network_endpoint::use_network_certificate(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
         "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
         #[cfg(feature = "inference-plugins")]

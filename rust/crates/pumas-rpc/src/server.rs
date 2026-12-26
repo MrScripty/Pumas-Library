@@ -173,6 +173,10 @@ pub struct AppState {
     /// The cloud providers and their catalogs (ADR 0018), never in the library.
     #[cfg(feature = "inference-plugins")]
     pub(crate) remote_providers: pumas_library::remote_providers::RemoteProviders,
+    /// Network access to the model endpoint (ADR 0020), set once the state
+    /// exists.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) network: crate::network_listener::NetworkSlot,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -180,6 +184,8 @@ pub struct ServerHandle {
     addr: SocketAddr,
     completion: Shared<BoxFuture<'static, Result<(), Arc<anyhow::Error>>>>,
     shutdown_signal: watch::Sender<bool>,
+    #[cfg(feature = "inference-plugins")]
+    network: crate::network_listener::NetworkSlot,
     #[cfg(test)]
     catalog_projection: Option<CatalogProjection>,
     #[cfg(test)]
@@ -206,6 +212,8 @@ impl ServerHandle {
             addr,
             completion,
             shutdown_signal,
+            #[cfg(feature = "inference-plugins")]
+            network: Default::default(),
             #[cfg(test)]
             catalog_projection: None,
             #[cfg(test)]
@@ -218,6 +226,22 @@ impl ServerHandle {
     /// Address the server actually bound to.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Open network access to the model endpoint as `flags` say, or else as it
+    /// was saved. Only flags that cannot be met are an error.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) async fn start_network_access(
+        &self,
+        flags: crate::network_listener::NetworkFlags,
+    ) -> anyhow::Result<()> {
+        match self.network.get() {
+            Some(network) => network
+                .start(flags)
+                .await
+                .map_err(|reason| anyhow::anyhow!("network access: {reason}")),
+            None => Ok(()),
+        }
     }
 
     /// Stop serving and observe both owned drains. Cancelling a waiter does not
@@ -454,7 +478,17 @@ pub(crate) async fn start_server_with_startup(
         connectors: Default::default(),
         #[cfg(feature = "inference-plugins")]
         remote_providers,
+        #[cfg(feature = "inference-plugins")]
+        network: Default::default(),
     });
+    // Closed until `ServerHandle::start_network_access`.
+    #[cfg(feature = "inference-plugins")]
+    state
+        .network
+        .set(crate::network_listener::NetworkEndpoint::new(
+            &state,
+            http_policy,
+        )?);
 
     #[cfg(feature = "s3")]
     let s3_worker = crate::s3_imports::S3ImportWorker::start(state.clone(), s3_jobs);
@@ -662,6 +696,8 @@ pub(crate) async fn start_server_with_startup(
     let downloads_drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(test)]
     let downloads_drain_observed = downloads_drained.clone();
+    #[cfg(feature = "inference-plugins")]
+    let network = state.network.clone();
     let (startup_tx, startup_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let mut serving = Box::pin(crate::http_transport::serve(
@@ -722,6 +758,9 @@ pub(crate) async fn start_server_with_startup(
         let installation_cleanup = async {
             #[cfg(feature = "inference-plugins")]
             {
+                if let Some(network) = state.network.get() {
+                    network.shutdown().await;
+                }
                 // Quitting drains shared calls before connectors stop.
                 if let Some(connectors) = state.connectors.get() {
                     connectors.shutdown().await;
@@ -874,6 +913,8 @@ pub(crate) async fn start_server_with_startup(
     });
 
     let handle = ServerHandle::new(actual_addr, task, shutdown_signal);
+    #[cfg(feature = "inference-plugins")]
+    let handle = ServerHandle { network, ..handle };
     #[cfg(test)]
     let handle = {
         let mut handle = handle;

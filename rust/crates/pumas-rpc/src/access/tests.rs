@@ -20,7 +20,7 @@ pub(crate) struct Pumas {
     server: ServerHandle,
     pub(crate) policy: AccessPolicy,
     pub(crate) usage: UsageLedger,
-    memory: Arc<MemorySecrets>,
+    pub(crate) memory: Arc<MemorySecrets>,
     seen: Seen,
 }
 
@@ -133,7 +133,13 @@ impl Pumas {
         format!("http://{}{path}", self.server.addr())
     }
 
-    fn sent_to_runtime(&self) -> Vec<Value> {
+    /// Its result is not looked at: right after a start it also names library
+    /// work that was cut short.
+    pub(crate) async fn shut_down(&self) {
+        let _ = self.server.shutdown().await;
+    }
+
+    pub(crate) fn sent_to_runtime(&self) -> Vec<Value> {
         std::mem::take(&mut *self.seen.lock().unwrap())
     }
 }

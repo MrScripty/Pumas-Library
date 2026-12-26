@@ -44,6 +44,14 @@ image = { version = "=0.25.10", default-features = false, features = ["png"], op
 turbojpeg = { version = "=1.6.0", default-features = false, features = ["cmake"], optional = true }
 schemars = { version = "=1.2.3", optional = true }
 tempfile = { workspace = true, optional = true }
+# Network access to the model endpoint (ADR 0020): interface addresses, TLS and
+# the certificate it uses.
+sysinfo = { workspace = true, features = ["network"], optional = true }
+sha2 = { workspace = true, optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+x509-parser = { version = "0.18", default-features = false, optional = true }
 futures = { workspace = true }
 
 # Error handling
@@ -63,6 +71,10 @@ reqwest = { workspace = true }
 # CLI argument parsing
 clap = { version = "4", features = ["derive"] }
 
+# Asks the kernel what kind of network an address is on.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net"], optional = true }
+
 [features]
 s3 = ["pumas-library/s3", "dep:cap-std", "dep:same-file"]
 # Weak forwarding preserves the inference-disabled dependency boundary.
@@ -78,7 +90,14 @@ inference-plugins = [
     "dep:crc32fast",
     "dep:http-body",
     "dep:image",
+    "dep:rcgen",
+    "dep:rustix",
+    "dep:rustls",
+    "dep:sha2",
+    "dep:sysinfo",
+    "dep:tokio-rustls",
     "dep:turbojpeg",
+    "dep:x509-parser",
     # Reads the OpenAI-compatible transcription upload (multer).
     "axum/multipart",
     "pumas-library/onnx-runtime",

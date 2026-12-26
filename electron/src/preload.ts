@@ -93,6 +93,8 @@ import {
   type SetRemoteProviderParams,
   type SetAccessGrantParams,
   type SetAccessSettingsParams,
+  type SetNetworkEndpointParams,
+  type UseNetworkCertificateParams,
   type UsageReportQuery,
 } from './desktop-contract';
 
@@ -879,6 +881,10 @@ const electronAPI = {
   create_endpoint_key: (label: string, user?: string) => apiCall('create_endpoint_key', { label, ...(user ? { user } : {}) }),
   rotate_endpoint_key: (keyId: string) => apiCall('rotate_endpoint_key', { key_id: keyId }),
   revoke_endpoint_key: (keyId: string) => apiCall('revoke_endpoint_key', { key_id: keyId }),
+  get_network_endpoint: () => apiCall('get_network_endpoint'),
+  set_network_endpoint: (change: SetNetworkEndpointParams) => apiCall('set_network_endpoint', change),
+  create_network_certificate: () => apiCall('create_network_certificate'),
+  use_network_certificate: (certificate: UseNetworkCertificateParams) => apiCall('use_network_certificate', certificate),
 
   // ========================================
   // Window Controls (Electron-specific)

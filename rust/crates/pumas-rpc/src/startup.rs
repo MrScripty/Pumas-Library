@@ -248,7 +248,18 @@ pub(crate) async fn start(
         .await
     };
     match result {
-        Ok(server) => Ok(Started::Owned { server, root }),
+        Ok(server) => {
+            #[cfg(feature = "inference-plugins")]
+            if let Err(error) = server.start_network_access(args.network).await {
+                // It was asked for in so many words, so running without it
+                // would be the wrong surprise.
+                return Err(match server.shutdown().await {
+                    Ok(()) => error,
+                    Err(stopping) => anyhow::anyhow!("{error:#}; {stopping:#}"),
+                });
+            }
+            Ok(Started::Owned { server, root })
+        }
         Err(error) => Err(failed_initialization(
             &api,
             #[cfg(feature = "inference-plugins")]

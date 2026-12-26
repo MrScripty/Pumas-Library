@@ -1189,6 +1189,10 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         CreateEndpointKeyParams,
         EndpointKeyParams,
         EndpointKeyOutcome,
+        // Network access to the model endpoint (ADR 0020).
+        NetworkEndpointOutcome,
+        SetNetworkEndpointParams,
+        UseNetworkCertificateParams,
         ConnectorsOutcome,
         ConnectorStatusParams,
         ConnectorStatusOutcome,

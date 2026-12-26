@@ -304,7 +304,7 @@ pub(crate) fn denied(path: &str, reason: &str) -> Response {
 
 /// A refusal in the error shape of the route at `path`: the model-operations
 /// contract's on its three routes, the OpenAI one elsewhere.
-fn refusal(path: &str, status: StatusCode, code: ErrorCode, reason: &str) -> Response {
+pub(crate) fn refusal(path: &str, status: StatusCode, code: ErrorCode, reason: &str) -> Response {
     let typed = matches!(
         path,
         "/v1/served-models" | "/v1/capabilities" | "/v1/model-operations"

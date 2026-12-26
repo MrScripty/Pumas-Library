@@ -1188,7 +1188,9 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
     let (status, body) = fixture
         .chat(cloudy(
             json!({"max_tokens": 4096, "n": 1, "think": false, "seed": null,
-            "reasoning_effort": "none", "temperature": 0.5, "stop": ["x"]}),
+            "reasoning_effort": "none", "temperature": 0.5, "stop": ["x"],
+            "messages": [{"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "a", "reasoning": "b"}]}),
         ))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1196,7 +1198,8 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
     let sent: Value = serde_json::from_slice(&seen.body).unwrap();
     assert_eq!(
         sent,
-        json!({"model": CLOUD_MODEL, "messages": [{"role": "user", "content": "hi"}],
+        json!({"model": CLOUD_MODEL, "messages": [{"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "a"}],
             "max_tokens": MOST_OUTPUT, "temperature": 0.5, "stop": ["x"]})
     );
     assert_eq!(seen.origin.as_deref(), Some("plugin:community-tokens:box"));
@@ -1260,11 +1263,19 @@ async fn only_functions_are_tools_of_a_cloud_model() {
             json!({"tools": [function], "tool_choice": "auto", "messages": [
                 {"role": "user", "content": "hi"},
                 {"role": "assistant", "content": null, "tool_calls": [call], "reasoning": "x"},
+                {"role": "assistant", "content": "b", "reasoning_content": "y"},
+                {"role": "user", "content": "c", "reasoning": "z"},
                 {"role": "tool", "tool_call_id": "1", "content": "ok"},
             ]}),
         ))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    // Some models refuse the next turn without the reasoning of their calls.
+    let seen = fixture.stub.seen.lock().unwrap()[0].clone();
+    let sent: Value = serde_json::from_slice(&seen.body).unwrap();
+    assert_eq!(sent["messages"][1]["reasoning"], "x");
+    assert_eq!(sent["messages"][2]["reasoning_content"], "y");
+    assert_eq!(sent["messages"][3], json!({"role": "user", "content": "c"}));
     for tool in [
         json!({"type": "openrouter:web_search"}),
         json!({"type": "web_search_20250305", "name": "web_search"}),

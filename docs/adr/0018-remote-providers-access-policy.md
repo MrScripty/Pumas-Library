@@ -654,7 +654,9 @@ the owner money:
   off for every caller but the owner, unless the account forbids that.
 - **No tools with Gemini.** Its tool calls go back only with a signature that
   Google adds, which would show callers whose model it is. A shared request
-  with tools is refused for it with the reason.
+  with tools is refused for it with the reason. The same models behind
+  OpenRouter would need this too. They cannot be shared today only because
+  they have a price for web searches.
 - **Withdrawn before it refuses.** The model leaves the connector's list as
   soon as what is spent leaves no room for that largest request, and returns
   when the budget resets, is raised, or the price or provider comes back. What

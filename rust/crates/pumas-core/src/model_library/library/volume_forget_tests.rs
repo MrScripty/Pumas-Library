@@ -527,8 +527,8 @@ async fn a_move_that_began_while_its_drive_is_forgotten_keeps_its_copies() {
     // It holds the library.
     *lock(&lost.library().volumes.at_step) = None;
     assert!(
-        matches!(&outcome, ForgetVolumeOutcome::Refused { code, .. }
-            if *code == VolumeRefusalCode::VolumeInUse),
+        matches!(&outcome, ForgetVolumeOutcome::Refused { code, reason }
+            if *code == VolumeRefusalCode::VolumeInUse && reason.contains("unfinished move")),
         "{outcome:?}"
     );
     assert_eq!(std::fs::read(&copied).unwrap(), content);

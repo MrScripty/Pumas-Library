@@ -5,8 +5,8 @@
  *
  * - when a view first subscribes and when the window regains focus;
  * - after a volume or move action;
- * - every second while a move runs (the report is pull-based, like conversion
- *   progress);
+ * - every second while a move runs, or models of an earlier release are being
+ *   completed (the report is pull-based, like conversion progress);
  * - while a person sees found drives: every second during a search, and every
  *   few seconds otherwise, because the backend notices connected drives by
  *   itself. Each read visits the drives in use, so it stops when nobody looks.
@@ -57,7 +57,9 @@ function schedulePoll() {
     pollTimer = null;
   }
   const { report } = snapshot;
-  const moving = report?.moves.some(isMoveRunning) ?? false;
+  const moving =
+    (report?.moves.some(isMoveRunning) ?? false) ||
+    (report?.volumes.some((volume) => volume.completing?.current != null) ?? false);
   const searching = drivesViews > 0 && report?.found_search.state === 'searching';
   if (listeners.size > 0 && (moving || drivesViews > 0)) {
     pollTimer = setTimeout(
@@ -160,6 +162,10 @@ export interface ModelLocationView {
   reason: string | null;
   /** The backend's kind of offline (not connected, or unusable), when it is. */
   offlineCategory: LibraryVolume['offline_category'] | null;
+  /** Why the model's details cannot be changed now. */
+  changesRefused: ModelPlacement['changes_refused'] | null;
+  /** Whether it cannot be deleted now either. */
+  deletionRefused: boolean;
   /** The running move of this model, if any. */
   move: {
     direction: ModelMoveStatus['direction'];
@@ -224,6 +230,8 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
       state: 'moving',
       reason: null,
       offlineCategory: null,
+      changesRefused: null,
+      deletionRefused: false,
       move: {
         direction: running.direction,
         phase: running.phase,
@@ -243,19 +251,21 @@ export function modelLocation(report: LibraryVolumesReport | null, modelId: stri
       state: 'interrupted',
       reason: interrupted.reason ?? null,
       offlineCategory: null,
+      changesRefused: null,
+      deletionRefused: false,
       move: null,
     };
   }
   if (!placement) return null;
+  const home = report.volumes.find((volume) => volume.volume_id === placement.volume_id);
   return {
     volumeId: placement.volume_id,
     volumeLabel: volumeLabel(report, placement.volume_id),
     state: placement.state,
     reason: placement.reason ?? null,
-    offlineCategory:
-      placement.state === 'offline'
-        ? (report.volumes.find((volume) => volume.volume_id === placement.volume_id)?.offline_category ?? null)
-        : null,
+    offlineCategory: placement.state === 'offline' ? (home?.offline_category ?? null) : null,
+    changesRefused: placement.changes_refused ?? null,
+    deletionRefused: placement.deletion_refused != null,
     move: null,
   };
 }

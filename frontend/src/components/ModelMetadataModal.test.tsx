@@ -7,11 +7,13 @@ const {
   getLibraryModelMetadataMock,
   resolveModelPackageFactsMock,
   updateInferenceSettingsMock,
+  updateModelNotesMock,
 } = vi.hoisted(() => ({
   getInferenceSettingsMock: vi.fn(),
   getLibraryModelMetadataMock: vi.fn(),
   resolveModelPackageFactsMock: vi.fn(),
   updateInferenceSettingsMock: vi.fn(),
+  updateModelNotesMock: vi.fn(),
 }));
 
 vi.mock('../api/models', () => ({
@@ -21,7 +23,7 @@ vi.mock('../api/models', () => ({
     refetchMetadataFromHF: vi.fn(),
     resolveModelPackageFacts: resolveModelPackageFactsMock,
     updateInferenceSettings: updateInferenceSettingsMock,
-    updateModelNotes: vi.fn(),
+    updateModelNotes: updateModelNotesMock,
     // The prepared-files panel has its own tests; here the model has none.
     getModelPreparedFiles: async (modelId: string) => ({ model_id: modelId, sets: [], total_bytes: 0 }),
   },
@@ -103,6 +105,26 @@ describe('ModelMetadataModal', () => {
       { key: 'reasoning_effort', label: 'Thinking Level', param_type: 'String', default: 'high', constraints: { allowed_values: ['none', 'low', 'high'] } },
       { key: 'temperature', label: 'Temperature', param_type: 'Number', default: null },
     ]);
+  });
+
+  it('says why notes are refused while the model is on a drive that is away', async () => {
+    const modelId = 'llm/test/away';
+    getLibraryModelMetadataMock.mockResolvedValue(metadata(modelId));
+    getInferenceSettingsMock.mockResolvedValue({
+      success: true, model_id: modelId, applied_by_pumas: true, inference_settings: [],
+    });
+    updateModelNotesMock.mockRejectedValueOnce(new Error(
+      "Error invoking remote method 'api:call': Error: Validation error for library_volumes: llm/test/away cannot be changed now: Cola is not available: the drive may be unplugged",
+    ));
+    render(<ModelMetadataModal modelId={modelId} modelName="Away" onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Notes' }));
+    fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'mine' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }));
+    expect(await screen.findByText(
+      'Notes were not saved: llm/test/away cannot be changed now: Cola is not available: the drive may be unplugged. Your draft is preserved.',
+    )).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('mine');
   });
 
   it('shows the backend reason when a save is refused', async () => {

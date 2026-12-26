@@ -113,7 +113,7 @@ export default function InferencePluginsApp() {
     ? (providers?.find((provider) => provider.provider === selectedProvider)?.app_id ?? null)
     : null;
   const { appVersions, installationProgress, installedVersionsByAppId } = useSelectedAppVersions(selectedAppId);
-  const { excludedModels, starredModels, toggleLink, toggleStar } = useModelPreferences({ selectedAppId });
+  const { excludedModels, linkError, starredModels, toggleLink, toggleStar } = useModelPreferences({ selectedAppId });
   const { closeWindow, minimizeWindow, openModelsRoot, chooseLibraryRoot } = useAppWindowActions();
   const { handleImportComplete, handleImportDialogClose, handlePathsDropped, importPaths, showImportDialog } =
     useAppImportDialog({ onImportComplete: fetchModels });
@@ -386,6 +386,7 @@ export default function InferencePluginsApp() {
         onNavigate={navigate}
       />
       <main className="main">
+        {linkError && <p role="alert" className="note">{linkError}</p>}
         {view.kind === 'engine' && engine ? (
           <EnginePage
             key={engine.provider}

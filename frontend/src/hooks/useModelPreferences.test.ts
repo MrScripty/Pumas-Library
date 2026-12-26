@@ -116,4 +116,18 @@ describe('useModelPreferences', () => {
     expect(setModelLinkExclusionMock).not.toHaveBeenCalled();
     expect(result.current.excludedModels.has('model-a')).toBe(true);
   });
+
+  it('says why a link choice was not kept, until the next one', async () => {
+    setModelLinkExclusionMock.mockRejectedValueOnce(new Error('model-a cannot be changed now: Second drive is not available'));
+    const { result } = renderHook(() => useModelPreferences({ selectedAppId: 'llama-cpp' }));
+    await act(async () => {
+      result.current.toggleLink('model-a');
+    });
+    expect(result.current.excludedModels.has('model-a')).toBe(false);
+    expect(result.current.linkError).toContain('Second drive is not available');
+    await act(async () => {
+      result.current.toggleLink('model-a');
+    });
+    expect(result.current.linkError).toBeNull();
+  });
 });

@@ -24,12 +24,14 @@ interface ModelMetadataModalProps {
 
 /**
  * The backend's refusal from a bridged error message: a refused setting
- * ("Inference setting <key> was refused: <reason>") or a chat template it
- * could not read. Null for any other failure, whose outcome is unknown (a
+ * ("Inference setting <key> was refused: <reason>"), a chat template it could
+ * not read, or a model whose library volume takes no change now ("<model>
+ * cannot be changed now: <reason>"). Null for any other failure, whose outcome is unknown (a
  * timeout may follow a completed write).
  */
-function settingRefusal(message: string): string | null {
-  const refusal = /(?:Inference setting .+? was refused|The chat template of .+? could not be read): .+$/
+function changeRefusal(message: string): string | null {
+  const refusal =
+    /(?:Inference setting .+? was refused|The chat template of .+? could not be read|\S+ cannot be changed now): .+$/
     .exec(message);
   return refusal?.[0].trim() ?? null;
 }
@@ -174,7 +176,7 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
           // A chat template the backend could not read is named with its
           // reason; reopening will not help until the file is readable.
           const refusal = settingsRead.status === 'rejected' && settingsRead.reason instanceof Error
-            ? settingRefusal(settingsRead.reason.message)
+            ? changeRefusal(settingsRead.reason.message)
             : null;
           setInferenceSettingsError(refusal
             ? `Unable to load inference settings: ${refusal}`
@@ -275,7 +277,7 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
       setTimeout(() => setSaveSuccess(false), 2000);
     } catch (e) {
       // A refusal names the setting and why; nothing was saved.
-      const refusal = e instanceof Error ? settingRefusal(e.message) : null;
+      const refusal = e instanceof Error ? changeRefusal(e.message) : null;
       setSaveError(refusal
         ? `Save refused: ${refusal}. Your settings draft is preserved.`
         : 'Save could not be confirmed. Your settings draft is preserved; reopen the model to check stored values before retrying.');
@@ -308,8 +310,11 @@ const ModelMetadataModalSession: React.FC<ModelMetadataModalProps> = ({
       } else {
         setNotesSaveError('Notes were not saved. Your draft is preserved.');
       }
-    } catch {
-      setNotesSaveError('Save could not be confirmed. Your notes draft is preserved; reopen the model to check stored values before retrying.');
+    } catch (e) {
+      const refusal = e instanceof Error ? changeRefusal(e.message) : null;
+      setNotesSaveError(refusal
+        ? `Notes were not saved: ${refusal}. Your draft is preserved.`
+        : 'Save could not be confirmed. Your notes draft is preserved; reopen the model to check stored values before retrying.');
     } finally {
       setNotesSaving(false);
     }

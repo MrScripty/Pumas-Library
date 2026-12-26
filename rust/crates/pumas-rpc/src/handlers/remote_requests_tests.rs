@@ -1225,7 +1225,6 @@ async fn a_refusal_by_a_budget_says_that_no_limit_was_set() {
         .await;
     pumas.api.answers_with(answered("openrouter"));
     assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
-    let mut open = open;
     open["model"] = json!(pumas.id);
     let (status, body) = pumas.ask(open).await;
     assert_eq!(status, 402, "{body}");

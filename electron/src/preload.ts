@@ -698,6 +698,8 @@ const electronAPI = {
   },
   cancel_model_move: (modelId: string) =>
     apiCall('cancel_model_move', { model_id: modelId }),
+  choose_library_volume_records: (volumeId: string, keep: 'volume' | 'library') =>
+    apiCall('choose_library_volume_records', { volume_id: volumeId, keep }),
   find_library_volumes: () => apiCall('find_library_volumes'),
   open_found_library_volume: (foundId: string) =>
     apiCall('open_found_library_volume', { found_id: foundId }),

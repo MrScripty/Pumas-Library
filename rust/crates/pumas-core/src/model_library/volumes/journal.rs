@@ -10,8 +10,9 @@
 //! | `switching` | target (complete and verified)     | roll forward      |
 //! | `cleaning`  | target; the old copy is unreachable | remove old copy  |
 
+use super::placement::PlacedCopy;
 use super::types::ModelMoveDirection;
-use super::{LIBRARY_STATE_DIR, MOVES_DIR, PAYLOADS_DIR};
+use super::{LIBRARY_STATE_DIR, MOVES_DIR, PAYLOADS_DIR, STAGING_DIR, VOLUME_STATE_DIR};
 use crate::error::{PumasError, Result};
 use crate::metadata::{atomic_read_json, atomic_write_json};
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,16 @@ pub(crate) struct ManifestFile {
     /// that very file (unix; absent elsewhere and in older records).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<FileIdentity>,
+    /// Its name in the copy, when the library has it under another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_from: Option<PathBuf>,
+}
+
+impl ManifestFile {
+    /// Its place in the copy on the volume.
+    pub(crate) fn there(&self) -> &Path {
+        self.copied_from.as_deref().unwrap_or(&self.relative)
+    }
 }
 
 /// Device, inode and change time of a file. The change time cannot be set
@@ -112,12 +123,43 @@ pub(crate) struct MoveJournal {
     /// The volume root when the journal was written.
     pub volume_root: PathBuf,
     pub payload_id: String,
+    /// The copy on the volume is the model's home there, `library/<model
+    /// id>/` (ADR 0019 §6). Absent in the journals of v0.9.0, whose copies
+    /// are in `payloads/`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
+    /// The model was deleted since, so what the move left goes with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_deleted: bool,
     pub phase: JournalPhase,
     /// Files and their verified hashes; empty until the copy is verified.
     #[serde(default)]
     pub files: Vec<ManifestFile>,
     pub bytes_total: u64,
     pub started_at: String,
+}
+
+impl MoveJournal {
+    pub(crate) fn copy(&self) -> PlacedCopy {
+        if self.home {
+            PlacedCopy::Home(self.model_id.clone())
+        } else {
+            PlacedCopy::Payload(self.payload_id.clone())
+        }
+    }
+
+    /// The folder of the copy on the volume.
+    pub(crate) fn copy_dir(&self) -> PathBuf {
+        self.copy().dir(&self.volume_root)
+    }
+
+    /// Where this journal's work on the volume is private to it.
+    pub(crate) fn volume_staging(&self) -> PathBuf {
+        self.volume_root
+            .join(VOLUME_STATE_DIR)
+            .join(STAGING_DIR)
+            .join(&self.move_id)
+    }
 }
 
 /// What a placed payload holds, kept on the primary volume so it is
@@ -182,11 +224,22 @@ impl JournalStore {
 
     /// Staging for copies back to the primary volume.
     pub(crate) fn primary_staging(&self, move_id: &str) -> PathBuf {
-        self.state_dir.join(super::STAGING_DIR).join(move_id)
+        self.state_dir.join(STAGING_DIR).join(move_id)
     }
 
     pub(crate) fn write(&self, journal: &MoveJournal) -> Result<()> {
         atomic_write_json(&self.journal_path(&journal.move_id), journal, false)
+    }
+
+    /// Whether the file at `path` was written after `journal` was, or that
+    /// cannot be told. Copies keep no older time, so a file that the move put
+    /// in place is older than the journal's last step.
+    pub(crate) fn written_since(&self, journal: &MoveJournal, path: &Path) -> bool {
+        let written = |path: &Path| std::fs::metadata(path).and_then(|now| now.modified());
+        match (written(path), written(&self.journal_path(&journal.move_id))) {
+            (Ok(file), Ok(journal)) => file > journal,
+            _ => true,
+        }
     }
 
     pub(crate) fn remove(&self, move_id: &str) -> Result<()> {
@@ -284,6 +337,8 @@ pub(crate) fn new_journal(
         volume_id: volume_id.to_string(),
         volume_root: volume_root.to_path_buf(),
         payload_id: payload_id.to_string(),
+        home: false,
+        model_deleted: false,
         phase: JournalPhase::Copying,
         files: Vec::new(),
         bytes_total,
@@ -295,6 +350,8 @@ pub(crate) fn new_journal(
 #[derive(Debug, Default)]
 pub(crate) struct CopyControl {
     pub cancel: AtomicBool,
+    /// Read no more than half of the time, so that others can use the drive.
+    pub gentle: bool,
     pub bytes_done: AtomicU64,
 }
 
@@ -420,6 +477,7 @@ pub(crate) fn copy_verified(
         size: copied,
         sha256: source_hash,
         source: file_identity(&before),
+        copied_from: None,
     })
 }
 
@@ -444,7 +502,10 @@ fn drop_cached_pages(file: &File) {
     }
 }
 
-fn hash_file(path: &Path, control: &CopyControl) -> std::result::Result<String, CopyError> {
+pub(crate) fn hash_file(
+    path: &Path,
+    control: &CopyControl,
+) -> std::result::Result<String, CopyError> {
     let mut file = File::open(path).map_err(io(path))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; COPY_BUFFER];
@@ -452,11 +513,15 @@ fn hash_file(path: &Path, control: &CopyControl) -> std::result::Result<String, 
         if control.cancelled() {
             return Err(CopyError::Cancelled);
         }
+        let started = std::time::Instant::now();
         let read = file.read(&mut buffer).map_err(io(path))?;
         if read == 0 {
             break;
         }
         hasher.update(&buffer[..read]);
+        if control.gentle {
+            std::thread::sleep(started.elapsed());
+        }
     }
     Ok(hex::encode(hasher.finalize()))
 }
@@ -571,6 +636,7 @@ mod tests {
             size: 7,
             sha256: "0".repeat(64),
             source: None,
+            copied_from: None,
         };
         assert!(matches!(
             copy_verified(

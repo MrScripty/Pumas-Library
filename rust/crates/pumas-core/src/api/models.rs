@@ -1390,6 +1390,21 @@ impl PumasApi {
             .await
     }
 
+    /// Choose which records stay on a volume that holds others than the ones
+    /// this library knows (`changes_refused` with `records_diverged`), as
+    /// after an older copy of the drive was restored.
+    pub async fn choose_library_volume_records(
+        &self,
+        volume_id: &str,
+        keep: model_library::VolumeRecordsChoice,
+    ) -> Result<model_library::VolumeRecordsOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .choose_library_volume_records(volume_id, keep)
+            .await
+    }
+
     /// Start moving a model's weights to a registered volume, or back with
     /// [`model_library::PRIMARY_VOLUME_ID`].
     pub async fn move_model_to_volume(

@@ -211,7 +211,7 @@ async fn a_library_made_on_a_drive_later_is_found_on_request() {
 fn a_search_is_finished_only_with_the_looks_of_every_request() {
     let drive = drive_at(Path::new("/drive"));
     let mounts = Arc::new(MountList::new(vec![drive]));
-    let mut finder = VolumeFinder::new(Path::new("/library"), "/state".into());
+    let mut finder = VolumeFinder::new(Path::new("/library"), "/state".into(), Arc::default());
     lock(&finder.state).source = Some(listed(Vec::new()).1);
     let searching = |finder: &VolumeFinder| match lock(&finder.state).search().state {
         FoundVolumeSearchState::Searching => true,
@@ -345,7 +345,7 @@ async fn a_drive_that_hangs_is_reported_and_not_looked_at_twice() {
     placed_volume(&slow.top, OTHER, "llm/acme/tiny");
     placed_volume(&drive.top, VOLUME, "llm/acme/tiny");
     let home = Drive::new();
-    let mut finder = VolumeFinder::new(&home.top, home.top.join("state"));
+    let mut finder = VolumeFinder::new(&home.top, home.top.join("state"), Arc::default());
     finder.limit = Duration::from_millis(200);
     let (_, source) = listed(Vec::new());
     lock(&finder.state).source = Some(source);
@@ -427,7 +427,11 @@ async fn a_registration_at_the_top_of_another_librarys_drive_is_refused() {
 #[tokio::test]
 async fn the_main_drive_is_marked_once_at_a_time_and_again_on_request() {
     let (home, library) = own_library().await;
-    let finder = VolumeFinder::new(library.library_root(), home.top.join("state"));
+    let finder = VolumeFinder::new(
+        library.library_root(),
+        home.top.join("state"),
+        Arc::default(),
+    );
     let mounts = MountList::new(vec![drive_at(&home.top)]);
     let marking = RunningMark(Arc::clone(&finder.state));
     lock(&finder.state).marking = true;

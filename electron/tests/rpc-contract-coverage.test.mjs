@@ -164,6 +164,7 @@ const BRIDGE_CALLS = {
   unregister_library_volume: (api) => api.unregister_library_volume(ID),
   move_model_to_volume: (api) => api.move_model_to_volume(MODEL, 'primary'),
   cancel_model_move: (api) => api.cancel_model_move(MODEL),
+  choose_library_volume_records: (api) => api.choose_library_volume_records(ID, 'library'),
   find_library_volumes: (api) => api.find_library_volumes(),
   open_found_library_volume: (api) => api.open_found_library_volume(ID),
   dismiss_found_library_volume: (api) => api.dismiss_found_library_volume(ID, true),

@@ -169,6 +169,8 @@ GROUPS = (
             f("windows_folders_on_one_volume_are_one_filesystem", WINDOWS),
             # Interrupted moves at every phase and their recovery (Unix).
             f("model_library::library::volume_moves::volume_moves_tests::", UNIX),
+            # Models at home on a volume, stopped at every step (ADR 0019).
+            f("model_library::library::volume_moves::volume_homes_tests::", UNIX),
             f("model_library::library::volume_moves::volume_platform_tests::"),
         ),
         test_args=("--nocapture",),

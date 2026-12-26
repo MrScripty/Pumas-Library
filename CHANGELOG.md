@@ -185,9 +185,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Usage** page: requests, tokens, images and audio by model, caller, user,
   app, group, use, engine or day. It also sets how long records are kept and
   clears them.
+- Each library volume holds everything about its models. Moving a model to
+  another drive moves its files, details, notes and history there, into a folder
+  with a database of its own, so the drive has all of it when it is connected to
+  another computer. The main volume keeps a copy to list and search. A
+  model's details are stored on its drive first.
+- `choose_library_volume_records` for a drive that comes back with other records
+  than this library knows, for example after an older copy of it was restored:
+  nothing on it changes until you choose which to keep. `list_library_volumes`
+  says in `changes_refused` why the models of a drive cannot be changed now.
 
 ### Changed
 
+- The details of a model cannot be changed while its drive is not connected or
+  is write-protected, and the model cannot be deleted. The refusal says why, in
+  the app and over the API. Such a model is still listed, and one on a
+  write-protected drive still runs.
+- Pumas 0.9.0 and older versions down to 0.8.0 refuse a library after a model
+  was moved with this version, without changing it. The database is saved before
+  as `shared-resources/models/.pumas-volumes/models-before-0.10.0.db`.
 - The usage totals of a connector are now read from the usage ledger. Counts
   from earlier versions are taken over at the first start.
   A shared call whose stream reports an error now counts as failed, not as

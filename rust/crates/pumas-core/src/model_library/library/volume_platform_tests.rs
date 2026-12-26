@@ -79,7 +79,7 @@ fn assert_untouched(fixture: &Fixture, dir: &Path, files: &[&str]) {
     assert_eq!(count(state.join("moves")), 0, "no journal");
     let volume_state = fixture.drive.join(VOLUME_STATE_DIR);
     assert_eq!(count(volume_state.join(STAGING_DIR)), 0, "no staging");
-    assert_eq!(count(payloads_root(&fixture.drive)), 0, "no payload");
+    assert_eq!(copies_on(&fixture.drive), 0, "no copy");
     for name in files {
         assert!(is_regular(&dir.join(name)), "{name} stays a file");
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), weights(name));
@@ -112,7 +112,7 @@ fn assert_still_placed(fixture: &Fixture, dir: &Path, files: &[&str]) {
     let count = |path: PathBuf| std::fs::read_dir(path).map_or(0, |entries| entries.count());
     assert_eq!(count(state.join("moves")), 0, "no journal");
     assert_eq!(count(state.join(STAGING_DIR)), 0, "no staging");
-    assert_eq!(count(payloads_root(&fixture.drive)), 1, "the payload stays");
+    assert_eq!(copies_on(&fixture.drive), 1, "the copy stays");
     for name in files {
         assert!(is_link(&dir.join(name)), "{name} stays placed");
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), weights(name));
@@ -168,11 +168,7 @@ async fn a_model_moves_to_a_volume_and_back_through_this_platforms_links() {
         assert!(is_regular(&dir.join(name)), "{name} is back");
         assert_eq!(std::fs::read(dir.join(name)).unwrap(), weights(name));
     }
-    assert_eq!(
-        std::fs::read_dir(payloads_root(&fixture.drive)).map_or(0, |entries| entries.count()),
-        0,
-        "the placed copy is removed"
-    );
+    assert_eq!(copies_on(&fixture.drive), 0, "the placed copy is removed");
 }
 
 #[tokio::test]
@@ -386,7 +382,7 @@ async fn windows_originals_held_or_read_only_fail_the_move_whole() {
         assert!(is_regular(&dir.join(name)), "{name} stays the original");
     }
     assert_eq!(count(state.join("moves")), 0, "no journal");
-    assert_eq!(count(payloads_root(&fixture.drive)), 0, "no payload");
+    assert_eq!(copies_on(&fixture.drive), 0, "no copy");
 
     // Still held when the next move is planned: refused before any copy.
     let (code, _) = refused(&fixture.library, MODEL, &volume).await;
@@ -407,4 +403,120 @@ async fn windows_originals_held_or_read_only_fail_the_move_whole() {
 
     let status = move_and_wait(&fixture.library, MODEL, &volume).await;
     assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+}
+
+/// Every weight of the model reads as it was made.
+#[cfg(windows)]
+fn reads_whole(dir: &Path, files: &[&str], when: &str) {
+    for name in files {
+        let read = std::fs::read(dir.join(name)).unwrap_or_else(|error| panic!("{when}: {error}"));
+        assert_eq!(read, weights(name), "{when}: {name}");
+    }
+}
+
+/// The hooks hold a file open as another program does when work on homes
+/// comes to a step.
+#[cfg(windows)]
+mod windows_in_use {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::Mutex;
+
+    pub(super) type Held = Arc<Mutex<Option<std::fs::File>>>;
+
+    /// Read and write sharing only, as C runtimes open files.
+    pub(super) fn open(path: &Path) -> std::fs::File {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(path)
+            .unwrap()
+    }
+
+    /// Open `name`, wherever it is on the drive, at `step`.
+    pub(super) fn open_at(fixture: &Fixture, step: &'static str, name: &'static str) -> Held {
+        let held = Held::default();
+        let (slot, drive) = (held.clone(), fixture.drive.clone());
+        *lock(&fixture.library.volumes.at_step) = Some(Arc::new(move |now: &str| {
+            let mut slot = slot.lock().unwrap();
+            if now == step && slot.is_none() {
+                let file = WalkDir::new(&drive)
+                    .into_iter()
+                    .filter_map(|entry| entry.ok())
+                    .find(|entry| entry.file_type().is_file() && entry.file_name() == name)
+                    .unwrap_or_else(|| panic!("{name} is on the drive at {step}"));
+                *slot = Some(open(file.path()));
+            }
+        }));
+        held
+    }
+
+    pub(super) fn release(fixture: &Fixture, held: &Held) {
+        *lock(&fixture.library.volumes.at_step) = None;
+        assert!(held.lock().unwrap().take().is_some(), "the file was opened");
+    }
+}
+
+/// Windows does not rename or remove a folder with an open file in it. A move
+/// out, a move back and a deletion that meet one leave the model whole, say
+/// why, and are finished once the file is closed.
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_a_home_with_an_open_file_is_never_left_half_moved() {
+    use windows_in_use::{open, open_at, release};
+
+    let files = ["a.gguf", "b.gguf"];
+    let mut fixture = fixture().await;
+    let dir = add_model(&fixture.library, MODEL, &files).await;
+    assert!(host_links(&fixture.library_root));
+    let volume = register(&fixture).await;
+
+    // The new folder on the drive cannot get its name.
+    let held = open_at(&fixture, "move out: records copied", "b.gguf");
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Failed, "{status:?}");
+    assert_eq!(
+        status.reason_code,
+        Some(VolumeRefusalCode::FileInUse),
+        "{status:?}"
+    );
+    for name in files {
+        assert!(is_regular(&dir.join(name)), "{name} stays the original");
+    }
+    reads_whole(&dir, &files, "after the move out");
+    assert!(fixture.library.index().home_of(MODEL).unwrap().is_none());
+    release(&fixture, &held);
+    restart(&mut fixture).await;
+    assert_eq!(copies_on(&fixture.drive), 0, "nothing stays behind");
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+
+    // The folder on the drive cannot be taken away.
+    let held = open_at(&fixture, "move back: files complete", "b.gguf");
+    let status = move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+    reads_whole(&dir, &files, "after the move back");
+    release(&fixture, &held);
+    restart(&mut fixture).await;
+    reads_whole(&dir, &files, "after the restart");
+    assert_eq!(copies_on(&fixture.drive), 0, "the copy is removed");
+    assert!(fixture.library.index().home_of(MODEL).unwrap().is_none());
+
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    let home = home_dir(&fixture.drive.canonicalize().unwrap(), MODEL);
+    let held = open(&home.join("b.gguf"));
+    let answered = fixture.library.delete_model(MODEL, false).await;
+    let listed = fixture.library.index().get(MODEL).unwrap().is_some();
+    if listed {
+        assert!(answered.is_err(), "it is still there");
+        reads_whole(&dir, &files, "a deletion that was refused");
+    }
+    drop(held);
+    restart(&mut fixture).await;
+    if listed {
+        fixture.library.delete_model(MODEL, false).await.unwrap();
+    }
+    assert!(!dir.exists());
+    assert_eq!(copies_on(&fixture.drive), 0, "the home is removed");
 }

@@ -583,8 +583,8 @@ fn llama_cpp_router_models_dir(launcher_root: &Path) -> PathBuf {
 }
 
 /// The roots the Torch sidecar may load model files from, joined for
-/// `PUMAS_TORCH_MODEL_ROOTS`: the library's own root, the payload root of
-/// every online registered library volume, plus the directory of every
+/// `PUMAS_TORCH_MODEL_ROOTS`: the library's own root, the folders with models on
+/// every online registered library volume, and the directory of every
 /// external-reference model the library knows about at launch.
 ///
 /// The set is read once per launch. A model imported by external reference

@@ -1025,6 +1025,8 @@ pub(crate) fn owned_mutation_outcome<T>(result: Result<T>) -> Result<Result<T>> 
         {
             Ok(Err(PumasError::Validation { field, message }))
         }
+        // The model's volume is away or takes no change now.
+        Err(error) if crate::model_library::library::is_volume_refusal(&error) => Ok(Err(error)),
         result => result.map(Ok),
     }
 }

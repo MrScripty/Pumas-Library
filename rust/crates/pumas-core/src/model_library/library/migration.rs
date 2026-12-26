@@ -1607,8 +1607,8 @@ impl ModelLibrary {
                 target_model_id: planned.target_model_id.clone(),
                 action: "skipped_library_volume".to_string(),
                 error: Some(
-                    "a library volume move holds this model, or its files are on an \
-                     offline volume; it is migrated once the move finishes or the volume is connected"
+                    "a library volume move holds this model, or its volume is offline or takes no \
+                     change now; it is migrated once the move finishes or the volume can be changed"
                         .to_string(),
                 ),
             });
@@ -1657,6 +1657,8 @@ impl ModelLibrary {
                                 }) =>
                             {
                                 if let Err(error) = migration_library.require_finalized_import_edit(&path, Some(&metadata)) { return Some(Err(error)); }
+                                // It names the model that moves, so it changes too.
+                                if let Err(error) = migration_library.require_changeable_sync(&model_id) { return Some(Err(error)); }
                                 Some(Ok((model_id, path)))
                             }
                             Ok(_) => None,
@@ -1699,7 +1701,7 @@ impl ModelLibrary {
                 // Before the old ID in the metadata of a hand-moved folder is gone.
                 if let Err(error) = migration_library.carry_records_of_moved_folder(&old_model_id, &source_dir, &metadata) {
                     mutation.finish_unstarted()?;
-                    return Err(error);
+                    return publication_preflight_outcome(error);
                 }
                 metadata.model_id = Some(target_model_id.clone());
                 apply_target_identity_to_metadata(&mut metadata, &target_model_id);
@@ -1809,6 +1811,12 @@ impl ModelLibrary {
                     error: Some(error),
                 })
             }
+            Ok(Ok(PlannedMigrationOutcome::WaitsForVolume(error))) => Ok(MigrationExecutionItem {
+                model_id: planned.model_id.clone(),
+                target_model_id: planned.target_model_id.clone(),
+                action: "skipped_library_volume".to_string(),
+                error: Some(error),
+            }),
             Ok(Err(error)) => match error {
                 domain_error @ PumasError::DownloadRootBusy
                 | domain_error @ PumasError::ModelNotFound { .. } => Ok(MigrationExecutionItem {
@@ -2434,6 +2442,7 @@ pub struct PackageFactsCacheMigrationValidationReport {
 enum PlannedMigrationOutcome {
     Moved,
     BlockedPublication(String),
+    WaitsForVolume(String),
 }
 
 /// Only pre-effect publication refusals are terminal blocked attempts. A later
@@ -2446,6 +2455,9 @@ fn publication_preflight_outcome(error: PumasError) -> Result<PlannedMigrationOu
             Ok(PlannedMigrationOutcome::BlockedPublication(
                 PumasError::Validation { field, message }.to_string(),
             ))
+        }
+        error if is_volume_refusal(&error) => {
+            Ok(PlannedMigrationOutcome::WaitsForVolume(error.to_string()))
         }
         error => Err(error),
     }

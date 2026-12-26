@@ -69,6 +69,10 @@ impl ModelLibrary {
     /// and is marked as missing, unless its folder still holds model files.
     /// Returns whether anything was written.
     pub(super) async fn settle_unfound_model(&self, record: &ModelRecord) -> Result<bool> {
+        if self.index.home_of(&record.id)?.is_some() {
+            // Only its volume can tell, and reading it does (ADR 0019 §4).
+            return Ok(false);
+        }
         if publication_observation::claims_publication(&record.metadata) {
             return self.refresh_retained_publication_record_async(record).await;
         }
@@ -111,6 +115,9 @@ impl ModelLibrary {
     }
 
     pub(super) fn mark_files_missing(&self, record: &ModelRecord, why: &str) -> Result<bool> {
+        if self.index.home_of(&record.id)?.is_some() {
+            return Ok(false);
+        }
         let changed = self.index.settle_model_without_files(
             record,
             &format!(
@@ -165,6 +172,10 @@ impl ModelLibrary {
             || !matches!(self.library_root.join(old_id).try_exists(), Ok(false))
         {
             return Ok(false);
+        }
+        // Before the row of the new ID goes.
+        if let Some(refusal) = self.volume_refusal(old_id)? {
+            return Err(change_refusal(refusal.reason));
         }
         if let Some(replaced) = self.index.get(model_id)? {
             let files = metadata_to_record(model_id, model_dir, metadata).hashes;

@@ -360,6 +360,34 @@ impl DownloadRecoveryDestination {
         Ok((identity, children))
     }
 
+    /// What a receipt for `recorded`'s files says about this folder, which
+    /// holds the same files in another place. Files the receipt did not name
+    /// are hashed. A folder whose weights are links into a volume keeps what
+    /// was recorded about its files; only the folder itself is another.
+    pub(crate) fn import_payload_here(
+        &self,
+        recorded: &ImportPayloadIdentity,
+    ) -> Result<ImportPayloadIdentity> {
+        let Ok((mut observed, _)) = self.observe_import_payload() else {
+            let mut carried = recorded.clone();
+            carried.library_root = self.authority.root_identity;
+            carried.stage = directory_identity(&self.directory(false)?)?;
+            return Ok(carried);
+        };
+        for (path, member) in &mut observed.files {
+            member.sha256 = match recorded.files.get(path) {
+                Some(known) if known.size == member.size => known.sha256.clone(),
+                _ => {
+                    crate::model_library::hashing::compute_dual_hash_reader(
+                        &mut self.open_import_file(path)?,
+                    )?
+                    .sha256
+                }
+            };
+        }
+        Ok(observed)
+    }
+
     /// Typed publication keeps document durability uncertainty distinct from
     /// payload confirmation. Display paths are diagnostics only.
     pub(crate) fn publish_import_document<T: Serialize>(

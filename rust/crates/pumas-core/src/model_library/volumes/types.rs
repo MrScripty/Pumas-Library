@@ -699,7 +699,7 @@ pub enum ForgetVolumeOutcome {
         removed: Vec<String>,
         kept: Vec<KeptModel>,
         /// Where the records and small files of the removed models are kept.
-        /// Absent when none was removed.
+        /// Absent when nothing was saved, now or by an earlier attempt.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         saved_to: Option<String>,
     },

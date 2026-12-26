@@ -140,8 +140,21 @@ pub(crate) struct MoveJournal {
     /// copy is finished; others are empty until the whole copy is verified.
     #[serde(default)]
     pub files: Vec<ManifestFile>,
+    /// The file that a move back is copying now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copying: Option<Copying>,
     pub bytes_total: u64,
     pub started_at: String,
+}
+
+/// A file as it was when its copy began. While it still is, the copy holds
+/// nothing else, however far it came.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Copying {
+    pub relative: PathBuf,
+    /// Its name in the copy on the volume.
+    pub there: PathBuf,
+    pub before: super::homes::Seen,
 }
 
 impl MoveJournal {
@@ -346,6 +359,7 @@ pub(crate) fn new_journal(
         model_deleted: false,
         phase: JournalPhase::Copying,
         files: Vec::new(),
+        copying: None,
         bytes_total,
         started_at: chrono::Utc::now().to_rfc3339(),
     }

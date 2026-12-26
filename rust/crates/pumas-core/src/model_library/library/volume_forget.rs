@@ -464,16 +464,13 @@ impl ModelLibrary {
                 && journal.volume_id != volume_id
                 && journal.kind.direction().is_some()
                 && !journal.model_deleted
-                && self.may_hold_a_copy(journal, registered)
             {
                 // Deleting the model would remove it there.
-                return Ok(Some(format!(
-                    "an unfinished move left a copy of its files on {}",
-                    registered
-                        .iter()
-                        .find(|volume| volume.volume_id == journal.volume_id)
-                        .map_or("a volume that was removed", |volume| volume.label.as_str())
-                )));
+                if let Some(place) = self.where_a_move_left_files(journal, registered) {
+                    return Ok(Some(format!(
+                        "an unfinished move left a copy of its files {place}"
+                    )));
+                }
             }
             if journal.model_id != model_id
                 || journal.volume_id != volume_id
@@ -543,26 +540,29 @@ impl ModelLibrary {
         Ok(None)
     }
 
-    /// Whether an unfinished move has, or may have, model files on its volume
-    /// or on their way back from there.
-    fn may_hold_a_copy(&self, journal: &MoveJournal, registered: &[RegisteredVolume]) -> bool {
+    /// Where an unfinished move has, or may have, model files: on their way
+    /// back from its volume, or there.
+    fn where_a_move_left_files(
+        &self,
+        journal: &MoveJournal,
+        registered: &[RegisteredVolume],
+    ) -> Option<String> {
         let has_weights = |folder: &Path| {
             exists(folder)
                 && ModelFiles::read(folder)
                     .map_or(true, |files| files.regular.values().any(|weight| *weight))
         };
-        if has_weights(&self.volumes.journals.primary_staging(&journal.move_id)) {
-            return true;
+        let back = self.volumes.journals.primary_staging(&journal.move_id);
+        if has_weights(&back) {
+            return Some(format!("in {}", platform_display_path(&back)));
         }
-        let Some(volume) = registered
+        let volume = registered
             .iter()
-            .find(|volume| volume.volume_id == journal.volume_id)
-        else {
-            return false;
-        };
+            .find(|volume| volume.volume_id == journal.volume_id)?;
+        let on_volume = Some(format!("on {}", volume.label));
         let resolution = self.volumes.registry().resolve(volume);
         let Some(root) = resolution.online_root() else {
-            return true;
+            return on_volume;
         };
         let here = MoveJournal {
             volume_root: root.to_path_buf(),
@@ -571,6 +571,8 @@ impl ModelLibrary {
         [here.volume_staging(), here.copy_dir()]
             .iter()
             .any(|folder| has_weights(folder))
+            .then_some(on_volume)
+            .flatten()
     }
 
     /// Settle a move or a cleanup that waits for a volume that is gone, with

@@ -822,6 +822,41 @@ async fn a_cut_off_copy_of_a_home_without_hashes_is_removed() {
     }
 }
 
+/// A copy that was stopped, or that reads back with other content, goes by
+/// itself while the file it was made from is the same.
+#[tokio::test]
+async fn a_copy_that_was_being_made_is_removed_while_its_source_is_the_same() {
+    for same in [true, false] {
+        let Some(mut lost) = Lost::homed().await else {
+            return;
+        };
+        lost.library()
+            .set_volume_crash_point(Some((JournalPhase::Copying, 1)));
+        move_and_wait(lost.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        let journals = &lost.library().volumes.journals;
+        let mut journal = journals.list().unwrap().remove(0);
+        assert_eq!(journal.copying, None);
+        let name = journal.files.remove(0).relative;
+        let on_drive = home_dir(&lost.fixture.drive, MODEL).join(&name);
+        journal.copying = Some(Copying {
+            relative: name.clone(),
+            there: name.clone(),
+            before: homes::seen(&on_drive).unwrap(),
+        });
+        journals.write(&journal).unwrap();
+        let staging = journals.primary_staging(&journal.move_id);
+        let old = std::fs::read(&on_drive).unwrap();
+        std::fs::write(staging.join(&name), vec![0; old.len()]).unwrap();
+        if !same {
+            std::fs::write(&on_drive, [&old[..], b"new"].concat()).unwrap();
+        }
+        restart(&mut lost.fixture).await;
+        lost.library().recover_volume_moves().await.unwrap();
+        assert_eq!(staging.exists(), !same);
+        assert!(std::fs::read(lost.dir.join(&name)).is_ok());
+    }
+}
+
 /// The drive has another version of a file, longer and with an older time than
 /// the move: what was copied of the old version is the last of it.
 #[tokio::test]
@@ -877,7 +912,8 @@ async fn a_copy_on_its_way_back_from_another_volume_is_kept() {
     lost.unplug().await;
     let (removed, kept, _) = lost.ask().await;
     assert!(removed.is_empty(), "{removed:?}");
-    assert!(kept[0].reason.contains("unfinished move"), "{kept:?}");
+    let place = crate::platform::platform_display_path(&staging);
+    assert!(kept[0].reason.contains(&place), "{kept:?}");
     let copy = std::fs::read(staging.join(FILES[0])).unwrap();
     assert_eq!(copy, b"an older version");
 }

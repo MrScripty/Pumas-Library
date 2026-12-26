@@ -13,11 +13,11 @@ use crate::model_library::volumes::filesystem::{
     write_failure_code, FilesystemProbe,
 };
 use crate::model_library::volumes::finder::{self, OwnVolumes, VolumeFinder};
-use crate::model_library::volumes::homes::{is_beginning_of, missing_bytes, ModelFiles, Settled};
+use crate::model_library::volumes::homes::{self, missing_bytes, ModelFiles, Settled};
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, hash_file, new_journal, remove_dir_if_present,
     remove_file_if_present, replace_with_symlink, sync_dir, sync_tree, CopyControl, CopyError,
-    FileIdentity, JournalKind, JournalPhase, JournalStore, ManifestFile, MoveJournal,
+    Copying, FileIdentity, JournalKind, JournalPhase, JournalStore, ManifestFile, MoveJournal,
     PayloadManifest, PAYLOAD_RECORD,
 };
 use crate::model_library::volumes::look::LookRefusal;
@@ -2259,6 +2259,14 @@ impl ModelLibrary {
                 .manifest
                 .as_ref()
                 .and_then(|manifest| manifest.file(&placed).or(manifest.file(&file.relative)));
+            journal.copying = homes::seen(&source).map(|before| Copying {
+                relative: file.relative.clone(),
+                there: placed.clone(),
+                before,
+            });
+            if let Err(error) = journals.write(&journal) {
+                return self.abandon_copy(&journal, CopyError::Io(error));
+            }
             match copy_verified(
                 &source,
                 &staging.join(&file.relative),
@@ -2271,6 +2279,7 @@ impl ModelLibrary {
                     copied.copied_from = (placed != file.relative).then_some(placed);
                     // When the volume is lost now, this can be the only copy.
                     journal.files.push(copied);
+                    journal.copying = None;
                     let recorded = staging
                         .join(&file.relative)
                         .parent()
@@ -2748,11 +2757,19 @@ impl ModelLibrary {
         let is_file = |path: PathBuf, size: u64| {
             std::fs::metadata(path).is_ok_and(|now| now.is_file() && now.len() == size)
         };
-        // A copy that was not verified may be cut off anywhere. Only what it
-        // holds tells whether it is another version.
+        // The copy that was being made, of a file that is still the same.
+        let is_being_copied = |file: &ManifestFile| {
+            journal.copying.as_ref().is_some_and(|copying| {
+                copying.relative == file.relative
+                    && homes::seen(&journal.copy_dir().join(&copying.there)).as_ref()
+                        == Some(&copying.before)
+            })
+        };
+        // Any other copy that was not verified may be cut off anywhere. Only
+        // what it holds tells whether it is another version.
         let is_source = |path: PathBuf, copy: &Path| {
             Ok::<_, PumasError>(
-                path.is_file() && is_beginning_of(copy, &path, &self.volumes.closing)?,
+                path.is_file() && homes::is_beginning_of(copy, &path, &self.volumes.closing)?,
             )
         };
         let online = !from_volume || self.volume_still_online(journal).is_ok();
@@ -2762,6 +2779,7 @@ impl ModelLibrary {
                 && match file.sha256.is_empty() {
                     // A person may have changed the original meanwhile.
                     true if !from_volume => here.is_file(),
+                    true if is_being_copied(file) => true,
                     true => {
                         let copy = staged.join(&file.relative);
                         is_source(here, &copy)?

@@ -288,7 +288,11 @@ impl Batch {
             }
             let response = run(self.part(done, held.len())).await;
             if response.status() != StatusCode::OK {
-                return Err(Broken::Answer(response));
+                return Err(Broken::Answer(if done == 0 {
+                    response
+                } else {
+                    after_others(response, done).await
+                }));
             }
             let read = axum::body::to_bytes(response.into_body(), MAX_ANSWER_BYTES - bytes)
                 .await
@@ -345,6 +349,29 @@ impl Batch {
         results.insert(self.lists.answered.into(), answers);
         Ok(Json(whole).into_response())
     }
+}
+
+/// The error of a later part, as one of the whole request: the parts before it
+/// were run, and it counts its texts from its own first.
+async fn after_others(response: Response, done: usize) -> Response {
+    let (mut parts, body) = response.into_parts();
+    let read = axum::body::to_bytes(body, MAX_ANSWER_BYTES).await;
+    let read = read.unwrap_or_default();
+    let Ok(mut answer) = serde_json::from_slice::<Value>(&read) else {
+        return Response::from_parts(parts, read.into());
+    };
+    if let Some(error) = answer.get_mut("error").and_then(Value::as_object_mut) {
+        if let Some(outcome) = error.get_mut("outcome") {
+            *outcome = json!("unknown");
+        }
+        if let Some(Value::String(message)) = error.get_mut("message") {
+            message.push_str(&format!(
+                " (the first {done} of the list were run; this counts from the one after them)"
+            ));
+        }
+    }
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Response::from_parts(parts, answer.to_string().into())
 }
 
 /// Add the counts of one part's `usage` to those before.
@@ -545,6 +572,37 @@ mod tests {
         // What ran is still told.
         assert_eq!(ran.usage["prompt_tokens"], 6);
         assert!(turns.try_take().is_some());
+    }
+
+    #[tokio::test]
+    async fn an_error_of_a_later_part_says_that_others_ran() {
+        let error = json!({"error": {"code": "invalid_request", "outcome": "not_admitted",
+            "message": "input.texts[0] must not be blank"}});
+        for (wrong, outcome) in [("a", "not_admitted"), ("c", "unknown")] {
+            let turns = Arc::new(Turns::default());
+            let first = turns.take().await;
+            let stop = std::pin::pin!(std::future::pending::<()>());
+            let ran = batch(BodyRules::Embedding, &json!({"input": ["a", "b", "c"]}))
+                .unwrap()
+                .run(&turns, first, stop, |part| {
+                    let part: Value = serde_json::from_slice(&part).unwrap();
+                    let answer = if part["input"][0] == wrong {
+                        (StatusCode::BAD_REQUEST, Json(error.clone())).into_response()
+                    } else {
+                        Json(json!({"data": [{"index": 0}]})).into_response()
+                    };
+                    async { answer }
+                })
+                .await;
+            let Err(Broken::Answer(answer)) = ran.answer else {
+                panic!("no refusal")
+            };
+            assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+            let answer = json_of(answer).await;
+            assert_eq!(answer["error"]["outcome"], outcome);
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert_eq!(message.contains("the first 2 of the list"), wrong == "c");
+        }
     }
 
     #[test]

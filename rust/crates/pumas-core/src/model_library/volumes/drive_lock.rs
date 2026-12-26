@@ -115,6 +115,14 @@ fn no_locks(error: &std::io::Error) -> bool {
     ) {
         return true;
     }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED};
+        let said = |code: u32| error.raw_os_error() == i32::try_from(code).ok();
+        if said(ERROR_INVALID_FUNCTION) || said(ERROR_NOT_SUPPORTED) {
+            return true;
+        }
+    }
     error.kind() == std::io::ErrorKind::Unsupported
 }
 
@@ -226,13 +234,19 @@ mod tests {
         assert!(!still_named(&state, &file));
     }
 
-    #[cfg(unix)]
     #[test]
     fn only_a_drive_that_has_no_locks_goes_without_one() {
+        #[cfg(unix)]
+        let (none, others) = (
+            [libc::ENOLCK, libc::ENOTSUP],
+            [libc::EIO, libc::EACCES, libc::EWOULDBLOCK],
+        );
+        // Not supported, invalid function; I/O device error, access denied,
+        // lock violation.
+        #[cfg(windows)]
+        let (none, others) = ([50, 1], [1117, 5, 33]);
         let error = std::io::Error::from_raw_os_error;
-        assert!(no_locks(&error(libc::ENOLCK)));
-        for other in [libc::EIO, libc::EACCES, libc::EWOULDBLOCK] {
-            assert!(!no_locks(&error(other)));
-        }
+        assert!(none.into_iter().all(|code| no_locks(&error(code))));
+        assert!(!others.into_iter().any(|code| no_locks(&error(code))));
     }
 }

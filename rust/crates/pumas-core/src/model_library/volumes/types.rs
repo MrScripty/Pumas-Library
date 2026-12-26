@@ -149,8 +149,10 @@ pub enum ModelPlacementState {
     Interrupted,
 }
 
-/// A model whose payload is not wholly on the primary volume, or that takes no
-/// change because its former copy on another volume is not removed yet.
+/// A model whose payload is not wholly on the primary volume, or one on the
+/// primary volume (`volume_id` is `primary`) that takes no change now: `online`
+/// when its former copy on another volume is not removed yet, `interrupted`
+/// when a move to another volume stopped before anything was there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelPlacement {

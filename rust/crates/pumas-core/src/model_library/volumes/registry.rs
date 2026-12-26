@@ -825,16 +825,31 @@ impl VolumeRegistry {
             // marker, and then it is theirs. A marker that stays is this
             // library's own when the volume is added again.
             let ours = |marker: &VolumeMarker| marker.volume_id == volume_id && self.owns(marker);
-            if let Ok(lock) = DriveLock::alone(&state, MARKER_PATIENCE) {
-                if read_marker(&marker_path(&root)).is_ok_and(|now| now.as_ref().is_some_and(ours))
-                {
-                    // Only Pumas's own, now empty, directories are removed.
-                    let _ = std::fs::remove_file(marker_path(&root));
-                    for empty in [super::PAYLOADS_DIR, super::STAGING_DIR] {
-                        let _ = std::fs::remove_dir(state.join(empty));
+            let kept = |why: &dyn std::fmt::Display| {
+                tracing::warn!(
+                    root = %root.display(),
+                    %why,
+                    "The marker of a removed library volume stays on its drive"
+                );
+            };
+            match DriveLock::alone(&state, MARKER_PATIENCE) {
+                Ok(lock) => match read_marker(&marker_path(&root)) {
+                    Ok(Some(marker)) if ours(&marker) => {
+                        // Only Pumas's own, now empty, directories are removed.
+                        if let Err(error) = std::fs::remove_file(marker_path(&root)) {
+                            kept(&error);
+                        }
+                        for empty in [super::PAYLOADS_DIR, super::STAGING_DIR] {
+                            let _ = std::fs::remove_dir(state.join(empty));
+                        }
+                        lock.remove_empty_folder(&state);
                     }
-                    lock.remove_empty_folder(&state);
-                }
+                    Ok(Some(_)) => kept(&"it is another library's now"),
+                    Ok(None) => {}
+                    Err(error) => kept(&error),
+                },
+                Err(DriveLockError::Gone) => {}
+                Err(error) => kept(&error),
             }
         }
         Ok(Some(volume))
@@ -1516,8 +1531,6 @@ mod tests {
         assert_eq!(adopted.volume_id, volume.volume_id);
     }
 
-    /// A library that replaced an owner which cannot be checked takes the
-    /// volume over only when asked to.
     #[test]
     fn a_marker_that_changed_while_another_pumas_held_it_is_never_replaced() {
         let temp = tempfile::tempdir().unwrap();
@@ -1533,9 +1546,11 @@ mod tests {
         let meanwhile = |work: &(dyn Fn() + Sync)| {
             std::fs::create_dir_all(&state).unwrap();
             let held = lock();
+            let before = marker();
             std::thread::scope(|scope| {
                 scope.spawn(work);
                 std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(marker(), before, "changed without the lock");
                 write_marker(&volume, &uuid::Uuid::new_v4().to_string(), &other).unwrap();
                 drop(held);
             });
@@ -1597,6 +1612,8 @@ mod tests {
         assert_eq!(files(), held);
     }
 
+    /// A library that replaced an owner which cannot be checked takes the
+    /// volume over only when asked to.
     #[test]
     fn an_unconfirmed_owner_is_taken_over_only_on_request() {
         let temp = tempfile::tempdir().unwrap();

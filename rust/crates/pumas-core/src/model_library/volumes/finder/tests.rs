@@ -206,6 +206,69 @@ async fn a_library_made_on_a_drive_later_is_found_on_request() {
     assert_eq!(finished(&library).await.found.len(), 1);
 }
 
+/// No thread runs here, so every moment between two steps can be looked at.
+#[test]
+fn a_search_is_finished_only_with_the_looks_of_every_request() {
+    let drive = drive_at(Path::new("/drive"));
+    let mounts = Arc::new(MountList::new(vec![drive]));
+    let mut finder = VolumeFinder::new(Path::new("/library"), "/state".into());
+    lock(&finder.state).source = Some(listed(Vec::new()).1);
+    let searching = |finder: &VolumeFinder| match lock(&finder.state).search().state {
+        FoundVolumeSearchState::Searching => true,
+        FoundVolumeSearchState::Finished => false,
+        state => panic!("{state:?}"),
+    };
+
+    // A drive that appears by itself.
+    let (looks, _) = finder.take_reading(&mounts, 0);
+    assert!(looks.len() == 1 && searching(&finder));
+    drop(looks);
+    assert!(!searching(&finder));
+
+    // A request, and a second one while the first is served.
+    assert!(finder.search_again() && searching(&finder));
+    let (first, _) = finder.take_reading(&mounts, 1);
+    assert!(first.len() == 1 && searching(&finder));
+    assert!(finder.search_again());
+    let (none, _) = finder.take_reading(&mounts, 2);
+    assert!(none.is_empty(), "one look at a time");
+    drop(first);
+    assert!(
+        searching(&finder),
+        "the first look began before the request"
+    );
+    let (second, _) = finder.take_reading(&mounts, 2);
+    assert!(second.len() == 1 && searching(&finder));
+    drop(second);
+    assert!(!searching(&finder));
+
+    // A reading that began before the request does not answer it.
+    assert!(finder.search_again());
+    assert!(finder.take_reading(&mounts, 2).0.is_empty() && searching(&finder));
+
+    // A reading that fails says so, and the next one serves the request.
+    finder.list_failed("no answer", 3);
+    assert!(!searching(&finder));
+    assert!(lock(&finder.state).search().reason.is_some());
+
+    // A drive that hangs is named and holds up nothing. It is looked at again
+    // once it answers.
+    finder.limit = Duration::ZERO;
+    let (hanging, _) = finder.take_reading(&mounts, 3);
+    assert_eq!(hanging.len(), 1);
+    assert!(finder.search_again());
+    assert!(finder.take_reading(&mounts, 4).0.is_empty() && !searching(&finder));
+    let not_checked = lock(&finder.state).search().not_checked;
+    assert_eq!(not_checked[0].code, FoundVolumeCode::TimedOut);
+    finder.limit = DRIVE_LIMIT;
+    drop(hanging);
+    assert!(searching(&finder));
+    let (after, _) = finder.take_reading(&mounts, 4);
+    assert!(after.len() == 1 && searching(&finder));
+    drop(after);
+    assert!(!searching(&finder));
+}
+
 #[tokio::test]
 async fn network_shares_and_automount_points_are_not_offered() {
     let (home, library) = own_library().await;
@@ -291,13 +354,14 @@ async fn a_drive_that_hangs_is_reported_and_not_looked_at_twice() {
         state
             .drives
             .insert(drive_at(&slow.top), DriveState::default());
-        drop(state);
         let until = Instant::now() + finder.limit;
         let look = Running {
             until,
             search: true,
         };
-        finder.begin_look(&drive_at(&slow.top), look).unwrap()
+        finder
+            .begin_look(&mut state, &drive_at(&slow.top), look)
+            .unwrap()
     };
     let own = OwnVolumes {
         library_root: &home.top,
@@ -308,10 +372,10 @@ async fn a_drive_that_hangs_is_reported_and_not_looked_at_twice() {
         owns: &|_| false,
     };
 
-    finder.keep_up(MountList::new(vec![
-        drive_at(&slow.top),
-        drive_at(&drive.top),
-    ]));
+    finder.keep_up(
+        MountList::new(vec![drive_at(&slow.top), drive_at(&drive.top)]),
+        0,
+    );
     let (found, search) = eventually("the search", || async {
         let (found, search, _) = finder.report(&own);
         (search.state == FoundVolumeSearchState::Finished).then_some((found, search))
@@ -331,8 +395,7 @@ async fn a_drive_that_hangs_is_reported_and_not_looked_at_twice() {
 
     // When it answers after all, the next search looks at it.
     drop(hanging);
-    lock(&finder.state).listed = false;
-    finder.keep_up(MountList::new(vec![drive_at(&slow.top)]));
+    finder.keep_up(MountList::new(vec![drive_at(&slow.top)]), 1);
     eventually("the late drive", || async {
         (finder.report(&own).0.len() == 1).then_some(())
     })
@@ -369,7 +432,7 @@ async fn the_main_drive_is_marked_once_at_a_time_and_again_on_request() {
     let marking = RunningMark(Arc::clone(&finder.state));
     lock(&finder.state).marking = true;
     for _ in 0..3 {
-        finder.keep_up(mounts.clone());
+        finder.keep_up(mounts.clone(), 0);
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!home.top.join(VOLUME_STATE_DIR).exists());
@@ -392,17 +455,16 @@ async fn the_main_drive_is_marked_once_at_a_time_and_again_on_request() {
         let marker = state.main_drive_marker.as_ref();
         marker.filter(|_| !state.marking).map(|marker| marker.state)
     };
-    finder.keep_up(mounts.clone());
+    finder.keep_up(mounts.clone(), 0);
     assert_eq!(
         eventually("the marker", state).await,
         MainDriveMarkerState::Marked
     );
 
     std::fs::write(marker_path(&home.top), "{").unwrap();
-    finder.keep_up(mounts.clone());
+    finder.keep_up(mounts.clone(), 0);
     assert_eq!(state().await, Some(MainDriveMarkerState::Marked));
-    lock(&finder.state).listed = false;
-    finder.keep_up(mounts);
+    finder.keep_up(mounts, 1);
     eventually("the second look at the marker", || async {
         (state().await == Some(MainDriveMarkerState::Unavailable)).then_some(())
     })

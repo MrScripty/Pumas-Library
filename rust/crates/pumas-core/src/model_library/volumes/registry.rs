@@ -861,11 +861,10 @@ impl VolumeRegistry {
     /// Whether `found`, the identity of the filesystem at a registered root,
     /// proves that it is not the volume's.
     fn is_another_filesystem(&self, expected: u64, found: u64) -> bool {
-        // Windows names its volumes itself and does not keep the names when
-        // it is installed again. A name it no longer uses says nothing; the
+        // A name that a renaming system no longer uses says nothing; the
         // marker then decides alone.
         found != expected
-            && (!cfg!(windows)
+            && (!self.probe.renames
                 || self
                     .mounted()
                     .disks()
@@ -1526,22 +1525,56 @@ mod tests {
         assert!(moved.resolve(&taken).online_root().is_some());
     }
 
+    /// The drive with the recorded name is connected elsewhere, so the one at
+    /// the root is another, whatever its marker says.
     #[test]
     fn a_different_filesystem_at_the_root_is_offline() {
+        use crate::model_library::volumes::mounts::{Mount, MountKind};
+        fn named(path: &Path) -> Option<u64> {
+            path.ancestors()
+                .find_map(|folder| std::fs::read_to_string(folder.join("name")).ok())
+                .map(|name| name.parse().unwrap())
+        }
         let temp = tempfile::tempdir().unwrap();
         let (registry, _) = registry(temp.path());
         let drive = temp.path().join("drive");
-        std::fs::create_dir_all(&drive).unwrap();
-        let mut volume = registry.register(&drive, None, false).unwrap().unwrap();
-        volume.volume_identity = Some(crate::model_library::STABLE_VOLUME | 1);
-        if stable_identity(&drive).is_some() {
-            assert!(matches!(
-                registry.resolve(&volume),
-                VolumeResolution::Offline {
-                    code: VolumeOfflineCode::DifferentFilesystem,
-                    ..
-                }
-            ));
+        let other = temp.path().join("other");
+        let mounts = [(&drive, "7"), (&other, "8")].map(|(point, name)| {
+            std::fs::create_dir_all(point).unwrap();
+            std::fs::write(point.join("name"), name).unwrap();
+            Mount {
+                point: point.canonicalize().unwrap(),
+                kind: MountKind::Drive,
+                token: name.to_string(),
+            }
+        });
+        for renames in [false, true] {
+            let registry = registry
+                .clone()
+                .with_probe(FilesystemProbe {
+                    identity: named,
+                    renames,
+                    ..FilesystemProbe::SYSTEM
+                })
+                .with_mounts(MountSource::Listed(std::sync::Arc::new(
+                    std::sync::Mutex::new(mounts.to_vec()),
+                )));
+            let mut volume = registry.register(&drive, None, false).unwrap().unwrap();
+            assert!(registry.resolve(&volume).online_root().is_some());
+            volume.volume_identity = Some(8);
+            assert!(
+                matches!(
+                    registry.resolve(&volume),
+                    VolumeResolution::Offline {
+                        code: VolumeOfflineCode::DifferentFilesystem,
+                        ..
+                    }
+                ),
+                "renames: {renames}"
+            );
+            registry
+                .unregister(&lock_registry(), &volume.volume_id)
+                .unwrap();
         }
     }
 

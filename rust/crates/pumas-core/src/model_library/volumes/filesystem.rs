@@ -52,6 +52,9 @@ pub(crate) struct FilesystemProbe {
     /// Which filesystem holds a path, by a name it keeps when it is mounted
     /// somewhere else; `None` when it has none.
     pub identity: fn(&Path) -> Option<u64>,
+    /// Whether the system can give a filesystem another name later. Windows
+    /// names its volumes itself, and anew when it is installed again.
+    pub renames: bool,
 }
 
 impl FilesystemProbe {
@@ -59,6 +62,7 @@ impl FilesystemProbe {
         facts: discover_facts,
         symlink: create_file_symlink,
         identity: super::registry::stable_identity,
+        renames: cfg!(windows),
     };
 }
 

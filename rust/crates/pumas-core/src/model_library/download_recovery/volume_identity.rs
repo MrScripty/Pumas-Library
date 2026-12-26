@@ -58,8 +58,27 @@ pub(crate) fn stable_volume(device: u64) -> u64 {
     if device & STABLE_VOLUME != 0 {
         return device;
     }
-    static CACHE: OnceLock<Mutex<HashMap<u64, KnownVolume>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Default::default);
+    static CACHE: OnceLock<KnownVolumes> = OnceLock::new();
+    checked_volume(
+        CACHE.get_or_init(Default::default),
+        device,
+        uuid_at,
+        filesystem_name,
+    )
+}
+
+#[cfg(unix)]
+type KnownVolumes = Mutex<HashMap<u64, KnownVolume>>;
+
+/// [`stable_volume`] of a device number, with `uuid_at` and `filesystem_name`
+/// to ask the system.
+#[cfg(unix)]
+fn checked_volume(
+    cache: &KnownVolumes,
+    device: u64,
+    uuid_at: impl Fn(&Path, u64) -> Option<String>,
+    filesystem_name: impl Fn(u64) -> Option<FilesystemName>,
+) -> u64 {
     let known = cache
         .lock()
         .ok()
@@ -247,6 +266,37 @@ mod tests {
         // No block device carries this number.
         let device = (0xfff_u64 << 32) | 0xff_fff;
         assert_eq!(stable_volume(device), device);
+    }
+
+    #[test]
+    fn a_device_number_that_another_drive_got_names_that_drive() {
+        let cache = KnownVolumes::default();
+        // The drives that have the number now, by the path that proves it.
+        let ask = |drives: &[(&str, &str)]| {
+            checked_volume(
+                &cache,
+                7,
+                |proof, _| {
+                    let drive = drives.iter().find(|(path, _)| Path::new(path) == proof);
+                    drive.map(|(_, uuid)| uuid.to_string())
+                },
+                |_| {
+                    drives.first().map(|(path, uuid)| FilesystemName {
+                        uuid: uuid.to_string(),
+                        proof: PathBuf::from(path),
+                    })
+                },
+            )
+        };
+        let (first, second) = (volume_from_uuid("first"), volume_from_uuid("second"));
+        assert_eq!(ask(&[("/one", "first")]), first);
+        // Unplugged: files still open on it keep their identity.
+        assert_eq!(ask(&[]), first);
+        // Another drive, at another path, then at the same one.
+        assert_eq!(ask(&[("/two", "second")]), second);
+        assert_eq!(ask(&[("/two", "first")]), first);
+        // The same drive at another path is the same volume.
+        assert_eq!(ask(&[("/three", "first")]), first);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

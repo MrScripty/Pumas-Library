@@ -142,6 +142,48 @@ async fn a_volume_registered_by_its_path_is_found_again_after_it_was_seen_once()
     assert_eq!(now.state, LibraryVolumeState::Online, "{now:?}");
 }
 
+/// Windows names a drive anew on another computer, or when it was installed
+/// again. Where names are kept, another name is another drive.
+#[tokio::test]
+async fn a_drive_that_was_named_anew_is_known_by_its_marker() {
+    let Some((fixture, place)) = on_a_drive().await else {
+        return;
+    };
+    let id = register(&fixture).await;
+    std::fs::write(place.join(NAME), "9").unwrap();
+    let probe = |renames| FilesystemProbe {
+        identity: named,
+        renames,
+        ..FilesystemProbe::SYSTEM
+    };
+    fixture.library.set_filesystem_probe(probe(false));
+    let now = volume(&fixture.library).await;
+    assert_eq!(now.state, LibraryVolumeState::Offline, "{now:?}");
+
+    fixture.library.set_filesystem_probe(probe(true));
+    let now = volume(&fixture.library).await;
+    assert_eq!(now.volume_id, id);
+    assert_eq!(now.state, LibraryVolumeState::Online, "{now:?}");
+    // The new name is recorded, so the drive is found at another place too.
+    let elsewhere = place.with_file_name("elsewhere");
+    std::fs::rename(&place, &elsewhere).unwrap();
+    mount(&fixture, &[&elsewhere]);
+    let now = volume(&fixture.library).await;
+    assert_eq!(now.state, LibraryVolumeState::Online, "{now:?}");
+
+    // Without the marker the folder is not the volume.
+    std::fs::remove_file(
+        elsewhere
+            .join("pumas")
+            .join(VOLUME_STATE_DIR)
+            .join("volume.json"),
+    )
+    .unwrap();
+    std::fs::write(elsewhere.join(NAME), "10").unwrap();
+    let now = volume(&fixture.library).await;
+    assert_eq!(now.state, LibraryVolumeState::Offline, "{now:?}");
+}
+
 /// Another drive that got the letter, or the place, of the volume's drive is
 /// not taken for it, and the volume's own drive is found where it is now.
 #[tokio::test]

@@ -863,8 +863,11 @@ label of endpoint keys, or everything when it names none. Before a request is
 sent, the most it can use is reserved in every budget that covers it, on the
 disk, so requests at the same time cannot pass a limit together. After it, what
 it did use stays charged. When Pumas is killed or the provider does not say
-what was used, the whole reservation stays charged. Clearing records does not
-clear what budgets count in their present periods. It does clear what the
+what was used or what it cost in the budget's currency, the whole reservation
+stays charged. A cloud request counts, in budgets and in reports, from the time
+it is sent. A budget that never resets counts from when it was made. Clearing
+records, or a retention that deletes them, does not clear what budgets count in
+their present periods. It does clear what the
 `X-Pumas-Group-Max-Cost` and `X-Pumas-App-Max-Cost` caps count, because the
 groups and apps are deleted with the records.
 

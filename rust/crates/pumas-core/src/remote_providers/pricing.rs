@@ -275,7 +275,8 @@ impl PriceCondition {
         }
     }
 
-    fn is_typed(&self) -> bool {
+    /// Whether more is known of it than its words.
+    pub(super) fn is_typed(&self) -> bool {
         *self
             != Self {
                 description: self.description.clone(),
@@ -396,6 +397,8 @@ pub(super) struct Unread {
     pub notes: Vec<String>,
     /// What those prices are for, where the source shows it, with why.
     pub slots: BTreeMap<Slot, String>,
+    /// A charge that Pumas does not know, so it can be for anything.
+    pub unknown: Option<String>,
 }
 
 impl Unread {
@@ -410,10 +413,30 @@ impl Unread {
         self.notes.is_empty()
     }
 
-    /// The units with an unread price outside any service tier.
-    pub fn units(&self) -> Vec<PriceUnit> {
-        let standard = self.slots.keys().filter(|(_, tier)| tier.is_none());
-        standard.map(|(unit, _)| *unit).collect()
+    pub fn add_unknown(&mut self, text: &str) {
+        note(&mut self.notes, text);
+        self.unknown.get_or_insert_with(|| clipped(text));
+    }
+
+    /// What there is no bound without: `missing` is what the whole source
+    /// lacks.
+    pub fn prices(&self, missing: &BTreeMap<Slot, String>) -> Vec<UnreadPrice> {
+        let unknown = self.unknown.iter().map(|reason| UnreadPrice {
+            unit: None,
+            tier: None,
+            reason: reason.clone(),
+        });
+        let missing = missing
+            .iter()
+            .filter(|(slot, _)| !self.slots.contains_key(slot));
+        let known = self.slots.iter().chain(missing);
+        unknown
+            .chain(known.map(|((unit, tier), reason)| UnreadPrice {
+                unit: Some(*unit),
+                tier: tier.clone(),
+                reason: reason.clone(),
+            }))
+            .collect()
     }
 }
 
@@ -470,6 +493,19 @@ pub enum PriceOrigin {
     Owner,
 }
 
+/// A price that the source states and Pumas could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct UnreadPrice {
+    /// Absent when it is not known what the price is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<PriceUnit>,
+    /// The provider's service tier it belongs to; absent for the standard one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    pub reason: String,
+}
+
 /// One model's prices from one source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
@@ -488,10 +524,9 @@ pub struct ModelPricing {
     /// Prices the source states that Pumas could not read, with why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
-    /// What those prices are for, where the source shows it, outside its
-    /// service tiers.
+    /// What those prices are for, where that matters to what a request costs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unread_units: Vec<PriceUnit>,
+    pub unread_prices: Vec<UnreadPrice>,
     /// Why all of these are the last prices read and not the current ones.
     /// Single ones say so in `old`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -778,7 +813,7 @@ mod tests {
                 token_price(PriceUnit::OutputToken, "4", None),
             ],
             unread: Vec::new(),
-            unread_units: Vec::new(),
+            unread_prices: Vec::new(),
             stale_reason: None,
         };
         let at = |text: &str| {
@@ -824,7 +859,7 @@ mod tests {
             observed_at: "2026-01-01T00:00:00Z".into(),
             prices,
             unread: Vec::new(),
-            unread_units: Vec::new(),
+            unread_prices: Vec::new(),
             stale_reason: None,
         }
     }

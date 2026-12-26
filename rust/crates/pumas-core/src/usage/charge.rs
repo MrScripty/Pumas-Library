@@ -34,15 +34,9 @@ pub struct Charge {
 /// answer can state any number.
 pub(super) const MOST_COUNTED: u64 = i64::MAX as u64;
 
-impl Charge {
-    fn countable(self) -> Self {
-        let count = |figure: Option<u64>| figure.map(|figure| figure.min(MOST_COUNTED));
-        Self {
-            tokens: count(self.tokens),
-            images: count(self.images),
-            ..self
-        }
-    }
+/// `stated`, unless no request can have used that many.
+fn count(stated: Option<u64>) -> Option<u64> {
+    stated.filter(|count| *count <= MOST_COUNTED)
 }
 
 /// Where a request's cost comes from.
@@ -132,7 +126,12 @@ pub(super) struct Details {
 impl Details {
     /// The record of a request whose `reserved` is held.
     pub(super) fn held(reserved: Charge) -> Self {
-        let reserved = reserved.countable();
+        let most = |bound: Option<u64>| bound.map(|bound| bound.min(MOST_COUNTED));
+        let reserved = Charge {
+            tokens: most(reserved.tokens),
+            images: most(reserved.images),
+            ..reserved
+        };
         Self {
             charged: Some(reserved.clone()),
             reserved: Some(reserved),
@@ -157,24 +156,25 @@ impl Details {
                 tokens,
                 images,
             }) => {
-                let bound = held.reserved.as_ref();
-                let reserved_cost = bound.and_then(|bound| bound.cost);
+                let bound = held.reserved.clone().unwrap_or_default();
+                // Amounts in two currencies cannot be compared. Nothing is
+                // nothing in any.
+                let comparable = bound.cost.is_none_or(|reserved| reserved == Nanos::ZERO)
+                    || bound.currency.as_ref() == Some(&cost.unit);
+                let known = cost.amount.filter(|_| comparable);
                 Self {
-                    overrun: reserved_cost.is_some() && cost.amount > reserved_cost,
+                    overrun: bound.cost.is_some() && known > bound.cost,
                     // What is not known is charged as reserved.
-                    charged: Some(
-                        Charge {
-                            currency: match cost.amount {
-                                Some(_) => Some(cost.unit.clone()),
-                                None => bound.and_then(|bound| bound.currency.clone()),
-                            },
-                            cost: cost.amount.or(reserved_cost),
-                            tokens: tokens.or(bound.and_then(|bound| bound.tokens)),
-                            images: images.or(bound.and_then(|bound| bound.images)),
-                            requests: 1,
-                        }
-                        .countable(),
-                    ),
+                    charged: Some(Charge {
+                        currency: match known {
+                            Some(_) => Some(cost.unit.clone()),
+                            None => bound.currency,
+                        },
+                        cost: known.or(bound.cost),
+                        tokens: count(tokens).or(bound.tokens),
+                        images: count(images).or(bound.images),
+                        requests: 1,
+                    }),
                     settlement: Some(SettlementKind::Settled),
                     cost: Some(cost),
                     ..held

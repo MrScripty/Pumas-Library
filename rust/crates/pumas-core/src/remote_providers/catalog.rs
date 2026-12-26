@@ -309,12 +309,11 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
     }
     let overrides = map.overrides.as_ref();
     let why_unread = |name: &str, value: &Value| {
-        let reason = covered
+        covered
             .get(name)
             .copied()
             .or(map.unclear.get(name).map(String::as_str))
-            .unwrap_or("not a price Pumas knows");
-        format!("{name}: {} ({reason})", shown(value))
+            .map(|reason| format!("{name}: {} ({reason})", shown(value)))
     };
     for (name, value) in object {
         let known = units().any(|field| field.field == *name)
@@ -322,7 +321,13 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
         if known || is_nothing(value) {
             continue;
         }
-        unread.add(&why_unread(name, value), []);
+        match why_unread(name, value) {
+            Some(text) => unread.add(&text, []),
+            None => unread.add_unknown(&format!(
+                "{name}: {} (not a price Pumas knows)",
+                shown(value)
+            )),
+        }
     }
     if let Some(stated) = overrides.and_then(|overrides| object.get(&overrides.field)) {
         const UNKNOWN: &str = "the conditional prices are not in a form Pumas knows";
@@ -347,8 +352,9 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
                 continue;
             };
             for (name, value) in change {
-                if map.unclear.contains_key(name) && !is_nothing(value) {
-                    unread.add(&why_unread(name, value), []);
+                let text = why_unread(name, value).filter(|_| map.unclear.contains_key(name));
+                if let Some(text) = text.filter(|_| !is_nothing(value)) {
+                    unread.add(&text, []);
                 }
             }
             match override_condition(change, map) {

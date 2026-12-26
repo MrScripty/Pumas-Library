@@ -1,9 +1,9 @@
 //! Questions the ledger answers.
 
 use super::budget::{Scope, Sum};
-use super::charge::{Charge, CostSource, BUDGET_CURRENCY};
+use super::charge::{CostSource, BUDGET_CURRENCY};
 use super::fold::KEPT_FOR_BUDGETS;
-use super::money::{amount_text, Nanos};
+use super::money::amount_text;
 use super::{Outcome, UsageError, UsageUnit};
 use crate::remote_providers::pricing::PriceOrigin;
 use rusqlite::types::Value as Sql;
@@ -697,9 +697,16 @@ pub(super) fn charged(connection: &Connection, scope: &Scope, from: i64) -> rusq
             sql.push_str(&format!(" AND {column} = ?{}", values.len()));
         }
     }
+    // As `budget::unknown` says of one record.
+    let requests = "json_extract(details, '$.charged.requests')";
+    let is_known = format!(
+        "json_extract(details, '$.charged.cost') = 0
+         OR json_extract(details, '$.charged.cost') IS NOT NULL
+            AND json_extract(details, '$.charged.currency') IS '{BUDGET_CURRENCY}'"
+    );
     let mut parts = connection.prepare(&format!(
         "SELECT json_extract(details, '$.charged.currency'),
-                SUM(json_extract(details, '$.charged.requests')),
+                SUM({requests}), SUM(IIF({is_known}, 0, {requests})),
                 {}, {}, {}
          FROM requests WHERE {sql} GROUP BY 1",
         wide_sum("json_extract(details, '$.charged.cost')"),
@@ -710,20 +717,13 @@ pub(super) fn charged(connection: &Connection, scope: &Scope, from: i64) -> rusq
     let mut sum = Sum::default();
     while let Some(row) = found.next()? {
         let currency: Option<String> = row.get(0)?;
-        let known = currency.is_some();
-        let charge = Charge {
-            // The amounts are added apart: they can be more than one record's.
-            cost: known.then_some(Nanos::ZERO),
-            requests: row.get::<_, Option<u64>>(1)?.unwrap_or(0),
-            currency: currency.clone(),
-            ..Charge::default()
-        };
-        sum.add(&charge);
+        sum.requests += u128::from(row.get::<_, Option<u64>>(1)?.unwrap_or(0));
+        sum.unknown_cost += row.get::<_, Option<u64>>(2)?.unwrap_or(0);
         if currency.as_deref() == Some(BUDGET_CURRENCY) {
-            sum.usd += wide(row, 2)?;
+            sum.usd += wide(row, 3)?;
         }
-        sum.tokens += wide(row, 4)?;
-        sum.images += wide(row, 6)?;
+        sum.tokens += wide(row, 5)?;
+        sum.images += wide(row, 7)?;
     }
     Ok(sum)
 }

@@ -119,8 +119,8 @@ impl Store {
     fn prune(&mut self) -> rusqlite::Result<()> {
         if let Some(days) = read_settings(&self.connection)?.retention_days {
             let oldest = now_ms() - i64::from(days) * 24 * 60 * 60 * 1000;
+            let budget_starts = self.budget_starts();
             let transaction = self.connection.transaction()?;
-            let budget_starts = budget_starts(&self.budgets);
             let pruned = fold::delete_keeping_spend(&transaction, oldest, &budget_starts)?;
             transaction.commit()?;
             if pruned > 0 {
@@ -226,18 +226,19 @@ impl Store {
     fn reserve(
         &mut self,
         id: i64,
-        state: State,
+        mut state: State,
         mut bound: UpperBound,
         caps: &SpendCaps,
     ) -> Result<Result<State, SpendRefusal>, UsageError> {
         let refused = |kind, reason: String| Ok(Err(SpendRefusal::new(kind, reason)));
         let scope = state.scope();
-        let now = chrono::DateTime::from_timestamp_millis(state.started_ms)
-            .unwrap_or_default()
-            .with_timezone(&chrono::Local);
-        let budgets = match &*self.budgets.read().unwrap_or_else(PoisonError::into_inner) {
-            Ok(budgets) => budgets.clone(),
-            Err(reason) => return refused(SpendRefusalKind::Unavailable, reason.clone()),
+        // It counts from now, however long it waited: the limits are checked
+        // for now, and a budget made since it came covers it.
+        let now = chrono::Local::now();
+        state.started_ms = now.timestamp_millis();
+        let budgets = match self.budgets_at(now) {
+            Ok(budgets) => budgets,
+            Err(error) => return refused(SpendRefusalKind::Unavailable, error.reason),
         };
         let covering: Vec<Budget> = budgets
             .into_iter()
@@ -342,9 +343,39 @@ impl Store {
             .map_err(UsageError::unavailable)
     }
 
+    /// The budgets, none of which begins after `now`.
+    fn budgets_at(
+        &mut self,
+        now: chrono::DateTime<chrono::Local>,
+    ) -> Result<Vec<Budget>, UsageError> {
+        let mut budgets = self.read_budgets()?;
+        let mut moved = false;
+        for budget in &mut budgets {
+            moved |= budget.start_by(now);
+        }
+        if moved {
+            self.set_budgets(budgets.clone())?;
+        }
+        Ok(budgets)
+    }
+
+    /// When the periods that the budgets are in now began. What was charged
+    /// since then still counts when its record is deleted.
+    fn budget_starts(&mut self) -> Vec<i64> {
+        let now = chrono::Local::now();
+        match self.budgets_at(now) {
+            Ok(budgets) => budgets
+                .iter()
+                .map(|budget| budget.period_at(now).0.timestamp_millis())
+                .collect(),
+            // Which periods matter is not known.
+            Err(_) => vec![i64::MIN],
+        }
+    }
+
     fn budget_statuses(&mut self) -> Result<Vec<BudgetStatus>, UsageError> {
         let now = chrono::Local::now();
-        self.read_budgets()?
+        self.budgets_at(now)?
             .iter()
             .map(|budget| {
                 let (from, _) = budget.period_at(now);
@@ -373,21 +404,6 @@ fn load_budgets(connection: &Connection) -> Result<Vec<Budget>, String> {
         || Ok(Vec::new()),
         |text| serde_json::from_str(&text).map_err(|error| failed(&error)),
     )
-}
-
-/// When the periods that the budgets are in now began. What was charged since
-/// then still counts when its record is deleted.
-fn budget_starts(budgets: &Budgets) -> Vec<i64> {
-    let now = chrono::Local::now();
-    let budgets = budgets.read().unwrap_or_else(PoisonError::into_inner);
-    match &*budgets {
-        Ok(budgets) => budgets
-            .iter()
-            .map(|budget| budget.period_at(now).0.timestamp_millis())
-            .collect(),
-        // Which periods matter is not known.
-        Err(_) => vec![i64::MIN],
-    }
 }
 
 fn needs_budget(provider: &str) -> String {
@@ -831,13 +847,13 @@ impl UsageLedger {
     /// present periods.
     pub async fn clear(&self) -> Result<u64, UsageError> {
         self.ask(move |store| {
+            let budget_starts = store.budget_starts();
             let transaction = store.connection.transaction()?;
             let calls = transaction.query_row(
                 "SELECT COALESCE(SUM(calls), 0) FROM requests WHERE ended_ms IS NOT NULL",
                 [],
                 |row| row.get(0),
             )?;
-            let budget_starts = budget_starts(&store.budgets);
             fold::delete_keeping_spend(&transaction, i64::MAX, &budget_starts)?;
             transaction.commit()?;
             store.records_deleted();
@@ -1003,7 +1019,8 @@ impl Row {
                      outcome, code, details)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                      ?17, ?18, ?19)
-                 ON CONFLICT (id) DO UPDATE SET ended_ms = excluded.ended_ms,
+                 ON CONFLICT (id) DO UPDATE SET started_ms = excluded.started_ms,
+                     ended_ms = excluded.ended_ms,
                      model = excluded.model, execution_location = excluded.execution_location,
                      provider = excluded.provider,
                      provider_request_id = excluded.provider_request_id,
@@ -1161,34 +1178,39 @@ impl OpenRecord {
                 format!("a cloud request is sent only when it can be recorded: {reason}"),
             )
         };
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let Some(mut state) = state else {
-            return Err(unavailable("the request has ended".to_owned()));
+        let asked = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(state) = state.as_mut() else {
+                return Err(unavailable("the request has ended".to_owned()));
+            };
+            if state.reserved.is_some() {
+                return Err(unavailable("it was sent before".to_owned()));
+            }
+            // From here on, also if this call is given up while it waits.
+            state.reserved = Some(Reserved {
+                bound: bound.charge(),
+                free,
+                sent: false,
+                settlement: None,
+            });
+            state.clone()
         };
-        if state.reserved.is_some() {
-            return Err(unavailable("it was sent before".to_owned()));
-        }
-        state.reserved = Some(Reserved {
-            bound: bound.charge(),
-            free,
-            sent: false,
-            settlement: None,
-        });
         let id = self.id;
-        let reserved = self
+        let answer = self
             .ledger
-            .ask(move |store| store.reserve(id, state, bound, &caps))
+            .ask(move |store| store.reserve(id, asked, bound, &caps))
             .await
-            .map_err(|error| unavailable(error.to_string()))??;
-        self.update(|state| {
-            state.saved = true;
-            state.reserved = reserved.reserved;
+            .map_err(|error| unavailable(error.to_string()))
+            .and_then(|answer| answer);
+        self.update(|state| match &answer {
+            Ok(reserved) => {
+                state.saved = true;
+                state.started_ms = reserved.started_ms;
+                state.reserved.clone_from(&reserved.reserved);
+            }
+            Err(_) => state.reserved = None,
         });
-        Ok(())
+        answer.map(|_| ())
     }
 
     /// The provider may have the request from now on. Unless it is settled,
@@ -1205,6 +1227,8 @@ impl OpenRecord {
     pub fn settle(&self, settlement: Settlement) {
         self.update(|state| {
             if let Some(reserved) = &mut state.reserved {
+                // What was used was sent.
+                reserved.sent |= matches!(settlement, Settlement::Used { .. });
                 reserved.settlement = Some(settlement);
             }
         });

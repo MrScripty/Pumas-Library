@@ -1,4 +1,4 @@
-use super::super::pricing::{OldPrice, PriceCondition, UtcWindow};
+use super::super::pricing::{OldPrice, PriceCondition, UnreadPrice, UtcWindow};
 use super::*;
 
 fn price(unit: PriceUnit, amount: &str, condition: Option<PriceCondition>) -> Price {
@@ -19,7 +19,7 @@ fn pricing(prices: Vec<Price>) -> ModelPricing {
         observed_at: "2026-12-25T00:00:00Z".into(),
         prices,
         unread: Vec::new(),
-        unread_units: Vec::new(),
+        unread_prices: Vec::new(),
         stale_reason: None,
     }
 }
@@ -205,7 +205,7 @@ fn a_cost_is_computed_from_what_was_used() {
         quote.cost(&used).unwrap().amount
     );
     let elsewhere = Used {
-        tier: Some("priority".into()),
+        tier: ServedTier::Named("priority".into()),
         ..used.clone()
     };
     assert!(quote.cost(&elsewhere).is_err());
@@ -280,7 +280,11 @@ fn a_prompt_longer_than_the_prices_reach_has_no_bound() {
     // A standard price of the unit is there and could not be read.
     let unread = ModelPricing {
         unread: vec!["long prompts: ask".into()],
-        unread_units: vec![PriceUnit::InputToken],
+        unread_prices: vec![UnreadPrice {
+            unit: Some(PriceUnit::InputToken),
+            tier: None,
+            reason: "long prompts: ask".into(),
+        }],
         ..pricing(text())
     };
     let refused = bound(&unread, &shape(1, 1)).unwrap_err();
@@ -406,4 +410,189 @@ fn tokens_cheaper_than_a_nano_do_not_cost_more_in_parts() {
     };
     let cost = quote.cost(&used).unwrap().amount.unwrap();
     assert_eq!(cost.to_string(), "0.000000001");
+}
+
+fn tiered(tier: &str) -> Option<PriceCondition> {
+    when(PriceCondition {
+        tier: Some(tier.into()),
+        ..Default::default()
+    })
+}
+
+fn kept_for(seconds: u64) -> Option<PriceCondition> {
+    when(PriceCondition {
+        cache_ttl_seconds: Some(seconds),
+        ..Default::default()
+    })
+}
+
+#[test]
+fn what_a_tier_does_not_state_is_not_guessed() {
+    // Writing to the cache costs more than input, and the fast tier's table
+    // does not say how much.
+    let prices = pricing(vec![
+        price(PriceUnit::InputToken, "5", None),
+        price(PriceUnit::CacheWriteToken, "10", kept_for(3_600)),
+        price(PriceUnit::OutputToken, "25", None),
+        price(PriceUnit::InputToken, "10", tiered("Fast mode")),
+        price(PriceUnit::OutputToken, "50", tiered("Fast mode")),
+    ]);
+    let fast = |cache_writes| RequestShape {
+        cache_writes,
+        tier: Some("fast".into()),
+        ..shape(1_000_000, 0)
+    };
+    assert_eq!(bound(&prices, &fast(CacheWrites::None)).unwrap(), "10.00");
+    let refused = bound(&prices, &fast(CacheWrites::Asked)).unwrap_err();
+    assert!(refused.contains("cache"), "{refused}");
+    let quote = Quote::new(Some(&prices), &fast(CacheWrites::None), Utc::now()).unwrap();
+    let mut used = Used {
+        input_tokens: 1_000_000,
+        ..Default::default()
+    };
+    let cost = |used: &Used| {
+        quote
+            .cost(used)
+            .map(|cost| cost.amount.unwrap().to_string())
+    };
+    assert_eq!(cost(&used).unwrap(), "10.00");
+    used.cache_write_tokens = 1;
+    assert!(cost(&used).is_err());
+    // An answer that says it was the standard tier is priced as that.
+    used.tier = ServedTier::Standard;
+    used.cache_write_tokens = 0;
+    assert_eq!(cost(&used).unwrap(), "5.00");
+    // A price of the tier that could not be read.
+    let mut prices = prices;
+    prices.unread_prices.push(UnreadPrice {
+        unit: Some(PriceUnit::OutputToken),
+        tier: Some("Fast mode".into()),
+        reason: "the cell says ask".into(),
+    });
+    let refused = bound(
+        &prices,
+        &RequestShape {
+            output_tokens: Ok(1),
+            ..fast(CacheWrites::None)
+        },
+    );
+    assert!(refused.unwrap_err().contains("the cell says ask"));
+    assert!(bound(&prices, &shape(1, 1)).is_ok());
+}
+
+#[test]
+fn a_charge_of_an_unknown_kind_leaves_no_bound() {
+    let prices = ModelPricing {
+        unread_prices: vec![UnreadPrice {
+            unit: None,
+            tier: None,
+            reason: "per_message: 0.05 (not a price Pumas knows)".into(),
+        }],
+        ..pricing(text())
+    };
+    let refused = bound(&prices, &shape(1, 1)).unwrap_err();
+    assert!(refused.contains("per_message: 0.05"), "{refused}");
+    let quote = Quote::new(Some(&prices), &shape(1, 1), Utc::now()).unwrap();
+    assert!(quote.cost(&Used::default()).is_err());
+    // What a price for media could be bears on any answer that can hold some.
+    let prices = ModelPricing {
+        unread: vec!["image_output: 0.03 (unclear)".into()],
+        ..pricing(text())
+    };
+    let picture = RequestShape {
+        output: [RemoteModality::Text, RemoteModality::Image].into(),
+        ..shape(1, 1)
+    };
+    assert!(bound(&prices, &shape(1, 1)).is_ok());
+    assert!(bound(&prices, &picture).is_err());
+}
+
+#[test]
+fn the_shortest_cache_time_is_that_of_the_prompt_s_own_length() {
+    let write = |over, up_to, ttl| {
+        when(PriceCondition {
+            prompt_tokens_over: over,
+            prompt_tokens_up_to: up_to,
+            cache_ttl_seconds: Some(ttl),
+            ..Default::default()
+        })
+    };
+    let prices = pricing(vec![
+        price(PriceUnit::InputToken, "3", None),
+        price(PriceUnit::OutputToken, "3", None),
+        price(
+            PriceUnit::CacheWriteToken,
+            "4",
+            write(None, Some(1_000), 300),
+        ),
+        price(
+            PriceUnit::CacheWriteToken,
+            "9",
+            write(Some(1_000), None, 1_800),
+        ),
+    ]);
+    let shape = RequestShape {
+        cache_writes: CacheWrites::Short,
+        ..shape(1_000_000, 0)
+    };
+    assert_eq!(bound(&prices, &shape).unwrap(), "9.00");
+    let quote = Quote::new(Some(&prices), &shape, Utc::now()).unwrap();
+    let used = Used {
+        input_tokens: 1_000_000,
+        cache_write_tokens: 1_000_000,
+        ..Default::default()
+    };
+    let cost = quote.cost(&used).unwrap().amount.unwrap();
+    assert_eq!(cost.to_string(), "9.00");
+}
+
+#[test]
+fn a_cost_is_not_computed_with_an_earlier_price() {
+    let mut prices = pricing(text());
+    prices.prices[1].old = Some(OldPrice {
+        observed_at: "2026-01-01T00:00:00Z".into(),
+        reason: "the cell says ask".into(),
+    });
+    let quote = Quote::new(Some(&prices), &shape(10, 1), Utc::now()).unwrap();
+    let mut used = Used {
+        input_tokens: 10,
+        ..Default::default()
+    };
+    assert!(quote.cost(&used).is_ok());
+    used.cached_input_tokens = 1;
+    assert!(quote.cost(&used).unwrap_err().contains("the cell says ask"));
+}
+
+#[test]
+fn a_condition_known_only_in_words_is_not_relied_on() {
+    let off_peak = || when(PriceCondition::default());
+    let mut prices = pricing(vec![
+        price(PriceUnit::InputToken, "1", off_peak()),
+        price(PriceUnit::OutputToken, "2", off_peak()),
+    ]);
+    let refused = bound(&prices, &shape(1_000_000, 0)).unwrap_err();
+    assert!(refused.contains("no price for input"), "{refused}");
+    prices.prices.extend(text());
+    assert_eq!(bound(&prices, &shape(1_000_000, 0)).unwrap(), "3.00");
+}
+
+#[test]
+fn images_can_be_charged_as_output_tokens() {
+    let prices = pricing(text());
+    let picture = |output| RequestShape {
+        images: 1,
+        output: [RemoteModality::Image].into(),
+        ..shape(0, output)
+    };
+    assert_eq!(bound(&prices, &picture(1_000_000)).unwrap(), "15.00");
+    assert!(bound(&prices, &picture(0)).is_err());
+    let quote = Quote::new(Some(&prices), &picture(1_000), Utc::now()).unwrap();
+    let mut used = Used {
+        input_tokens: 1,
+        images: 1,
+        ..Default::default()
+    };
+    assert!(quote.cost(&used).is_err());
+    used.output_tokens = 1_000;
+    assert!(quote.cost(&used).is_ok());
 }

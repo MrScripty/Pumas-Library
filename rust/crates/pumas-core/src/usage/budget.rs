@@ -113,8 +113,9 @@ pub struct BudgetStatus {
     /// oldest day leaves. Absent: never.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
-    /// Requests in this period whose cost is not known. They are not in
-    /// `spent` of a budget in money.
+    /// Requests in this period that a budget in money cannot count: neither
+    /// their cost nor a bound of it is known in US dollars. One with a bound is
+    /// in `spent` with that.
     pub unknown_cost: u64,
 }
 
@@ -183,11 +184,7 @@ impl BudgetPeriod {
                 (back(u64::from(days.saturating_sub(1))), after(today, 1))
             }
             Self::None => {
-                // A clock set back since then dates what is charged now
-                // before the start. Everything counts until it has passed it.
-                let since = DateTime::from_timestamp_millis(since)
-                    .filter(|since| *since <= now)
-                    .unwrap_or_default();
+                let since = DateTime::from_timestamp_millis(since).unwrap_or_default();
                 return (since.with_timezone(&Local), None);
             }
         };
@@ -274,6 +271,17 @@ impl Budget {
 
     pub(super) fn created_ms(&self) -> i64 {
         super::report::millis("created_at", &self.created_at).unwrap_or(0)
+    }
+
+    /// Whether the clock was set back since the budget was made. Its start is
+    /// then moved to `now`, or what is charged before the clock has passed the
+    /// old one would never count.
+    pub(super) fn start_by(&mut self, now: DateTime<Local>) -> bool {
+        let is_ahead = self.created_ms() > now.timestamp_millis();
+        if is_ahead {
+            self.created_at = now.to_rfc3339();
+        }
+        is_ahead
     }
 
     pub(super) fn period_at(
@@ -425,10 +433,12 @@ fn in_dollars(charge: &Charge) -> u128 {
 }
 
 fn unknown(charge: &Charge) -> u64 {
-    if charge.cost.is_none() {
-        charge.requests
-    } else {
+    let is_known = charge.cost == Some(Nanos::ZERO)
+        || charge.cost.is_some() && charge.currency.as_deref() == Some(BUDGET_CURRENCY);
+    if is_known {
         0
+    } else {
+        charge.requests
     }
 }
 

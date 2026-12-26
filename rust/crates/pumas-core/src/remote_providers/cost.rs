@@ -47,7 +47,9 @@ pub struct RequestShape {
     pub cache_writes: CacheWrites,
     /// The service tier the request selects, when not the standard one.
     pub tier: Option<String>,
-    /// Why what the request asks for cannot be counted, if so.
+    /// Why what the request asks for cannot be counted, if so. Whoever makes
+    /// the shape has to say it of all that has no count here: a provider's own
+    /// tools, such as a web search, and input or output of unknown kinds.
     pub uncounted: Option<String>,
 }
 
@@ -77,10 +79,19 @@ pub struct Used {
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
     pub images: u64,
-    /// The service tier that was used, when not the standard one.
-    pub tier: Option<String>,
+    pub tier: ServedTier,
     /// Why the usage does not say what it cost, if so.
     pub uncounted: Option<String>,
+}
+
+/// The service tier an answer says it was given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ServedTier {
+    /// It does not say: the one that was asked for.
+    #[default]
+    Unstated,
+    Standard,
+    Named(String),
 }
 
 /// A model's prices, as they were when a request was made.
@@ -161,11 +172,6 @@ impl Quote {
                 let Some(condition) = &price.condition else {
                     return tier.is_none() && !own_price;
                 };
-                let same_tier = match (condition.tier.as_deref(), tier) {
-                    (None, None) => true,
-                    (Some(has), Some(wants)) => names_tier(has, wants),
-                    _ => false,
-                };
                 let media = if own_price {
                     is_made(price)
                 } else {
@@ -183,7 +189,10 @@ impl Quote {
                             && up_to.is_none_or(|most| tokens <= most)
                     }
                 };
-                same_tier && media && length && condition.applies_on(today)
+                same_tier(condition.tier.as_deref(), tier)
+                    && media
+                    && length
+                    && condition.applies_on(today)
             })
             .collect()
     }
@@ -234,56 +243,108 @@ impl Quote {
     }
 
     /// The prices of writing to a cache. Unless `long`, only those of the
-    /// shortest time the model has a price for.
+    /// shortest time the model has a price for, at each length of the prompt.
     fn write_prices(&self, tier: Option<&str>, prompt: Prompt, long: bool) -> Vec<&Price> {
-        let mut prices = self.prices(PriceUnit::CacheWriteToken, tier, prompt);
-        let shortest = prices.iter().map(|price| lives(price)).min();
-        prices.retain(|price| long || Some(lives(price)) == shortest);
-        prices
+        let unit = PriceUnit::CacheWriteToken;
+        match prompt {
+            _ if long => self.prices(unit, tier, prompt),
+            Prompt::Exactly(_) => shortest_lived(self.prices(unit, tier, prompt)),
+            Prompt::UpTo(most) => self
+                .lengths(unit, most)
+                .flat_map(|length| shortest_lived(self.prices(unit, tier, Prompt::Exactly(length))))
+                .collect(),
+        }
+    }
+
+    /// Prompts of up to `most` tokens that between them reach every price of
+    /// `unit`: between two of these lengths the same prices apply.
+    fn lengths(&self, unit: PriceUnit, most: u64) -> impl Iterator<Item = u64> + '_ {
+        (self.pricing.prices.iter())
+            .filter(move |price| price.unit == unit)
+            .filter_map(|price| price.condition.as_ref())
+            .flat_map(|condition| [condition.prompt_tokens_up_to, condition.prompt_tokens_over])
+            .flatten()
+            .filter(move |end| *end < most)
+            .flat_map(|end| [end, end + 1])
+            .chain([most])
+    }
+
+    /// A charge that Pumas knows of and cannot read, and that a request of
+    /// this kind can meet.
+    fn unreadable(&self) -> Option<String> {
+        let unknown = self.pricing.unread_prices.iter();
+        if let Some(unknown) = unknown.clone().find(|price| price.unit.is_none()) {
+            return Some(format!(
+                "not all of its prices can be read: {}",
+                unknown.reason
+            ));
+        }
+        // It is not known which kind of data an unread price is for.
+        let has_media = self.media.iter().chain(&self.output).any(|kind| {
+            matches!(
+                kind,
+                RemoteModality::Image | RemoteModality::Audio | RemoteModality::Video
+            )
+        });
+        (self.pricing.unread.first())
+            .filter(|_| has_media)
+            .map(|unread| format!("not all of its prices can be read: {unread}"))
+    }
+
+    /// Why nothing is known of the price of `unit` in this tier.
+    fn unread(&self, unit: PriceUnit, tier: Option<&str>) -> Option<String> {
+        let mut unread = self.pricing.unread_prices.iter();
+        unread
+            .find(|price| price.unit == Some(unit) && same_tier(price.tier.as_deref(), tier))
+            .map(|price| {
+                let name = unit_name(unit);
+                format!("a price for {name} could not be read: {}", price.reason)
+            })
+    }
+
+    /// Whether the model charges for `unit` by itself, in any tier and for a
+    /// prompt of any length.
+    fn has_own_price(&self, unit: PriceUnit) -> bool {
+        self.pricing.prices.iter().any(|price| {
+            let kinds = kinds(price);
+            price.unit == unit
+                && (kinds.is_empty()
+                    || kinds.contains(&RemoteModality::Text)
+                    || kinds
+                        .iter()
+                        .any(|kind| self.media.contains(kind) || self.output.contains(kind)))
+        })
     }
 
     /// Why the prices of `unit` do not bound a prompt of up to `most` tokens.
     /// A price that ends at some length says nothing of longer prompts, and an
     /// earlier or unread one nothing of today.
     fn unsure(&self, unit: PriceUnit, tier: Option<&str>, most: u64) -> Option<String> {
-        let name = unit_name(unit);
-        if tier.is_none() && self.pricing.unread_units.contains(&unit) {
-            let note = self.pricing.unread.first().map_or("", String::as_str);
-            return Some(format!("a price for {name} could not be read: {note}"));
+        if let Some(reason) = self.unread(unit, tier) {
+            return Some(reason);
         }
         let reached = self.prices(unit, tier, Prompt::UpTo(most));
-        let old = reached.iter().find_map(|price| price.old.as_ref());
-        if let Some(old) = old {
-            return Some(format!(
-                "its price for {name} is an earlier one: {}",
-                old.reason
-            ));
+        if let Some(reason) = earlier(&reached) {
+            return Some(reason);
         }
         if reached.is_empty() {
             return None;
         }
-        // Between two of these lengths the same prices apply.
-        let ends = (self.pricing.prices.iter())
-            .filter(|price| price.unit == unit)
-            .filter_map(|price| price.condition.as_ref())
-            .flat_map(|condition| [condition.prompt_tokens_up_to, condition.prompt_tokens_over])
-            .flatten()
-            .filter(|end| *end < most)
-            .flat_map(|end| [end, end + 1]);
-        ends.chain([most])
+        // A price for some times of day, or under a condition that is known
+        // only in words, is not relied on.
+        let relied_on = |price: &&Price| {
+            (price.condition.as_ref())
+                .is_none_or(|condition| condition.is_typed() && condition.utc_window.is_none())
+        };
+        self.lengths(unit, most)
             .find(|length| {
-                self.prices(unit, tier, Prompt::Exactly(*length))
-                    .iter()
-                    .all(|price| {
-                        price
-                            .condition
-                            .as_ref()
-                            .is_some_and(|c| c.utc_window.is_some())
-                    })
+                let prices = self.prices(unit, tier, Prompt::Exactly(*length));
+                !prices.iter().any(relied_on)
             })
             .map(|length| {
                 format!(
-                    "its price source gives no price for {name} with a prompt of {length} tokens"
+                    "its price source gives no price for {} with a prompt of {length} tokens",
+                    unit_name(unit)
                 )
             })
     }
@@ -310,8 +371,8 @@ impl Quote {
                 |reason| format!("its price is an earlier one: {reason}"),
             ));
         }
-        if let (false, Some(unread)) = (shape.media.is_empty(), self.pricing.unread.first()) {
-            return Err(format!("not all of its prices can be read: {unread}"));
+        if let Some(reason) = self.unreadable() {
+            return Err(reason);
         }
         let input = shape.input_tokens.clone()?;
         let output = shape.output_tokens.clone()?;
@@ -330,9 +391,13 @@ impl Quote {
                 PriceUnit::OutputToken => vec![unit, PriceUnit::ReasoningToken],
                 unit => vec![unit],
             };
-            for unit in charged {
-                if let Some(reason) = self.unsure(unit, tier, input) {
+            for each in charged {
+                if let Some(reason) = self.unsure(each, tier, input) {
                     return Err(reason);
+                }
+                let is_silent = each != unit && self.has_own_price(each);
+                if is_silent && self.prices(each, tier, prompt).is_empty() {
+                    return Err(self.unpriced(each, tier));
                 }
             }
             match Self::highest(prices, count)? {
@@ -359,7 +424,13 @@ impl Quote {
             output,
             self.output_prices(tier, prompt),
         )?;
-        add(PriceUnit::OutputImage, true, shape.images, made_as_images)?;
+        // Images without a price of their own are charged as output tokens.
+        add(
+            PriceUnit::OutputImage,
+            output == 0,
+            shape.images,
+            made_as_images,
+        )?;
         add(
             PriceUnit::InputImage,
             false,
@@ -410,8 +481,15 @@ impl Quote {
         if let Some(reason) = &used.uncounted {
             return Err(reason.clone());
         }
+        if let Some(reason) = self.unreadable() {
+            return Err(reason);
+        }
         let (tier, prompt) = (
-            used.tier.as_deref().or(self.tier.as_deref()),
+            match &used.tier {
+                ServedTier::Unstated => self.tier.as_deref(),
+                ServedTier::Standard => None,
+                ServedTier::Named(tier) => Some(tier.as_str()),
+            },
             Prompt::Exactly(used.input_tokens),
         );
         let mut total = Parts::ZERO;
@@ -420,10 +498,21 @@ impl Quote {
                 return Ok(());
             }
             for unit in units {
+                if let Some(reason) = self.unread(*unit, tier) {
+                    return Err(reason);
+                }
                 let prices = match unit {
                     PriceUnit::CacheWriteToken => self.write_prices(tier, prompt, long),
                     unit => self.prices(*unit, tier, prompt),
                 };
+                if let Some(reason) = earlier(&prices) {
+                    return Err(reason);
+                }
+                if prices.is_empty() && *unit != units[units.len() - 1] && self.has_own_price(*unit)
+                {
+                    // What else it would be charged as is a guess.
+                    return Err(self.unpriced(*unit, tier));
+                }
                 if differs_by_kind(&prices) {
                     return Err(format!(
                         "its {} cost more for some kinds of data, and the answer does not say how \
@@ -449,6 +538,9 @@ impl Quote {
         let reasoning = used.reasoning_tokens.min(used.output_tokens);
         let has_image_price = !self.prices(Unit::OutputImage, tier, prompt).is_empty();
         let needed = used.images == 0 || !has_image_price;
+        if used.images > 0 && needed && used.output_tokens == 0 {
+            return Err("the answer does not say how many tokens its images took".to_owned());
+        }
         add(&[Unit::InputToken], needed, input - cached - written, false)?;
         add(
             &[Unit::CachedInputToken, Unit::InputToken],
@@ -499,12 +591,40 @@ fn lives(price: &Price) -> u64 {
         .unwrap_or(0)
 }
 
+/// Whether what a source lists for tier `has` is for the tier `wants`.
+fn same_tier(has: Option<&str>, wants: Option<&str>) -> bool {
+    match (has, wants) {
+        (None, None) => true,
+        (Some(has), Some(wants)) => names_tier(has, wants),
+        _ => false,
+    }
+}
+
 /// The kinds of data a price is for. Empty: any.
 fn kinds(price: &Price) -> &[RemoteModality] {
     price
         .condition
         .as_ref()
         .map_or(&[], |condition| &condition.modalities)
+}
+
+/// Those of `prices` whose cache lives the shortest.
+fn shortest_lived(mut prices: Vec<&Price>) -> Vec<&Price> {
+    let least = prices.iter().map(|price| lives(price)).min();
+    prices.retain(|price| Some(lives(price)) == least);
+    prices
+}
+
+/// Why one of `prices` is not today's.
+fn earlier(prices: &[&Price]) -> Option<String> {
+    prices.iter().find_map(|price| {
+        let old = price.old.as_ref()?;
+        let name = unit_name(price.unit);
+        Some(format!(
+            "its price for {name} is an earlier one: {}",
+            old.reason
+        ))
+    })
 }
 
 /// Whether `prices` hold different ones for text and for other data.

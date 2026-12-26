@@ -2024,13 +2024,16 @@ fn priced(
     previous: &[RemoteModel],
     observed_at: &str,
 ) -> Priced {
-    let pricing = |source: PriceOrigin, prices: Vec<Price>, unread: Unread| ModelPricing {
+    let pricing = |source: PriceOrigin,
+                   prices: Vec<Price>,
+                   unread: Unread,
+                   missing: &BTreeMap<Slot, String>| ModelPricing {
         source,
         source_url: Some(source_url.to_string()),
         currency: manifest.remote.currency.clone(),
         observed_at: observed_at.to_string(),
         prices,
-        unread_units: unread.units(),
+        unread_prices: unread.prices(missing),
         unread: unread.notes,
         stale_reason: None,
     };
@@ -2041,7 +2044,12 @@ fn priced(
             let models = entries
                 .into_iter()
                 .map(|(model, _)| RemoteModel {
-                    pricing: Some(pricing(PriceOrigin::Free, Vec::new(), Unread::default())),
+                    pricing: Some(pricing(
+                        PriceOrigin::Free,
+                        Vec::new(),
+                        Unread::default(),
+                        &BTreeMap::new(),
+                    )),
                     ..model
                 })
                 .collect();
@@ -2092,7 +2100,7 @@ fn priced(
                         Some(last) => with_unreadable(prices, last, &unread, &missing, today),
                         None => prices,
                     };
-                    (Some(pricing(origin, prices, unread)), None)
+                    (Some(pricing(origin, prices, unread, &missing)), None)
                 }
             };
             model

@@ -295,6 +295,7 @@ def collect(features=()):
             "objc2-core-services",
             "base64-simd",
             "vsimd",
+            "asn1-rs-impl",
         ):
             revision = json.loads((root / ".cargo_vcs_info.json").read_text(encoding="utf-8"))[
                 "git"

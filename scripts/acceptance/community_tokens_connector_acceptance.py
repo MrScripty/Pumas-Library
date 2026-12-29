@@ -49,10 +49,9 @@ connector manifest (launcher-data/plugins/community-tokens.json):
 
 `--ready-made COMMIT` (never under CI) installs from the real download site.
 COMMIT is the full upstream commit of the version offered there, for the
-gateway. Only the program and its checksum file are fetched: ct-agent runs
-against the local gateway alone. With `--first-binary`, an earlier Pumas
-makes the install (from source) and the enrolment, and the second run
-switches to the ready-made program, back and forward again, and shares with
+gateway. ct-agent runs against the local gateway alone. With `--first-binary`, an earlier Pumas
+makes the install (from source) and the enrolment, this Pumas shares with
+them, and after its restart it switches to the ready-made program, back and forward again, and shares with
 each on the same enrolment.
 
 The box token is kept in the OS keychain only, never in a file (ADR 0016).
@@ -1235,8 +1234,9 @@ def first_run(binary, root, args, manifest, engine):
         )
         require(imported.get("success") is True and imported.get("model_id"), "import", imported)
         EVIDENCE["model_id"] = imported["model_id"]
-        serve(backend)
-        emit("served", model_id=imported["model_id"], engine_port=engine.port)
+        if not args.first_binary:
+            serve(backend)
+        emit("imported", model_id=imported["model_id"], engine_port=engine.port)
 
         # Pumas's own connector install.
         git_source = source_of_kind(manifest, "git_source")
@@ -1304,6 +1304,20 @@ def first_run(binary, root, args, manifest, engine):
         if WINDOWS:
             require(keychain_entries(), "a Credential Manager entry for the box token")
 
+        if args.first_binary:
+            # This Pumas takes over the earlier one's build and enrolment.
+            backend.shutdown()
+            emit("backend_shut_down", label="earlier")
+            backend = Backend(binary, root, "taken-over", args.session_bus, tools=False)
+            taken_over = backend.status()
+            require(
+                taken_over["enrolment"] == enrolment
+                and taken_over["install"]["sha256"] == receipt["sha256"],
+                "the earlier Pumas's build and enrolment",
+                taken_over,
+            )
+            emit("taken_over", install=taken_over["install"], enrolment=enrolment["state"])
+            serve(backend)
         pid = share_on(backend, "first")
         check_secret_delivery(pid, root, manifest, backend.env)
 

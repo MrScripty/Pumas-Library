@@ -828,8 +828,11 @@ impl Actor {
     /// Take over the picks an earlier version kept in the settings, once.
     fn import_picks(&mut self) -> Result<(), String> {
         if !self.imported && !self.unreadable {
+            // What stopped the takeover at the start may have stopped this.
+            register(&self.access, &self.manifest, &self.settings)?;
             policy::import_picks(&self.access, &self.principal, &self.id, &self.settings)?;
             self.imported = true;
+            self.errors.over(About::Access);
         }
         Ok(())
     }
@@ -848,9 +851,6 @@ impl Actor {
     /// when this actor runs and then with each event.
     fn retry_import(&mut self) {
         if !self.imported && self.import_picks().is_ok() {
-            if self.imported {
-                self.errors.over(About::Access);
-            }
             self.read_picks();
         }
     }

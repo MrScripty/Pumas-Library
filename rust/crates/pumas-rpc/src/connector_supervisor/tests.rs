@@ -2545,6 +2545,7 @@ async fn a_takeover_that_cannot_be_saved_is_tried_again_and_loses_nothing() {
     // Now that it is shown, the choice is the owner's.
     let endpoints = harness.command(change(None)).await;
     assert_eq!(endpoints["success"], true, "{endpoints}");
+    assert!(endpoints["status"]["last_error"].is_null(), "{endpoints}");
     assert_eq!(harness.granted().len(), 3);
     for grant in harness.grants() {
         assert_eq!(

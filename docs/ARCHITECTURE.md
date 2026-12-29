@@ -127,7 +127,8 @@ v0.9 kept the claims of such a move. A scan that tries the same move again takes
 them over by the same rule: both IDs are claimed, the model is in its old folder
 without the new ID in its record, and nothing is at the new place. It holds the
 library root, so no move that still runs can own them. All other claims without a
-running change stay, and the duplicate cleanup and each refused change name them
+running change stay. A full scan names them in the log, and a move, deletion,
+import or download that meets one is refused with the reason
 (`model_library/mutation_authority.rs`).
 
 The index grows only with its contents. `index/model_index/content_change.rs`

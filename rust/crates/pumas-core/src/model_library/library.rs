@@ -5886,6 +5886,24 @@ impl ModelLibrary {
             .unwrap_or_default()
     }
 
+    /// The IDs that changes which did not finish still claim, each with the
+    /// reason why Pumas changes nothing there. Fails while the library is in
+    /// use, since the claims can belong to a change that runs.
+    pub(crate) fn unfinished_changes(&self) -> Result<Vec<(String, String)>> {
+        let _grant = self
+            .mutation_authority()?
+            .root()
+            .try_acquire_execution_grant()?;
+        let claims = self.index.list_intent_model_deletion_claims()?;
+        Ok(claims
+            .into_iter()
+            .map(|claim| {
+                let reason = left_claim_reason(&claim.model_id);
+                (claim.model_id, reason)
+            })
+            .collect())
+    }
+
     /// Cleanup duplicate model directories that share the same repo_id.
     ///
     /// The pass is conservative:
@@ -5920,11 +5938,6 @@ impl ModelLibrary {
             .into_iter()
             .map(|claim| claim.model_id)
             .collect::<HashSet<_>>();
-        for model_id in &left_claims {
-            let reason = left_claim_reason(model_id);
-            tracing::warn!(model_id, reason, "Duplicate cleanup left a model as it is");
-            report.blocked_models.push((model_id.clone(), reason));
-        }
 
         for model_dir in model_dirs {
             let Some(model_id) = self.get_model_id(&model_dir) else {
@@ -6001,10 +6014,17 @@ impl ModelLibrary {
                     continue;
                 };
                 // One such model must not stop the scan of all the others.
-                if entries
+                let claimed = entries
                     .iter()
-                    .any(|entry| left_claims.contains(&entry.model_id))
-                {
+                    .filter(|entry| left_claims.contains(&entry.model_id))
+                    .map(|entry| (entry.model_id.clone(), left_claim_reason(&entry.model_id)))
+                    .collect::<Vec<_>>();
+                if !claimed.is_empty() {
+                    tracing::debug!(
+                        "Duplicate cleanup passes over the copies of {}: an earlier change of one did not finish",
+                        preferred.model_id
+                    );
+                    report.blocked_models.extend(claimed);
                     report.unresolved_duplicate_dirs += entries.len() - 1;
                     report.unresolved_duplicate_groups += 1;
                     continue;
@@ -11949,8 +11969,7 @@ mod tests {
 
     /// The library after a scan of v0.9.0 or v0.9.1 failed to move `LEFT` to
     /// `WANTED`, as the next start finds it. These versions took both claims,
-    /// dropped a row of a missing model at `WANTED`, failed to rename the folder
-    /// and left the claims. `changed` is what happened to the files since then.
+    /// failed to rename the folder and left the claims. `changed` is what happened to the files since then.
     async fn library_with_left_claims(
         claimed: &[&str],
         changed: impl FnOnce(&Path),
@@ -12088,11 +12107,9 @@ mod tests {
             let weights = library.library_root().join(place).join("model.safetensors");
             assert!(weights.exists(), "{case}");
             // The scan says so for each of them, also where nothing is to move.
-            let report = library.cleanup_duplicate_repo_entries().unwrap();
-            let mut blocked = report.blocked_models;
-            blocked.sort();
-            assert_eq!(blocked.len(), claimed.len(), "{case}");
-            for ((model_id, reason), claim) in blocked.iter().zip(claimed) {
+            let unfinished = library.unfinished_changes().unwrap();
+            assert_eq!(unfinished.len(), claimed.len(), "{case}");
+            for ((model_id, reason), claim) in unfinished.iter().zip(claimed) {
                 assert_eq!(model_id, claim, "{case}");
                 assert!(reason.contains("did not finish"), "{case}: {reason}");
             }
@@ -12114,6 +12131,53 @@ mod tests {
         let result = library.reclassify_all_models().await.unwrap();
         assert_eq!(result.changes.len(), 1);
         assert!(left_claims(&library).is_empty());
+    }
+
+    /// The checks that the move itself makes, without the early ones of a scan.
+    #[tokio::test]
+    async fn left_claims_are_taken_over_only_if_disk_and_downloads_allow_it() {
+        for (case, taken) in [
+            ("nothing was moved", true),
+            ("something is at the new place", false),
+            ("the download state cannot be read", false),
+        ] {
+            let (temp_dir, library) = library_with_left_claims(&[LEFT, WANTED], |_| {}).await;
+            let root = library.library_root().to_path_buf();
+            match case {
+                "something is at the new place" => {
+                    std::fs::create_dir_all(root.join(WANTED)).unwrap()
+                }
+                "the download state cannot be read" => std::fs::write(
+                    temp_dir.path().join("download-state/downloads.json"),
+                    r#"{"schema_version":4,"downloads":{}}"#,
+                )
+                .unwrap(),
+                _ => {}
+            }
+            let authority = library.mutation_authority().unwrap();
+            let acquired = authority.acquire_move_noting(
+                library.index(),
+                &[LEFT, WANTED].map(|id| (id.to_string(), root.join(id))),
+                &authority.root().resolve(&root.join(LEFT)).unwrap(),
+                &authority.root().resolve(&root.join(WANTED)).unwrap(),
+                &CustodyRefusal::default(),
+            );
+            assert_eq!(left_claims(&library), [LEFT, WANTED], "{case}");
+            match acquired {
+                Ok(mutation) => {
+                    assert!(taken, "{case}");
+                    mutation.finish_unchanged().unwrap();
+                    assert!(left_claims(&library).is_empty());
+                }
+                Err(error) => {
+                    assert!(!taken, "{case}: {error}");
+                    let unreadable = case == "the download state cannot be read";
+                    let error = error.to_string();
+                    assert_eq!(error.contains("must be an array"), unreadable, "{error}");
+                    assert_eq!(error.contains("did not finish"), !unreadable, "{error}");
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -12149,6 +12213,8 @@ mod tests {
         assert_eq!(report.removed_duplicate_dirs, 1);
         assert_eq!(report.unresolved_duplicate_dirs, 1);
         assert_eq!(report.unresolved_duplicate_groups, 1);
+        assert_eq!(report.blocked_models.len(), 1);
+        assert_eq!(report.blocked_models[0].0, LEFT);
         assert!(!root.join("llm/copy/tiny").exists());
         assert!(root.join(LEFT).exists() && root.join("audio/other/whisper").exists());
         assert_eq!(left_claims(&library), [LEFT, WANTED]);

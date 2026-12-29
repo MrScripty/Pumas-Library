@@ -553,28 +553,22 @@ impl LibraryMutationAuthority {
         refusal: &CustodyRefusal,
     ) -> Result<LibraryMutationGuard> {
         let grant = Arc::new(self.root.try_acquire_execution_grant()?);
-        let refused = match self.acquire_under_grant_noting(index, targets, grant.clone(), refusal)
-        {
-            Err(error @ PumasError::Validation { .. }) => error,
-            outcome => return outcome,
+        let Some(claims) = claims_of_move_that_moved_nothing(index, source, target)? else {
+            return self.acquire_under_grant_noting(index, targets, grant, refusal);
         };
-        self.validate_targets(targets)?;
-        match claims_of_move_that_moved_nothing(index, source, target)? {
-            Some(claims) => {
-                tracing::info!(
-                    "Taking over the claims of an earlier move of {} that moved nothing",
-                    source.library_model_id()
-                );
-                Ok(LibraryMutationGuard {
-                    index: Some(index.clone()),
-                    claims,
-                    _grant: grant,
-                    _deletion_execution: None,
-                    mutation_started: false,
-                })
-            }
-            None => Err(refused),
-        }
+        let identities = self.validate_targets(targets)?;
+        self.require_no_download_custody_noting(&identities, targets, refusal)?;
+        tracing::info!(
+            "Taking over the claims of an earlier move of {} that moved nothing",
+            source.library_model_id()
+        );
+        Ok(LibraryMutationGuard {
+            index: Some(index.clone()),
+            claims,
+            _grant: grant,
+            _deletion_execution: None,
+            mutation_started: false,
+        })
     }
 
     pub(crate) fn protect_metadata(
@@ -1041,18 +1035,19 @@ impl LibraryMutationGuard {
     }
 }
 
-/// Why a model with a claim that no running change owns is left as it is.
+/// Why nothing is changed at an ID with a claim that no running change owns.
 pub(crate) fn left_claim_reason(model_id: &str) -> String {
     format!(
-        "An earlier change of {model_id} did not finish and may be half done, so Pumas leaves \
-         this model as it is"
+        "An earlier change of {model_id} did not finish and may be half done, so Pumas changes \
+         nothing there"
     )
 }
 
 /// Both claims of an earlier move of `source` to `target`, if the disk shows
 /// that it moved nothing. The caller holds the library root. A claim does not
-/// say which change took it: a deletion takes only one of the two, and a move
-/// that got as far as the record has written the new ID to it.
+/// say which change took it. A deletion takes only one of the two, a duplicate
+/// cleanup takes one for each copy, and a move that got as far as the record
+/// has written the new ID to it.
 fn claims_of_move_that_moved_nothing(
     index: &ModelIndex,
     source: &DownloadRecoveryDestination,

@@ -2251,11 +2251,14 @@ async fn run_scope(
                     let library = primary.model_library.clone();
                     move || {
                         let mut custody_held = Vec::new();
-                        library
-                            .cleanup_duplicate_repo_entries_noting(
-                                cleanup_defers_custody.then_some(&mut custody_held),
-                            )
-                            .map(|report| (report, custody_held))
+                        let report = library.cleanup_duplicate_repo_entries_noting(
+                            cleanup_defers_custody.then_some(&mut custody_held),
+                        )?;
+                        // While the library is in use, a later scan says it.
+                        for (model_id, reason) in library.unfinished_changes().unwrap_or_default() {
+                            tracing::warn!(model_id, "{reason}");
+                        }
+                        Ok::<_, PumasError>((report, custody_held))
                     }
                 })
                 .await

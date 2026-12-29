@@ -489,6 +489,20 @@ impl Harness {
     }
 }
 
+/// The connectors that act as if the system did not end them, by PID.
+static CANNOT_END: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// What `child.rs` ends a process with in these tests.
+pub(super) fn end(
+    child: &mut pumas_library::platform::managed_child::ManagedChild,
+    deadline: Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    if CANNOT_END.lock().unwrap().contains(&child.id()) {
+        return Err(std::io::Error::other("the system did not end it"));
+    }
+    child.terminate_and_drain(deadline)
+}
+
 fn on_this_host() -> bool {
     cfg!(any(
         all(target_os = "linux", target_arch = "x86_64"),
@@ -1160,6 +1174,60 @@ async fn share_until_online(harness: &Harness) {
     harness
         .wait("online", |status| status["state"]["state"] == "online")
         .await;
+}
+
+/// Issue #504: the system does not end the connector when Pumas does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connector_that_does_not_end_is_shown_and_ended_again() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("quiet"), "").unwrap();
+    let (pid, outcome) = abort_one_that_does_not_end(&harness).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let stopping = harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    assert_eq!(stopping["state"]["state"], "stopping", "{stopping:#}");
+    let message = stopping["last_error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("could not be ended yet") && message.contains("did not end it"),
+        "{message}"
+    );
+
+    // It goes on trying, so once the system ends it, that is over.
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+    let stopped = harness
+        .wait("stopped", |status| status["state"]["state"] == "stopped")
+        .await;
+    assert_eq!(stopped["state"]["reason"], "aborted", "{stopped:#}");
+    assert!(stopped.get("last_error").is_none(), "{stopped:#}");
+    share_until_online(&harness).await;
+
+    // Nor does one that cannot be ended hold up Pumas when it quits.
+    let (pid, _) = abort_one_that_does_not_end(&harness).await;
+    tokio::time::timeout(Duration::from_secs(30), harness.supervisor.shutdown())
+        .await
+        .expect("Pumas quits");
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+}
+
+/// Share, then stop at once a connector that the system does not end.
+async fn abort_one_that_does_not_end(harness: &Harness) -> (u32, Value) {
+    share_until_online(harness).await;
+    let pid = harness.read("connector.pid").trim().parse().unwrap();
+    CANNOT_END.lock().unwrap().push(pid);
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: false,
+            abort: true,
+        })
+        .await;
+    (pid, outcome)
 }
 
 /// Being online ends the error of getting there, and says nothing about

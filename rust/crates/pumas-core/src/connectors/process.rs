@@ -526,6 +526,48 @@ mod windows_tests {
         // This process was not in the fixture's group: still here.
     }
 
+    const PUMAS_ENTRY: &str = "connectors::process::windows_tests::pumas_fixture_entry";
+
+    /// A Pumas that shares through the fixture connector until it is ended;
+    /// a no-op unless started by the test below.
+    #[test]
+    fn pumas_fixture_entry() {
+        if std::env::var_os("PUMAS_FIXTURE").is_none() {
+            return;
+        }
+        let (child, _lines, _) = start_fixture();
+        println!("connector-pid={}", child.id());
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// Issue #504: Pumas is ended while it shares, so nothing in it can clean
+    /// up, and the connector ends with it.
+    #[test]
+    fn a_running_connector_ends_with_a_pumas_that_is_killed() {
+        use crate::platform::managed_child::windows_watch::{ended_within, open, reported_pid};
+        let mut pumas = Command::new(std::env::current_exe().unwrap())
+            .args([
+                PUMAS_ENTRY,
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+                "--",
+            ])
+            .env("PUMAS_FIXTURE", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = reported_pid(pumas.stdout.take().unwrap(), "connector-pid=");
+        let connector = open(pid);
+        assert!(!ended_within(&connector, Duration::from_millis(200)));
+        pumas.kill().unwrap();
+        pumas.wait().unwrap();
+        // The fixture would stay for 30 seconds by itself.
+        assert!(ended_within(&connector, Duration::from_secs(10)));
+    }
+
     #[test]
     fn a_unix_signal_is_refused_on_windows() {
         let error = send_signal(std::process::id(), ConnectorSignal::Term).unwrap_err();

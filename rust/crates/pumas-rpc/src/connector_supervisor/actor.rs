@@ -1751,6 +1751,10 @@ impl Actor {
         };
         let line = match message {
             Some(ChildMessage::Spawned { .. } | ChildMessage::SignalFailed { .. }) => return,
+            Some(ChildMessage::NotEnded { reason }) => {
+                self.errors.still(About::Process, (None, reason, now()));
+                return;
+            }
             Some(ChildMessage::StderrTail { line }) => {
                 self.stderr_tail = Some(line);
                 return;
@@ -1860,6 +1864,7 @@ impl Actor {
             return;
         };
         let _ = enrol.listener.shutdown().await;
+        self.errors.over(About::Process);
         self.state = ConnectorState::Off {
             missing: Vec::new(),
         };
@@ -2326,6 +2331,14 @@ impl Actor {
                 );
                 let _ = self.publish();
             }
+            Some(ChildMessage::NotEnded { reason }) => {
+                // It may have been its own exit that left a process behind.
+                run.listener.close_admission();
+                self.state = ConnectorState::Stopping {
+                    waiting_on: vec!["the connector to end; Pumas tries again".into()],
+                };
+                self.errors.still(About::Process, (None, reason, now()));
+            }
             Some(ChildMessage::Spawned { pid }) => {
                 run.pid = Some(pid);
                 if matches!(run.phase, Phase::Running) {
@@ -2646,7 +2659,11 @@ impl Actor {
         }
         while let Some(enrol) = self.enrol.as_mut() {
             let message = enrol.messages.recv().await;
-            let done = matches!(message, Some(ChildMessage::Exited { .. }) | None);
+            // What cannot be ended does not hold up the quit.
+            let done = matches!(
+                message,
+                Some(ChildMessage::Exited { .. } | ChildMessage::NotEnded { .. }) | None
+            );
             if done {
                 self.finish_enrolment(None, None).await;
             }
@@ -2672,6 +2689,14 @@ impl Actor {
             match message {
                 Some(ChildMessage::Exited { code, reason }) => self.on_exit(code, reason).await,
                 None => self.on_exit(None, None).await,
+                Some(ChildMessage::NotEnded { reason }) => {
+                    // It does not hold up the quit. The system ends it with
+                    // Pumas, or the next start does: its record is kept.
+                    tracing::warn!(connector = %self.id, "{reason}");
+                    if let Some(run) = self.run.take() {
+                        let _ = run.listener.shutdown().await;
+                    }
+                }
                 Some(other) => self.on_run_message(Some(other)).await,
             }
             // A relaunch or a configure that finished starts nothing now.

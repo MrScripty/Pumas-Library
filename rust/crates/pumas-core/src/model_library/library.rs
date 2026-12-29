@@ -12026,16 +12026,22 @@ mod tests {
             std::fs::rename(root.join(LEFT), root.join(to)).unwrap();
         }
         const ELSEWHERE: &str = "audio/mine/whisper";
-        let both: &[&str] = &[LEFT, WANTED];
+        const BOTH: &[&str] = &[LEFT, WANTED];
         // What is claimed, what changed, and the model that a scan refuses.
-        let cases: [(&str, &[&str], fn(&Path), Option<&str>); 6] = [
+        type Case = (
+            &'static str,
+            &'static [&'static str],
+            fn(&Path),
+            Option<&'static str>,
+        );
+        let cases: [Case; 6] = [
             // A deletion that did not finish claims one model.
             ("only the model", &[LEFT], |_| {}, Some(LEFT)),
             ("only the new ID", &[WANTED], |_| {}, Some(LEFT)),
             // The move got as far as the record. Then a person moved it back.
             (
                 "the record has the new ID",
-                both,
+                BOTH,
                 |root| {
                     let record = root.join(LEFT).join(METADATA_FILENAME);
                     let text = std::fs::read_to_string(&record).unwrap();
@@ -12046,7 +12052,7 @@ mod tests {
             ),
             (
                 "something is at the new place",
-                both,
+                BOTH,
                 |root| std::fs::create_dir_all(root.join(WANTED)).unwrap(),
                 Some(LEFT),
             ),
@@ -12054,13 +12060,13 @@ mod tests {
             // is where it belongs, so a scan has nothing to move.
             (
                 "moved to the new place",
-                both,
+                BOTH,
                 |root| rename(root, WANTED),
                 None,
             ),
             (
                 "moved by hand to another family",
-                both,
+                BOTH,
                 |root| rename(root, ELSEWHERE),
                 Some(ELSEWHERE),
             ),

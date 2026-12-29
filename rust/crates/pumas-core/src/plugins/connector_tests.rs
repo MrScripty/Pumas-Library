@@ -248,6 +248,16 @@ fn enrolment_guidance_is_optional_and_checked() {
 }
 
 #[test]
+fn an_enrolment_hint_has_a_message_and_what_to_do() {
+    for key in ["message", "hint"] {
+        refused(
+            |value| value["connector"]["network"]["enrollHints"][0][key] = " ".into(),
+            "must have one line of text for its message and its hint",
+        );
+    }
+}
+
+#[test]
 fn links_lead_to_the_server_of_the_enrolment() {
     let manifest = decode(&shipped()).unwrap();
     let network = &manifest.as_connector().unwrap().connector.network;

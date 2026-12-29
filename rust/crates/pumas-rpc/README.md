@@ -205,7 +205,9 @@ read the status it publishes.
   scratch Go directories. The receipt records the source as development.
 - **Enrolment** (`start_connector_enrollment`, `cancel_connector_enrollment`)
   needs the notice accepted and a usable secret store before the enrolment
-  code is used. The `confirm` line becomes `awaiting_confirmation`; the `enrolled`
+  code is used. The code may be the network's whole command: its code and
+  server are read and it is never run (`read_connector_enrollment_code` shows
+  what was understood). The `confirm` line becomes `awaiting_confirmation`; the `enrolled`
   line's token is stored, read back and compared. If the store fails after
   that, the token is kept for this session only and the status says so.
 - **Sharing** starts when it is on, the notice is accepted, the box is
@@ -225,7 +227,8 @@ read the status it publishes.
   (such as the network's operator switching the box off) or why the process
   exited. A refused box token sets `token_refused` on `reconnecting` or
   `failed`, whose reason tells the owner to remove the enrolment and enrol
-  again; `last_error` keeps the connector's own code and words.
+  again; `last_error` keeps the connector's own code and words until what it
+  was about succeeds.
   `network_notice` is what the network last said to this box, such as that an
   update is available or required. It ends with the next start or install.
 - **Stop** closes listener admission, waits for shared calls, then sends the

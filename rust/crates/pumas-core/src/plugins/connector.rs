@@ -116,6 +116,9 @@ pub struct Network {
     /// entered by mistake is recognised before anything is sent.
     #[serde(default)]
     pub other_codes: Vec<OtherCode>,
+    /// What to add to the network's own words when it refuses a code.
+    #[serde(default)]
+    pub enroll_hints: Vec<EnrollHint>,
     /// The commands the network's page shows with the code in them. The user
     /// may enter a whole one: its code and server are read, and it is never
     /// run.
@@ -180,6 +183,17 @@ fn page(server: &str, path: &str) -> Option<String> {
     let page = server.join(path).ok()?;
     (matches!(server.scheme(), "http" | "https") && page.origin() == server.origin())
         .then(|| page.into())
+}
+
+/// What a refusal of the network may mean.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct EnrollHint {
+    /// The refusal, in the connector's words.
+    pub message: String,
+    /// What the user can do about it.
+    pub hint: String,
 }
 
 /// A code that does not belong in the enrolment field.
@@ -983,6 +997,14 @@ fn network_violations(network: &Network, fail: &mut impl FnMut(String)) {
                     "connector.network.enrollSteps entry {step:?} must be one line of text"
                 ));
             }
+        }
+    }
+    for EnrollHint { message, hint } in &network.enroll_hints {
+        if !is_one_line_text(message) || !is_one_line_text(hint) {
+            fail(format!(
+                "connector.network.enrollHints entry {message:?} must have one line of text for \
+                 its message and its hint"
+            ));
         }
     }
     for other in &network.other_codes {

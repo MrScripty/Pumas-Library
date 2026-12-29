@@ -285,7 +285,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   pasted: Pumas takes the code out of it, shows the server if it names another
   one, and never runs it. An error on that page goes away when what it was about
   succeeds: a refused code with the next attempt, a failed connection once the
-  connector is online. The steps match the page as it is now. API clients can
+  connector is online. A code the network does not know says that it may belong
+  to another gateway. The steps match the page as it is now. API clients can
   ask first with `read_connector_enrollment_code`.
   ([#502](https://github.com/MrScripty/Pumas-Library/issues/502))
 - Building Community Tokens from source without Go, or with one that is too old,

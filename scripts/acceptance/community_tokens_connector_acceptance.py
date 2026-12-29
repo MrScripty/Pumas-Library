@@ -30,8 +30,10 @@ connector manifest (launcher-data/plugins/community-tokens.json):
 4. serves a model on an external llama.cpp router profile whose endpoint is a
    stub engine in this script (a GGUF header only: no model is downloaded),
    and shares it;
-5. enrols with an invite and the confirmation code Pumas shows, the steps
-   the network's page takes;
+5. sees an invite code named before it is sent, and what a refused code may
+   mean; then enrols with the gateway's whole command and the confirmation
+   code Pumas shows, the steps the network's page takes, and finds the pages
+   Pumas links to on that gateway;
 6. turns sharing on and checks ct-agent's command line and environment: its
    secrets arrive only on the inherited descriptors or handles that
    `--token-fd` and `--engine-key-fd` name, never in argv or the
@@ -836,6 +838,12 @@ class Gateway:
         status, reply, _ = self.request("POST", "/api/enroll/start", body)
         require(status == 200, "enrolment start", {"status": status, "keys": sorted(reply)})
         self.secrets["code"], self.secrets["browser"] = reply["code"], reply["browser_secret"]
+        # The command names the gateway's own host, which this run reaches by
+        # its address.
+        self.secrets["command"], named = re.subn(
+            r"https?://[^\s/]+", self.server, reply["command"]
+        )
+        require(named, "a server in the gateway's command")
         return self.secrets["code"]
 
     def enrolment_status(self):
@@ -1070,6 +1078,41 @@ def keychain_entries():
     return credential_entries(run_credential_marker()) if WINDOWS else None
 
 
+def refuse_other_codes(backend, gateway):
+    """An invite code is named before it is sent, and a code that the gateway
+    does not know leaves its words and what to do."""
+    enrol = {"connector_id": CONNECTOR, "server": gateway.server}
+    reply = backend.rpc(
+        "start_connector_enrollment", {**enrol, "invite_code": gateway.secrets["invite"]}
+    )
+    reason = reply.get("reason") or ""
+    require(
+        reply.get("success") is False and "invite code" in reason,
+        "the invite code is not taken for the enrolment code",
+    )
+    require(gateway.secrets["invite"] not in reason, "the reason does not repeat the code")
+    reply = backend.rpc("start_connector_enrollment", {**enrol, "invite_code": "EXAMPLE1"})
+    require(reply.get("success") is True, "an unknown code is sent", reply)
+    error = backend.wait_state("the refusal", lambda s: s.get("last_error"), 60)["last_error"]
+    require(
+        error.get("code") == "gateway_refused" and "another gateway" in error["message"],
+        "what the refusal may mean",
+        error,
+    )
+    emit("codes_refused", invite=reason, unknown=error["message"])
+
+
+def check_links(backend, gateway):
+    """The pages Pumas links to are there, on the gateway of the enrolment."""
+    links = {link["label"]: link["url"] for link in backend.status()["links"]}
+    require(sorted(links) == ["Live network", "This computer", "Website"], "the links", links)
+    for label, url in links.items():
+        require(url.startswith(gateway.server + "/"), "a page on this gateway", links)
+        with urllib.request.urlopen(url, timeout=30) as page:
+            require(page.status == 200, label, page.status)
+    emit("links", **{label.lower().replace(" ", "_"): url for label, url in links.items()})
+
+
 def release_enrolment(backend):
     """After a failure: remove this run's enrolment, and on Windows delete a
     Credential Manager entry for it that is left (say, the backend had
@@ -1270,7 +1313,11 @@ def first_run(binary, root, args, manifest, engine):
         require(reply.get("success") is True, "the sharing policy", reply)
 
         # Enrolment: the page's steps, then the confirmation code Pumas shows.
+        if not args.first_binary:
+            refuse_other_codes(backend, gateway)
         code = gateway.start_enrolment()
+        if not args.first_binary:
+            code = gateway.secrets["command"]
         started = time.monotonic()
         reply = backend.rpc(
             "start_connector_enrollment",
@@ -1282,6 +1329,7 @@ def first_run(binary, root, args, manifest, engine):
             return s["state"].get("confirm_code") or s["enrolment"].get("confirm_code")
 
         status = backend.wait_state("a confirmation code", confirm_code, seconds=120)
+        require("last_error" not in status, "the refused code is over", status.get("last_error"))
         shown = gateway.enrolment_status()
         confirmed = gateway.confirm(confirm_code(status))
         status = backend.wait_state(
@@ -1321,6 +1369,7 @@ def first_run(binary, root, args, manifest, engine):
         pid = share_on(backend, "first")
         check_secret_delivery(pid, root, manifest, backend.env)
 
+        check_links(backend, gateway)
         gateway.consumer_key()
         status_code, reply, headers, seconds = gateway.chat()
         text = (reply.get("choices") or [{}])[0].get("message", {}).get("content")

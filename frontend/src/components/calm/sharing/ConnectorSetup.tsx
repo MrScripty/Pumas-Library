@@ -178,7 +178,7 @@ function EnrolForm({ descriptor, failure, missing, note, server, onServer, busy,
         {refused ? (
           <p className="message warn" data-testid="connector-code-refused">{refused}</p>
         ) : code?.command && (
-          <p className="note" data-testid="connector-code-command">
+          <p className="note enrol-read" data-testid="connector-code-command">
             Pumas takes the code from this command and does not run it.
             {code.server && <> It enrols with <b>{code.server}</b>, the server the command names.</>}
           </p>

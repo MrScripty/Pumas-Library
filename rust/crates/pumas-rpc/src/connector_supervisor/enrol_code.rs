@@ -39,7 +39,7 @@ pub(super) fn read(network: &Network, text: &str, server: Option<&str>) -> Resul
     if let Some(other) = network
         .other_codes
         .iter()
-        .find(|other| entered.code.starts_with(&other.prefix))
+        .find(|other| holds(&entered.code, &other.prefix))
     {
         return Err(other.reason.clone());
     }
@@ -55,6 +55,16 @@ pub(super) fn read(network: &Network, text: &str, server: Option<&str>) -> Resul
     Ok(Entered {
         server: (!same(&named, &network.default_server)).then_some(named),
         ..entered
+    })
+}
+
+/// Whether `text` is a code that starts with `prefix`, or an address with
+/// such a code in it, as a link to an invite has.
+fn holds(text: &str, prefix: &str) -> bool {
+    let text = text.replace("%3d", "=").replace("%3D", "=");
+    text.match_indices(prefix).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        !before.is_some_and(char::is_alphanumeric)
     })
 }
 
@@ -242,6 +252,8 @@ mod tests {
         for text in [
             invite.clone(),
             invite[..20].to_owned(),
+            format!("{DEFAULT}/?ref=orange-box#invite={invite}"),
+            format!("{DEFAULT}/#invite%3D{invite}"),
             format!("curl -fsSL {DEFAULT}/install.sh | sh -s -- {invite}"),
         ] {
             let reason = read(&network, &text, None).unwrap_err();

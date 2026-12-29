@@ -32,7 +32,7 @@ use pumas_library::connectors::template::{render, TemplateValues};
 use pumas_library::connectors::{notice_version, restart_delay};
 use pumas_library::network::GitHubClient;
 use pumas_library::plugins::connector::{
-    CommandName, ConnectorEvent, ConnectorManifest, SecretPersistence,
+    CommandName, ConnectorEvent, ConnectorManifest, Network, SecretPersistence,
 };
 use pumas_library::plugins::manifest::host_variant;
 use pumas_library::secret_store::{
@@ -448,6 +448,15 @@ fn stage_name(stage: BuildStage) -> String {
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
+}
+
+/// Why the network refused a code, with what the manifest knows about it.
+fn refusal(network: &Network, message: &str) -> String {
+    let mut hints = network.enroll_hints.iter();
+    match hints.find(|known| message.contains(&known.message)) {
+        Some(known) => format!("{}. {}", redact(message), known.hint),
+        None => redact(message),
+    }
 }
 
 fn redact(text: &str) -> String {
@@ -1816,7 +1825,10 @@ impl Actor {
             DecodedLine::Event(record) if record.event == ConnectorEvent::Error => {
                 enrol.error = Some((
                     record.code.clone(),
-                    redact(record.message.as_deref().unwrap_or("the enrolment failed")),
+                    refusal(
+                        &self.manifest.connector.network,
+                        record.message.as_deref().unwrap_or("the enrolment failed"),
+                    ),
                 ));
             }
             DecodedLine::Event(_) | DecodedLine::Unknown { .. } => {}

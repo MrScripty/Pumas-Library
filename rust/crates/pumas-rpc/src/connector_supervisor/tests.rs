@@ -1022,7 +1022,11 @@ async fn a_refused_code_is_not_shown_once_another_attempt_starts() {
             status["last_error"]["code"] == "gateway_refused"
         })
         .await;
-    assert_eq!(refused["last_error"]["message"], "unknown enrollment code");
+    let reason = refused["last_error"]["message"].as_str().unwrap();
+    assert!(
+        reason.starts_with("unknown enrollment code. A code works only on the gateway"),
+        "{reason}"
+    );
 
     std::fs::remove_file(harness.instance().join("enroll-refused")).unwrap();
     std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();

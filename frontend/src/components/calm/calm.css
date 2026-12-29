@@ -525,6 +525,7 @@
 .calm .confirm { display: grid; justify-items: start; gap: 6px; padding: 14px 16px; border-radius: 12px; background: var(--ink); border: 1px solid var(--rule-soft); }
 .calm .confirm-code { font-size: 30px; letter-spacing: 0.14em; line-height: 1.2; color: var(--text); }
 .calm .confirm-actions { display: flex; gap: 8px; margin-top: 4px; }
+.calm .enrol-read { margin-top: 8px; }
 .calm .enrolled-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 32px; }
 .calm .enrolled-row .btn { margin-left: auto; }
 .calm .message .msg-actions { display: flex; gap: 8px; margin-left: auto; flex: none; }

@@ -625,6 +625,12 @@ describe('SharingPage: enrolment', () => {
     expect(screen.queryByTestId('connector-confirm-code')).toBeNull();
   });
 
+  it('asks for no code while an enrolment is being ended', async () => {
+    installApi(status({ enrolment: { state: 'enrolling' }, state: { state: 'stopping', waiting_on: ['the connector to end'] } }));
+    render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-enrolling')).toHaveTextContent('Ending the enrolment');
+  });
+
   it('shows an enrolled box on one line with where its token lives, and warns that removal leaves it registered', async () => {
     const { api } = installApi(status({
       enrolment: {

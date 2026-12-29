@@ -289,6 +289,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   to another gateway. The steps match the page as it is now. API clients can
   ask first with `read_connector_enrollment_code`.
   ([#502](https://github.com/MrScripty/Pumas-Library/issues/502))
+- When a connector such as Community Tokens could not be ended, the page said that
+  it had stopped, and nothing tried again. It now stays at stopping, shows the
+  reason and tries again until the connector has ended. Quitting Pumas tries only
+  once. An enrolment keeps its token even if the program that made it has not
+  ended.
+  ([#504](https://github.com/MrScripty/Pumas-Library/issues/504))
+- On Windows, a Pumas that ended at the moment it started a runtime or connector
+  could leave that program behind, suspended before it ever ran. Windows now ends
+  it with Pumas.
+  ([#504](https://github.com/MrScripty/Pumas-Library/issues/504))
 - Building Community Tokens from source without Go, or with one that is too old,
   now names the Go version the source needs and points to go.dev. It used to
   suggest the system's package manager, whose Go can be too old.

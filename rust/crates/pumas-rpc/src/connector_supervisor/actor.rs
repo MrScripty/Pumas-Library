@@ -128,7 +128,12 @@ struct Enrol {
     token: Option<(Secret, Option<String>, Option<String>)>,
     error: Option<(Option<String>, String)>,
     cancelled: bool,
+    /// The box is enrolled; only the process has not ended yet.
+    kept: bool,
 }
+
+/// What a stop waits for once ending the connector has failed.
+const TO_END: &str = "the connector to end; Pumas tries again";
 
 enum EnrolState {
     None,
@@ -1309,6 +1314,10 @@ impl Actor {
                 server,
             } => self.start_enrolment(invite_code, server).await,
             Command::CancelEnrollment => match self.enrol.as_mut() {
+                Some(enrol) if enrol.kept => Err(
+                    "this box is enrolled already; remove the enrolment once the connector has ended"
+                        .into(),
+                ),
                 Some(enrol) => {
                     enrol.cancelled = true;
                     enrol.child.kill();
@@ -1724,6 +1733,7 @@ impl Actor {
             token: None,
             error: None,
             cancelled: false,
+            kept: false,
         });
         Ok(())
     }
@@ -1751,6 +1761,20 @@ impl Actor {
         };
         let line = match message {
             Some(ChildMessage::Spawned { .. } | ChildMessage::SignalFailed { .. }) => return,
+            Some(ChildMessage::NotEnded { reason }) => {
+                self.errors.still(About::Process, (None, reason, now()));
+                enrol.confirm = None;
+                self.state = ConnectorState::Stopping {
+                    waiting_on: vec![TO_END.into()],
+                };
+                // The network has used up the code, so the token cannot wait.
+                if let Some(token) = enrol.token.take().filter(|_| !enrol.cancelled) {
+                    enrol.kept = true;
+                    let server = enrol.server.clone();
+                    self.keep_enrolment(token, server).await;
+                }
+                return;
+            }
             Some(ChildMessage::StderrTail { line }) => {
                 self.stderr_tail = Some(line);
                 return;
@@ -1860,14 +1884,20 @@ impl Actor {
             return;
         };
         let _ = enrol.listener.shutdown().await;
+        self.errors.over(About::Process);
         self.state = ConnectorState::Off {
             missing: Vec::new(),
         };
+        if enrol.kept {
+            // Its end may have noted once more what is past.
+            self.errors.over(About::Enrolment);
+            return;
+        }
         if enrol.cancelled {
             self.enrol_state = EnrolState::Failed(None, "the enrolment was cancelled".into());
             return;
         }
-        let Some((token, box_name, server)) = enrol.token else {
+        let Some(token) = enrol.token else {
             let (code_name, reason) = enrol.error.unwrap_or_else(|| {
                 (
                     None,
@@ -1882,7 +1912,17 @@ impl Actor {
             self.enrol_state = EnrolState::Failed(code_name, reason);
             return;
         };
-        let server = server.unwrap_or(enrol.server);
+        self.keep_enrolment(token, enrol.server).await;
+    }
+
+    /// Keep the token the network gave this box, and the enrolment. `asked`
+    /// is the server the enrolment was started with.
+    async fn keep_enrolment(
+        &mut self,
+        (token, box_name, server): (Secret, Option<String>, Option<String>),
+        asked: String,
+    ) {
+        let server = server.unwrap_or(asked);
         let origin = url::Url::parse(&server)
             .map(|url| url.origin().ascii_serialization())
             .unwrap_or(server.clone());
@@ -2326,6 +2366,18 @@ impl Actor {
                 );
                 let _ = self.publish();
             }
+            Some(ChildMessage::NotEnded { reason }) => {
+                // It may have been its own exit that left a process behind.
+                // A `configure` that did its work goes on to share through
+                // the same listener once it has ended.
+                if run.stopping.is_some() || matches!(run.phase, Phase::Running) {
+                    run.listener.close_admission();
+                    self.state = ConnectorState::Stopping {
+                        waiting_on: vec![TO_END.into()],
+                    };
+                }
+                self.errors.still(About::Process, (None, reason, now()));
+            }
             Some(ChildMessage::Spawned { pid }) => {
                 run.pid = Some(pid);
                 if matches!(run.phase, Phase::Running) {
@@ -2641,15 +2693,27 @@ impl Actor {
             cancel.store(true, Ordering::SeqCst);
         }
         if let Some(enrol) = self.enrol.as_mut() {
-            enrol.cancelled = true;
             enrol.child.kill();
         }
         while let Some(enrol) = self.enrol.as_mut() {
-            let message = enrol.messages.recv().await;
-            let done = matches!(message, Some(ChildMessage::Exited { .. }) | None);
-            if done {
-                self.finish_enrolment(None, None).await;
+            match enrol.messages.recv().await {
+                // What cannot be ended does not hold up the quit.
+                Some(ChildMessage::NotEnded { reason }) => {
+                    tracing::warn!(connector = %self.id, "{reason}");
+                }
+                Some(ChildMessage::Exited { .. }) | None => {}
+                // The token may be among its last lines.
+                other => {
+                    self.on_enrol_message(other).await;
+                    continue;
+                }
             }
+            // The quit ends an attempt. One that has its token succeeded, and
+            // its code is used up.
+            if let Some(enrol) = self.enrol.as_mut() {
+                enrol.cancelled |= enrol.token.is_none();
+            }
+            self.finish_enrolment(None, None).await;
         }
         self.stop(StopMode::Drain { signalled: false });
         while let Some(run) = self.run.as_mut() {
@@ -2672,6 +2736,14 @@ impl Actor {
             match message {
                 Some(ChildMessage::Exited { code, reason }) => self.on_exit(code, reason).await,
                 None => self.on_exit(None, None).await,
+                Some(ChildMessage::NotEnded { reason }) => {
+                    // It does not hold up the quit. The system ends it with
+                    // Pumas, or the next start does: its record is kept.
+                    tracing::warn!(connector = %self.id, "{reason}");
+                    if let Some(run) = self.run.take() {
+                        let _ = run.listener.shutdown().await;
+                    }
+                }
                 Some(other) => self.on_run_message(Some(other)).await,
             }
             // A relaunch or a configure that finished starts nothing now.

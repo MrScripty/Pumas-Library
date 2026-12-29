@@ -35,6 +35,11 @@ pub(crate) enum ChildMessage {
     SignalFailed {
         reason: String,
     },
+    /// The process, or one it started, did not end when Pumas ended it. Pumas
+    /// tries again until it has; `Exited` follows then.
+    NotEnded {
+        reason: String,
+    },
     /// The process ended. `code` is its exit code, `None` when a signal
     /// ended it; `reason` is set when Pumas could not start or observe it.
     Exited {
@@ -82,6 +87,8 @@ impl ChildHandle {
 /// exited leader's group has to drain before Pumas stops waiting.
 const KILL_DEADLINE: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(25);
+/// How long to wait before a group that did not end is ended again.
+const END_AGAIN: Duration = Duration::from_secs(1);
 
 /// Start `spec` on a thread of its own. Messages arrive on the returned
 /// receiver; `Exited` is always the last.
@@ -178,17 +185,15 @@ fn supervise(
     };
     if let Some(stdout) = child.take_stdout() {
         // Reading blocks this thread; a kill ends the process and with it
-        // the pipe, which ends the read.
-        let reader_kill = kill.clone();
+        // the pipe, which ends the read. Until then every line is passed on:
+        // the last ones may hold the box token.
         let reader_sender = sender.clone();
         let reader = std::thread::Builder::new()
             .name("connector-stdout".into())
             .spawn(move || {
                 let mut stdout = std::io::BufReader::new(stdout);
                 while let Ok(Some(line)) = read_bounded_line(&mut stdout, MAX_LINE_BYTES) {
-                    if reader_sender.send(ChildMessage::Line(line)).is_err()
-                        || reader_kill.load(Ordering::SeqCst)
-                    {
+                    if reader_sender.send(ChildMessage::Line(line)).is_err() {
                         break;
                     }
                 }
@@ -222,14 +227,15 @@ fn wait(
             }
         }
         if kill.load(Ordering::SeqCst) {
-            return finish(child, None, Some("stopped by Pumas".into()));
+            return finish(child, sender, None, Some("stopped by Pumas".into()));
         }
         match child.observe_exit() {
-            Ok(Some(status)) => return finish(child, Some(status), None),
+            Ok(Some(status)) => return finish(child, sender, Some(status), None),
             Ok(None) => std::thread::sleep(POLL),
             Err(error) => {
                 return finish(
                     child,
+                    sender,
                     None,
                     Some(format!("the connector could not be observed: {error}")),
                 )
@@ -238,26 +244,43 @@ fn wait(
     }
 }
 
+/// End what is left of the process's group. The exit is reported once nothing
+/// is, or once nobody listens because Pumas quits.
 fn finish(
     child: &mut pumas_library::platform::managed_child::ManagedChild,
+    sender: &mpsc::UnboundedSender<ChildMessage>,
     observed: Option<std::process::ExitStatus>,
     reason: Option<String>,
 ) -> ChildMessage {
-    let status = match child.terminate_and_drain(KILL_DEADLINE) {
-        Ok(status) => Some(status),
-        Err(error) => {
+    loop {
+        #[cfg(all(test, unix))]
+        let ended = super::tests::end(child, KILL_DEADLINE);
+        #[cfg(not(all(test, unix)))]
+        let ended = child.terminate_and_drain(KILL_DEADLINE);
+        let error = match ended {
+            Ok(status) => {
+                return ChildMessage::Exited {
+                    code: observed.unwrap_or(status).code(),
+                    reason,
+                }
+            }
+            Err(error) => error,
+        };
+        let reason = format!(
+            "the connector could not be ended yet ({error}); Pumas tries again until it has ended"
+        );
+        if sender
+            .send(ChildMessage::NotEnded {
+                reason: reason.clone(),
+            })
+            .is_err()
+        {
             return ChildMessage::Exited {
                 code: None,
-                reason: Some(format!(
-                    "the connector's process group did not drain: {error}"
-                )),
-            }
+                reason: Some(reason),
+            };
         }
-    };
-    let status = observed.or(status);
-    ChildMessage::Exited {
-        code: status.and_then(|status| status.code()),
-        reason,
+        std::thread::sleep(END_AGAIN);
     }
 }
 

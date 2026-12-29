@@ -389,12 +389,13 @@ def state_of(status):
 
 
 def processes():
-    """Every process: pid, ppid, executable and command line."""
+    """Every process: pid, ppid, creation time, executable and command line."""
     found = []
     if WINDOWS:
         script = (
             "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{"
             "pid=$_.ProcessId; ppid=$_.ParentProcessId; exe=$_.ExecutablePath;"
+            "created=if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 };"
             "cmd=$_.CommandLine } } | ConvertTo-Json -Compress"
         )
         output = subprocess.run(
@@ -414,12 +415,21 @@ def processes():
             if stat.rsplit(")", 1)[1].split()[0] == "Z":
                 continue
             ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            created = int(stat.rsplit(")", 1)[1].split()[19])
             argv = (entry / "cmdline").read_bytes().split(b"\0")
             exe = os.readlink(entry / "exe")
         except (OSError, IndexError, ValueError):
             continue
         command = " ".join(arg.decode(errors="replace") for arg in argv if arg)
-        found.append({"pid": int(entry.name), "ppid": ppid, "exe": exe, "cmd": command})
+        found.append(
+            {
+                "pid": int(entry.name),
+                "ppid": ppid,
+                "created": created,
+                "exe": exe,
+                "cmd": command,
+            }
+        )
     return found
 
 
@@ -437,22 +447,37 @@ def agents(root, command=None):
     return rows
 
 
-def tree(pid):
-    """PID and its descendants, from one process listing."""
-    rows = processes()
-    members, frontier = {pid}, [pid]
-    while frontier:
-        parent = frontier.pop()
-        for row in rows:
-            if row["ppid"] == parent and row["pid"] not in members:
-                members.add(row["pid"])
-                frontier.append(row["pid"])
-    return sorted(members)
+def tree(pid, rows=None):
+    """PID and its descendants, from one process listing.
+
+    Windows keeps the parent's PID of a process whose parent has ended, and
+    gives that PID to a new process. Such a process is older than its supposed
+    parent and does not belong to the tree."""
+    rows = processes() if rows is None else rows
+    members = [row for row in rows if row["pid"] == pid]
+    for parent in members:
+        members += [
+            row
+            for row in rows
+            if row["ppid"] == parent["pid"]
+            and row["created"] >= parent["created"]
+            and row not in members
+        ]
+    return members
 
 
-def alive(pids):
-    current = {row["pid"] for row in processes()}
-    return [pid for pid in pids if pid in current]
+def alive(members, rows=None):
+    """The MEMBERS that still run. A new process with the PID of one is not it."""
+    rows = processes() if rows is None else rows
+    running = {(row["pid"], row["created"]) for row in rows}
+    return [row for row in members if (row["pid"], row["created"]) in running]
+
+
+def wait_ended(what, members, seconds=30):
+    deadline = time.monotonic() + seconds
+    while left := alive(members):
+        require(time.monotonic() < deadline, f"timed out: {what}", left)
+        time.sleep(0.25)
 
 
 def process_environment(pid):
@@ -638,7 +663,9 @@ class Gateway:
         self.log_path = self.dir / "gateway.log"
         source = self.dir / "src"
         source.mkdir(parents=True, exist_ok=True)
-        git = ["git", "-c", "core.hooksPath=", "-C", str(source)]
+        # The gateway looks for "</title>\n" in its pages, so Git for Windows
+        # must not write them with CRLF.
+        git = ["git", "-c", "core.hooksPath=", "-c", "core.autocrlf=false", "-C", str(source)]
         for args in (
             ["init", "-q"],
             ["fetch", "-q", "--depth", "1", f"https://github.com/{repo}.git", commit],
@@ -1233,6 +1260,8 @@ def first_run(binary, root, args, manifest, engine):
             "the drained stream's first chunk",
             draining,
         )
+        agent = tree(pid)
+        require(agent, "the ct-agent that drains", pid)
         started = time.monotonic()
         stop_sharing(backend, abort=False)
         status = backend.wait_state(
@@ -1251,7 +1280,7 @@ def first_run(binary, root, args, manifest, engine):
             draining,
         )
         require(stopped_after < STOP_BOUND_SECONDS, "drained inside the stop bound", stopped_after)
-        wait_until("ct-agent exited after the drain", lambda: not alive([pid]), 30)
+        wait_ended("ct-agent exited after the drain", agent)
         emit(
             "drained",
             signal="CTRL_BREAK_EVENT" if WINDOWS else "SIGTERM",
@@ -1307,13 +1336,14 @@ def second_run(binary, root, args, gateway):
             aborted,
         )
         members = tree(pid)
+        require(members, "the ct-agent that is aborted", pid)
         started = time.monotonic()
         stop_sharing(backend, abort=True)
         status = backend.wait_state(
             "stopped after the abort", lambda s: state_of(s) in ("stopped", "failed"), 60
         )
         stopped_after = round(time.monotonic() - started, 2)
-        gone = wait_until("ct-agent's tree ended", lambda: not alive(members) and ["gone"], 30)
+        wait_ended("ct-agent's tree ended", members)
         ended_after = round(time.monotonic() - started, 2)
         caller.join(120)
         require(status["state"].get("reason") == "aborted", "an abort", status["state"])
@@ -1323,12 +1353,12 @@ def second_run(binary, root, args, gateway):
         require(1 <= aborted["chunks"] < 300 and not aborted["done"], "the stream was cut", aborted)
         emit(
             "aborted",
-            tree=members,
+            tree=[row["pid"] for row in members],
             stopped_after=stopped_after,
             tree_ended_after=ended_after,
             state=status["state"],
             stream=aborted,
-            left=gone == ["gone"] and [],
+            left=[],
         )
         require(not agents(root), "no ct-agent left after the abort", agents(root))
 

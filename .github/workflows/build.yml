@@ -875,6 +875,8 @@ jobs:
           go-version: stable
           check-latest: true
           cache: false
+      - name: Test how the acceptance tells processes apart
+        run: python scripts/acceptance/test_community_tokens_connector_acceptance.py
       # The shipped Windows variants install upstream's published ct-agent
       # releases, and wait for the first one. To check Pumas's side (secret
       # handles, Ctrl-Break, the Job), the manifest this job builds gets a

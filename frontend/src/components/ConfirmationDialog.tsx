@@ -1,4 +1,4 @@
-import { useId, useRef } from 'react';
+import { useId, useRef, type ReactNode } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
 import { ModalDialog } from './ui';
 
@@ -6,6 +6,8 @@ interface ConfirmationDialogProps {
   isOpen: boolean;
   title: string;
   message: string;
+  /** What the message is about, such as a list. */
+  children?: ReactNode;
   confirmLabel: string;
   cancelLabel?: string;
   isConfirming?: boolean;
@@ -17,6 +19,7 @@ export function ConfirmationDialog({
   isOpen,
   title,
   message,
+  children,
   confirmLabel,
   cancelLabel = 'Cancel',
   isConfirming = false,
@@ -62,6 +65,7 @@ export function ConfirmationDialog({
         </button>
       </div>
 
+      {children}
       <div className="flex justify-end gap-2 px-5 py-4">
         <button
           type="button"

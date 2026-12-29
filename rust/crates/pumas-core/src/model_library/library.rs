@@ -28,7 +28,10 @@ mod publication_observation;
 mod retained_publication;
 pub use retained_publication::RetainedImportOutcome;
 mod volume_moves;
-pub(crate) use volume_moves::{change_refusal, is_volume_refusal, VolumeService};
+pub(crate) use volume_moves::{
+    change_refusal, is_volume_refusal, DownloadedHome, ExpectedFile, FreshDownload,
+    PendingVolumeDownload, VolumeDownloadStage, VolumeService,
+};
 #[cfg(test)]
 mod record_durability_tests;
 #[cfg(test)]
@@ -979,11 +982,15 @@ impl ModelLibrary {
             .min_depth(1)
             .into_iter()
             .filter_entry(|entry| {
+                // What the library keeps about its volumes holds details of
+                // models that are not in it.
                 !entry.file_type().is_dir()
-                    || !entry
+                    || !(entry
                         .file_name()
                         .to_string_lossy()
                         .starts_with(super::importer::TEMP_IMPORT_PREFIX)
+                        || entry.depth() == 1
+                            && entry.file_name() == super::volumes::LIBRARY_STATE_DIR)
             })
             .filter_map(|e| e.ok())
             .filter(|e| {
@@ -3376,6 +3383,20 @@ impl ModelLibrary {
         cascade: bool,
         execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
     ) -> Result<()> {
+        self.delete_model_forgetting(model_id, cascade, execution, None)
+            .await
+    }
+
+    /// As [`Self::delete_model_with_execution`]. `forgotten` is the volume a
+    /// person forgets: nothing of the model there is changed, and its details
+    /// here are saved first.
+    pub(crate) async fn delete_model_forgetting(
+        &self,
+        model_id: &str,
+        cascade: bool,
+        execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
+        forgotten: Option<super::volumes::ForgottenVolume>,
+    ) -> Result<()> {
         let authority = self.mutation_authority()?;
         let tasks = authority.tasks();
         let library = self.clone();
@@ -3384,7 +3405,9 @@ impl ModelLibrary {
             .run_owned("delete model", move |context| async move {
                 owned_mutation_outcome(
                     library
-                        .delete_model_owned(&model_id, cascade, authority, context, execution)
+                        .delete_model_owned(
+                            &model_id, cascade, authority, context, execution, forgotten,
+                        )
                         .await,
                 )
             })
@@ -3398,7 +3421,19 @@ impl ModelLibrary {
         authority: LibraryMutationAuthority,
         context: crate::api::RuntimeTaskContext,
         execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
+        forgotten: Option<super::volumes::ForgottenVolume>,
     ) -> Result<()> {
+        let delete_records = {
+            let index = self.index.clone();
+            let model_id = model_id.to_string();
+            let forgotten = forgotten.clone();
+            move || match &forgotten {
+                Some(forgotten) => {
+                    index.delete_with_forgotten_home(&model_id, &forgotten.volume_id)
+                }
+                None => index.delete_with_records(&model_id),
+            }
+        };
         let execution = execution.map(Arc::new);
         let retained_execution = execution.clone();
         let model_dir = self.library_root.join(model_id);
@@ -3432,9 +3467,11 @@ impl ModelLibrary {
                     .unwrap_or(StorageKind::LibraryOwned);
                 // Refuse while the placed payload's volume is offline or a
                 // move holds the model; otherwise journal its removal.
-                let placed_payloads = match volume_library
-                    .prepare_placed_payload_delete(&targets[0].0, &targets[0].1)
-                {
+                let placed_payloads = match volume_library.prepare_placed_payload_delete(
+                    &targets[0].0,
+                    &targets[0].1,
+                    forgotten.as_ref(),
+                ) {
                     Ok(journals) => journals,
                     Err(error) => {
                         mutation.finish_unstarted()?;
@@ -3483,6 +3520,7 @@ impl ModelLibrary {
         let deletion_index = self.index.clone();
         let deletion_model_id = model_id.to_string();
         let volume_library = self.clone();
+        let delete_first = delete_records.clone();
         let aside;
         (mutation, aside) = context
             .run_blocking("remove model index entry", move || {
@@ -3496,7 +3534,7 @@ impl ModelLibrary {
                         return Err(error);
                     }
                 };
-                match deletion_index.delete_with_records(&deletion_model_id) {
+                match delete_first() {
                     Ok(_) => {
                         mutation.mark_started();
                         Ok((mutation, aside))
@@ -3550,12 +3588,8 @@ impl ModelLibrary {
                 })
                 .await??;
             // A scan may have found the folder before it was gone.
-            let deletion_index = self.index.clone();
-            let deletion_model_id = model_id.to_string();
             context
-                .run_blocking("remove a rescanned model index entry", move || {
-                    deletion_index.delete_with_records(&deletion_model_id)
-                })
+                .run_blocking("remove a rescanned model index entry", delete_records)
                 .await??;
         }
         {

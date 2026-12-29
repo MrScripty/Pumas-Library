@@ -235,6 +235,8 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
         next_retry_delay_seconds: None,
         error: None,
         notices: Vec::new(),
+        volume_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        waiting_for_volume: Some("Second drive is not connected".into()),
     };
     let download_push =
         project_download_notification(&pumas_library::models::ModelDownloadUpdateNotification {
@@ -1124,6 +1126,8 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         CheckLibraryVolumeOutcome,
         MoveModelToVolumeParams,
         CancelModelMoveParams,
+        ForgetLibraryVolumeParams,
+        ForgetLibraryVolumeOutcome,
         ChooseLibraryVolumeRecordsParams,
         ChooseLibraryVolumeRecordsOutcome,
         OpenFoundLibraryVolumeParams,

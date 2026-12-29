@@ -150,6 +150,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
   `remove_access_grant`, `check_access`, `set_access_settings`,
   `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
+- **Download to** another library drive (Find models). The files go straight to
+  that drive, with nothing on the main drive first. Pumas checks the space, the
+  drive and whether the library already has the model before it downloads. When
+  the drive is pulled out, the download waits, and goes on by itself when the
+  drive is back, also at another place. `download_model_from_hf` and
+  `start_model_download_from_hf` take an optional `volume_id`. The progress of a
+  download has `volumeId`, and `waitingForVolume` with the reason. A start that a
+  volume refuses has the code in `volume_refusal`, as in the volume methods.
+- **Forget this drive** (Library maintenance → Library volumes) for a library
+  drive that is not coming back. It says first which models leave the library
+  and which stay with files they have elsewhere. It also settles moves that
+  waited for the drive and held their model, and keeps files that a move back had
+  already copied. The details of the models that go are saved in the library's
+  folder, and the app says where. Nothing on the drive is changed, and a
+  connected drive is refused. The new RPC method is `forget_library_volume`.
 - Pumas looks for library drives it does not use yet: at startup, on request and
   when a drive is connected. It offers them and never adds one by itself; a
   dismissed offer stays dismissed. A found library or v0.9.0 volume can be

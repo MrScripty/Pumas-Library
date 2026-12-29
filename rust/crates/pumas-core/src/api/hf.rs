@@ -481,6 +481,18 @@ impl PumasApi {
         &self,
         request: &model_library::DownloadRequest,
     ) -> Result<String> {
+        self.start_hf_download_to(request, None).await
+    }
+
+    /// Start downloading a model from HuggingFace to a volume of the library,
+    /// or to the main drive for `None`. The files go straight there. What
+    /// speaks against that volume is refused before anything is downloaded, as
+    /// [`PumasError::VolumeRefused`].
+    pub async fn start_hf_download_to(
+        &self,
+        request: &model_library::DownloadRequest,
+        volume_id: Option<&str>,
+    ) -> Result<String> {
         self.try_primary()?;
         let primary = self.primary().clone();
         let client = primary
@@ -489,13 +501,19 @@ impl PumasApi {
             .ok_or_else(|| PumasError::Config {
                 message: "HuggingFace client not initialized".to_string(),
             })?;
-        Self::start_hf_download_owned(primary.model_library.clone(), client, request).await
+        // The main drive can be named like the other volumes.
+        let volume_id = volume_id
+            .filter(|volume_id| *volume_id != model_library::PRIMARY_VOLUME_ID)
+            .map(str::to_owned);
+        Self::start_hf_download_owned(primary.model_library.clone(), client, request, volume_id)
+            .await
     }
 
     pub(super) async fn start_hf_download_owned(
         library: Arc<model_library::ModelLibrary>,
         client: Arc<model_library::HuggingFaceClient>,
         request: &model_library::DownloadRequest,
+        volume_id: Option<String>,
     ) -> Result<String> {
         let resolution_client = client.clone();
         let repo_id = request.repo_id.clone();
@@ -509,7 +527,15 @@ impl PumasApi {
             })
             .await?;
         let revision = revision_result?;
-        Self::start_hf_download_owned_at_revision(library, client, request, revision).await
+        let prepared = Self::prepare_hf_download_owned_at_revision(
+            library.clone(),
+            client.clone(),
+            request,
+            revision,
+        )
+        .await?;
+        Self::start_prepared_hf_download(library, client, prepared, None, Vec::new(), volume_id)
+            .await
     }
 
     pub(crate) async fn prepare_hf_download_owned_at_revision(
@@ -851,22 +877,6 @@ impl PumasApi {
             .await?
     }
 
-    pub(crate) async fn start_hf_download_owned_at_revision(
-        library: Arc<model_library::ModelLibrary>,
-        client: Arc<model_library::HuggingFaceClient>,
-        request: &model_library::DownloadRequest,
-        revision: DownloadRevision,
-    ) -> Result<String> {
-        let prepared = Self::prepare_hf_download_owned_at_revision(
-            library.clone(),
-            client.clone(),
-            request,
-            revision,
-        )
-        .await?;
-        Self::start_prepared_hf_download_owned(library, client, prepared, None).await
-    }
-
     pub(crate) async fn start_prepared_hf_download_owned(
         library: Arc<model_library::ModelLibrary>,
         client: Arc<model_library::HuggingFaceClient>,
@@ -890,6 +900,19 @@ impl PumasApi {
         expected: Option<&models::PumasModelRef>,
         seeds: Vec<DownloadSeed>,
     ) -> Result<String> {
+        Self::start_prepared_hf_download(library, client, prepared, expected, seeds, None).await
+    }
+
+    /// As [`Self::start_prepared_hf_download_seeded`]; with `volume_id` the
+    /// files go to that volume, where nothing is seeded.
+    async fn start_prepared_hf_download(
+        library: Arc<model_library::ModelLibrary>,
+        client: Arc<model_library::HuggingFaceClient>,
+        prepared: PreparedIntentDownload,
+        expected: Option<&models::PumasModelRef>,
+        seeds: Vec<DownloadSeed>,
+        volume_id: Option<String>,
+    ) -> Result<String> {
         let expected = expected.cloned();
         let invocation_client = client.clone();
         client
@@ -911,6 +934,20 @@ impl PumasApi {
                 if !attested.is_empty() {
                     selection.attest_regular_file_digests(&attested)?;
                 }
+                if let Some(volume_id) = volume_id {
+                    return invocation_client
+                        .start_download_with_selection_in_invocation(
+                            &context,
+                            selection,
+                            model_library::DownloadPlace::Volume {
+                                volume_id: &volume_id,
+                                model_id: &prepared.model_ref.model_id,
+                            },
+                            prepared.evidence,
+                        )
+                        .await;
+                }
+                let model_id = prepared.model_ref.model_id.clone();
                 let destination_type = prepared.model_type.clone();
                 let architecture_family = prepared.architecture_family.clone();
                 let artifact_id = prepared.selected_artifact.artifact_id.clone();
@@ -918,6 +955,7 @@ impl PumasApi {
                 let grant = context.held_root_execution_grant()?;
                 let dest_dir = context
                     .run_fallible_blocking_named("prepare HF artifact destination", move || {
+                        library.require_no_volume_download(&model_id)?;
                         library.prepare_artifact_download_destination_under_grant(
                             &destination_type,
                             &architecture_family,
@@ -953,7 +991,7 @@ impl PumasApi {
                     .start_download_with_selection_in_invocation(
                         &context,
                         selection,
-                        &dest_dir,
+                        model_library::DownloadPlace::Folder(&dest_dir),
                         prepared.evidence,
                     )
                     .await;
@@ -1321,7 +1359,7 @@ impl PumasApi {
                     model_library::DownloadRecoveryVerification::Stale => {
                         return Ok(partial_download_unavailable("recovery_context_stale"));
                     }
-                    model_library::DownloadRecoveryVerification::Verified(verified) => verified,
+                    model_library::DownloadRecoveryVerification::Verified(verified) => *verified,
                 };
 
                 let model_type = model_id.as_str().split('/').next().map(str::to_string);
@@ -4575,13 +4613,21 @@ pub(super) mod tests {
             model_card_json: None,
             license_status: None,
         };
-        let result = PumasApi::start_hf_download_owned_at_revision(
-            api.primary().model_library.clone(),
-            api.primary().hf_client.clone().unwrap(),
+        let library = api.primary().model_library.clone();
+        let client = api.primary().hf_client.clone().unwrap();
+        let prepared = PumasApi::prepare_hf_download_owned_at_revision(
+            library.clone(),
+            client.clone(),
             &request,
             DownloadRevision::from_commit(COMMIT).unwrap(),
         )
         .await;
+        let result = match prepared {
+            Ok(prepared) => {
+                PumasApi::start_prepared_hf_download_owned(library, client, prepared, None).await
+            }
+            Err(error) => Err(error),
+        };
         server.await.unwrap();
 
         assert!(matches!(result, Err(PumasError::Validation { .. })));

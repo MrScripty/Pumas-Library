@@ -29,7 +29,7 @@ pub(crate) const MANIFEST_VERSION: u32 = 1;
 /// additional volume can be mapped back to its models without the primary
 /// volume.
 pub(crate) const PAYLOAD_RECORD: &str = ".pumas-payload.json";
-const COPY_BUFFER: usize = 1 << 20;
+pub(super) const COPY_BUFFER: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,13 +99,13 @@ pub(crate) struct FileIdentity {
 }
 
 impl FileIdentity {
-    /// Whether both are the same file of a drive, whose device number is
-    /// another one after each connection.
-    pub(crate) fn same_on_drive(self, other: Self) -> bool {
+    /// Whether both are the same file of one volume, which the caller knows
+    /// is the same. The device number is another one after each connection.
+    pub(crate) fn same_on_volume(&self, other: &Self) -> bool {
         Self {
             dev: other.dev,
-            ..self
-        } == other
+            ..*self
+        } == *other
     }
 }
 
@@ -153,11 +153,25 @@ pub(crate) struct MoveJournal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub records: Option<String>,
     pub phase: JournalPhase,
-    /// Files and their verified hashes; empty until the copy is verified.
+    /// Files and their verified hashes. A move back lists each one when its
+    /// copy is finished; others are empty until the whole copy is verified.
     #[serde(default)]
     pub files: Vec<ManifestFile>,
+    /// The file that a move back is copying now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copying: Option<Copying>,
     pub bytes_total: u64,
     pub started_at: String,
+}
+
+/// A file as it was when its copy began. While it still is, the copy holds
+/// nothing else, however far it came.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Copying {
+    pub relative: PathBuf,
+    /// Its name in the copy on the volume.
+    pub there: PathBuf,
+    pub before: super::homes::Seen,
 }
 
 impl MoveJournal {
@@ -412,6 +426,7 @@ pub(crate) fn new_journal(
         records: None,
         phase: JournalPhase::Copying,
         files: Vec::new(),
+        copying: None,
         bytes_total,
         started_at: chrono::Utc::now().to_rfc3339(),
     }

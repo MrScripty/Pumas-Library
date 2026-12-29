@@ -1051,9 +1051,9 @@ impl VolumeRegistry {
         Ok(Ok(volume))
     }
 
-    /// Remove a registration and its marker. The caller holds `_guard` and
-    /// has proven under it that no model or move uses the volume.
-    pub(crate) fn unregister(
+    /// Remove a registration, and touch nothing on the volume. The caller has
+    /// proven under `_guard` that no model or move uses it.
+    pub(crate) fn forget(
         &self,
         _guard: &RegistryGuard,
         volume_id: &str,
@@ -1067,6 +1067,25 @@ impl VolumeRegistry {
         };
         let volume = volumes.remove(position);
         self.save(&volumes)?;
+        Ok(Some(volume))
+    }
+
+    /// Whether the marker at `root` names `volume_id`, whatever drive that is.
+    pub(crate) fn is_marked(root: &Path, volume_id: &str) -> bool {
+        read_marker(&marker_path(root))
+            .is_ok_and(|marker| marker.is_some_and(|marker| marker.volume_id == volume_id))
+    }
+
+    /// Remove a registration and its marker. The caller holds `guard` and
+    /// has proven under it that no model or move uses the volume.
+    pub(crate) fn unregister(
+        &self,
+        guard: &RegistryGuard,
+        volume_id: &str,
+    ) -> Result<Option<RegisteredVolume>> {
+        let Some(volume) = self.forget(guard, volume_id)? else {
+            return Ok(None);
+        };
         if let VolumeResolution::Online { root } = self.resolve(&volume) {
             let state = root.join(VOLUME_STATE_DIR);
             // It may have another owner by now: another library that saw that
@@ -1165,6 +1184,20 @@ impl VolumeRegistry {
             .map(|root| check_root(volume, &root, self))
             .find(|found| found.online_root().is_some())
             .unwrap_or(at_registered)
+    }
+
+    /// What each place of the volume's filesystem says, its own first.
+    pub(crate) fn resolve_everywhere(
+        &self,
+        volume: &RegisteredVolume,
+    ) -> Vec<(PathBuf, VolumeResolution)> {
+        std::iter::once(volume.root.clone())
+            .chain(self.found_by_identity(volume))
+            .map(|root| {
+                let found = check_root(volume, &root, self);
+                (root, found)
+            })
+            .collect()
     }
 
     /// The other places the volume's filesystem is mounted at now.

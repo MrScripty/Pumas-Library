@@ -9,6 +9,7 @@ const {
   registerLibraryVolume,
   unregisterLibraryVolume,
   chooseLibraryVolumeRecords,
+  forgetLibraryVolume,
 } = vi.hoisted(() => ({
   listLibraryVolumes: vi.fn(),
   moveModelToVolume: vi.fn(),
@@ -16,6 +17,7 @@ const {
   registerLibraryVolume: vi.fn(),
   unregisterLibraryVolume: vi.fn(),
   chooseLibraryVolumeRecords: vi.fn(),
+  forgetLibraryVolume: vi.fn(),
 }));
 
 vi.mock('../api/models', () => ({
@@ -26,6 +28,7 @@ vi.mock('../api/models', () => ({
     registerLibraryVolume,
     unregisterLibraryVolume,
     chooseLibraryVolumeRecords,
+    forgetLibraryVolume,
   },
 }));
 
@@ -180,7 +183,7 @@ describe('ModelStorageControl', () => {
       result: {
         outcome: 'refused',
         code: 'insufficient_space',
-        reason: 'Second drive has 1.0 GB free; the move needs 2.0 GB',
+        reason: 'Second drive has 1.0 GB free, and 2.0 GB is needed',
       },
     });
     render(<ModelStorageControl modelId={MODEL} modelName="Test Model" />);
@@ -190,7 +193,7 @@ describe('ModelStorageControl', () => {
     fireEvent.click(move);
     await waitFor(() => expect(moveModelToVolume).toHaveBeenCalledWith(MODEL, SECOND));
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Not moved: Second drive has 1.0 GB free; the move needs 2.0 GB',
+      'Not moved: Second drive has 1.0 GB free, and 2.0 GB is needed',
     );
   });
 
@@ -478,6 +481,87 @@ describe('LibraryVolumesPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Keep these' }));
     await waitFor(() => expect(chooseLibraryVolumeRecords).toHaveBeenLastCalledWith(SECOND, 'library'));
     await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+  });
+});
+
+describe('forgetting a drive', () => {
+  const question = (removed: string[], confirmation: string) => ({
+    success: false,
+    result: {
+      outcome: 'needs_confirmation', volume_id: SECOND, confirmation,
+      warning: 'Forget Second drive only when its drive will not come back.',
+      removed, kept: [{ model_id: 'llm/llama/split', reason: '1 of its model files are on Main volume' }],
+    },
+  });
+
+  it('is offered for a drive that is not connected, and asks first', async () => {
+    respond(report());
+    const { unmount } = render(<LibraryVolumesPanel isShown />);
+    expect(await screen.findByRole('button', { name: 'Remove Second drive' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Forget Second drive' })).toBeNull();
+    unmount();
+
+    resetLibraryVolumesStoreForTests();
+    respond(offlineSecond(report()));
+    forgetLibraryVolume.mockResolvedValueOnce(question([MODEL], 'first'));
+    render(<LibraryVolumesPanel isShown />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget Second drive' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('only when its drive will not come back');
+    expect(screen.getByRole('list', { name: 'Leave the library' })).toHaveTextContent(MODEL);
+    expect(screen.getByRole('list', { name: 'Stay' })).toHaveTextContent('llm/llama/split: 1 of its model files');
+    expect(forgetLibraryVolume).toHaveBeenLastCalledWith(SECOND, undefined);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep it' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(forgetLibraryVolume).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks again when what goes has changed, and says why it is refused', async () => {
+    respond(offlineSecond(report()));
+    forgetLibraryVolume
+      .mockResolvedValueOnce(question([MODEL], 'first'))
+      .mockResolvedValueOnce(question([MODEL, 'llm/llama/second'], 'second'))
+      .mockResolvedValueOnce({
+        success: false,
+        result: { outcome: 'refused', code: 'volume_connected', reason: 'Second drive is connected.' },
+      });
+    render(<LibraryVolumesPanel isShown />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget Second drive' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget this drive' }));
+    expect(await screen.findByText('llm/llama/second')).toBeInTheDocument();
+    expect(forgetLibraryVolume).toHaveBeenLastCalledWith(SECOND, 'first');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Forget this drive' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'Forget this drive' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Second drive is connected.');
+    expect(forgetLibraryVolume).toHaveBeenLastCalledWith(SECOND, 'second');
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  });
+
+  it('says where the details and files are when the drive is gone from the list', async () => {
+    respond(offlineSecond(report()));
+    forgetLibraryVolume
+      .mockResolvedValueOnce(question([MODEL], 'first'))
+      .mockImplementationOnce(() => {
+        const left = report();
+        respond({ ...left, volumes: left.volumes.slice(0, 1) });
+        return Promise.resolve({
+          success: true,
+          result: {
+            outcome: 'forgotten', volume_id: SECOND, removed: [MODEL],
+            kept: [{ model_id: 'llm/llama/split', reason: 'Pumas keeps its files in /library/llm/llama/split' }],
+            saved_to: '/library/.pumas-volumes/forgotten/one',
+          },
+        });
+      });
+    render(<LibraryVolumesPanel isShown />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget Second drive' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Forget this drive' }));
+    const status = screen.getByRole('status', { name: 'Forgotten drive' });
+    await waitFor(() => expect(status).toHaveFocus());
+    expect(status).toHaveTextContent('details of the models that left the library are saved in /library/.pumas-volumes/forgotten/one');
+    expect(status).toHaveTextContent('llm/llama/split stays: Pumas keeps its files in /library/llm/llama/split');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Forget Second drive' })).toBeNull());
+    expect(status).toHaveFocus();
   });
 });
 

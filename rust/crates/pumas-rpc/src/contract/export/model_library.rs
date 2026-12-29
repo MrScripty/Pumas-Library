@@ -107,6 +107,10 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
         "LibraryVolumeIdParams" | "ChooseLibraryVolumeRecordsParams" => {
             non_blank_identifier(&mut properties["volume_id"])
         }
+        "ForgetLibraryVolumeParams" => {
+            non_blank_identifier(&mut properties["volume_id"]);
+            non_blank_identifier(&mut properties["confirmation"]);
+        }
         "MoveModelToVolumeParams" => {
             non_blank_identifier(&mut properties["model_id"]);
             non_blank_identifier(&mut properties["volume_id"]);
@@ -766,6 +770,15 @@ fn request_probes(existing_file: &Path) -> Value {
             serde_json::json!({"path":"/media/second-drive"}),
         ),
         typed("check_library_volume", serde_json::json!({"path":" "})),
+        typed(
+            "forget_library_volume",
+            serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f"}),
+        ),
+        typed(
+            "forget_library_volume",
+            serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f","confirmation":"9f2b"}),
+        ),
+        typed("forget_library_volume", serde_json::json!({"volume_id":" "})),
         typed(
             "move_model_to_volume",
             serde_json::json!({"model_id":"llm/example/model","volume_id":"primary"}),

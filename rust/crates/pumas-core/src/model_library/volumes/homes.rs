@@ -11,7 +11,7 @@
 
 use super::journal::{
     copy_verified, hash_file, remove_file_if_present, replace_with_symlink, sync_dir, CopyControl,
-    CopyError, ManifestFile,
+    CopyError, ManifestFile, COPY_BUFFER,
 };
 use super::placement::{home_dir, placed_payload, scan_model_payload, PlacedCopy, PlacedTarget};
 use super::LIBRARY_STATE_DIR;
@@ -44,7 +44,7 @@ pub(crate) struct Stamp {
 }
 
 impl Stamp {
-    fn of(metadata: &std::fs::Metadata) -> Self {
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> Self {
         let modified =
             metadata
                 .modified()
@@ -455,6 +455,43 @@ pub(crate) fn same_content(left: &Path, right: &Path, control: &CopyControl) -> 
     shared_content(left, right, control).map(|shared| shared.is_some())
 }
 
+/// Whether `copy` is the beginning of `source`, or all of it: a copy that was
+/// cut off, and no other version of the file.
+pub(crate) fn is_beginning_of(copy: &Path, source: &Path, control: &CopyControl) -> Result<bool> {
+    use std::io::Read;
+    let open = |path: &Path| {
+        std::fs::File::open(path).map_err(|error| PumasError::io_with_path(error, path))
+    };
+    let bytes = |file: &std::fs::File, path: &Path| {
+        file.metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|error| PumasError::io_with_path(error, path))
+    };
+    let (mut copied, mut whole) = (open(copy)?, open(source)?);
+    let mut left = bytes(&copied, copy)?;
+    if bytes(&whole, source)? < left {
+        return Ok(false);
+    }
+    let (mut here, mut there) = (vec![0; COPY_BUFFER], vec![0; COPY_BUFFER]);
+    while left > 0 {
+        if control.cancelled() {
+            return Err(copy_problem(CopyError::Cancelled));
+        }
+        let part = usize::try_from(left).map_or(COPY_BUFFER, |left| left.min(COPY_BUFFER));
+        copied
+            .read_exact(&mut here[..part])
+            .map_err(|error| PumasError::io_with_path(error, copy))?;
+        whole
+            .read_exact(&mut there[..part])
+            .map_err(|error| PumasError::io_with_path(error, source))?;
+        if here[..part] != there[..part] {
+            return Ok(false);
+        }
+        left -= part as u64;
+    }
+    Ok(true)
+}
+
 /// The size and hash of two files, when they are the same.
 fn shared_content(
     left: &Path,
@@ -571,6 +608,19 @@ pub(crate) type Look = (Stamp, Option<(i64, i64)>);
 /// A file on a volume as it was, to see whether it still is.
 pub(crate) fn look(path: &Path) -> Option<Look> {
     seen(path).map(|(stamp, file)| (stamp, file.map(|file| (file.ctime, file.ctime_nsec))))
+}
+
+/// Whether `path` is still the file it was `before`, on a volume that may have
+/// been connected again since.
+pub(crate) fn is_still(path: &Path, before: &Seen) -> bool {
+    seen(path).is_some_and(|now| {
+        now.0 == before.0
+            && match (&before.1, &now.1) {
+                (Some(before), Some(now)) => before.same_on_volume(now),
+                (None, None) => true,
+                _ => false,
+            }
+    })
 }
 
 pub(crate) fn may_still_be_written(path: &Path) -> bool {

@@ -21,6 +21,7 @@ pub(crate) mod cache_bound;
 mod companion_backfill;
 mod companions;
 mod download;
+pub(crate) use download::DownloadPlace;
 pub(crate) mod gguf_header;
 mod legacy_cache;
 mod lifecycle;
@@ -33,6 +34,7 @@ mod store;
 mod transfer_rate;
 mod types;
 mod user_resume;
+mod volume_downloads;
 
 pub use auth::{HfAuthStatus, HfLegacyTokenFile};
 pub(crate) use companion_backfill::{
@@ -151,6 +153,9 @@ pub struct HuggingFaceClient {
     pub(super) persistence: Option<Arc<DownloadPersistence>>,
     /// Required metadata/index mutation for configured ordinary downloads.
     download_importer: Option<Arc<super::ModelImporter>>,
+    /// Held while a download to a volume is admitted.
+    volume_starts: Arc<tokio::sync::Mutex<()>>,
+    volume_waits: Arc<volume_downloads::VolumeWaits>,
     /// Optional callback invoked when a download completes successfully.
     pub(super) completion_callback: Option<DownloadCompletionCallback>,
     /// Optional callback invoked after auxiliary files download but before weight files.
@@ -383,7 +388,7 @@ impl HuggingFaceClient {
                     });
                     crate::models::PumasModelRef {
                         model_ref_contract_version: crate::models::PUMAS_MODEL_REF_CONTRACT_VERSION,
-                        model_id: destination.capability().library_model_id(),
+                        model_id: destination.library_model_id(),
                         revision: state.revision.as_persisted().map(str::to_owned),
                         selected_artifact_id,
                         selected_artifact_path: None,
@@ -447,6 +452,8 @@ impl HuggingFaceClient {
             searches: self.searches.clone(),
             persistence: self.persistence.clone(),
             download_importer: self.download_importer.clone(),
+            volume_starts: self.volume_starts.clone(),
+            volume_waits: self.volume_waits.clone(),
             completion_callback: self.completion_callback.clone(),
             aux_complete_callback: self.aux_complete_callback.clone(),
             auth_token: self.auth_token.clone(),
@@ -736,6 +743,8 @@ impl HuggingFaceClient {
             searches: Default::default(),
             persistence: None,
             download_importer: None,
+            volume_starts: Arc::default(),
+            volume_waits: Arc::default(),
             completion_callback: None,
             aux_complete_callback: None,
             auth_token: Arc::new(RwLock::new(initial.token)),

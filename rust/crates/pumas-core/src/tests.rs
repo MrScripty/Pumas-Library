@@ -654,6 +654,7 @@ async fn acquisition_integration_startup_retains_separate_pending_custody() {
         huggingface_evidence: None,
         error: None,
         notices: Vec::new(),
+        volume: None,
     };
     let mut client = HuggingFaceClient::new(temp.path().join("fixture-cache")).unwrap();
     client

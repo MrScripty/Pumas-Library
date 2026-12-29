@@ -39,12 +39,15 @@ interface RemoteDownloadRequest {
   quant: string | null;
   releaseDate: string | null;
   repoId: string;
+  volumeId: string | null;
 }
 
 export interface StartRemoteModelDownloadOptions {
   filenames?: string[] | null | undefined;
   model: RemoteModelInfo;
   quant?: string | null | undefined;
+  /** The library volume to download to; the main volume without one. */
+  volumeId?: string | null | undefined;
   openHfAuth: () => void;
   setDownloadErrors: SetDownloadErrors;
   startDownload: StartDownload;
@@ -56,7 +59,8 @@ export interface StartRemoteModelDownloadOptions {
 function createRemoteDownloadRequest(
   model: RemoteModelInfo,
   quant?: string | null,
-  filenames?: string[] | null
+  filenames?: string[] | null,
+  volumeId?: string | null
 ): RemoteDownloadRequest {
   const repoId = model.repoId;
   return {
@@ -69,6 +73,7 @@ function createRemoteDownloadRequest(
     downloadUrl: model.url || null,
     quant: quant || null,
     filenames: filenames || null,
+    volumeId: volumeId || null,
   };
 }
 
@@ -126,6 +131,7 @@ export async function startRemoteModelDownload({
   filenames,
   model,
   quant,
+  volumeId,
   openHfAuth,
   setDownloadErrors,
   startDownload,
@@ -138,7 +144,7 @@ export async function startRemoteModelDownload({
     return;
   }
 
-  const request = createRemoteDownloadRequest(model, quant, filenames);
+  const request = createRemoteDownloadRequest(model, quant, filenames, volumeId);
 
   loggerInstance.info('Starting remote model download', {
     repoId: request.repoId,
@@ -162,7 +168,8 @@ export async function startRemoteModelDownload({
       request.releaseDate,
       request.downloadUrl,
       request.quant,
-      request.filenames
+      request.filenames,
+      request.volumeId
     );
     if (!result.success) {
       const errorMsg = result.error || 'Download failed.';

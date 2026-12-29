@@ -5,7 +5,7 @@
  * offline with a reason when it is away, and refuses registrations and
  * removals with reasons. Drives it found and does not use follow below.
  */
-import { useState } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { HardDrive } from 'lucide-react';
 import { modelsAPI } from '../api/models';
 import {
@@ -16,6 +16,7 @@ import {
   type LibraryVolumeIssue,
 } from '../hooks/useLibraryVolumes';
 import { FoundLibraryVolumes } from './FoundLibraryVolumes';
+import { ForgetVolume, ForgottenVolume } from './ForgetVolume';
 import { VolumeRecords } from './VolumeRecords';
 import { formatGb } from './calm/format';
 
@@ -48,6 +49,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
   // The backend could not check the library that owns the folder; the person
   // may take the volume over once they know that library is gone.
   const [canTakeOver, setCanTakeOver] = useState(false);
+  const [forgotten, setForgotten] = useState<ComponentProps<typeof ForgottenVolume>['forgotten']>(null);
 
   const register = async (takeOver = false) => {
     setBusy(true);
@@ -129,15 +131,22 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
                   <span>
                     {volume.model_count === 1 ? '1 model' : `${volume.model_count} models`}
                   </span>
-                  <button
-                    type="button"
-                    className="btn"
-                    aria-label={`Remove ${volume.label}`}
-                    disabled={busy}
-                    onClick={() => void remove(volume)}
-                  >
-                    Remove
-                  </button>
+                  {volume.offline_category === 'not_connected' ? (
+                    <ForgetVolume
+                      volume={volume}
+                      onForgotten={(outcome) => setForgotten({ label: volume.label, outcome })}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-label={`Remove ${volume.label}`}
+                      disabled={busy}
+                      onClick={() => void remove(volume)}
+                    >
+                      Remove
+                    </button>
+                  )}
                   <VolumeRecords volume={volume} />
                 </>
               )}
@@ -145,6 +154,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
           ))}
         </ul>
       )}
+      <ForgottenVolume forgotten={forgotten} />
       {report && report.issues.length > 0 && (
         <ul className="flex flex-col gap-1" aria-label="Library volume notes">
           {report.issues.map((issue, index) => (

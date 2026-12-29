@@ -189,7 +189,7 @@ async fn moves_refuse_with_codes_and_reasons() {
     // Free space is checked against the bytes to copy, with both numbers.
     let refusal = insufficient_space(&fixture.drive, u64::MAX, "Second drive").unwrap();
     assert_eq!(refusal.code, VolumeRefusalCode::InsufficientSpace);
-    assert!(refusal.reason.contains("free") && refusal.reason.contains("needs"));
+    assert!(refusal.reason.contains("free") && refusal.reason.contains("needed"));
     assert!(insufficient_space(&fixture.drive, 1, "Second drive").is_none());
 
     // An offline volume is refused with its reason.
@@ -873,7 +873,11 @@ async fn a_volume_cannot_be_unregistered_during_a_move() {
     let outcome = Arc::new(StdMutex::new(None));
     let (seen, volume_id) = (outcome.clone(), volume.clone());
     fixture.library.set_before_switch(Box::new(move |library| {
-        *seen.lock().unwrap() = Some(library.unregister_library_volume_sync(&volume_id).unwrap());
+        *seen.lock().unwrap() = Some(
+            library
+                .unregister_library_volume_sync(&volume_id, false)
+                .unwrap(),
+        );
     }));
     let status = move_and_wait(&fixture.library, MODEL, &volume).await;
     assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");

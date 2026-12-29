@@ -452,6 +452,18 @@ impl LibraryMutationAuthority {
         refusal: &CustodyRefusal,
     ) -> Result<Arc<LibraryImportGuard>> {
         let grant = Arc::new(self.root.try_acquire_execution_grant()?);
+        self.protect_import_under_grant(model_dir, context, refusal, grant)
+    }
+
+    /// [`Self::protect_import_noting`] with a grant that the caller holds.
+    pub(crate) fn protect_import_under_grant(
+        &self,
+        model_dir: &Path,
+        context: crate::api::RuntimeTaskContext,
+        refusal: &CustodyRefusal,
+        grant: Arc<RootExecutionGrant>,
+    ) -> Result<Arc<LibraryImportGuard>> {
+        grant.validate_root(&self.root)?;
         let destination = self.root.resolve(model_dir)?;
         let identity = destination.persisted_identity()?;
         let target = [(
@@ -559,6 +571,43 @@ impl LibraryMutationAuthority {
         let identities = self.validate_targets(targets)?;
         self.require_no_download_custody_noting(&identities, targets, refusal)?;
         Ok(Self::metadata_guard(grant))
+    }
+
+    /// The downloads that go to other volumes of the library and are not
+    /// finished.
+    pub(crate) fn pending_volume_downloads(
+        &self,
+    ) -> Result<Vec<crate::model_library::library::PendingVolumeDownload>> {
+        let inventory = self.downloads.load_lifecycle_inventory_strict()?;
+        Ok(inventory
+            .downloads
+            .iter()
+            .filter_map(|download| {
+                let volume = download.volume.as_ref()?;
+                let admission = inventory.queue_admissions.get(&download.download_id)?;
+                Some(crate::model_library::library::PendingVolumeDownload {
+                    download_id: download.download_id.clone(),
+                    model_id: volume.model_id.clone(),
+                    volume_id: volume.volume_id.clone(),
+                    folder: admission.destination.relative_target.clone(),
+                    total_bytes: download.total_bytes,
+                })
+            })
+            .collect())
+    }
+
+    /// Whether an unfinished download brings `model_id` to the main drive. It
+    /// may not have made its folder yet.
+    pub(crate) fn downloads_to_main_drive(&self, model_id: &str) -> Result<bool> {
+        let inventory = self.downloads.load_lifecycle_inventory_strict()?;
+        Ok(inventory
+            .downloads
+            .iter()
+            .filter(|download| download.volume.is_none())
+            .filter_map(|download| inventory.queue_admissions.get(&download.download_id))
+            .any(|admission| {
+                Path::new(&admission.destination.relative_target) == Path::new(model_id)
+            }))
     }
 
     pub(crate) fn protect_metadata_under_grant(

@@ -6389,8 +6389,9 @@ impl HuggingFaceClient {
                     let mut out_of_reach = false;
                     let protected = async {
                         if let Some(target) = &volume_target {
-                            // Other work goes on while its files are read.
-                            let task_context = task_context.without_root_grant();
+                            // Other work goes on while its files are read, so
+                            // this lets go of the library.
+                            task_context = task_context.without_root_grant();
                             return Ok(match target.reach(&task_context).await {
                                 Some((held, folder)) => {
                                     cleanup_destination = folder;
@@ -6398,7 +6399,7 @@ impl HuggingFaceClient {
                                 }
                                 None => {
                                     out_of_reach = true;
-                                    task_context
+                                    task_context.clone()
                                 }
                             });
                         }

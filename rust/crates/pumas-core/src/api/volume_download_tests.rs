@@ -962,6 +962,9 @@ async fn a_cancel_waits_for_its_turn() {
             let now = status(&setup.api, &id).await.unwrap().status;
             assert_eq!(now, DownloadStatus::Cancelling);
             assert!(folder.join(FILES[0].0).exists());
+            // Other work goes on meanwhile.
+            let authority = setup.library().mutation_authority().unwrap();
+            drop(authority.root().try_acquire_execution_grant().unwrap());
             drop((removals, all_jobs));
         });
         assert!(cancelled.unwrap());

@@ -197,17 +197,21 @@ impl ConnectorSupervisor {
     ) -> ConnectorEnrollmentCodeOutcome {
         let read = match self.manifests.get(connector_id) {
             Some(manifest) => enrol_code::read(&manifest.connector.network, text, server),
-            None => Err(format!("no connector plugin is named {connector_id:?}")),
+            None => Err(enrol_code::Refused {
+                reason: format!("no connector plugin is named {connector_id:?}"),
+                chosen_server: false,
+            }),
         };
         match read {
             Ok(entered) => ConnectorEnrollmentCodeOutcome {
                 success: true,
-                reason: None,
                 command: entered.command,
                 server: entered.server,
+                ..Default::default()
             },
-            Err(reason) => ConnectorEnrollmentCodeOutcome {
-                reason: Some(reason),
+            Err(refused) => ConnectorEnrollmentCodeOutcome {
+                reason: Some(refused.reason),
+                server_refused: refused.chosen_server,
                 ..Default::default()
             },
         }

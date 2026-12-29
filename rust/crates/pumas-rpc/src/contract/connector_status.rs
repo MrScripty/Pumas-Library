@@ -822,6 +822,8 @@ pub(crate) struct ConnectorEnrollmentCodeOutcome {
     pub(crate) success: bool,
     /// Why it cannot enrol, such as another code of the network's.
     pub(crate) reason: Option<String>,
+    /// The reason is about the `server` that was passed, not the code.
+    pub(crate) server_refused: bool,
     /// It is a whole command, of which only the code and server are used.
     pub(crate) command: bool,
     /// The server the command names, when it is not the default one. Pass it

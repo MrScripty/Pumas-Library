@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, ChevronRight, ExternalLink as ExternalLinkIcon } from 'lucide-react';
 import type { ConnectorBlocker, ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import { ExternalLink } from '../../ui/ExternalLink';
@@ -59,6 +59,9 @@ export function ConnectorNotice({ descriptor, busy, run }: Omit<SectionProps, 's
   );
 }
 
+/** How long typing a server has to pause before it is read. */
+const SERVER_PAUSE_MS = 600;
+
 /** The label for the code the enrolment field takes when the network names none. */
 const GENERIC_CODE_LABEL = 'Invite code';
 
@@ -80,7 +83,7 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
         <h2 id="connector-enrol-h">Enrolment</h2>
       </div>
       {enrolment.state === 'enrolled' ? (
-        <Enrolled descriptor={descriptor} enrolment={enrolment} busy={busy} run={run} />
+        <Enrolled descriptor={descriptor} website={status?.links[0]?.url} enrolment={enrolment} busy={busy} run={run} />
       ) : enrolling ? (
         <Enrolling descriptor={descriptor} status={status} busy={busy} run={run} />
       ) : (
@@ -115,16 +118,26 @@ function EnrolForm({ descriptor, failure, missing, note, server, onServer, busy,
   const { network, id } = descriptor;
   const codeLabel = network.enroll_code_label ?? GENERIC_CODE_LABEL;
   const steps = network.enroll_steps;
-  const code = useEnrolmentCode(id, invite.trim(), server.trim());
-  const refused = code && !code.success ? code.reason ?? 'The backend refused this code without giving a reason.' : null;
+  // A server is asked about once it is whole: when typing pauses or the field is left.
+  const chosen = server.trim();
+  const [settled, setSettled] = useState(chosen);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(chosen), SERVER_PAUSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [chosen]);
+  const answer = useEnrolmentCode(id, invite.trim(), settled);
+  const code = settled === chosen ? answer : null;
+  const reason = code && !code.success ? code.reason ?? 'The backend refused this without giving a reason.' : null;
+  const refused = code?.server_refused ? null : reason;
+  const serverRefused = code?.server_refused ? reason : null;
   const described = [steps.length > 0 && 'connector-enrol-steps', (refused || code?.command) && 'connector-code-read'].filter(Boolean).join(' ');
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        if (missing.length > 0 || refused) return;
+        if (missing.length > 0 || reason) return;
         // The server a command names was shown below the field.
-        void run((api) => api.start_connector_enrollment(id, invite.trim(), server.trim() || code?.server || undefined));
+        void run((api) => api.start_connector_enrollment(id, invite.trim(), chosen || code?.server || undefined));
       }}
     >
       {failure && <p className="message error" role="alert" data-testid="connector-enrol-failed">{failure}</p>}
@@ -168,7 +181,7 @@ function EnrolForm({ descriptor, failure, missing, note, server, onServer, busy,
           type="submit"
           className="btn primary"
           data-testid="connector-enrol"
-          disabled={busy || !invite.trim() || missing.length > 0 || Boolean(refused)}
+          disabled={busy || !invite.trim() || missing.length > 0 || Boolean(reason)}
           aria-describedby={missing.length > 0 ? 'connector-enrol-missing' : undefined}
         >
           Enrol
@@ -197,11 +210,18 @@ function EnrolForm({ descriptor, failure, missing, note, server, onServer, busy,
               data-testid="connector-server"
               value={server}
               placeholder={network.default_server}
+              aria-describedby={serverRefused ? 'connector-server-read' : undefined}
+              aria-invalid={serverRefused ? true : undefined}
               onChange={(event) => onServer(event.target.value)}
+              onBlur={() => setSettled(chosen)}
             />
           </label>
         </details>
       )}
+      {/* Outside the details, so that it shows when they are closed. */}
+      <div id="connector-server-read" role="status">
+        {serverRefused && <p className="message warn" data-testid="connector-server-refused">{serverRefused}</p>}
+      </div>
     </form>
   );
 }
@@ -241,8 +261,10 @@ function Enrolling({ descriptor, status, busy, run }: SectionProps) {
 
 type EnrolledState = Extract<ConnectorStatus['enrolment'], { state: 'enrolled' }>;
 
-function Enrolled({ descriptor, enrolment, busy, run }: {
+function Enrolled({ descriptor, website, enrolment, busy, run }: {
   descriptor: ConnectorDescriptor;
+  /** The network's site on the server of the enrolment, its first link. */
+  website: string | undefined;
   enrolment: EnrolledState;
   busy: boolean;
   run: Run;
@@ -270,7 +292,7 @@ function Enrolled({ descriptor, enrolment, busy, run }: {
         <div className="message warn" role="alert" data-testid="connector-remove-warning">
           <span>
             Pumas forgets the token; the box stays registered on {network.display_name}.{' '}
-            <ExternalLink href={network.homepage}>Remove it there too</ExternalLink>.
+            <ExternalLink href={website ?? network.homepage}>Remove it there too</ExternalLink>.
           </span>
           <span className="msg-actions">
             <button

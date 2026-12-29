@@ -17,12 +17,34 @@ pub(super) struct Entered {
     pub(super) server: Option<String>,
 }
 
+/// Why something cannot be used to enrol.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Refused {
+    pub(super) reason: String,
+    /// It is about the server the owner chose, not the code.
+    pub(super) chosen_server: bool,
+}
+
 /// Read `text`, with the `server` the owner chose beside it.
-pub(super) fn read(network: &Network, text: &str, server: Option<&str>) -> Result<Entered, String> {
+pub(super) fn read(
+    network: &Network,
+    text: &str,
+    server: Option<&str>,
+) -> Result<Entered, Refused> {
     let chosen = server.map(str::trim).filter(|server| !server.is_empty());
     if let Some(chosen) = chosen {
-        check_server(network, chosen)?;
+        check_server(network, chosen).map_err(|reason| Refused {
+            reason,
+            chosen_server: true,
+        })?;
     }
+    read_code(network, text, chosen).map_err(|reason| Refused {
+        reason,
+        chosen_server: false,
+    })
+}
+
+fn read_code(network: &Network, text: &str, chosen: Option<&str>) -> Result<Entered, String> {
     let words = words(text);
     let entered = match words.as_slice() {
         [] => return Err("enter the code first".into()),
@@ -36,17 +58,12 @@ pub(super) fn read(network: &Network, text: &str, server: Option<&str>) -> Resul
     if entered.code.starts_with('-') || entered.code.chars().any(char::is_control) {
         return Err("the code must be one word that does not start with '-'".into());
     }
-    if let Some(other) = network
-        .other_codes
-        .iter()
-        .find(|other| holds(&entered.code, &other.prefix))
-    {
-        return Err(other.reason.clone());
-    }
+    check_kind(network, &entered.code)?;
     let Some(named) = entered.server else {
         return Ok(entered);
     };
-    check_server(network, &named)?;
+    check_server(network, &named)
+        .map_err(|reason| format!("the command's server cannot be used: {reason}. {CODE_ALONE}"))?;
     if chosen.is_some_and(|chosen| !same(chosen, &named)) {
         return Err(format!(
             "the command enrols with {named}, but another server is chosen; clear one of them"
@@ -56,6 +73,20 @@ pub(super) fn read(network: &Network, text: &str, server: Option<&str>) -> Resul
         server: (!same(&named, &network.default_server)).then_some(named),
         ..entered
     })
+}
+
+/// What to do about a command Pumas cannot use as it is.
+const CODE_ALONE: &str =
+    "Paste the code alone, and enter the address of its gateway as the server unless it is the \
+     default one";
+
+/// Refuse another code of the network's, wherever it was entered.
+fn check_kind(network: &Network, text: &str) -> Result<(), String> {
+    let mut others = network.other_codes.iter();
+    match others.find(|other| holds(text, &other.prefix)) {
+        Some(other) => Err(other.reason.clone()),
+        None => Ok(()),
+    }
 }
 
 /// Whether `text` is a code that starts with `prefix`, or an address with
@@ -68,8 +99,10 @@ fn holds(text: &str, prefix: &str) -> bool {
     })
 }
 
-/// The rules for any server the box may enrol with.
-pub(super) fn check_server(network: &Network, server: &str) -> Result<(), String> {
+/// The rules for any server the box may enrol with. A code can end up here
+/// too, so no reason repeats what was entered.
+fn check_server(network: &Network, server: &str) -> Result<(), String> {
+    check_kind(network, server)?;
     if !network.server_override && !same(server, &network.default_server) {
         return Err(format!(
             "{} does not allow another server than {}",
@@ -78,7 +111,10 @@ pub(super) fn check_server(network: &Network, server: &str) -> Result<(), String
     }
     match Url::parse(server) {
         Ok(url) if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() => Ok(()),
-        _ => Err(format!("{server:?} is not an http or https server URL")),
+        _ => Err(format!(
+            "a server is an http or https address, such as {}",
+            network.default_server
+        )),
     }
 }
 
@@ -142,12 +178,12 @@ fn after(
                 Some(value.ok_or_else(|| format!("the command names no server after {flag}"))?);
         } else if flag.starts_with('-') {
             return Err(format!(
-                "the command has {flag}, which Pumas does not use; paste the code alone"
+                "the command has {flag}, which Pumas does not use. {CODE_ALONE}"
             ));
         } else if code.is_none() {
             code = Some(word.clone());
         } else {
-            return Err("the command has more after its code; paste the code alone".into());
+            return Err(format!("the command has more after its code. {CODE_ALONE}"));
         }
     }
     Ok(Entered {
@@ -191,7 +227,11 @@ mod tests {
         manifest.as_connector().unwrap().connector.network.clone()
     }
 
-    fn found(command: bool, server: Option<&str>) -> Result<Entered, String> {
+    fn reason(network: &Network, text: &str, server: Option<&str>) -> String {
+        read(network, text, server).unwrap_err().reason
+    }
+
+    fn found(command: bool, server: Option<&str>) -> Result<Entered, Refused> {
         Ok(Entered {
             code: CODE.into(),
             command,
@@ -256,10 +296,23 @@ mod tests {
             format!("{DEFAULT}/#invite%3D{invite}"),
             format!("curl -fsSL {DEFAULT}/install.sh | sh -s -- {invite}"),
         ] {
-            let reason = read(&network, &text, None).unwrap_err();
+            let reason = reason(&network, &text, None);
             assert!(reason.starts_with("This is an invite code."), "{reason}");
             assert!(!reason.contains("a2a2"), "{reason}");
         }
+        // Entered as the server it is no more sent or repeated.
+        for server in [invite.clone(), format!("{DEFAULT}/#invite={invite}")] {
+            let refused = read(&network, CODE, Some(&server)).unwrap_err();
+            assert!(refused.chosen_server);
+            assert!(refused.reason.starts_with("This is an invite code."));
+            let text = format!("ct-agent enroll {CODE} --server {server}");
+            let refused = read(&network, &text, None).unwrap_err();
+            assert!(!refused.chosen_server);
+            assert!(!refused.reason.contains("a2a2"), "{}", refused.reason);
+        }
+        // Nor is a code of the right kind.
+        let refused = read(&network, CODE, Some(CODE)).unwrap_err();
+        assert!(refused.chosen_server && !refused.reason.contains(CODE));
         // Only the manifest knows the form.
         let mut plain = network;
         plain.other_codes.clear();
@@ -274,7 +327,7 @@ mod tests {
             (format!("sh -s -- {CODE} && reboot"), "more after its code"),
             (
                 format!("ct-agent enroll {CODE} --gateway frankfurt"),
-                "--gateway",
+                "enter the address of its gateway as the server",
             ),
             (format!("ct-agent enroll {CODE} --note={CODE}"), "--note,"),
             (
@@ -283,11 +336,11 @@ mod tests {
             ),
             (
                 format!("ct-agent enroll {CODE} --server $server"),
-                "not an http or https",
+                "a server is an http or https address",
             ),
             (
                 format!("CT_SERVER=ftp://x sh -s -- {CODE}"),
-                "not an http or https",
+                "a server is an http or https address",
             ),
             (
                 "curl -fsSL https://x/install.sh | sh -s --".into(),
@@ -296,7 +349,7 @@ mod tests {
             ("".into(), "enter the code first"),
             ("--update".into(), "does not start with '-'"),
         ] {
-            let reason = read(&network, &text, None).unwrap_err();
+            let reason = reason(&network, &text, None);
             assert!(reason.contains(says), "{text}: {reason}");
             assert!(!reason.contains(CODE), "{reason}");
         }
@@ -315,10 +368,10 @@ mod tests {
             ),
             found(true, Some(other))
         );
-        let reason = read(&network, &text, Some("http://127.0.0.1:8080")).unwrap_err();
-        assert!(reason.contains("another server is chosen"), "{reason}");
+        let refused = reason(&network, &text, Some("http://127.0.0.1:8080"));
+        assert!(refused.contains("another server is chosen"), "{refused}");
         network.server_override = false;
-        let reason = read(&network, &text, None).unwrap_err();
+        let reason = reason(&network, &text, None);
         assert!(reason.contains("does not allow another server"), "{reason}");
         assert_eq!(read(&network, CODE, None), found(false, None));
     }

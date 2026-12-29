@@ -131,7 +131,7 @@ function installApi(
     restore_connector_install: vi.fn(() => ok()),
     list_connector_versions: vi.fn(() => Promise.resolve<unknown>({ success: true, versions: [], reason: null })),
     accept_connector_notice: vi.fn(() => ok()),
-    read_connector_enrollment_code: vi.fn(() => Promise.resolve<ConnectorEnrollmentCodeOutcome>({ success: true, reason: null, command: false, server: null })),
+    read_connector_enrollment_code: vi.fn(() => Promise.resolve<ConnectorEnrollmentCodeOutcome>({ success: true, reason: null, server_refused: false, command: false, server: null })),
     start_connector_enrollment: vi.fn(() => Promise.resolve({ success: false, reason: 'No picked model is being served, so the box cannot enrol yet.' })),
     cancel_connector_enrollment: vi.fn(() => ok()),
     set_connector_sharing: vi.fn(() => ok()),
@@ -455,7 +455,7 @@ describe('SharingPage: enrolment', () => {
   it('says why a code is the wrong one before anything is sent', async () => {
     const { api } = installApi(status());
     const reason = 'This is an invite code. Enter it on the network’s page.';
-    api.read_connector_enrollment_code.mockResolvedValue({ success: false, reason, command: false, server: null });
+    api.read_connector_enrollment_code.mockResolvedValue({ success: false, reason, server_refused: false, command: false, server: null });
     render(<SharingPage libraryModels={models} />);
     const field = await screen.findByTestId('connector-invite-code');
     fireEvent.change(field, { target: { value: 'WRONG-KIND' } });
@@ -467,17 +467,43 @@ describe('SharingPage: enrolment', () => {
     fireEvent.submit(enrol.closest('form') as HTMLFormElement);
     expect(api.start_connector_enrollment).not.toHaveBeenCalled();
 
-    api.read_connector_enrollment_code.mockResolvedValue({ success: true, reason: null, command: false, server: null });
+    api.read_connector_enrollment_code.mockResolvedValue({ success: true, reason: null, server_refused: false, command: false, server: null });
     fireEvent.change(field, { target: { value: 'RIGHT-KIND' } });
     // The answer was for the other text.
     expect(screen.queryByTestId('connector-code-refused')).toBeNull();
     expect(enrol).toBeEnabled();
   });
 
+  it('marks the server, not the code, when the server is the wrong one, and waits until it is whole', async () => {
+    const { api } = installApi(status());
+    const reason = 'a server is an http or https address';
+    render(<SharingPage libraryModels={models} />);
+    const field = await screen.findByTestId('connector-invite-code');
+    const server = screen.getByTestId('connector-server');
+    fireEvent.change(field, { target: { value: 'EXAMPLE' } });
+    await waitFor(() => expect(api.read_connector_enrollment_code).toHaveBeenCalledTimes(1));
+    api.read_connector_enrollment_code.mockResolvedValue({ success: false, reason, server_refused: true, command: false, server: null });
+    fireEvent.change(server, { target: { value: 'h' } });
+    fireEvent.change(server, { target: { value: 'ht' } });
+    expect(api.read_connector_enrollment_code).toHaveBeenCalledTimes(1);
+    fireEvent.blur(server);
+    expect(await screen.findByTestId('connector-server-refused')).toHaveTextContent(reason);
+    expect(api.read_connector_enrollment_code).toHaveBeenLastCalledWith('community-tokens', 'EXAMPLE', 'ht');
+    expect(server).toBeInvalid();
+    expect(server).toHaveAccessibleDescription(reason);
+    expect(field).toBeValid();
+    expect(screen.queryByTestId('connector-code-refused')).toBeNull();
+    expect(screen.getByTestId('connector-enrol')).toBeDisabled();
+    // Another server is not judged by the answer for the last one.
+    fireEvent.change(server, { target: { value: 'https://other.example' } });
+    expect(screen.queryByTestId('connector-server-refused')).toBeNull();
+    expect(screen.getByTestId('connector-enrol')).toBeEnabled();
+  });
+
   it('takes a whole command, and shows the server it names before using it', async () => {
     const { api } = installApi(status());
     const server = 'https://other.example.org';
-    api.read_connector_enrollment_code.mockResolvedValue({ success: true, reason: null, command: true, server });
+    api.read_connector_enrollment_code.mockResolvedValue({ success: true, reason: null, server_refused: false, command: true, server });
     render(<SharingPage libraryModels={models} />);
     const command = 'install --server https://other.example.org EXAMPLE';
     fireEvent.change(await screen.findByTestId('connector-invite-code'), { target: { value: command } });
@@ -591,6 +617,7 @@ describe('SharingPage: enrolment', () => {
         state: 'enrolled', box_name: 'orange-box', server: 'http://127.0.0.1:8080', enrolled_at: '2026-12-17T10:00:00Z',
         token: 'session', token_reason: 'The OS keychain is not reachable.',
       },
+      links: [{ label: 'Website', url: 'http://127.0.0.1:8080/' }],
     }));
     render(<SharingPage libraryModels={models} />);
     const enrolled = await screen.findByTestId('connector-enrolled');
@@ -601,6 +628,9 @@ describe('SharingPage: enrolment', () => {
     expect(screen.queryByTestId('connector-invite-code')).toBeNull();
     fireEvent.click(screen.getByTestId('connector-remove-enrolment'));
     expect(screen.getByTestId('connector-remove-warning')).toHaveTextContent('stays registered on Community Tokens');
+    // On the gateway of the enrolment, which alone knows the box.
+    fireEvent.click(screen.getByRole('link', { name: 'Remove it there too' }));
+    expect(api.open_url).toHaveBeenCalledWith('http://127.0.0.1:8080/');
     fireEvent.click(screen.getByTestId('connector-remove-enrolment-confirm'));
     expect(api.remove_connector_enrollment).toHaveBeenCalledWith('community-tokens');
   });

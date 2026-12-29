@@ -837,6 +837,14 @@ async fn a_refused_box_token_fails_with_the_owners_action() {
     );
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
+
+    // Done as told, that is over. The line it wrote that was no JSON still is
+    // one Pumas could not read.
+    let outcome = harness.command(Command::RemoveEnrollment).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let error = &harness.status()["last_error"];
+    assert!(error["message"].is_string(), "{error}");
+    assert!(error.get("code").is_none(), "{error}");
 }
 
 /// A run that reports `disconnected` and keeps reconnecting.
@@ -2551,6 +2559,7 @@ async fn a_takeover_that_cannot_be_saved_is_tried_again_and_loses_nothing() {
     harness
         .wait("the reason", |status| !status["last_error"].is_null())
         .await;
+    let unsaved = harness.status()["last_error"].clone();
     std::fs::remove_dir(policy_file(harness.dir.parent().unwrap())).unwrap();
     let other = GrantRequest::new(
         Principal::plugin(CONNECTOR).unwrap(),
@@ -2575,6 +2584,10 @@ async fn a_takeover_that_cannot_be_saved_is_tried_again_and_loses_nothing() {
         };
         assert_eq!(serde_json::to_value(grant.operations).unwrap(), endpoints);
     }
+    // The takeover was what could not be saved.
+    let after = harness.status()["last_error"].clone();
+    assert_ne!(after, unsaved);
+    assert!(after.is_null(), "{after}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

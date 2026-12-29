@@ -834,10 +834,23 @@ impl Actor {
         Ok(())
     }
 
+    /// Tell the access policy about the enrolment ([`register`]).
+    fn register(&mut self) -> Result<(), String> {
+        register(&self.access, &self.manifest, &self.settings)?;
+        // A takeover that waits is about the policy as well.
+        if self.imported || self.unreadable {
+            self.errors.over(About::Access);
+        }
+        Ok(())
+    }
+
     /// A takeover that could not be saved at the start is tried again, first
     /// when this actor runs and then with each event.
     fn retry_import(&mut self) {
         if !self.imported && self.import_picks().is_ok() {
+            if self.imported {
+                self.errors.over(About::Access);
+            }
             self.read_picks();
         }
     }
@@ -1637,7 +1650,8 @@ impl Actor {
         let network = &self.manifest.connector.network;
         let chosen = server.map(|server| server.trim().to_owned());
         let chosen = chosen.filter(|server| !server.is_empty());
-        let entered = enrol_code::read(network, &invite_code, chosen.as_deref())?;
+        let entered = enrol_code::read(network, &invite_code, chosen.as_deref())
+            .map_err(|refused| refused.reason)?;
         if let (Some(named), None) = (&entered.server, &chosen) {
             return Err(format!(
                 "the command enrols with {named}, not {}; pass it as the server to use it",
@@ -1925,7 +1939,7 @@ impl Actor {
         // What the connector wrote on its way to this enrolment is past too.
         self.errors.over(About::Enrolment);
         self.held = None;
-        if let Err(reason) = register(&self.access, &self.manifest, &self.settings) {
+        if let Err(reason) = self.register() {
             self.note(About::Access, reason);
         }
         if let Err(reason) = self.save() {
@@ -1957,7 +1971,10 @@ impl Actor {
         self.session_token = None;
         self.settings.enrolment = None;
         self.notice = None;
-        register(&self.access, &self.manifest, &self.settings)?;
+        // What was wrong with the token or the connection went with it.
+        self.errors.over(About::Token);
+        self.errors.over(About::Connection);
+        self.register()?;
         self.settings.usage = Default::default();
         self.session = new_session(&self.id);
         self.usage.stale = true;
@@ -2525,6 +2542,7 @@ impl Actor {
         self.usage.stale = true;
         let _ = run.listener.shutdown().await;
         connector_process::forget_process(&self.pid_file());
+        self.errors.over(About::Process);
         let results = &self.manifest.connector.results;
         let reported_code = reported.as_ref().and_then(|(code, _, _)| code.as_ref());
         let error_terminal = reported_code.is_some_and(|code| results.terminal.contains(code));
@@ -2575,8 +2593,11 @@ impl Actor {
         } else if let Some(reported) = reported {
             // A retryable error stays shown, and says why, while the
             // restart waits.
-            // It ended the run, whatever its code.
-            self.errors.over(About::Output);
+            // It ended the run, whatever its code, so it is not about the
+            // output. A line Pumas could not read is still that.
+            if self.errors.about(About::Output) == Some(&reported) {
+                self.errors.over(About::Output);
+            }
             self.errors.note(About::Connection, reported);
             self.schedule_restart(None);
         } else {

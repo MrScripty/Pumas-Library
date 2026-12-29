@@ -175,6 +175,10 @@ GROUPS = (
             f("model_library::volumes::journal::tests::links_replace_files_in_one_rename"),
             f("model_library::volumes::placement::tests::onnx_directories_move_whole"),
             f("model_library::volumes::placement::tests::volume_roots_match_links"),
+            # An app's link to a model, as Windows reads its target back.
+            f("model_library::mapper::tests::an_apps_link_to_the_model"),
+            # Test servers tell a foreign request apart without reading it.
+            f("test_http::tests"),
             # Whether the folder at a registered place is the volume.
             f("model_library::volumes::registry::tests::"),
             # Interrupted moves at every phase and their recovery (Unix).

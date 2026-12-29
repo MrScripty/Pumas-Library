@@ -207,7 +207,7 @@ async fn spawn_gateway_response_server(status: StatusCode, body: &'static str) -
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let mut request_bytes = [0_u8; 1024];
         let _ = socket.read(&mut request_bytes).await;
         let reason = status.canonical_reason().unwrap_or("gateway response");
@@ -245,7 +245,7 @@ async fn proxy_response_rejects_streamed_overflow_without_content_length() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let mut request = [0_u8; 1024];
         let _ = socket.read(&mut request).await;
         socket
@@ -289,7 +289,7 @@ async fn proxy_response_maps_truncated_body_to_bad_gateway() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let mut request = [0_u8; 1024];
         let _ = socket.read(&mut request).await;
         socket
@@ -337,7 +337,7 @@ async fn spawn_hanging_gateway_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let (_socket, _) = listener.accept().await.unwrap();
+        let (_socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         tokio::time::sleep(Duration::from_secs(300)).await;
     });
     format!("http://{addr}")
@@ -1727,7 +1727,7 @@ async fn models_list_says_a_torch_model_is_still_loading() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
+        while let Ok((mut socket, _)) = pumas_library::test_http::accept(&listener).await {
             let request = read_test_backend_request(&mut socket).await;
             let body = if request.starts_with("GET /health") {
                 TORCH_PROTOCOL_3_HANDSHAKE
@@ -1884,7 +1884,7 @@ async fn spawn_torch_stub_inner(
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
-            let (mut socket, _) = match listener.accept().await {
+            let (mut socket, _) = match pumas_library::test_http::accept(&listener).await {
                 Ok(accepted) => accepted,
                 Err(_) => break,
             };
@@ -1924,7 +1924,7 @@ async fn spawn_torch_generation_result_stub(
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
             if request.starts_with("GET /health") {
                 write_test_backend_response(
@@ -2056,7 +2056,7 @@ async fn generation_transport_survives_silence_beyond_former_policy() {
         let backend_admitted = admitted.clone();
         let (release_response, response_released) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let _request = read_test_backend_request(&mut socket).await;
             backend_admitted.notify_one();
             let _ = response_released.await;
@@ -2135,7 +2135,7 @@ async fn generation_disconnect_drops_pumas_request_without_replay() {
         let backend = {
             let hits = hits.clone();
             tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
                 let _request = read_test_backend_request(&mut socket).await;
                 hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 started_tx.send(()).unwrap();
@@ -2193,7 +2193,7 @@ async fn lost_generation_response_is_uncertain_and_not_replayed() {
         let hits = hits.clone();
         async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
+                let Ok((mut socket, _)) = pumas_library::test_http::accept(&listener).await else {
                     break;
                 };
                 hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2316,7 +2316,7 @@ async fn image_transport_survives_silence_beyond_former_policy() {
     let backend_admitted = admitted.clone();
     tokio::spawn(async move {
         loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
             if request.starts_with("GET /health") {
                 write_test_backend_response(
@@ -2382,7 +2382,7 @@ async fn image_rejects_oversized_whole_payload() {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
             if request.starts_with("GET /health") {
                 write_test_backend_response(
@@ -2454,7 +2454,7 @@ async fn image_admission_rejects_replaced_runtime_before_generation() {
         let generate_hits = generate_hits.clone();
         async move {
             loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
                 let request = read_test_backend_request(&mut socket).await;
                 if request.starts_with("GET /health") {
                     let mut replacement = loaded_status("image", "torch-profile", None);
@@ -2591,7 +2591,7 @@ async fn spawn_chat_backend_naming_its_own_model() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
+        while let Ok((mut socket, _)) = pumas_library::test_http::accept(&listener).await {
             let request = read_test_backend_request(&mut socket).await;
             if request.contains("\"stream\":true") {
                 let events = "data: {\"id\":\"c1\",\"model\":\"/models/llama-q4.gguf\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";

@@ -295,6 +295,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   place, or when its folder is added again at the new one.
 - When two library drives changed places (mount points or drive letters), the
   links to their models were mixed up. Each model now follows its own drive.
+- On Windows, a link that Pumas made for an app could be shown as a conflict,
+  because Windows can read the link's target back in another form.
 - After a model was moved back to the main drive, its copy on the volume is only
   removed when it is still the file that was copied. A copy of that drive with
   another version of the file keeps it.

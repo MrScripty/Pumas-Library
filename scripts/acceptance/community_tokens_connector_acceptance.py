@@ -5,13 +5,14 @@ Usage:
 
     community_tokens_connector_acceptance.py PUMAS_RPC ROOT [--evidence FILE]
         [--session-bus ADDRESS] [--host-credential-store]
+        [--ready-made COMMIT [--first-binary PUMAS_RPC]]
     community_tokens_connector_acceptance.py --add-source-fixture-variant
 
-The shipped manifest installs ct-agent from upstream's published releases
-on every platform, and from a source build of upstream `main` on Linux
-x86_64 until a release exists. To check Pumas's side on a host with no
-qualified variant (Windows today), CI first runs
-`--add-source-fixture-variant`, which adds a qualified source-build variant
+The shipped manifest installs the ready-made ct-agent from the network's own
+site, and offers a source build of upstream `main` on Linux x86_64. This
+script uses the source build unless told otherwise, so CI never downloads a
+real binary. To check Pumas's side on a host with no source variant
+(Windows), CI first runs `--add-source-fixture-variant`, which adds a qualified source-build variant
 for this host to the manifest in this checkout, citing the evidence record
 of Pumas's connector support there, and then builds pumas-rpc. That variant
 is a test fixture: it is never committed or shipped.
@@ -20,7 +21,8 @@ On a fresh scratch launcher root ROOT, a real `pumas-rpc` and the shipped
 connector manifest (launcher-data/plugins/community-tokens.json):
 
 1. installs ct-agent through Pumas's own connector install, which builds the
-   manifest's git source (upstream `main`) with the Go and git on PATH;
+   manifest's git source (upstream `main`) with the Go and git on PATH, or
+   with `--ready-made` downloads the network's program with neither on PATH;
 2. checks every flag the manifest's commands, secrets, controls and events
    use against the built ct-agent's `enroll`, `configure` and `run -h`;
 3. builds `ct-gateway` from the same upstream commit and runs it on
@@ -44,6 +46,14 @@ connector manifest (launcher-data/plugins/community-tokens.json):
     ends, well inside the stop bound;
 11. removes the enrolment, which deletes the keychain entry, and finds no
     box token in any file under ROOT.
+
+`--ready-made COMMIT` (never under CI) installs from the real download site.
+COMMIT is the full upstream commit of the version offered there, for the
+gateway. Only the program and its checksum file are fetched: ct-agent runs
+against the local gateway alone. With `--first-binary`, an earlier Pumas
+makes the install (from source) and the enrolment, and the second run
+switches to the ready-made program, back and forward again, and shares with
+each on the same enrolment.
 
 The box token is kept in the OS keychain only, never in a file (ADR 0016).
 On Linux pass `--session-bus` with a scratch D-Bus session that runs its own
@@ -280,9 +290,10 @@ def write_gguf(path):
 # ------------------------------------------------------------------ pumas
 
 
-def backend_environment(root, session_bus):
+def backend_environment(root, session_bus, tools=True):
     """The host's environment minus interpreter selectors and tokens, homed
-    in ROOT. Go and git stay on PATH for the connector's source build."""
+    in ROOT. Go and git stay on PATH for the connector's source build, unless
+    `tools` is false: PATH then names an empty directory."""
     blocked = ("PYTHON", "VIRTUAL_ENV", "CONDA", "LD_LIBRARY_PATH", "DYLD_")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(blocked)}
     for name in list(env):
@@ -308,14 +319,16 @@ def backend_environment(root, session_bus):
     )
     if sys.platform.startswith("linux"):
         env["DBUS_SESSION_BUS_ADDRESS"] = session_bus
-    for directory in ("home", "tmp"):
+    for directory in ("home", "tmp", "no-programs"):
         (root / directory).mkdir(parents=True, exist_ok=True)
+    if not tools:
+        env["PATH"] = str(root / "no-programs")
     return env
 
 
 class Backend:
-    def __init__(self, binary, root, label, session_bus):
-        self.env = backend_environment(root, session_bus)
+    def __init__(self, binary, root, label, session_bus, tools=True):
+        self.env = backend_environment(root, session_bus, tools)
         self.log_path = root / f"pumas-rpc-{label}.log"
         # On Windows the backend gets a console of its own with no window,
         # as it has under the desktop app; ct-agent inherits that console,
@@ -1126,8 +1139,71 @@ def stop_sharing(backend, abort):
     require(reply.get("success") is True, "sharing off", reply)
 
 
+def source_of_kind(manifest, kind):
+    return next(source for source in manifest["release"]["sources"] if source["kind"] == kind)
+
+
+def install(backend, method, params):
+    """Install or go back through RPC, and return the status that follows."""
+    started = time.monotonic()
+    reply = backend.rpc(method, {"connector_id": CONNECTOR, **params})
+    require(reply.get("success") is True, method, reply)
+    status = backend.wait_state(
+        "ct-agent installed",
+        lambda s: s["install"]["state"] in ("installed", "failed"),
+        seconds=1800,
+    )
+    require(status["install"]["state"] == "installed", method, status["install"])
+    emit(
+        "installed",
+        method=method,
+        params=params,
+        seconds=round(time.monotonic() - started, 1),
+        receipt=status["install"],
+        previous=status.get("previous_install"),
+    )
+    return status
+
+
+def switch_and_return(backend, gateway, manifest):
+    """From an earlier Pumas's build to the ready-made program, back, and
+    forward again, sharing with each on the enrolment that Pumas made."""
+    ready_made = {"source": source_of_kind(manifest, "direct_download")["id"]}
+    before = backend.status()
+    require(before["install"]["source"] == "development", "the earlier build", before["install"])
+    offered = backend.rpc("list_connector_versions", {"connector_id": CONNECTOR})
+    require(
+        offered.get("success") is True and offered["offered"]["installed"] is False,
+        "the site offers another program",
+        offered,
+    )
+    emit("offered", offered=offered["offered"])
+    steps = (
+        ("the ready-made program", "install_connector", ready_made, "download"),
+        ("the build gone back to", "restore_connector_install", {}, "development"),
+        ("the ready-made program again", "restore_connector_install", {}, "download"),
+    )
+    for label, method, params, source in steps:
+        status = install(backend, method, params)
+        require(status["install"]["source"] == source, label, status["install"])
+        require(status["enrolment"] == before["enrolment"], "the same enrolment", status)
+        share_on(backend, label)
+        code, reply, _, seconds = gateway.chat()
+        text = (reply.get("choices") or [{}])[0].get("message", {}).get("content")
+        require(code == 200 and text == StubEngine.TEXT, f"a chat call with {label}", reply)
+        emit("chat", program=label, status=code, seconds=seconds)
+        stop_sharing(backend, abort=False)
+        backend.wait_state("stopped", lambda s: state_of(s) in ("stopped", "failed"), 60)
+    offered = backend.rpc("list_connector_versions", {"connector_id": CONNECTOR})
+    require(offered["offered"]["installed"] is True, "the offered program runs", offered)
+
+
 def first_run(binary, root, args, manifest, engine):
-    backend = Backend(binary, root, "first", args.session_bus)
+    # An earlier Pumas builds from source; the ready-made program needs no
+    # program on PATH.
+    from_source = not args.ready_made or args.first_binary
+    first = args.first_binary or binary
+    backend = Backend(first, root, "first", args.session_bus, tools=from_source)
     EVIDENCE["backend_log_first"] = backend.log_path.name
     try:
         reply = backend.rpc(
@@ -1162,21 +1238,23 @@ def first_run(binary, root, args, manifest, engine):
         serve(backend)
         emit("served", model_id=imported["model_id"], engine_port=engine.port)
 
-        # Pumas's own connector install: the manifest's git source, built here.
-        started = time.monotonic()
-        backend.rpc("install_connector", {"connector_id": CONNECTOR})
-        status = backend.wait_state(
-            "ct-agent installed",
-            lambda s: s["install"]["state"] in ("installed", "failed"),
-            seconds=1800,
-        )
-        install = status["install"]
-        require(install["state"] == "installed", "install_connector", install)
-        EVIDENCE["receipt"] = install
-        emit("installed", seconds=round(time.monotonic() - started, 1), receipt=install)
+        # Pumas's own connector install.
+        git_source = source_of_kind(manifest, "git_source")
+        if args.first_binary:
+            params = {}
+        elif args.ready_made:
+            params = {"source": source_of_kind(manifest, "direct_download")["id"]}
+        else:
+            params = {"source": git_source["id"]}
+        status = install(backend, "install_connector", params)
+        receipt = status["install"]
+        EVIDENCE["receipt"] = receipt
         agent = next(root.glob(f"launcher-data/connectors/{CONNECTOR}/installs/*/ct-agent{EXE}"))
         EVIDENCE["flags"] = check_flags(agent, manifest)
-        gateway = Gateway(root, install["repo"], install["commit"])
+        if args.ready_made:
+            beside = sorted(path.name for path in agent.parent.iterdir())
+            emit("install_directory", files=beside)
+        gateway = Gateway(root, git_source["repo"], args.ready_made or receipt["commit"])
         notice = status["policy"]["notice_version"]
         backend.rpc("accept_connector_notice", {"connector_id": CONNECTOR, "version": notice})
         reply = backend.rpc(
@@ -1301,8 +1379,8 @@ def first_run(binary, root, args, manifest, engine):
         raise
 
 
-def second_run(binary, root, args, gateway):
-    backend = Backend(binary, root, "second", args.session_bus)
+def second_run(binary, root, args, manifest, gateway):
+    backend = Backend(binary, root, "second", args.session_bus, tools=not args.ready_made)
     try:
         status = backend.status()
         picked = status["policy"]["picked_models"]
@@ -1324,6 +1402,8 @@ def second_run(binary, root, args, gateway):
             keychain=keychain_entries(),
         )
         serve(backend)
+        if args.first_binary:
+            switch_and_return(backend, gateway, manifest)
         pid = share_on(backend, "after restart, token from the keychain")
 
         # An abort during a stream: the whole tree ends at once.
@@ -1415,6 +1495,16 @@ def main():
         "--session-bus", help="Linux: a scratch D-Bus session with a Secret Service"
     )
     parser.add_argument("--host-credential-store", action="store_true")
+    parser.add_argument(
+        "--ready-made",
+        metavar="COMMIT",
+        help="install the network's own download; COMMIT is the full commit of its version",
+    )
+    parser.add_argument(
+        "--first-binary",
+        type=Path,
+        help="with --ready-made: an earlier pumas-rpc that builds, enrols and is replaced",
+    )
     args = parser.parse_args()
     if sys.platform.startswith("linux"):
         require(
@@ -1427,6 +1517,11 @@ def main():
             "on Windows this writes a Credential Manager entry: run it under CI or pass "
             "--host-credential-store",
         )
+    require(not (args.ready_made and os.environ.get("CI")), "CI downloads no real ct-agent")
+    require(not args.first_binary or args.ready_made, "--first-binary needs --ready-made")
+    if args.first_binary:
+        args.first_binary = args.first_binary.resolve()
+        require(args.first_binary.is_file(), "the earlier pumas-rpc", str(args.first_binary))
     for tool in ("go", "git"):
         require(shutil.which(tool), f"{tool} on PATH")
     root = args.root.resolve()
@@ -1455,7 +1550,7 @@ def main():
     engine = StubEngine()
     try:
         gateway = first_run(binary, root, args, manifest, engine)
-        second_run(binary, root, args, gateway)
+        second_run(binary, root, args, manifest, gateway)
         scan_for_tokens(root)
         EVIDENCE["engine_requests"] = len(engine.requests)
         EVIDENCE["result"] = "passed"

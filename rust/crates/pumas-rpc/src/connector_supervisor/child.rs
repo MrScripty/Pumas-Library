@@ -185,17 +185,15 @@ fn supervise(
     };
     if let Some(stdout) = child.take_stdout() {
         // Reading blocks this thread; a kill ends the process and with it
-        // the pipe, which ends the read.
-        let reader_kill = kill.clone();
+        // the pipe, which ends the read. Until then every line is passed on:
+        // the last ones may hold the box token.
         let reader_sender = sender.clone();
         let reader = std::thread::Builder::new()
             .name("connector-stdout".into())
             .spawn(move || {
                 let mut stdout = std::io::BufReader::new(stdout);
                 while let Ok(Some(line)) = read_bounded_line(&mut stdout, MAX_LINE_BYTES) {
-                    if reader_sender.send(ChildMessage::Line(line)).is_err()
-                        || reader_kill.load(Ordering::SeqCst)
-                    {
+                    if reader_sender.send(ChildMessage::Line(line)).is_err() {
                         break;
                     }
                 }

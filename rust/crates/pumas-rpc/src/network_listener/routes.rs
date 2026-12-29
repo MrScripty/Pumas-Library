@@ -10,13 +10,14 @@ use super::admission::{Admission, BodyMemory, ConnectionControl, ShownKey, Turns
 use super::batches::{Batch, Broken};
 use super::settings::requested_host;
 use crate::access::{refusal, Caller};
-use crate::contract::model_operations::ErrorCode;
+use crate::contract::model_operations::{Capability, ErrorCode};
 use crate::gateway_admission::{held_until_delivered, GATEWAY_RETRY_AFTER_SECONDS};
 use crate::handlers::{self, FilesFor, Readers, Unread};
 use crate::http_rejection::{method_not_allowed, route_not_found, HttpRejection};
 use crate::http_transport::RequestDisconnect;
 use crate::request_record::{record_request, RequestRecord};
 use crate::request_rules::{self, BodyRules, Sender};
+use crate::request_scheduler::FromNetwork;
 use crate::server::{AppState, MAX_REQUEST_BODY_BYTES};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State};
@@ -28,6 +29,7 @@ use axum::Router;
 use futures::StreamExt;
 use pumas_library::access::{AccessPolicy, AccessSnapshot, KeyRefusalCode, Principal};
 use pumas_library::models::{RuntimeProviderId, ServedModelLoadState};
+use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -75,6 +77,8 @@ pub(super) const WITHHELD: &[(&str, &str)] = &[
         crate::handlers::model_card_assets::MODEL_CARD_ASSETS_PATH,
         "shows model cards in the window",
     ),
+    ("/scheduler/status", "is for apps on this computer"),
+    ("/scheduler/requests/{id}", "is for apps on this computer"),
 ];
 
 /// How long a body may pause, and take in all.
@@ -303,12 +307,13 @@ fn disconnected(request: &Request) -> impl std::future::Future<Output = ()> + Se
 async fn admit(
     State(shared): State<Arc<Shared>>,
     caller: Caller,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let Principal::EndpointKey(key) = caller.principal() else {
         return unauthenticated(request.uri().path(), NEEDS_KEY);
     };
+    request.extensions_mut().insert(FromNetwork);
     match shared.admission.begin(key) {
         Ok(place) => held_until_delivered(next.run(request).await, place),
         Err(limit) => at_capacity(limit, "requests from the network"),
@@ -465,6 +470,15 @@ async fn check_body(
     };
     drop(parsing);
     let waiting = async {
+        if let Some(Wanted {
+            model,
+            profile,
+            capability,
+        }) = &wanted
+        {
+            let (state, profile) = (&shared.state, profile.as_deref());
+            handlers::wait_for_model(state, &caller, &path, model, profile, *capability).await;
+        }
         match turns_of(&shared, &caller, wanted).await {
             Some(turns) => Some((turns.take().await, turns)),
             None => None,
@@ -579,6 +593,8 @@ enum Checked {
 struct Wanted {
     model: String,
     profile: Option<String>,
+    /// What a typed request states that it is for.
+    capability: Option<Capability>,
 }
 
 impl Wanted {
@@ -587,6 +603,9 @@ impl Wanted {
         Some(Self {
             model: text("model")?,
             profile: text("profile"),
+            capability: body
+                .get("capability")
+                .and_then(|name| Capability::deserialize(name).ok()),
         })
     }
 }
@@ -612,6 +631,7 @@ async fn uploaded_model(headers: &HeaderMap, bytes: Bytes) -> Option<Wanted> {
             return Some(Wanted {
                 model: field.text().await.ok()?.trim().to_owned(),
                 profile: None,
+                capability: None,
             });
         }
     }

@@ -229,6 +229,13 @@ impl ResourceTracker {
         })
     }
 
+    /// System memory in use and in all, read now and not from the last sample.
+    pub fn system_memory_now(&self) -> (u64, u64) {
+        let mut system = self.system.write().unwrap();
+        system.refresh_memory();
+        (system.used_memory(), system.total_memory())
+    }
+
     /// Clear the process resource cache.
     pub fn clear_cache(&self) {
         let mut cache = self.process_cache.write().unwrap();

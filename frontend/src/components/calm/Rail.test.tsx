@@ -31,6 +31,7 @@ describe('Rail', () => {
     ['Cloud models', 'cloud'],
     ['Sharing', 'sharing'],
     ['Access', 'access'],
+    ['Requests', 'requests'],
     ['Usage', 'usage'],
   ] as const)('offers %s as a place and marks it current in its view', async (name, kind) => {
     const onNavigate = renderRail({ kind }, vi.fn(), true);
@@ -42,7 +43,7 @@ describe('Rail', () => {
 
   it('has no places about serving in the library-only build', () => {
     renderRail({ kind: 'library' });
-    for (const name of ['Cloud models', 'Access', 'Usage', 'Sharing']) {
+    for (const name of ['Cloud models', 'Access', 'Requests', 'Usage', 'Sharing']) {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
   });
@@ -50,7 +51,7 @@ describe('Rail', () => {
   it('keeps the places about serving together, after those for models on this machine', () => {
     renderRail({ kind: 'library' }, vi.fn(), true);
     expect(screen.getAllByRole('button').map((place) => place.getAttribute('aria-label'))).toEqual([
-      'Library', 'Find models', 'Cloud models', 'Access', 'Usage', 'Sharing',
+      'Library', 'Find models', 'Cloud models', 'Access', 'Requests', 'Usage', 'Sharing',
     ]);
   });
 });

@@ -112,8 +112,7 @@ over a limit.
   of the usage ledger (section 7). Community Tokens may share remote models
   (section 6).
 - **[Unified inference gateway brief](https://github.com/MrScripty/Pumas-Library/blob/main/docs/brief/unified-inference-gateway.md)
-  (targeted at v0.10.0 in
-  [#423](https://github.com/MrScripty/Pumas-Library/pull/423)).** It proposes advertising unloaded library models, with
+  and [ADR 0021](0021-request-scheduler.md).** The brief proposes advertising unloaded library models, with
   "catalog presence distinct from loaded state". Remote entries are the
   first entries in `/v1/models` that are not loaded models, and the remote
   availability states are that distinction for them. The brief owns
@@ -878,7 +877,7 @@ it entered:
 
 A caller may also declare an app label (`X-Pumas-App`) and a group
 (`X-Pumas-Group`), which the
-[gateway brief](https://github.com/MrScripty/Pumas-Library/pull/423) defines.
+[gateway brief](../brief/unified-inference-gateway.md) defines.
 They are recorded for reports and for the app's own spend caps (section 7).
 They are not a principal and are never trusted for access or for the owner's
 budgets.
@@ -1224,7 +1223,7 @@ Corrections (2026-12-18):
 15. **A request may wait instead of being refused.** When a provider is rate
     limited, or running requests hold the remaining budget, a request may wait
     within its limit (section 7). This needs the request scheduler of the
-    [gateway brief](https://github.com/MrScripty/Pumas-Library/pull/423).
+    [gateway brief](../brief/unified-inference-gateway.md).
 16. **An app may set a spend cap for itself.** The scopes, headers and rules in
     section 7 are proposed.
 

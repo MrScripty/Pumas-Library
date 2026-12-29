@@ -1,4 +1,4 @@
-import { ChartNoAxesColumn, Cloud, CloudDownload, KeyRound, LibraryBig, Share2 } from 'lucide-react';
+import { ChartNoAxesColumn, Cloud, CloudDownload, KeyRound, LibraryBig, ListOrdered, Share2 } from 'lucide-react';
 import { Tooltip } from '../ui';
 import { EngineGlyph } from './EngineGlyph';
 import { engineMemory, engineStateText, type Engine } from './engines';
@@ -44,6 +44,7 @@ export function Rail({ view, engines, ramTotalBytes, vramTotalBytes, showEngines
       {place({ kind: 'discover' }, 'Find models', <CloudDownload className="i lg" aria-hidden="true" />)}
       {showServing && place({ kind: 'cloud' }, 'Cloud models', <Cloud className="i lg" aria-hidden="true" />)}
       {showServing && place({ kind: 'access' }, 'Access', <KeyRound className="i lg" aria-hidden="true" />)}
+      {showServing && place({ kind: 'requests' }, 'Requests', <ListOrdered className="i lg" aria-hidden="true" />)}
       {showServing && place({ kind: 'usage' }, 'Usage', <ChartNoAxesColumn className="i lg" aria-hidden="true" />)}
       {showServing && place({ kind: 'sharing' }, 'Sharing', <Share2 className="i lg" aria-hidden="true" />)}
       {showEngines && engines.length > 0 && <span className="rail-sep" role="separator" />}

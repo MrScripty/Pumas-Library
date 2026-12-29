@@ -10,6 +10,7 @@
 
 use crate::access::Caller;
 use crate::http_transport::RequestDisconnect;
+use crate::request_scheduler::{FromNetwork, Hints, Slot};
 use crate::server::{AppState, ShutdownRequest};
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -46,6 +47,8 @@ struct Inner {
     /// The spend caps the request carries. A local request costs nothing, so
     /// only a cloud one asks whether they are valid.
     caps: Result<SpendCaps, SpendRefusal>,
+    /// Its place with the request scheduler, until the request ends.
+    slot: Slot,
 }
 
 /// Nothing was asked of a runtime yet: an error is a refusal.
@@ -80,7 +83,13 @@ impl RequestRecord {
             progress: AtomicU8::new(NOT_SENT),
             usage: Mutex::default(),
             caps,
+            slot: Slot::default(),
         }))
+    }
+
+    /// The request's place with the request scheduler.
+    pub(crate) fn slot(&self) -> &Slot {
+        &self.0.slot
     }
 
     /// Hold the most a cloud request can use against every limit that covers
@@ -377,17 +386,24 @@ pub(crate) async fn record_request(
         request.uri().path(),
         Some(request.headers()),
     );
+    let disconnect = request.extensions().get::<RequestDisconnect>().cloned();
     let headers = request.headers();
+    let hints = Hints::read(
+        headers,
+        start.app.clone(),
+        start.group.clone(),
+        disconnect.clone(),
+        request.extensions().get::<FromNetwork>().is_some(),
+    );
     let caps = SpendCaps::read(|name| headers.get(name).map(HeaderValue::as_bytes));
     let record = RequestRecord::with_caps(&ledger, start, caps);
-    let ending = Ending::new(
-        request.extensions().get::<RequestDisconnect>().cloned(),
-        state.shutdown_request.clone(),
-    );
+    record.slot().set_hints(hints);
+    let ending = Ending::new(disconnect, state.shutdown_request.clone());
     request
         .extensions_mut()
         .insert(caller.with_record(record.clone()));
-    let response = next.run(request).await;
+    let mut response = next.run(request).await;
+    record.slot().advise(&mut response);
     observe(record, ending, response)
 }
 

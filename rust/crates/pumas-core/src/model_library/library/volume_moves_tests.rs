@@ -242,6 +242,7 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
     let volume = register(&fixture).await;
     let dir = add_model(&fixture.library, MODEL, &["model.gguf"]).await;
     move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(fixture.library.files_unavailable(MODEL).unwrap(), None);
     let other = "llm/acme/other";
     let other_dir = add_model(&fixture.library, other, &["other.gguf"]).await;
     place_as_v0_9(&fixture, other, &volume);
@@ -285,6 +286,10 @@ async fn an_absent_volume_leaves_models_listed_offline_and_never_deleted() {
         ModelPlacementState::Offline
     );
     assert!(placement(&report, MODEL).reason.is_some());
+    assert_eq!(
+        fixture.library.files_unavailable(MODEL).unwrap(),
+        placement(&report, MODEL).reason
+    );
 
     // Listing, rebuilding and consistency keep the model.
     fixture.library.rebuild_index().await.unwrap();

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { getElectronAPI } from '../api/adapter';
-import type { AccessPolicyResponse } from '../types/api-access';
+import type { AccessPolicyResponse, EndpointKeyRecord } from '../types/api-access';
 
 export interface Callers {
   /** By principal, revoked keys included. One that is not here shows by its id. */
   names: ReadonlyMap<string, string>;
+  /** The endpoint keys that are not revoked. */
+  keys: readonly EndpointKeyRecord[];
   /** Those that may use cloud models: not revoked. */
   budgeted: readonly { principal: string; name: string }[];
   /** The user labels of the endpoint keys. */
@@ -21,6 +23,7 @@ export function callersOf(policy: AccessPolicyResponse | null): Callers {
       ...keys.map((key) => [`endpoint_key:${key.id}`, key.label] as const),
       ...principals.map(({ principal, name }) => [principal, name] as const),
     ]),
+    keys: keys.filter((key) => !key.revoked_at),
     budgeted: principals,
     users: [...new Set(keys.flatMap((key) => (key.user && !key.revoked_at ? [key.user] : [])))],
     userOf: new Map(keys.flatMap((key) => (key.user ? [[`endpoint_key:${key.id}`, key.user] as const] : []))),

@@ -17,6 +17,7 @@ path = "src/main.rs"
 # Internal crates
 pumas-library = { workspace = true, default-features = false, features = ["hf-client"] }
 pumas-app-manager = { workspace = true, optional = true }
+pumas-scheduler = { workspace = true, optional = true }
 
 # Owned workspace handles; existing locked packages, enabled only for S3.
 cap-std = { workspace = true, optional = true }
@@ -85,6 +86,7 @@ default = ["inference-plugins", "basalt", "s3"]
 basalt = ["inference-plugins", "pumas-library/basalt"]
 inference-plugins = [
     "dep:pumas-app-manager",
+    "dep:pumas-scheduler",
     "dep:base64",
     "dep:chrono",
     "dep:crc32fast",

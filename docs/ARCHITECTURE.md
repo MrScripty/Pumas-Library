@@ -26,6 +26,7 @@ React renderer
 | `electron` | Desktop privileges, sidecar lifecycle, IPC validation, windows and dialogs | Model-library domain rules |
 | `pumas-rpc` | HTTP transport, JSON-RPC dispatch, SSE, `/v1` gateway | Durable model storage |
 | `pumas-core` | Library state, SQLite index, downloads, imports, reconciliation, runtime profiles, serving state | Desktop presentation |
+| `pumas-scheduler` | The rules by which requests wait for a model: a queue without I/O or a clock | Loading, measuring memory |
 | `pumas-app-manager` | External runtime versions, installers, processes, service clients | Model catalog authority |
 | `torch-server` | Torch model slots and Torch HTTP inference | General Pumas library state |
 
@@ -189,6 +190,14 @@ to containers and other computers, with endpoint keys, through a second listener
 with its own router: `rust/crates/pumas-rpc/src/network_listener/`. It is a
 projection of the same handlers, limited to an allow list of routes and request
 fields. See [ADR 0020](adr/0020-network-model-endpoint.md).
+
+## Loading On Demand
+
+When the owner turns it on, a gateway request for a model that is not loaded
+waits for it. The rules are in `pumas-scheduler`, which has no I/O. One task in
+`rust/crates/pumas-rpc/src/request_scheduler/` tells it what is loaded and how
+much memory is free, and loads what it decides, through the same serving
+operations as a start by hand. See [ADR 0021](adr/0021-request-scheduler.md).
 
 ## Desktop Boundary
 

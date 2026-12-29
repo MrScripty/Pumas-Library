@@ -714,6 +714,21 @@ pub enum ErrorCode {
     /// The cloud provider asked Pumas to wait. `Retry-After` says how long
     /// when the provider did.
     RateLimited,
+    /// Request scheduling is on, and no more requests may wait for a model.
+    /// `Retry-After` says when to ask again.
+    QueueFull,
+    /// The request waited as long as it may. A model that was being loaded
+    /// goes on loading; `Retry-After` says when to ask again.
+    WaitExpired,
+    /// The model is not loaded, and there is no room to load it.
+    ModelDoesNotFit,
+    /// The model was loaded for the request, and its runtime failed to.
+    LoadFailed,
+    /// Whether the model was loaded is not known. Pumas does not try again
+    /// until the owner started it by hand or stopped its runtime profile.
+    LoadOutcomeUnknown,
+    /// The request ended while it waited.
+    Cancelled,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -749,6 +764,12 @@ impl ErrorCode {
             Self::Unauthenticated => "the endpoint key is missing or not valid",
             Self::BudgetExceeded => "the request does not fit a spending limit",
             Self::RateLimited => "the cloud provider asked Pumas to wait",
+            Self::QueueFull => "too many requests wait for a model",
+            Self::WaitExpired => "the request waited as long as it may",
+            Self::ModelDoesNotFit => "there is no room to load the model",
+            Self::LoadFailed => "the model could not be loaded",
+            Self::LoadOutcomeUnknown => "whether the model was loaded is not known",
+            Self::Cancelled => "the request ended while it waited",
         }
     }
 }

@@ -2,9 +2,9 @@
 
 use super::certificate::{Certificate, CheckedCertificate};
 pub(crate) use crate::contract::Encryption;
+use crate::saved_file::{Saved, SavedFile};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
 
 /// The settings file's name, in the launcher data's `metadata` directory.
 pub(super) const SETTINGS_FILE: &str = "network_endpoint.json";
@@ -189,48 +189,21 @@ impl Default for Settings {
     }
 }
 
-/// The saved settings. A file that cannot be read is kept as it is: network
-/// access is then off, and no change is accepted.
-pub(super) struct SavedSettings {
-    path: PathBuf,
-    current: Result<Settings, String>,
-}
+/// The saved settings. While they cannot be read, network access is off.
+pub(super) type SavedSettings = SavedFile<Settings>;
 
-impl SavedSettings {
-    pub(super) fn open(metadata_dir: &Path) -> Self {
-        let path = metadata_dir.join(SETTINGS_FILE);
-        let current = pumas_library::metadata::atomic_read_json::<Settings>(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|saved| {
-                let settings = saved.unwrap_or_default();
-                if settings.version != SETTINGS_VERSION {
-                    return Err(format!("it is version {}", settings.version));
-                }
-                let listen = settings.listen.map(Listen::validated).transpose()?;
-                Ok(Settings { listen, ..settings })
-            })
-            .map_err(|reason| {
-                format!(
-                    "the network access settings at {} cannot be read: {reason}. Move the file away to start again",
-                    path.display()
-                )
-            });
-        Self { path, current }
+impl Saved for Settings {
+    const FILE: &'static str = SETTINGS_FILE;
+    const VERSION: u32 = SETTINGS_VERSION;
+    const NAME: &'static str = "the network access settings";
+
+    fn version(&self) -> u32 {
+        self.version
     }
 
-    pub(super) fn current(&self) -> Result<&Settings, String> {
-        self.current.as_ref().map_err(Clone::clone)
-    }
-
-    /// Save a change, then use it. One that fails to save changes nothing.
-    pub(super) fn save(&mut self, settings: Settings) -> Result<(), String> {
-        let current = self.current()?;
-        if *current != settings {
-            pumas_library::metadata::atomic_write_json(&self.path, &settings, false)
-                .map_err(|error| format!("the network access settings cannot be saved: {error}"))?;
-            self.current = Ok(settings);
-        }
-        Ok(())
+    fn validated(self) -> Result<Self, String> {
+        let listen = self.listen.map(Listen::validated).transpose()?;
+        Ok(Self { listen, ..self })
     }
 }
 

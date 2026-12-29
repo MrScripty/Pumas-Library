@@ -19,11 +19,13 @@ use super::super::model_operations::{
 use super::super::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
     BudgetsOutcome, CertificateSource, CheckAccessOutcome, ClearUsageOutcome, Encryption,
-    EndpointKeyOutcome, LauncherVersionOutcome, LocalOllamaRemovalOutcome,
-    LocalOllamaVersionsRemovedOutcome, NetworkAddress, NetworkCertificate, NetworkEndpointOutcome,
-    NetworkEndpointSettings, NetworkEndpointStatus, NetworkExample, NetworkFirewallAdvice,
-    OperationStatusOutcome, PluginsOutcome, Reach, RemoteCatalogOutcome, RemoteProviderOutcome,
-    RemoteProvidersOutcome, RuntimeProfileStopOutcome, UsageReportOutcome, UsageSettingsOutcome,
+    EndpointKeyOutcome, LauncherVersionOutcome, LoadingModel, LocalOllamaRemovalOutcome,
+    LocalOllamaVersionsRemovedOutcome, ModelRun, NetworkAddress, NetworkCertificate,
+    NetworkEndpointOutcome, NetworkEndpointSettings, NetworkEndpointStatus, NetworkExample,
+    NetworkFirewallAdvice, OperationStatusOutcome, PluginsOutcome, Reach, RemoteCatalogOutcome,
+    RemoteProviderOutcome, RemoteProvidersOutcome, RequestSchedulerOutcome,
+    RequestSchedulerSettings, RequestSchedulerState, RunningModel, RuntimeProfileStopOutcome,
+    SchedulerQueue, UsageReportOutcome, UsageSettingsOutcome, WaitingRequest,
 };
 use pumas_library::access::{
     DenialCode, EndpointKeyRecord, ExecutionLocation, ModelRef, ModelSelector, OperationName,
@@ -724,6 +726,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
     fixtures["access"] = access_fixtures()?;
     fixtures["usage"] = usage_fixtures();
     fixtures["network_endpoint"] = network_endpoint_fixtures();
+    fixtures["request_scheduler"] = request_scheduler_fixtures();
     Ok(fixtures)
 }
 
@@ -794,6 +797,82 @@ fn network_endpoint_fixtures() -> Value {
                 firewall: None,
                 examples: Vec::new(),
             },
+        },
+    })
+}
+
+/// The reply of the request scheduler methods, busy and as it is at first.
+fn request_scheduler_fixtures() -> Value {
+    let settings = RequestSchedulerSettings {
+        max_wait_seconds: 600,
+        places: 47,
+        keep_free_gpu_bytes: 0,
+        keep_free_system_bytes: 1 << 30,
+    };
+    let caller = |caller, label: Option<&str>| WaitingRequest {
+        id: 7,
+        caller,
+        app: label.map(str::to_owned),
+        group: label.map(str::to_owned),
+        model_id: "llm/example/model".into(),
+        profile_id: "llama-cpp-default".into(),
+        waited_ms: 1_200,
+        left_ms: 598_800,
+        reason: "fixture".into(),
+    };
+    let busy = RequestSchedulerState {
+        enabled: true,
+        problem: Some("fixture".into()),
+        settings: settings.clone(),
+        most_places: 47,
+        keys_that_load: vec!["0123456789abcdef".into()],
+        queue: SchedulerQueue {
+            waiting: vec![
+                caller(Principal::Owner, None),
+                caller(
+                    Principal::EndpointKey("0123456789abcdef".into()),
+                    Some("fixture"),
+                ),
+            ],
+            loading: Some(LoadingModel {
+                model_id: "llm/example/model".into(),
+                profile_id: "llama-cpp-default".into(),
+                elapsed_ms: 1_000,
+                usual_ms: Some(20_000),
+                can_be_stopped: true,
+            }),
+            running: vec![RunningModel {
+                model_id: "llm/example/other".into(),
+                profile_id: "llama-cpp-default".into(),
+                requests: 2,
+            }],
+        },
+        model_runs: vec![ModelRun {
+            model_id: "llm/example/model".into(),
+            profile_id: "llama-cpp-default".into(),
+            provider: RuntimeProviderId::LlamaCpp,
+            model_alias: Some("model".into()),
+            device_mode: RuntimeDeviceMode::Auto,
+            context_size: Some(8_192),
+            started_at: "2026-12-29T00:00:00+00:00".into(),
+            load_ms: 20_000,
+        }],
+    };
+    let at_first = RequestSchedulerState {
+        enabled: false,
+        problem: None,
+        settings,
+        most_places: 47,
+        keys_that_load: Vec::new(),
+        queue: SchedulerQueue::default(),
+        model_runs: Vec::new(),
+    };
+    serde_json::json!({
+        "busy": RequestSchedulerOutcome { success: true, reason: None, scheduler: busy },
+        "refused": RequestSchedulerOutcome {
+            success: false,
+            reason: Some("fixture".into()),
+            scheduler: at_first,
         },
     })
 }

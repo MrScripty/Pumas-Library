@@ -52,6 +52,7 @@ fn snapshot(served_models: Vec<ServedModelStatus>) -> ServingStatusSnapshot {
         served_models,
         router_profiles: Vec::new(),
         last_errors: Vec::new(),
+        loads: Vec::new(),
     }
 }
 
@@ -78,7 +79,9 @@ async fn gateway_test_state_with_clients(
         &api.launcher_data_dir(),
         api.secret_store(),
     );
+    let request_scheduler = crate::request_scheduler::RequestScheduler::open(&api.metadata_dir());
     let state = Arc::new(AppState {
+        request_scheduler,
         #[cfg(feature = "s3")]
         s3_imports: crate::s3_imports::S3Imports::unavailable(),
         shutdown_request: crate::server::ShutdownRequest::default(),

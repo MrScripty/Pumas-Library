@@ -466,6 +466,23 @@ pub struct ServingStatusSnapshot {
     #[serde(default)]
     pub router_profiles: Vec<RouterProfileSyncStatus>,
     pub last_errors: Vec<ModelServeError>,
+    /// The starts Pumas is busy with now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loads: Vec<LoadInProgress>,
+}
+
+/// A model start Pumas is busy with. It can take as long as the runtime says
+/// that it goes on, so its age is shown and its owner can end it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub struct LoadInProgress {
+    pub model_id: String,
+    pub profile_id: RuntimeProfileId,
+    /// RFC 3339.
+    pub started_at: String,
+    /// `unserve_model` ends it. A load that cannot be stopped has a time limit.
+    pub can_be_stopped: bool,
 }
 
 /// Where a served model's request capacity was read.
@@ -514,6 +531,7 @@ impl ServingStatusSnapshot {
             served_models: Vec::new(),
             router_profiles: Vec::new(),
             last_errors: Vec::new(),
+            loads: Vec::new(),
         }
     }
 }

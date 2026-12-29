@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use super::{bump_snapshot_cursor, ServingService};
 use crate::models::{
-    ModelServeError, ModelServeErrorCode, RuntimeProfileId, ServeModelRequest,
+    LoadInProgress, ModelServeError, ModelServeErrorCode, RuntimeProfileId, ServeModelRequest,
     ServedModelLoadState, ServedModelStatus, ServingStatusSnapshot, ServingStatusUpdateFeed,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 #[derive(Debug)]
 pub(super) struct ServingState {
@@ -24,6 +24,10 @@ struct PendingLoad {
     status: ServedModelStatus,
     valid: bool,
     active: bool,
+    started_at: String,
+    can_be_stopped: bool,
+    /// Its owner wants it to end. The operation listens until it is over.
+    stop: watch::Sender<bool>,
 }
 
 impl PendingLoad {
@@ -62,6 +66,15 @@ impl ServingState {
                 })
                 .map(|load| load.status.clone()),
         );
+        let running = self.pending.iter().filter(|load| load.valid && load.active);
+        snapshot.loads = running
+            .map(|load| LoadInProgress {
+                model_id: load.status.model_id.clone(),
+                profile_id: load.status.profile_id.clone(),
+                started_at: load.started_at.clone(),
+                can_be_stopped: load.can_be_stopped,
+            })
+            .collect();
         super::refresh_endpoint(&mut snapshot);
         snapshot
     }
@@ -79,6 +92,34 @@ impl ServingState {
             .retain(|load| load.reserves_target() || !same_target(&load.status, row));
     }
 
+    /// The last start of the row's model, when that is what is left of it.
+    pub(super) fn former_start(&self, row: &ServedModelStatus) -> Option<&ServedModelStatus> {
+        let mut ended = self.pending.iter().filter(|load| !load.active);
+        ended
+            .find(|load| same_target(&load.status, row))
+            .map(|load| &load.status)
+    }
+
+    /// The runtime told what became of a load that ended without anyone knowing.
+    /// It failed, as far as its caller goes, and reserves nothing any more.
+    pub(super) fn settle_unknown_load(
+        &mut self,
+        profile_id: &RuntimeProfileId,
+        model_id: &str,
+    ) -> bool {
+        let mut settled = false;
+        for load in &mut self.pending {
+            let its = load.status.profile_id == *profile_id && load.status.model_id == model_id;
+            if its && !load.active && load.reserves_target() {
+                if let Some(error) = &mut load.status.last_error {
+                    error.code = ModelServeErrorCode::ProviderLoadFailed;
+                }
+                settled = true;
+            }
+        }
+        settled
+    }
+
     pub fn invalidate_profile(&mut self, profile_id: &RuntimeProfileId) -> bool {
         let mut changed = false;
         self.pending.retain_mut(|load| {
@@ -87,6 +128,7 @@ impl ServingState {
             }
             changed |= load.valid;
             load.valid = false;
+            load.stop.send_replace(true);
             load.active
         });
         changed
@@ -100,9 +142,34 @@ pub struct ServingLoadOperation {
     state: Arc<Mutex<ServingState>>,
     updates: broadcast::Sender<ServingStatusUpdateFeed>,
     token: u64,
+    stop: watch::Receiver<bool>,
 }
 
 impl ServingService {
+    /// Stop a load that is under way, and wait until it is over. `false` when
+    /// there is none that can be stopped.
+    pub(crate) async fn stop_load(
+        &self,
+        model_id: &str,
+        profile_id: Option<&RuntimeProfileId>,
+    ) -> bool {
+        let stop = {
+            let state = self.state.lock().expect("serving state poisoned");
+            let mut loads = state.pending.iter();
+            let load = loads.find(|load| {
+                let on_it = profile_id.is_none_or(|id| *id == load.status.profile_id);
+                load.active && load.can_be_stopped && load.status.model_id == model_id && on_it
+            });
+            load.map(|load| load.stop.clone())
+        };
+        let Some(stop) = stop else {
+            return false;
+        };
+        stop.send_replace(true);
+        stop.closed().await;
+        true
+    }
+
     /// Atomically reserve the target and gateway alias before any provider mutation.
     pub fn begin_load(
         &self,
@@ -160,20 +227,25 @@ impl ServingService {
             state
                 .pending
                 .retain(|load| !same_target(&load.status, &status));
+            let (stop, stopped) = watch::channel(false);
             state.pending.push(PendingLoad {
                 token,
                 status,
                 valid: true,
                 active: true,
+                started_at: chrono::Utc::now().to_rfc3339(),
+                can_be_stopped: false,
+                stop,
             });
             bump_snapshot_cursor(&mut state.snapshot);
-            (token, state.snapshot.cursor.clone())
+            (token, stopped, state.snapshot.cursor.clone())
         };
-        self.publish_feed(ServingStatusUpdateFeed::snapshot_required(cursor.1));
+        self.publish_feed(ServingStatusUpdateFeed::snapshot_required(cursor.2));
         Ok(ServingLoadOperation {
             state: self.state.clone(),
             updates: self.updates.clone(),
             token: cursor.0,
+            stop: cursor.1,
         })
     }
 
@@ -226,6 +298,31 @@ impl ServingService {
 }
 
 impl ServingLoadOperation {
+    /// For an adapter that ends its load when [`Self::stopped`] says so.
+    pub fn can_be_stopped(&self) {
+        let cursor = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            let mut loads = state.pending.iter_mut();
+            let Some(load) = loads.find(|load| load.token == self.token) else {
+                return;
+            };
+            load.can_be_stopped = true;
+            bump_snapshot_cursor(&mut state.snapshot);
+            state.snapshot.cursor.clone()
+        };
+        let _ = self
+            .updates
+            .send(ServingStatusUpdateFeed::snapshot_required(cursor));
+    }
+
+    /// Until the owner stops the load, or its runtime profile.
+    pub async fn stopped(&self) {
+        // It also ends when nothing is known of the load any more.
+        let _ = self.stop.clone().wait_for(|stop| *stop).await;
+    }
+
     /// Finish an observed domain failure. Unknown means provider effects remain
     /// uncertain and must continue reserving the target until profile invalidation.
     pub fn finish_failure(&self, error: ModelServeError) {
@@ -579,5 +676,36 @@ mod tests {
             ServedModelLoadState::Loading
         );
         assert_eq!(service.status().await.snapshot.endpoint.model_count, 0);
+    }
+
+    #[tokio::test]
+    async fn a_load_shows_since_when_it_runs_and_ends_when_it_is_stopped() {
+        let service = ServingService::with_provider_registry(ProviderRegistry::builtin());
+        let request = request("model", "alias");
+        let profile = request.config.profile_id.clone();
+        let operation = service.begin_load(&request).unwrap();
+        let load = service.status().await.snapshot.loads.remove(0);
+        assert_eq!((&*load.model_id, load.can_be_stopped), ("model", false));
+        assert!(chrono::DateTime::parse_from_rfc3339(&load.started_at).is_ok());
+        // One whose adapter does not listen is not waited for.
+        assert!(!service.stop_load("model", None).await);
+
+        operation.can_be_stopped();
+        assert!(service.status().await.snapshot.loads[0].can_be_stopped);
+        assert!(!service.stop_load("another", None).await);
+        let follows = async move {
+            operation.stopped().await;
+            let reason = "it was stopped";
+            let code = ModelServeErrorCode::ProviderLoadFailed;
+            operation.finish_failure(ModelServeError::non_critical(code, reason));
+        };
+        let (stopped, ()) = tokio::join!(service.stop_load("model", Some(&profile)), follows);
+        assert!(stopped);
+        assert_eq!(service.status().await.snapshot.loads, []);
+
+        // Stopping its profile ends it too.
+        let operation = service.begin_load(&request).unwrap();
+        service.state.lock().unwrap().invalidate_profile(&profile);
+        operation.stopped().await;
     }
 }

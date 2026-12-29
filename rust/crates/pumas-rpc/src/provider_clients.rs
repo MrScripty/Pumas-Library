@@ -150,20 +150,46 @@ impl LlamaCppRouterClient {
         }
     }
 
-    /// Whether the router's catalog lists the model as unloaded, whatever
-    /// its last load attempt did.
-    pub(crate) async fn router_model_unloaded(
+    /// The state of the model in the router's catalog, or `None` while the
+    /// router does not answer. After a load was asked for, a failure it reports
+    /// is an error; before, it is history.
+    pub(crate) async fn router_model_state(
         &self,
         endpoint: &str,
         model_id: &str,
+        after_load: bool,
         deadline: tokio::time::Instant,
-    ) -> Result<bool, String> {
-        match self.router_catalog(endpoint, deadline).await? {
-            Some(catalog) => {
-                router_catalog_model_status(&catalog, model_id, false).map(|s| s == "unloaded")
+    ) -> Result<Option<LlamaModelState>, String> {
+        let Some(catalog) = self.router_catalog(endpoint, deadline).await? else {
+            return Ok(None);
+        };
+        router_catalog_model_status(&catalog, model_id, after_load).map(|status| {
+            Some(match status {
+                "loaded" | "sleeping" => LlamaModelState::Loaded,
+                "loading" => LlamaModelState::Loading,
+                _ => LlamaModelState::Unloaded,
+            })
+        })
+    }
+
+    /// Whether nothing listens at the endpoint any more: the router that did is
+    /// gone. One that is busy or out of reach does not count.
+    pub(crate) async fn router_is_gone(&self, endpoint: &str) -> bool {
+        let url = llama_cpp_router_models_url(endpoint);
+        let asked = self.http.for_url(&url).get(&url);
+        let Err(error) = asked.timeout(Duration::from_secs(10)).send().await else {
+            return false;
+        };
+        let mut cause: Option<&dyn std::error::Error> = Some(&error);
+        while let Some(error) = cause {
+            if (error.downcast_ref::<std::io::Error>())
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                return true;
             }
-            None => Ok(false),
+            cause = error.source();
         }
+        false
     }
 
     /// The router's model catalog, or `None` while it cannot answer yet.
@@ -286,13 +312,14 @@ impl LlamaCppRouterClient {
     /// Prove readiness of one dedicated server against its owned launch model.
     /// `identities` are the IDs that launch can report: the model file path,
     /// or the library model ID when the launch set `--alias` (models with a
-    /// projector). The caller owns the startup deadline and process checks.
-    pub(crate) async fn dedicated_model_ready(
+    /// projector). `None` while it does not answer. The caller owns the deadline and
+    /// process checks.
+    pub(crate) async fn dedicated_model_state(
         &self,
         endpoint: &str,
         identities: &[&str],
         deadline: tokio::time::Instant,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<LlamaModelState>, String> {
         let health_url = format!("{}/health", endpoint.trim_end_matches('/'));
         let health = self
             .http
@@ -303,11 +330,11 @@ impl LlamaCppRouterClient {
             .await;
         let health = match health {
             Ok(response) => response,
-            Err(error) if error.is_connect() || error.is_timeout() => return Ok(false),
+            Err(error) if error.is_connect() || error.is_timeout() => return Ok(None),
             Err(_) => return Err("llama.cpp readiness request failed".into()),
         };
         if health.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            return Ok(false);
+            return Ok(Some(LlamaModelState::Loading));
         }
         if health.status() != reqwest::StatusCode::OK {
             return Err(format!(
@@ -330,7 +357,7 @@ impl LlamaCppRouterClient {
             .await
             .map_err(|error| request_failure("llama.cpp model identity", &error))?;
         if models.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            return Ok(false);
+            return Ok(Some(LlamaModelState::Loading));
         }
         if models.status() != reqwest::StatusCode::OK {
             return Err(format!(
@@ -340,21 +367,22 @@ impl LlamaCppRouterClient {
         }
         let models =
             read_bounded_json(models, PROVIDER_CATALOG_BYTES, "llama.cpp model endpoint").await?;
-        dedicated_model_identity_ready(&models, identities)
+        Ok(Some(
+            match dedicated_model_identity_ready(&models, identities)? {
+                true => LlamaModelState::Loaded,
+                false => LlamaModelState::Loading,
+            },
+        ))
     }
 
-    pub async fn load_model(
-        &self,
-        endpoint: &str,
-        model_alias: &str,
-        deadline: tokio::time::Instant,
-    ) -> Result<(), String> {
+    /// Ask the router to load a model. It has no limit of its own: the caller
+    /// watches the router meanwhile.
+    pub async fn load_model(&self, endpoint: &str, model_alias: &str) -> Result<(), String> {
         let url = llama_cpp_router_model_load_url(endpoint);
         let response = self
             .http
             .for_url(&url)
             .post(&url)
-            .timeout(deadline.saturating_duration_since(tokio::time::Instant::now()))
             .json(&serde_json::json!({ "model": model_alias }))
             .send()
             .await
@@ -414,6 +442,14 @@ async fn router_reply(
     } else {
         format!("llama.cpp router failed to {action} model with HTTP status {status}: {reason}")
     })
+}
+
+/// What a llama.cpp server says about a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LlamaModelState {
+    Unloaded,
+    Loading,
+    Loaded,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -763,10 +799,7 @@ mod tests {
 
         let client = LlamaCppRouterClient::new(http);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let error = client
-            .load_model(&endpoint, "model", deadline)
-            .await
-            .unwrap_err();
+        let error = client.load_model(&endpoint, "model").await.unwrap_err();
         assert!(error.contains("HTTP status 500"), "{error}");
         assert!(error.contains("token: [redacted]"), "{error}");
         assert!(
@@ -774,7 +807,7 @@ mod tests {
             "{error}"
         );
         let error = client
-            .dedicated_model_ready(&endpoint, &["model"], deadline)
+            .dedicated_model_state(&endpoint, &["model"], deadline)
             .await
             .unwrap_err();
         assert!(error.contains("unexpected HTTP status 404"), "{error}");
@@ -952,18 +985,18 @@ mod tests {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
             assert_eq!(
                 client
-                    .dedicated_model_ready(&endpoint, &["/models/test.gguf"], deadline)
+                    .dedicated_model_state(&endpoint, &["/models/test.gguf"], deadline)
                     .await,
-                Ok(false)
+                Ok(Some(LlamaModelState::Loading))
             );
             assert_eq!(
                 client
-                    .dedicated_model_ready(&endpoint, &["/models/test.gguf"], deadline)
+                    .dedicated_model_state(&endpoint, &["/models/test.gguf"], deadline)
                     .await,
-                Ok(true)
+                Ok(Some(LlamaModelState::Loaded))
             );
             assert!(client
-                .dedicated_model_ready(&endpoint, &["/models/wrong.gguf"], deadline)
+                .dedicated_model_state(&endpoint, &["/models/wrong.gguf"], deadline)
                 .await
                 .is_err());
             stop.send(()).unwrap();

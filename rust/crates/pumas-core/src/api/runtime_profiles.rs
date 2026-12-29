@@ -93,7 +93,8 @@ impl PumasApi {
     /// Reserve one model operation for an exact owned router generation.
     ///
     /// Busy or uncertain sessions reject immediately. Dropping an armed operation
-    /// requires an explicit profile stop/restart before another model mutation.
+    /// requires an explicit profile stop/restart before another model mutation,
+    /// except for a load the router later tells the outcome of.
     pub fn begin_owned_router_model_operation(
         &self,
         profile_id: &RuntimeProfileId,
@@ -104,6 +105,30 @@ impl PumasApi {
             .runtime_profile_service
             .process_owner
             .begin_router_model_operation(profile_id, expected)
+    }
+
+    /// Take a router back into use after a load with an unknown outcome, for one
+    /// who just heard from this router what state `model_id` is in. `owned` is
+    /// its process, when Pumas started it.
+    pub fn settle_router_load(
+        &self,
+        profile_id: &RuntimeProfileId,
+        owned: Option<&crate::runtime_profiles::OwnedRuntimeProfileObservation>,
+        model_id: &str,
+    ) -> Result<()> {
+        self.try_primary()?;
+        let primary = self.primary();
+        let all_settled = match owned {
+            Some(owned) => primary
+                .runtime_profile_service
+                .process_owner
+                .settle_router_load(profile_id, owned, |unsettled| unsettled == model_id)?,
+            None => true,
+        };
+        primary
+            .serving_service
+            .settle_unknown_load(profile_id, model_id, all_settled);
+        Ok(())
     }
 
     /// Observe the retained process identity of a managed binary profile.
@@ -225,10 +250,15 @@ impl PumasApi {
         profile_id: RuntimeProfileId,
     ) -> Result<RuntimeProfileMutationResponse> {
         self.try_primary()?;
-        self.primary()
-            .runtime_profile_service
-            .delete_profile(profile_id)
-            .await
+        let primary = self.primary();
+        let service = &primary.runtime_profile_service;
+        let deleted = service.delete_profile(profile_id.clone()).await?;
+        if deleted.success {
+            // Nothing is left to say about what ran there.
+            let serving = &primary.serving_service;
+            serving.record_profile_unavailable(&profile_id).await;
+        }
+        Ok(deleted)
     }
 
     pub async fn set_model_runtime_route(

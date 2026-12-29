@@ -11,10 +11,13 @@ mod gateway_alias;
 mod observation;
 mod operation;
 use observation::refresh_endpoint;
+mod load_plan;
 pub mod parallel_requests;
 mod placement;
 pub mod request_capacity;
 mod run_options;
+pub(crate) use load_plan::{choose_profile, load_needs};
+pub use load_plan::{LoadNeeds, ProfileChoice};
 pub use operation::ServingLoadOperation;
 use operation::ServingState;
 pub use parallel_requests::{

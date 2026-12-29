@@ -1,6 +1,6 @@
 //! Generation-fenced router projections; observation never settles a load receipt.
 use super::{bump_snapshot_cursor, ServingService};
-use crate::models::{RouterObservationState, RouterProfileSyncStatus};
+use crate::models::{RouterCatalogState, RouterObservationState, RouterProfileSyncStatus};
 use crate::models::{
     RuntimeProfileId, ServedModelLoadState, ServingEndpointMode, ServingEndpointStatus,
     ServingStatusSnapshot,
@@ -38,11 +38,12 @@ impl ServingService {
                 if row.profile_id != *profile_id || state.reserves_target(&row) {
                     continue;
                 }
-                if let Some(existing) = before.served_models.iter().find(|existing| {
+                let existing = before.served_models.iter().find(|existing| {
                     existing.profile_id == row.profile_id
                         && existing.model_id == row.model_id
                         && existing.provider == row.provider
-                }) {
+                });
+                if let Some(existing) = existing {
                     row.model_alias = existing.model_alias.clone();
                     row.device_mode = existing.device_mode;
                     row.device_id = existing.device_id.clone();
@@ -51,6 +52,10 @@ impl ServingService {
                     row.context_size = existing.context_size;
                     row.keep_loaded = existing.keep_loaded;
                     row.loaded_at = existing.loaded_at.clone();
+                } else if let Some(start) = state.former_start(&row) {
+                    // That start ended without its model being published. Its
+                    // name still holds; how the model runs, the router says.
+                    row.model_alias = start.model_alias.clone();
                 }
                 state.retire_settled_failure(&row);
                 merged.push(row);
@@ -69,6 +74,36 @@ impl ServingService {
                 Ok(true)
             }
         }
+    }
+
+    /// The router was heard on a load whose outcome was unknown. `all_settled`:
+    /// nothing else about the router is uncertain.
+    pub(crate) fn settle_unknown_load(
+        &self,
+        profile_id: &RuntimeProfileId,
+        model_id: &str,
+        all_settled: bool,
+    ) {
+        let cursor = {
+            let mut state = self.state.lock().expect("serving state poisoned");
+            let mut changed = state.settle_unknown_load(profile_id, model_id);
+            let profiles = &mut state.snapshot.router_profiles;
+            let sync = profiles.iter_mut().find(|sync| {
+                sync.profile_id == *profile_id
+                    && sync.catalog_state == RouterCatalogState::Uncertain
+            });
+            if let Some(sync) = sync.filter(|_| all_settled) {
+                // What it holds is observed next.
+                sync.catalog_state = RouterCatalogState::Current;
+                changed = true;
+            }
+            if !changed {
+                return;
+            }
+            bump_snapshot_cursor(&mut state.snapshot);
+            state.snapshot.cursor.clone()
+        };
+        self.publish_feed(ServingStatusUpdateFeed::snapshot_required(cursor));
     }
 
     pub(crate) fn publish_router_sync(
@@ -204,5 +239,32 @@ mod tests {
         snapshot.router_profiles[0].catalog_state = RouterCatalogState::Pending;
         snapshot.router_profiles[0].observation_state = RouterObservationState::Current;
         assert!(snapshot.router_profiles[0].is_observation_current());
+    }
+
+    /// Whoever hears from the router first is served at once. Waiting for the
+    /// observer to look again would refuse the request that asked.
+    #[test]
+    fn a_router_that_told_is_no_longer_uncertain() {
+        let serving =
+            ServingService::with_provider_registry(crate::providers::ProviderRegistry::builtin());
+        let profile = RuntimeProfileId::parse("router").unwrap();
+        let sync = RouterProfileSyncStatus {
+            profile_id: profile.clone(),
+            generation: 1,
+            observation_state: RouterObservationState::Unavailable,
+            catalog_state: RouterCatalogState::Uncertain,
+            pending_model_ids: Vec::new(),
+            last_error: None,
+        };
+        set_sync(&mut serving.state.lock().unwrap().snapshot, sync);
+        let state = || {
+            let state = serving.state.lock().unwrap();
+            state.snapshot.router_profiles[0].catalog_state
+        };
+        // Something else about it is uncertain too.
+        serving.settle_unknown_load(&profile, "a", false);
+        assert_eq!(state(), RouterCatalogState::Uncertain);
+        serving.settle_unknown_load(&profile, "a", true);
+        assert_eq!(state(), RouterCatalogState::Current);
     }
 }

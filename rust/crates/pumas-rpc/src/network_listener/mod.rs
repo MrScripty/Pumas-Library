@@ -12,6 +12,7 @@
 mod accept;
 mod addresses;
 mod admission;
+pub(crate) use admission::{IN_FLIGHT, IN_FLIGHT_PER_KEY};
 mod advice;
 mod batches;
 mod certificate;
@@ -914,4 +915,4 @@ fn describe(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

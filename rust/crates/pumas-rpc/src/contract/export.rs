@@ -1204,6 +1204,12 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         NetworkEndpointOutcome,
         SetNetworkEndpointParams,
         UseNetworkCertificateParams,
+        // The request scheduler (ADR 0021).
+        RequestSchedulerOutcome,
+        SetRequestSchedulerParams,
+        SetKeyMayLoadParams,
+        CancelWaitingRequestParams,
+        ForgetModelRunParams,
         ConnectorsOutcome,
         ConnectorStatusParams,
         ConnectorStatusOutcome,

@@ -96,6 +96,7 @@ import {
   type SetAccessSettingsParams,
   type SetNetworkEndpointParams,
   type UseNetworkCertificateParams,
+  type SetRequestSchedulerParams,
   type BudgetInput,
   type UsageReportQuery,
 } from './desktop-contract';
@@ -906,6 +907,11 @@ const electronAPI = {
   set_network_endpoint: (change: SetNetworkEndpointParams) => apiCall('set_network_endpoint', change),
   create_network_certificate: () => apiCall('create_network_certificate'),
   use_network_certificate: (certificate: UseNetworkCertificateParams) => apiCall('use_network_certificate', certificate),
+  get_request_scheduler: () => apiCall('get_request_scheduler'),
+  set_request_scheduler: (change: SetRequestSchedulerParams) => apiCall('set_request_scheduler', change),
+  set_key_may_load: (keyId: string, mayLoad: boolean) => apiCall('set_key_may_load', { key_id: keyId, may_load: mayLoad }),
+  cancel_waiting_request: (id: number) => apiCall('cancel_waiting_request', { id }),
+  forget_model_run: (modelId: string, profileId: string) => apiCall('forget_model_run', { model_id: modelId, profile_id: profileId }),
 
   // ========================================
   // Window Controls (Electron-specific)

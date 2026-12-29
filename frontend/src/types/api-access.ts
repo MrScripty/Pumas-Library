@@ -19,4 +19,8 @@ export type {
   NetworkEndpointStatus,
   SetNetworkEndpointParams as SetNetworkEndpointRequest,
   UseNetworkCertificateParams as UseNetworkCertificateRequest,
+  RequestSchedulerOutcome as RequestSchedulerResponse,
+  RequestSchedulerSettings,
+  RequestSchedulerState,
+  SetRequestSchedulerParams as SetRequestSchedulerRequest,
 } from '@pumas/desktop-contract';

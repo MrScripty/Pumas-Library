@@ -18,9 +18,11 @@ async fn serving_test_state() -> (TempDir, AppState) {
         &api.launcher_data_dir(),
         api.secret_store(),
     );
+    let request_scheduler = crate::request_scheduler::RequestScheduler::open(&api.metadata_dir());
     (
         temp_dir,
         AppState {
+            request_scheduler,
             #[cfg(feature = "s3")]
             s3_imports: crate::s3_imports::S3Imports::unavailable(),
             shutdown_request: crate::server::ShutdownRequest::default(),

@@ -3342,6 +3342,7 @@ dependencies = [
  "native-tls",
  "pumas-app-manager",
  "pumas-library",
+ "pumas-scheduler",
  "rcgen",
  "reqwest",
  "rusqlite",
@@ -3363,6 +3364,13 @@ dependencies = [
  "turbojpeg",
  "url",
  "x509-parser",
+]
+
+[[package]]
+name = "pumas-scheduler"
+version = "0.9.1"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

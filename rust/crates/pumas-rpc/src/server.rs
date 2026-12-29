@@ -49,6 +49,9 @@ use tracing::info;
 
 pub(crate) const MAX_IN_FLIGHT_RPC_REQUESTS: usize = 64;
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// Requests that each `/scheduler` route answers at once.
+#[cfg(feature = "inference-plugins")]
+const SCHEDULER_REQUESTS: usize = 4;
 #[cfg(feature = "inference-plugins")]
 const GATEWAY_PROXY_TIMEOUT: Duration = Duration::from_secs(120);
 #[cfg(feature = "inference-plugins")]
@@ -177,6 +180,10 @@ pub struct AppState {
     /// exists.
     #[cfg(feature = "inference-plugins")]
     pub(crate) network: crate::network_listener::NetworkSlot,
+    /// Loads models that requests wait for, when the owner turned it on
+    /// (ADR 0021).
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) request_scheduler: crate::request_scheduler::RequestScheduler,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -436,6 +443,8 @@ pub(crate) async fn start_server_with_startup(
     )?;
     let route_identity =
         crate::discovery::HttpRouteIdentity::try_from(advertisement.description())?;
+    #[cfg(feature = "inference-plugins")]
+    let request_scheduler = crate::request_scheduler::RequestScheduler::open(&api.metadata_dir());
     let (catalog_projection, catalog_worker) = CatalogProjection::start(MAX_IN_FLIGHT_RPC_REQUESTS);
     let shutdown_request = stop;
     let shutdown_signal = shutdown_request.signal.clone();
@@ -484,6 +493,8 @@ pub(crate) async fn start_server_with_startup(
         remote_providers,
         #[cfg(feature = "inference-plugins")]
         network: Default::default(),
+        #[cfg(feature = "inference-plugins")]
+        request_scheduler,
     });
     // Closed until `ServerHandle::start_network_access`.
     #[cfg(feature = "inference-plugins")]
@@ -541,6 +552,9 @@ pub(crate) async fn start_server_with_startup(
         let shutdown = shutdown_request.clone();
         tokio::spawn(async move { providers.run(shutdown.requested()).await })
     };
+    // Loads the models requests wait for, one at a time.
+    #[cfg(feature = "inference-plugins")]
+    let request_scheduler_worker = tokio::spawn(crate::request_scheduler::drive(state.clone()));
 
     // Configure CORS for local development and packaged renderer diagnostics.
     let cors = CorsLayer::new()
@@ -560,7 +574,17 @@ pub(crate) async fn start_server_with_startup(
             ),
             axum::http::HeaderName::from_static(pumas_library::usage::APP_HEADER),
             axum::http::HeaderName::from_static(pumas_library::usage::GROUP_HEADER),
+            #[cfg(feature = "inference-plugins")]
+            axum::http::HeaderName::from_static(crate::request_scheduler::MAX_WAIT_HEADER),
+            #[cfg(feature = "inference-plugins")]
+            axum::http::HeaderName::from_static(crate::request_scheduler::LOAD_HEADER),
         ]);
+    #[cfg(feature = "inference-plugins")]
+    let cors = cors.expose_headers([
+        header::RETRY_AFTER,
+        axum::http::HeaderName::from_static(crate::request_scheduler::WAITED_HEADER),
+        axum::http::HeaderName::from_static(crate::request_scheduler::LOADED_HEADER),
+    ]);
 
     // Build the router
     let app = Router::new()
@@ -668,6 +692,25 @@ pub(crate) async fn start_server_with_startup(
     let gateway = crate::gateway_admission::admitted(inference, artifacts);
     #[cfg(feature = "inference-plugins")]
     let app = app.merge(gateway);
+    // Outside the gateway's admission, so the queue can be read, and a wait
+    // ended, while the gateway is full.
+    #[cfg(feature = "inference-plugins")]
+    let app = app.merge(
+        Router::new()
+            .route(
+                "/scheduler/status",
+                get(crate::request_scheduler::handle_status),
+            )
+            .route(
+                "/scheduler/requests/{id}",
+                axum::routing::delete(crate::request_scheduler::handle_cancel),
+            )
+            .layer(ConcurrencyLimitLayer::new(SCHEDULER_REQUESTS))
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                crate::access::authenticate,
+            )),
+    );
 
     // After every route: unknown paths and methods are refused with a reason.
     let app = app
@@ -770,6 +813,9 @@ pub(crate) async fn start_server_with_startup(
                 // Quitting drains shared calls before connectors stop.
                 if let Some(connectors) = state.connectors.get() {
                     connectors.shutdown().await;
+                }
+                if let Err(error) = request_scheduler_worker.await {
+                    tracing::warn!(%error, "the request scheduler did not stop cleanly");
                 }
                 if let Err(error) = remote_providers_worker.await {
                     tracing::warn!(%error, "the cloud provider worker did not stop cleanly");

@@ -62,7 +62,6 @@ async fn router_endpoint_after_launch_waits_for_delayed_readiness() {
             RouterReadiness {
                 model_id: &request.model_id,
                 deadline: tokio::time::Instant::now() + Duration::from_secs(2),
-                require_loaded: false,
             },
             || Ok(true),
             || Ok(true),
@@ -294,8 +293,13 @@ async fn model_load_case(
                         }),
                     ));
                 }
-                let body = if catalog == "eventually-loaded" {
-                    if count == 0 { r#"{"data":[{"id":"models/example.gguf","status":{"value":"loading"}}]}"# }
+                let loading = match catalog {
+                    "eventually-loaded" => Some(1),
+                    "loaded-after-five" => Some(5),
+                    _ => None,
+                };
+                let body = if let Some(loading) = loading {
+                    if count < loading { r#"{"data":[{"id":"models/example.gguf","status":{"value":"loading"}}]}"# }
                     else { r#"{"data":[{"id":"models/example.gguf","status":{"value":"loaded"}}]}"# }
                 } else { catalog };
                 axum::response::Response::new(axum::body::Body::from(body))
@@ -310,23 +314,21 @@ async fn model_load_case(
     let check = async {
         let client = crate::provider_clients::LlamaCppRouterClient::new(reqwest::Client::new());
         let request = request();
-        let budget =
-            if slow_body || catalog.contains("unloaded") || catalog.contains("perpetual-loading") {
-                Duration::from_millis(40)
-            } else {
-                Duration::from_secs(2)
-            };
+        let budget = if slow_body || catalog.contains("unloaded") {
+            Duration::from_millis(40)
+        } else if catalog == "loaded-after-five" {
+            Duration::from_millis(600)
+        } else {
+            Duration::from_secs(2)
+        };
         let result = load_router_model(
             &client,
             &endpoint,
             &request,
-            RouterReadiness {
-                model_id: &request.model_id,
-                deadline: tokio::time::Instant::now() + budget,
-                require_loaded: true,
-            },
-            || Ok(owned),
-            || Ok(listener_owned),
+            &request.model_id,
+            budget,
+            std::future::pending(),
+            || Ok(owned && listener_owned),
         )
         .await;
         stop.send(()).unwrap();
@@ -405,17 +407,68 @@ async fn router_load_refuses_mutation_without_owner_or_listener_and_bounds_body(
     assert_eq!(posts, 1);
 }
 
+/// How a load ends that the router tells about every ten seconds, in simulated
+/// time, and after how many seconds.
+fn followed(
+    told: impl Fn(u64) -> Result<Option<LlamaModelState>, String>,
+) -> (Result<(), String>, u64) {
+    let start = tokio::time::Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut watch = LoadWatch::new(LOAD_SILENCE, start);
+    watch.accepted(at(1));
+    let end = (10..10_000)
+        .step_by(10)
+        .find_map(|seconds| Some((watch.ended(at(seconds), told(seconds))?, seconds)));
+    end.expect("a load ends")
+}
+
+#[test]
+fn a_load_may_take_as_long_as_the_router_says_that_it_goes_on() {
+    use LlamaModelState::{Loaded, Loading};
+    let well = followed(|at| Ok(Some(if at < 400 { Loading } else { Loaded })));
+    assert_eq!(well, (Ok(()), 400));
+    let badly = followed(|at| match at {
+        ..=400 => Ok(Some(Loading)),
+        _ => Err("it failed to load".into()),
+    });
+    assert_eq!(badly, (Err("it failed to load".into()), 410));
+    // Too busy to answer now and then.
+    let busy = followed(|at| match at {
+        400.. => Ok(Some(Loaded)),
+        _ if at.is_multiple_of(50) => Ok(Some(Loading)),
+        _ => Ok(None),
+    });
+    assert_eq!(busy, (Ok(()), 400));
+}
+
+#[test]
+fn a_load_ends_when_the_router_gives_no_sign_of_it() {
+    use LlamaModelState::{Loaded, Loading, Unloaded};
+    for silent in [None, Some(Unloaded)] {
+        let (ended, at) = followed(|at| Ok(if at <= 400 { Some(Loading) } else { silent }));
+        assert!(ended.unwrap_err().contains("no sign of loading"));
+        assert_eq!(at, 400 + LOAD_SILENCE.as_secs());
+    }
+    // What it says before it accepted the load is about an earlier one.
+    let start = tokio::time::Instant::now();
+    let mut watch = LoadWatch::new(LOAD_SILENCE, start);
+    assert_eq!(watch.ended(start, Ok(Some(Loaded))), None);
+    watch.accepted(start);
+    assert_eq!(watch.ended(start, Ok(Some(Loaded))), Some(Ok(())));
+}
+
 #[tokio::test]
-async fn router_load_timeout_distinguishes_reachable_loading_model() {
-    let catalog = r#"{"note":"perpetual-loading","data":[{"id":"models/example.gguf","status":{"value":"loading"}}]}"#;
-    let (result, posts, reads) =
-        model_load_case(catalog, axum::http::StatusCode::OK, true, true, false).await;
-    assert_eq!(posts, 1);
-    assert!(reads > 0);
-    assert_eq!(
-        result.unwrap_err().message,
-        "llama.cpp router selected model did not become loaded before the deadline"
-    );
+async fn a_router_that_goes_on_loading_is_followed_past_the_time_it_may_be_silent() {
+    let (result, posts, reads) = model_load_case(
+        "loaded-after-five",
+        axum::http::StatusCode::OK,
+        true,
+        true,
+        false,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!((posts, reads), (1, 6));
 }
 
 #[tokio::test]
@@ -473,7 +526,6 @@ async fn router_b9090_unloaded_failed_catalog_is_ready_before_explicit_load() {
             RouterReadiness {
                 model_id: &request.model_id,
                 deadline: tokio::time::Instant::now() + Duration::from_secs(1),
-                require_loaded: false,
             },
             || Ok(true),
             || Ok(true),
@@ -485,12 +537,9 @@ async fn router_b9090_unloaded_failed_catalog_is_ready_before_explicit_load() {
                     &client,
                     &endpoint,
                     &request,
-                    RouterReadiness {
-                        model_id: &request.model_id,
-                        deadline: tokio::time::Instant::now() + Duration::from_secs(1),
-                        require_loaded: true,
-                    },
-                    || Ok(true),
+                    &request.model_id,
+                    Duration::from_secs(1),
+                    std::future::pending(),
                     || Ok(true),
                 )
                 .await
@@ -573,7 +622,6 @@ async fn router_context_preparation_reloads_once_before_one_load_and_runtime_pro
             RouterReadiness {
                 model_id: &request.model_id,
                 deadline,
-                require_loaded: false,
             },
             || Ok(true),
             || Ok(true),
@@ -598,12 +646,9 @@ async fn router_context_preparation_reloads_once_before_one_load_and_runtime_pro
             &client,
             &endpoint,
             &request,
-            RouterReadiness {
-                model_id: &request.model_id,
-                deadline,
-                require_loaded: true,
-            },
-            || Ok(true),
+            &request.model_id,
+            Duration::from_secs(5),
+            std::future::pending(),
             || Ok(true),
         )
         .await
@@ -620,6 +665,59 @@ async fn router_context_preparation_reloads_once_before_one_load_and_runtime_pro
     assert_eq!(events.iter().filter(|event| **event == "reload").count(), 1);
     assert_eq!(events.iter().filter(|event| **event == "load").count(), 1);
     assert_eq!(events.last(), Some(&"props"));
+}
+
+/// A stop is told to the router, unless the process that loaded is gone.
+#[tokio::test]
+async fn a_load_that_is_stopped_is_ended_in_its_router_only() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    for its_router_runs in [true, false] {
+        let unloaded = Arc::new(AtomicBool::new(false));
+        let (told, asked) = (unloaded.clone(), unloaded.clone());
+        let state = move || {
+            let state = ["loading", "unloaded"][usize::from(asked.load(Ordering::SeqCst))];
+            async move {
+                axum::Json(serde_json::json!({"data": [
+                    {"id": "models/example.gguf", "status": {"value": state}}
+                ]}))
+            }
+        };
+        let done = || async { axum::Json(serde_json::json!({"success": true})) };
+        let app = axum::Router::new()
+            .route("/v1/models", axum::routing::get(state))
+            .route("/models/load", axum::routing::post(done))
+            .route(
+                "/models/unload",
+                axum::routing::post(move || {
+                    told.store(true, Ordering::SeqCst);
+                    done()
+                }),
+            );
+        let (endpoint, stop, server) = mock_router(app).await;
+        let client = crate::provider_clients::LlamaCppRouterClient::new(reqwest::Client::new());
+        let request = request();
+        let stopped = AtomicBool::new(false);
+        let load = load_router_model(
+            &client,
+            &endpoint,
+            &request,
+            &request.model_id,
+            Duration::from_secs(60),
+            async {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                stopped.store(true, Ordering::SeqCst);
+                CalledOff::Stopped
+            },
+            || Ok(its_router_runs || !stopped.load(Ordering::SeqCst)),
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(20), load).await;
+        assert!(ended.unwrap().is_err());
+        assert_eq!(unloaded.load(Ordering::SeqCst), its_router_runs);
+        drop(client);
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    }
 }
 
 /// Serve `app` on a loopback port until the returned sender stops it.
@@ -656,7 +754,6 @@ async fn prepare_selected_context(
         RouterReadiness {
             model_id: "selected",
             deadline: tokio::time::Instant::now() + Duration::from_secs(2),
-            require_loaded: false,
         },
         || Ok(true),
         || Ok(true),
@@ -862,7 +959,7 @@ fn router_model_admission_preserves_explicit_uncertain_recovery() {
         router_operation_admission_message(&pumas_library::PumasError::Other(
             "Router model operation is busy".into(),
         )),
-        "llama.cpp router model operation is busy"
+        "this llama.cpp router is loading or unloading a model; wait until it is done, or stop that load"
     );
     assert_eq!(
         router_operation_admission_message(&pumas_library::PumasError::Other(
@@ -913,7 +1010,6 @@ async fn router_context_preparation_skips_matching_context_and_rejects_unconfirm
                 RouterReadiness {
                     model_id: "selected",
                     deadline: tokio::time::Instant::now() + Duration::from_secs(2),
-                    require_loaded: false,
                 },
                 || Ok(true),
                 || Ok(true),
@@ -941,11 +1037,7 @@ async fn router_context_preparation_skips_matching_context_and_rejects_unconfirm
 }
 
 /// Whether the router is released after a load failed with this catalog.
-async fn settled_after_failure(
-    row: &'static str,
-    out_of_time: bool,
-    ownership: impl Fn() -> bool,
-) -> bool {
+async fn settled_after_failure(row: &'static str, ownership: impl Fn() -> bool) -> bool {
     let app = axum::Router::new().route(
         "/v1/models",
         axum::routing::get(move || async move {
@@ -955,16 +1047,10 @@ async fn settled_after_failure(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
-    let now = tokio::time::Instant::now();
     let settled = failed_load_settled(
         &crate::provider_clients::LlamaCppRouterClient::new(reqwest::Client::new()),
         &endpoint,
         "models/example.gguf",
-        if out_of_time {
-            now
-        } else {
-            now + Duration::from_secs(5)
-        },
         || Ok(ownership()),
         || Ok(true),
     )
@@ -976,20 +1062,19 @@ async fn settled_after_failure(
 #[tokio::test]
 async fn a_failed_load_releases_the_router_only_when_the_model_is_known_to_be_unloaded() {
     let failed = r#"{"value":"unloaded","failed":true,"exit_code":1}"#;
-    assert!(settled_after_failure(failed, false, || true).await);
+    assert!(settled_after_failure(failed, || true).await);
     // The router refused the load without starting anything.
-    assert!(settled_after_failure(r#"{"value":"unloaded"}"#, false, || true).await);
+    assert!(settled_after_failure(r#"{"value":"unloaded"}"#, || true).await);
 
-    assert!(!settled_after_failure(r#"{"value":"loading"}"#, false, || true).await);
-    assert!(!settled_after_failure(failed, true, || true).await);
-    assert!(!settled_after_failure(failed, false, || false).await);
+    assert!(!settled_after_failure(r#"{"value":"loading"}"#, || true).await);
+    assert!(!settled_after_failure(failed, || false).await);
     // The process changed while the catalog was read.
     let asked = std::cell::Cell::new(0);
     let changes = || {
         asked.set(asked.get() + 1);
         asked.get() == 1
     };
-    assert!(!settled_after_failure(failed, false, changes).await);
+    assert!(!settled_after_failure(failed, changes).await);
 }
 
 /// A router someone else runs is served through with no llama.cpp installed

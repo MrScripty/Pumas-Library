@@ -6,6 +6,20 @@ use crate::{PumasError, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
+/// Whether the router says that a model is loaded or not, and not on its way.
+pub(super) fn load_is_over(value: &Value, model_id: &str) -> bool {
+    let rows = value.get("data").and_then(Value::as_array);
+    let mut states = rows
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("id").and_then(Value::as_str) == Some(model_id))
+        .map(|row| row.pointer("/status/value").and_then(Value::as_str));
+    matches!(
+        (states.next(), states.next()),
+        (Some(Some("loaded" | "unloaded")), None)
+    )
+}
+
 pub(super) fn decode(
     value: Value,
     preset: &[u8],

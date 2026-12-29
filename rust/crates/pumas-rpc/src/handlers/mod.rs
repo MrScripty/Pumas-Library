@@ -44,6 +44,8 @@ pub(crate) mod remote_providers;
 #[cfg(feature = "inference-plugins")]
 mod remote_requests;
 #[cfg(feature = "inference-plugins")]
+mod request_scheduler;
+#[cfg(feature = "inference-plugins")]
 pub(crate) mod runtime_probes;
 #[cfg(feature = "inference-plugins")]
 mod runtime_profiles;
@@ -57,6 +59,8 @@ mod serving_basalt;
 mod serving_llama_cpp;
 #[cfg(feature = "inference-plugins")]
 mod serving_llama_cpp_router;
+#[cfg(feature = "inference-plugins")]
+pub(crate) use serving_llama_cpp_router::{ask_router, RouterWord};
 #[cfg(feature = "inference-plugins")]
 mod serving_llama_cpp_shared;
 #[cfg(feature = "inference-plugins")]
@@ -142,7 +146,8 @@ pub use model_operations::{handle_capabilities, handle_model_operations, handle_
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
 #[cfg(feature = "inference-plugins")]
 pub(crate) use openai_gateway::{
-    openai_endpoint_name, openai_gateway_generates, served_model_list,
+    openai_endpoint_name, openai_gateway_generates, provider_supports_openai_gateway_endpoint,
+    served_model_list, wait_for_model,
 };
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
@@ -150,6 +155,10 @@ pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions}
 pub(crate) use openai_gateway_images::check as check_image_request;
 #[cfg(feature = "inference-plugins")]
 pub(crate) use openai_gateway_model_echo::{echo_in_json, SseModelEcho};
+#[cfg(feature = "inference-plugins")]
+pub(crate) use remote_requests::NO_RETRY;
+#[cfg(feature = "inference-plugins")]
+pub(crate) use serving::{request_with_effective_gateway_alias, serve_model};
 
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]
@@ -2417,6 +2426,22 @@ async fn dispatch_method(
         "use_network_certificate" => {
             boxed(|| network_endpoint::use_network_certificate(state, params)).await
         }
+        #[cfg(feature = "inference-plugins")]
+        "get_request_scheduler" => {
+            boxed(|| request_scheduler::get_request_scheduler(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "set_request_scheduler" => {
+            boxed(|| request_scheduler::set_request_scheduler(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "set_key_may_load" => boxed(|| request_scheduler::set_key_may_load(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "cancel_waiting_request" => {
+            boxed(|| request_scheduler::cancel_waiting_request(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "forget_model_run" => boxed(|| request_scheduler::forget_model_run(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
         #[cfg(feature = "inference-plugins")]

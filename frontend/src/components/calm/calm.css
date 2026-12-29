@@ -490,8 +490,8 @@
 .calm .list { border-top: 1px solid var(--rule-soft); list-style: none; margin: 0; padding: 0; }
 .calm .li { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; min-height: 48px; padding: 4px 8px 4px 10px; border-bottom: 1px solid var(--rule-soft); }
 .calm .li:hover { background: var(--shelf); }
-.calm .li .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 12px; align-items: center; white-space: nowrap; }
-.calm .li .meta span { display: inline-flex; align-items: center; gap: 4px; }
+.calm .li .meta, .calm .dr-foot .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 12px; align-items: center; white-space: nowrap; }
+.calm .li .meta span, .calm .dr-foot .meta span { display: inline-flex; align-items: center; gap: 4px; }
 .calm .empty { max-width: 460px; margin: 9vh auto 0; text-align: center; }
 .calm .empty .engine { margin: 0 auto 16px; width: 72px; height: 72px; }
 .calm .empty .engine img, .calm .empty .engine .engine-mark, .calm .empty .engine .mono-glyph { width: 52px; height: 52px; }

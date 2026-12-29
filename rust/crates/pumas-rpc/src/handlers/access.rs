@@ -293,6 +293,9 @@ pub(crate) async fn revoke_endpoint_key(
         .access_policy()?
         .revoke_endpoint_key(&params.key_id)
         .await;
+    if revoked.is_ok() {
+        state.request_scheduler.forget_key(&params.key_id);
+    }
     answer(match revoked {
         Ok(revoked) => EndpointKeyOutcome {
             success: true,

@@ -1,13 +1,15 @@
 //! User-directed model serving RPC handlers.
 
+use super::ask_router;
 use super::parse_params;
 use super::serving_llama_cpp::{serve_llama_cpp_model, unserve_llama_cpp_model};
 use super::serving_onnx::{serve_onnx_model, unserve_onnx_model};
 use crate::contract::{ServeModelParams, UnserveModelParams, ValidateModelServingConfigParams};
 use crate::server::AppState;
 use pumas_library::models::{
-    ModelServeError, ModelServeErrorCode, RuntimeProviderId, ServeModelRequest, ServeModelResponse,
-    ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot, UnserveModelResponse,
+    ModelServeError, ModelServeErrorCode, RuntimeProfileId, RuntimeProviderId, ServeModelRequest,
+    ServeModelResponse, ServedModelStatus, ServingEndpointMode, ServingStatusResponse,
+    ServingStatusSnapshot, UnserveModelRequest, UnserveModelResponse,
 };
 use pumas_library::{ProviderServingAdapterKind, ProviderUnloadBehavior};
 use serde::Deserialize;
@@ -93,6 +95,16 @@ pub(super) async fn serve_validated(
         return non_critical_failure_response(state, error).await;
     }
 
+    // An earlier load of it keeps its name until its router tells what became of
+    // it, which it may be able to by now. If not, the start is refused below.
+    for row in unknown_outcomes(state, &request.model_id, None).await? {
+        let here = row.profile_id == request.config.profile_id;
+        let mut earlier = request.clone();
+        earlier.config.profile_id = row.profile_id;
+        let _ = ask_router(state, &earlier, here).await;
+    }
+    let began = std::time::Instant::now();
+    let started = request.clone();
     let result = execute_serving_load(&state.api, request, async |request, operation| match state
         .provider_registry
         .get(request.config.provider)
@@ -140,6 +152,12 @@ pub(super) async fn serve_validated(
     })
     .await?;
     let mut response: ServeModelResponse = serde_json::from_value(result)?;
+    if response.loaded && response.load_error.is_none() {
+        state
+            .request_scheduler
+            .record_run(started, began.elapsed())
+            .await;
+    }
     if let Some(snapshot) = &mut response.snapshot {
         decorate_serving_snapshot(state, snapshot);
     }
@@ -180,6 +198,38 @@ where
 #[path = "serving_operation_tests.rs"]
 mod operation_tests;
 
+/// Wait for what runs on the profile, to stop it or unload from it. Nobody waits
+/// for llama.cpp: its loads take as long as they need, a stop is how the owner
+/// ends one, and it has no restart that could undo the stop.
+pub(super) async fn unless_llama_cpp(
+    state: &AppState,
+    profile_id: &RuntimeProfileId,
+) -> pumas_library::Result<Option<tokio::sync::OwnedMutexGuard<()>>> {
+    let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
+    let llama_cpp = profiles.profiles.iter().any(|profile| {
+        profile.profile_id == *profile_id && profile.provider == RuntimeProviderId::LlamaCpp
+    });
+    Ok(match llama_cpp {
+        true => None,
+        false => Some(state.trellis_runtimes.lifecycle(profile_id).await),
+    })
+}
+
+/// The loads of the model of which nobody knows what became.
+async fn unknown_outcomes(
+    state: &AppState,
+    model_id: &str,
+    profile_id: Option<&RuntimeProfileId>,
+) -> pumas_library::Result<Vec<ServedModelStatus>> {
+    let mut served = state.api.get_serving_status().await?.snapshot.served_models;
+    served.retain(|row| {
+        row.model_id == model_id.trim()
+            && profile_id.is_none_or(|id| *id == row.profile_id)
+            && crate::request_scheduler::outcome_unknown(row)
+    });
+    Ok(served)
+}
+
 pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: UnserveModelParams = parse_params("unserve_model", params)?;
     let find = || {
@@ -194,7 +244,7 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
     // restart runs the model has no served row, so an unserve that names no
     // profile learns the restart's profile from the restart record.
     let mut lifecycle = match &command.request.profile_id {
-        Some(profile_id) => Some(state.trellis_runtimes.lifecycle(profile_id).await),
+        Some(profile_id) => unless_llama_cpp(state, profile_id).await?,
         None => None,
     };
     let restarts_before = state
@@ -210,16 +260,36 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             .map(|served| served.profile_id.clone())
             .or_else(|| restarts_after.restarted_since(&restarts_before).cloned());
         if let Some(profile_id) = profile_id {
-            lifecycle = Some(state.trellis_runtimes.lifecycle(&profile_id).await);
+            lifecycle = unless_llama_cpp(state, &profile_id).await?;
             served = find().await?;
         }
     }
     let _lifecycle = lifecycle;
+    let mut stopped = false;
+    let mut unconfirmed = None;
+    if served.is_none() {
+        // It may still be loading.
+        let UnserveModelRequest {
+            model_id,
+            profile_id,
+            ..
+        } = &command.request;
+        let load = state.api.stop_serving_load(model_id, profile_id.as_ref());
+        if load.await? {
+            let unknown = unknown_outcomes(state, model_id, profile_id.as_ref());
+            stopped = unknown.await?.is_empty();
+            unconfirmed = (!stopped).then(|| {
+                "Pumas stopped waiting for the load, but the llama.cpp router did not confirm that it ended. The model may still use memory".to_owned()
+            });
+        }
+        // It can have ended well just before.
+        served = find().await?;
+    }
     let Some(served_status) = served else {
         return Ok(serde_json::to_value(UnserveModelResponse {
             success: true,
-            error: None,
-            unloaded: false,
+            error: unconfirmed,
+            unloaded: stopped,
             snapshot: Some(current_serving_snapshot(state).await?),
         })?);
     };
@@ -313,7 +383,7 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
     }
 }
 
-async fn request_with_effective_gateway_alias(
+pub(crate) async fn request_with_effective_gateway_alias(
     state: &AppState,
     mut request: ServeModelRequest,
 ) -> pumas_library::Result<ServeModelRequest> {

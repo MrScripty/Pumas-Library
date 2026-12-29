@@ -361,6 +361,70 @@ async fn an_unconfirmed_reload_survives_a_reconnect_inside_its_window_and_settle
     fixture.owner.stop(&id).await.unwrap();
 }
 
+/// What the router says about the model ends an uncertainty about its load, and
+/// no other.
+#[tokio::test]
+async fn a_load_with_an_unknown_outcome_settles_once_the_router_tells_it() {
+    use crate::models::RouterCatalogState;
+    let fixture = Fixture::new();
+    let (serving, _library, id, receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    let root = fixture.root.path();
+    let uncertain = |s: &crate::models::ServingStatusSnapshot| {
+        s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
+    };
+    let begin = || fixture.owner.begin_router_model_operation(&id, &receipt);
+    let start = crate::models::ServeModelRequest {
+        model_id: "model/a".into(),
+        config: serde_json::from_value(serde_json::json!({
+            "provider": "llama_cpp", "profile_id": id, "device_mode": "cpu",
+            "keep_loaded": true, "model_alias": "quick",
+        }))
+        .unwrap(),
+    };
+    for (told, loaded) in [("loaded", 1), ("unloaded", 0)] {
+        publish(root, response("unloaded"));
+        wait_snapshot(&serving, |s| s.served_models.is_empty()).await;
+        let load = serving.begin_load(&start).unwrap();
+        publish(root, response("loading"));
+        let mut operation = begin().unwrap();
+        operation.mark_loading("model/a").unwrap();
+        // Whoever started it left.
+        drop((operation, load));
+        // Still on its way, so nothing is settled.
+        wait_snapshot(&serving, uncertain).await;
+        assert!(begin().is_err());
+        publish(root, response(told));
+        let settled = wait_snapshot(&serving, |s| {
+            s.router_profiles[0].observation_state == RouterObservationState::Current
+        })
+        .await;
+        assert_eq!(settled.endpoint.model_count, loaded, "{told}");
+        // Its row says so too, without a person, and keeps the model's name.
+        let row = &settled.served_models[0];
+        assert_eq!(row.model_alias.as_deref(), Some("quick"), "{told}");
+        let code = row.last_error.as_ref().map(|error| error.code);
+        let (state, reason) = match loaded {
+            1 => (ServedModelLoadState::Loaded, None),
+            _ => (
+                ServedModelLoadState::Failed,
+                Some(crate::models::ModelServeErrorCode::ProviderLoadFailed),
+            ),
+        };
+        assert_eq!((row.load_state, code), (state, reason), "{told}");
+        begin().unwrap().finish().unwrap();
+    }
+    // Another doubt than about a load is not for the router to end.
+    let mut operation = begin().unwrap();
+    operation.mark_loading("model/a").unwrap();
+    operation.mark_mutating().unwrap();
+    drop(operation);
+    wait_snapshot(&serving, uncertain).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(begin().is_err());
+    fixture.owner.stop(&id).await.unwrap();
+}
+
 #[tokio::test]
 async fn an_unconfirmed_reload_whose_window_passes_during_a_reconnect_is_uncertain() {
     use crate::models::RouterCatalogState;

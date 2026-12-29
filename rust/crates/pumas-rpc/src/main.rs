@@ -40,10 +40,14 @@ mod public_text;
 mod request_record;
 #[cfg(feature = "inference-plugins")]
 mod request_rules;
+#[cfg(feature = "inference-plugins")]
+mod request_scheduler;
 #[cfg(feature = "s3")]
 mod s3_imports;
 #[cfg(feature = "s3")]
 mod s3_sources;
+#[cfg(feature = "inference-plugins")]
+mod saved_file;
 #[cfg(feature = "inference-plugins")]
 mod sd_cpp_runtime;
 mod server;

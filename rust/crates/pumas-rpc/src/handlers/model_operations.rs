@@ -35,6 +35,7 @@ use super::openai_gateway::{self, AccessTo, OpenAiServedModelLookup};
 use super::remote_models;
 use crate::access::{self, Caller};
 use crate::request_record::{self, Ending, RequestRecord};
+use crate::request_scheduler::Hints;
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
     body::{to_bytes, Bytes},
@@ -115,12 +116,18 @@ pub(crate) async fn files_for(
     // The request's record is told by whoever answers it.
     let mut found = find(&caller.principal().clone().into()).await;
     if matches!(found, Ok(OpenAiServedModelLookup::Denied(_))) {
-        found = find(caller).await;
+        // It may be a model that is loaded when it is asked for.
+        let operation = &operation;
+        let access = AccessTo { caller, operation };
+        let profile = text("profile");
+        let endpoint = openai_gateway::endpoint_of(path);
+        found = openai_gateway::select_served_model(state, access, model, profile, endpoint).await;
     }
     match found {
         Ok(OpenAiServedModelLookup::Denied(denial)) => {
             refused(ErrorCode::AccessDenied, denial.reason)
         }
+        Ok(OpenAiServedModelLookup::Refused(refusal)) => refused(refusal.code, refusal.reason),
         Ok(OpenAiServedModelLookup::Remote(_)) => FilesFor::Cloud,
         _ => FilesFor::Runtime,
     }
@@ -132,11 +139,14 @@ enum Selected {
     Remote(Box<DiscoveredRemoteModel>),
 }
 
+/// The model of that name. With `wait_for` it is for a request, which may wait
+/// for one that is not loaded, for one of these operations (empty: for any).
 async fn named(
     state: &AppState,
     caller: &Caller,
     model: &str,
     profile: Option<&str>,
+    wait_for: Option<&[pumas_library::access::OperationName]>,
 ) -> Result<Selected, Rejection> {
     let target = match profile {
         Some(profile) => format!("model \"{model}\" on profile \"{profile}\""),
@@ -147,7 +157,23 @@ async fn named(
         caller,
         operation: &[],
     };
-    match openai_gateway::find_selected_served_model(state, access, model, profile).await {
+    let mut found = openai_gateway::find_for_request(state, access, model, profile).await;
+    if let (
+        Some(operation),
+        Ok(OpenAiServedModelLookup::NotFound | OpenAiServedModelLookup::Denied(_)),
+    ) = (wait_for, &found)
+    {
+        // It is loaded only for what the caller may have it do.
+        let access = AccessTo { caller, operation };
+        let waited = openai_gateway::select_served_model(state, access, model, profile, None).await;
+        if !matches!(
+            waited,
+            Ok(OpenAiServedModelLookup::NotFound | OpenAiServedModelLookup::Denied(_))
+        ) {
+            found = waited;
+        }
+    }
+    match found {
         Ok(OpenAiServedModelLookup::Found(model)) => Ok(Selected::Local(model)),
         Ok(OpenAiServedModelLookup::Remote(model)) => Ok(Selected::Remote(model)),
         Ok(OpenAiServedModelLookup::NotFound) => Err(Rejection::new(
@@ -163,6 +189,9 @@ async fn named(
         )),
         Ok(OpenAiServedModelLookup::Denied(denial)) => {
             Err(Rejection::new(ErrorCode::AccessDenied, denial.reason))
+        }
+        Ok(OpenAiServedModelLookup::Refused(refusal)) => {
+            Err(Rejection::new(refusal.code, refusal.reason))
         }
         Err(_) => Err(Rejection::new(
             ErrorCode::CapabilityUnavailable,
@@ -192,7 +221,15 @@ pub async fn handle_capabilities(
         Ok(policy) => policy,
         Err(rejection) => return reject(None, rejection),
     };
-    let served = match named(&state, &caller, &query.model, query.profile.as_deref()).await {
+    let served = match named(
+        &state,
+        &caller,
+        &query.model,
+        query.profile.as_deref(),
+        None,
+    )
+    .await
+    {
         Ok(Selected::Local(model)) => model,
         Ok(Selected::Remote(model)) => {
             let described = remote_models::capabilities(&state, &model, &policy, &caller);
@@ -430,7 +467,10 @@ pub(super) async fn rpc(
             let mut caller = Caller::owner();
             let record = state.api.usage_ledger().ok().map(|ledger| {
                 let start = request_record::start(&state, &caller, "rpc", None);
-                RequestRecord::begin(&ledger, start)
+                let record = RequestRecord::begin(&ledger, start);
+                let signal = disconnect.as_ref().map(|Extension(signal)| signal.clone());
+                record.slot().set_hints(Hints::none(signal));
+                record
             });
             if let Some(record) = record.clone() {
                 caller = caller.with_record(record);
@@ -520,12 +560,17 @@ pub(crate) fn enum_name(value: &impl serde::Serialize) -> String {
         .unwrap_or_default()
 }
 
-fn status_for(code: ErrorCode) -> StatusCode {
+pub(super) fn status_for(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::ModelNotFound => StatusCode::NOT_FOUND,
         ErrorCode::AmbiguousModel | ErrorCode::AmbiguousOperation => StatusCode::CONFLICT,
         ErrorCode::UnsupportedModality => StatusCode::UNPROCESSABLE_ENTITY,
-        ErrorCode::CapabilityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::CapabilityUnavailable
+        | ErrorCode::QueueFull
+        | ErrorCode::WaitExpired
+        | ErrorCode::ModelDoesNotFit
+        | ErrorCode::Cancelled => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::LoadFailed | ErrorCode::LoadOutcomeUnknown => StatusCode::BAD_GATEWAY,
         ErrorCode::RequestLimit => StatusCode::PAYLOAD_TOO_LARGE,
         ErrorCode::TransportLost => StatusCode::BAD_GATEWAY,
         ErrorCode::BudgetExceeded => StatusCode::PAYMENT_REQUIRED,
@@ -670,7 +715,8 @@ async fn operate(
         Err(rejection) => return reject(id, rejection),
     };
     let (model, profile) = (request.model.as_str(), request.profile.as_deref());
-    let served = match named(&state, caller, model, profile).await {
+    let operation = requested_operation(&request);
+    let served = match named(&state, caller, model, profile, Some(&operation)).await {
         Ok(Selected::Local(model)) => model,
         Ok(Selected::Remote(model)) => {
             return remote::run(&state, caller, disconnect, request, image_body, &model).await
@@ -1048,6 +1094,17 @@ async fn decode_audio_files(
     Ok(())
 }
 
+/// The names of the operation a request states; none when it leaves that to its
+/// input and output.
+fn requested_operation(
+    request: &modality::ModalityRequest,
+) -> Vec<pumas_library::access::OperationName> {
+    request
+        .capability
+        .map(access::capability_names)
+        .unwrap_or_default()
+}
+
 /// Whether the served model can do what `request` asks for, and the caller may
 /// use it for that.
 async fn may_run(
@@ -1057,7 +1114,9 @@ async fn may_run(
     request: modality::ModalityRequest,
 ) -> Result<(), Rejection> {
     request.validate()?;
-    let served = named(state, caller, &request.model, request.profile.as_deref()).await?;
+    let operation = requested_operation(&request);
+    let (model, profile) = (request.model.as_str(), request.profile.as_deref());
+    let served = named(state, caller, model, profile, Some(&operation)).await?;
     let policy = access_policy(state)?;
     let decide = |capability| {
         let operation = access::capability_names(capability);

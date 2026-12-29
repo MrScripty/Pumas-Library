@@ -8,6 +8,7 @@ export type CalmView =
   | { kind: 'sharing' }
   | { kind: 'cloud' }
   | { kind: 'access' }
+  | { kind: 'requests' }
   | { kind: 'usage' }
   | { kind: 'engine'; provider: RuntimeProviderId };
 

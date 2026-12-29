@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Models can be loaded when a request asks for them
+  ([#471](https://github.com/MrScripty/Pumas-Library/issues/471)). It is off until
+  you turn it on, on the new Requests page. A request for a library model that is
+  not loaded then waits while Pumas loads it, with the settings it last ran with.
+  All requests for a model share one load, and a load that takes longer than a
+  request may wait goes on for the next one. A model that does not fit in the
+  memory that is free, or whose drive is away, is refused with the reason. Nothing
+  is unloaded to make room, a failed load is not repeated by itself, and no request
+  is moved to another model. An endpoint key may cause loads only when you allow
+  it. The page shows what loads, runs and waits, and cancels a wait.
 - Community Tokens installs from the ready-made program on communitytokens.org,
   on Linux, macOS and Windows, and no longer needs git or Go. Pumas checks it
   against the SHA-256 in the site's checksum file, which guards against a broken
@@ -308,6 +318,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A large model on llama.cpp may take as long to load as it needs. Pumas gave up
+  after 60 or 180 seconds although the server was still loading it, and left a
+  router's model with an unknown outcome until its profile was stopped. Now the
+  load is followed while the server says that it goes on, and given up after
+  60 seconds without a sign. You see how long a model has been loading, and can
+  stop the load. Unloading another model from the same router while it loads one
+  is refused with that reason instead of waiting. When a router that fell silent answers again, Pumas sees by
+  itself whether the model is loaded.
 - In a narrow window the page no longer gets wider than the window, which hid the
   close button and the ends of lines.
 - Cancelling many downloads at the same time no longer fails when Pumas is busy.

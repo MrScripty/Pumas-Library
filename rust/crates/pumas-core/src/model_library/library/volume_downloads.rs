@@ -370,7 +370,9 @@ impl ModelLibrary {
                     .into_iter()
                     .filter_map(std::result::Result::ok)
                     .filter(|entry| entry.file_name() != ".pumas_download")
-                    .filter_map(|entry| entry.metadata().ok())
+                    // Asked of the file itself: Windows' folder listing lags
+                    // behind for one that is being written.
+                    .filter_map(|entry| std::fs::symlink_metadata(entry.path()).ok())
                     .filter(|metadata| metadata.is_file())
                     .map(|metadata| metadata.len())
                     .sum();

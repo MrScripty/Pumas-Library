@@ -6,8 +6,9 @@ use super::serving_onnx::{serve_onnx_model, unserve_onnx_model};
 use crate::contract::{ServeModelParams, UnserveModelParams, ValidateModelServingConfigParams};
 use crate::server::AppState;
 use pumas_library::models::{
-    ModelServeError, ModelServeErrorCode, RuntimeProviderId, ServeModelRequest, ServeModelResponse,
-    ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot, UnserveModelResponse,
+    ModelServeError, ModelServeErrorCode, RuntimeProfileId, RuntimeProviderId, ServeModelRequest,
+    ServeModelResponse, ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot,
+    UnserveModelRequest, UnserveModelResponse,
 };
 use pumas_library::{ProviderServingAdapterKind, ProviderUnloadBehavior};
 use serde::Deserialize;
@@ -188,6 +189,23 @@ where
 #[path = "serving_operation_tests.rs"]
 mod operation_tests;
 
+/// Wait for what runs on the profile, to stop it or unload from it. Nobody waits
+/// for llama.cpp: its loads take as long as they need, a stop is how the owner
+/// ends one, and it has no restart that could undo the stop.
+pub(super) async fn unless_llama_cpp(
+    state: &AppState,
+    profile_id: &RuntimeProfileId,
+) -> pumas_library::Result<Option<tokio::sync::OwnedMutexGuard<()>>> {
+    let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
+    let llama_cpp = profiles.profiles.iter().any(|profile| {
+        profile.profile_id == *profile_id && profile.provider == RuntimeProviderId::LlamaCpp
+    });
+    Ok(match llama_cpp {
+        true => None,
+        false => Some(state.trellis_runtimes.lifecycle(profile_id).await),
+    })
+}
+
 pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: UnserveModelParams = parse_params("unserve_model", params)?;
     let find = || {
@@ -202,7 +220,7 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
     // restart runs the model has no served row, so an unserve that names no
     // profile learns the restart's profile from the restart record.
     let mut lifecycle = match &command.request.profile_id {
-        Some(profile_id) => Some(state.trellis_runtimes.lifecycle(profile_id).await),
+        Some(profile_id) => unless_llama_cpp(state, profile_id).await?,
         None => None,
     };
     let restarts_before = state
@@ -218,16 +236,29 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             .map(|served| served.profile_id.clone())
             .or_else(|| restarts_after.restarted_since(&restarts_before).cloned());
         if let Some(profile_id) = profile_id {
-            lifecycle = Some(state.trellis_runtimes.lifecycle(&profile_id).await);
+            lifecycle = unless_llama_cpp(state, &profile_id).await?;
             served = find().await?;
         }
     }
     let _lifecycle = lifecycle;
+    let mut stopped = false;
+    if served.is_none() {
+        // It may still be loading.
+        let UnserveModelRequest {
+            model_id,
+            profile_id,
+            ..
+        } = &command.request;
+        let load = state.api.stop_serving_load(model_id, profile_id.as_ref());
+        stopped = load.await?;
+        // It can have ended well just before.
+        served = find().await?;
+    }
     let Some(served_status) = served else {
         return Ok(serde_json::to_value(UnserveModelResponse {
             success: true,
             error: None,
-            unloaded: false,
+            unloaded: stopped,
             snapshot: Some(current_serving_snapshot(state).await?),
         })?);
     };

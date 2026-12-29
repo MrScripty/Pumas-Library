@@ -107,20 +107,28 @@ impl PumasApi {
             .begin_router_model_operation(profile_id, expected)
     }
 
-    /// Take an owned router back into use after a load with an unknown outcome,
-    /// for one who just heard from this router what state `model_id` is in.
-    /// Whether that load was what made its state uncertain.
-    pub fn settle_owned_router_load(
+    /// Take a router back into use after a load with an unknown outcome, for one
+    /// who just heard from this router what state `model_id` is in. `owned` is
+    /// its process, when Pumas started it.
+    pub fn settle_router_load(
         &self,
         profile_id: &RuntimeProfileId,
-        expected: &crate::runtime_profiles::OwnedRuntimeProfileObservation,
+        owned: Option<&crate::runtime_profiles::OwnedRuntimeProfileObservation>,
         model_id: &str,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         self.try_primary()?;
-        self.primary()
-            .runtime_profile_service
-            .process_owner
-            .settle_router_load(profile_id, expected, |unsettled| unsettled == model_id)
+        let primary = self.primary();
+        let all_settled = match owned {
+            Some(owned) => primary
+                .runtime_profile_service
+                .process_owner
+                .settle_router_load(profile_id, owned, |unsettled| unsettled == model_id)?,
+            None => true,
+        };
+        primary
+            .serving_service
+            .settle_unknown_load(profile_id, model_id, all_settled);
+        Ok(())
     }
 
     /// Observe the retained process identity of a managed binary profile.

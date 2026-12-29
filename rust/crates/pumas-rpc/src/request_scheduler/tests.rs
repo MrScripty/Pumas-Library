@@ -155,11 +155,16 @@ async fn library_of(api: &PumasApi, endpoint: &str) {
         std::fs::write(directory.join("model.gguf"), gguf).unwrap();
         catalogue(library, id, "text-generation");
     }
+    add_router(api, "router", endpoint).await;
+}
+
+/// A runtime profile whose router someone else runs.
+async fn add_router(api: &PumasApi, id: &str, endpoint: &str) {
     let mut profile = RuntimeProfileConfig::managed(
-        RuntimeProfileId::parse("router").unwrap(),
+        RuntimeProfileId::parse(id).unwrap(),
         RuntimeProviderId::LlamaCpp,
         RuntimeProviderMode::LlamaCppRouter,
-        "Router",
+        id,
     );
     profile.management_mode = RuntimeManagementMode::External;
     // Which GPU the computer has must not matter here.
@@ -193,15 +198,15 @@ impl Got {
 impl Setup {
     /// With scheduling still off.
     async fn off() -> Self {
-        Self::prepared(|_| ()).await
+        Self::prepared(async |_| ()).await
     }
 
-    /// The same, after `prepare` changed something in the metadata folder.
-    async fn prepared(prepare: impl FnOnce(&std::path::Path)) -> Self {
+    /// The same, after `prepare` changed something before the start.
+    async fn prepared(prepare: impl AsyncFnOnce(&PumasApi)) -> Self {
         let (runtime, endpoint) = Runtime::start().await;
         let pumas = Pumas::start_prepared(&[], &[ALPHA, BETA], async |api| {
             library_of(api, &endpoint).await;
-            prepare(&api.metadata_dir());
+            prepare(api).await;
         })
         .await;
         Self { pumas, runtime }
@@ -325,10 +330,13 @@ async fn nothing_changes_while_it_is_off() {
     assert!(setup.runtime.loads().is_empty());
 
     // A start by hand is remembered, and shown to nobody but the owner.
-    setup.set(json!({"enabled": true})).await;
-    ok(send(setup.chat(ALPHA)).await);
+    let config = json!({"provider": "llama_cpp", "profile_id": "router", "device_mode": "cpu",
+        "keep_loaded": true});
+    let request = json!({"request": {"model_id": ALPHA, "config": config}});
+    let started = setup.pumas.rpc("serve_model", request).await;
+    assert_eq!(started["loaded"], true, "{started}");
     setup.unload(ALPHA).await;
-    setup.set(json!({"enabled": false})).await;
+    assert_eq!(setup.state().await["model_runs"][0]["model_id"], ALPHA);
     assert_eq!(send(setup.chat(ALPHA)).await.0, StatusCode::NOT_FOUND);
     let after = send(setup.request(Method::GET, "/v1/models")).await.2;
     assert_eq!(after, before);
@@ -522,6 +530,87 @@ async fn a_load_whose_outcome_is_unknown_is_not_repeated_until_it_is_settled() {
     setup.pumas.shut_down().await;
 }
 
+/// Someone starts the model on another runtime profile while a request for it
+/// waits, and under another name.
+#[tokio::test]
+async fn a_model_that_is_started_elsewhere_meanwhile_serves_the_request() {
+    let (second, endpoint) = Runtime::start().await;
+    let setup = Setup::prepared(async |api| add_router(api, "second", &endpoint).await).await;
+    setup.set(json!({"enabled": true})).await;
+    let start = |profile: &str, alias: &str| {
+        let config = json!({"provider": "llama_cpp", "profile_id": profile,
+            "device_mode": "cpu", "keep_loaded": true, "model_alias": alias});
+        let request = json!({"request": {"model_id": ALPHA, "config": config}});
+        setup.pumas.rpc("serve_model", request)
+    };
+    assert_eq!(start("router", "quick").await["loaded"], true);
+    setup.unload(ALPHA).await;
+    setup.runtime.holds_loads(true);
+    let other = tokio::spawn(send(setup.chat(BETA)));
+    setup.until(|queue| !queue["loading"].is_null()).await;
+    let waits = tokio::spawn(send(setup.chat("quick")));
+    setup.until_waiting(2).await;
+    assert_eq!(start("second", "slow").await["loaded"], true);
+    ok(soon(waits).await.unwrap());
+    setup.runtime.holds_loads(false);
+    ok(other.await.unwrap());
+    assert_eq!(setup.runtime.loads(), [ALPHA, BETA]);
+    assert_eq!(second.loads(), [ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+/// The router says "loading" for ever. It shows since when, and the owner can
+/// end it: the model's row, and those who wait for it.
+#[tokio::test]
+async fn the_owner_can_stop_a_load_that_does_not_end() {
+    let setup = Setup::on().await;
+    setup.runtime.holds_loads(true);
+    let waits = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.runtime.until_asked().await;
+    let status = setup.pumas.rpc("get_serving_status", json!({})).await;
+    let load = &status["snapshot"]["loads"][0];
+    assert_eq!(load["model_id"], ALPHA, "{status}");
+    assert_eq!(load["can_be_stopped"], true);
+    assert!(load["started_at"].is_string());
+    let request = json!({"model_id": ALPHA, "provider": "llama_cpp", "profile_id": "router"});
+    let unload = setup
+        .pumas
+        .rpc("unserve_model", json!({"request": request}));
+    let answer = soon(unload).await;
+    assert_eq!(answer["unloaded"], true, "{answer}");
+    let got = soon(waits).await.unwrap();
+    assert_eq!(got.code(), "load_failed", "{}", got.2);
+    assert!(got.reason().contains("the load was stopped"), "{}", got.2);
+    // The router was told, so nothing is uncertain and it can load again.
+    setup.runtime.holds_loads(false);
+    ok(send(setup.chat(ALPHA)).await);
+    setup.pumas.shut_down().await;
+}
+
+/// Neither a request that waits nor a start by hand holds up quitting.
+#[tokio::test]
+async fn quitting_does_not_wait_for_a_load() {
+    let setup = Setup::on().await;
+    setup.runtime.holds_loads(true);
+    let waits = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.runtime.until_asked().await;
+    soon(setup.pumas.shut_down()).await;
+    drop(waits);
+
+    let setup = Setup::off().await;
+    setup.runtime.holds_loads(true);
+    let config = json!({"provider": "llama_cpp", "profile_id": "router", "device_mode": "cpu",
+        "keep_loaded": true});
+    let request = json!({"request": {"model_id": ALPHA, "config": config}});
+    let quit = async {
+        setup.runtime.until_asked().await;
+        setup.pumas.shut_down().await;
+    };
+    let (ended, ()) =
+        soon(async { tokio::join!(setup.pumas.rpc("serve_model", request), quit) }).await;
+    assert_eq!(ended["loaded"], false, "{ended}");
+}
+
 /// The outcome becomes known without a person when the router can tell it again.
 #[tokio::test]
 async fn a_load_whose_outcome_was_unknown_settles_when_the_router_tells_it() {
@@ -643,8 +732,8 @@ async fn nothing_is_loaded_for_what_the_model_cannot_do() {
 
 #[tokio::test]
 async fn nothing_is_loaded_while_the_settings_of_earlier_starts_cannot_be_read() {
-    let break_it = |metadata: &std::path::Path| {
-        std::fs::write(metadata.join("model_runs.json"), "{").unwrap();
+    let break_it = async |api: &PumasApi| {
+        std::fs::write(api.metadata_dir().join("model_runs.json"), "{").unwrap();
     };
     let setup = Setup::prepared(break_it).await;
     setup.set(json!({"enabled": true})).await;
@@ -699,6 +788,15 @@ async fn permission_that_is_taken_away_ends_the_wait_and_loads_nothing() {
 }
 
 /// The runtime profiles become unreadable while a request waits.
+/// A graphics driver or a drive that hangs holds up nobody for ever.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_never_ends_is_given_up() {
+    let read = std::future::pending::<pumas_library::Result<()>>();
+    assert_eq!(super::driver::in_time("anything", read).await, None);
+    let read = async { Ok(7) };
+    assert_eq!(super::driver::in_time("anything", read).await, Some(7));
+}
+
 #[tokio::test]
 async fn a_wait_ends_in_time_while_what_is_served_cannot_be_read() {
     let setup = Setup::on().await;
@@ -742,6 +840,7 @@ fn a_load_that_nobody_begins_holds_up_nobody() {
         arrived: 0,
         from_network: false,
         joins: false,
+        any_profile: true,
     };
     for _ in 0..2 {
         let id = core.rules.arrive(0, request()).unwrap();

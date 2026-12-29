@@ -11,7 +11,7 @@ const { getRunOptions, getParts, serveModel, setUpEngine, profileState, actionSt
   setUpEngine: vi.fn(),
   serveModel: vi.fn(),
   profileState: { profiles: [] as RuntimeProfileConfig[], statuses: [] as Array<Record<string, unknown>> },
-  servingState: { rows: [] as Array<Record<string, unknown>> },
+  servingState: { rows: [] as Array<Record<string, unknown>>, loads: [] as Array<Record<string, unknown>> },
   actionState: { phase: 'idle', message: null as string | null, messageSource: null as 'action' | 'loaded' | null, servedStatus: null as Record<string, unknown> | null },
 }));
 
@@ -35,6 +35,7 @@ vi.mock('../../hooks/useRuntimeProfiles', () => ({
 }));
 vi.mock('../../hooks/useServingStatus', () => ({
   useServingStatus: () => ({
+    snapshot: { loads: servingState.loads },
     servedModels: [],
     routerProfiles: [],
     controlObservation: { kind: 'known', rows: servingState.rows },
@@ -157,6 +158,7 @@ describe('RunPanel', () => {
     actionState.servedStatus = null;
     profileState.statuses = [];
     servingState.rows = [];
+    servingState.loads = [];
   });
 
   it('connects the parts an engine still needs before it runs the model', async () => {
@@ -209,6 +211,16 @@ describe('RunPanel', () => {
     actionState.servedStatus = { model_id: 'llm/qwen', provider: 'llama_cpp', profile_id: 'gpu-preset', load_state: 'loaded', device_mode: 'gpu', keep_loaded: true };
     mount();
     expect(await screen.findByText('Unload request failed: the runtime did not answer')).toBeInTheDocument();
+  });
+
+  it('says how long the model has been loading, and offers to stop it', async () => {
+    actionState.phase = 'starting';
+    servingState.loads = [
+      { model_id: 'llm/qwen', profile_id: 'gpu-preset', can_be_stopped: true, started_at: new Date(Date.now() - 400_000).toISOString() },
+    ];
+    mount();
+    expect(await screen.findByRole('button', { name: 'Stop loading Qwen' })).toBeInTheDocument();
+    expect(screen.getByText(/^6 min \d+ s$/)).toBeInTheDocument();
   });
 
   it('blocks another run while the last request is unconfirmed', async () => {

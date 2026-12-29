@@ -341,7 +341,7 @@ export function EnginePage({
                     {row.context_size ? <span>{formatTokens(row.context_size)} context</span> : null}
                     {row.memory_bytes ? <span>{formatGb(row.memory_bytes)}</span> : null}
                   </span>
-                  {row.load_state === 'loaded' ? onStopServed(row) : <span />}
+                  {onStopServed(row)}
                 </li>
               );
             })}

@@ -382,7 +382,7 @@ pub async fn stop_runtime_profile(
     let command: StopRuntimeProfileParams = parse_params("stop_runtime_profile", params)?;
     // A stop that lands while a trellis.cpp restart runs waits for it and then
     // stops the restarted process, instead of being undone by the restart.
-    let _lifecycle = state.trellis_runtimes.lifecycle(&command.profile_id).await;
+    let _lifecycle = super::serving::unless_llama_cpp(state, &command.profile_id).await?;
     let success = state.api.stop_runtime_profile(command.profile_id).await?;
     Ok(serde_json::to_value(RuntimeProfileStopOutcome { success })?)
 }

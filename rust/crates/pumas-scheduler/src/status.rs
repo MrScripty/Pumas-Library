@@ -1,6 +1,6 @@
 //! What the scheduler shows of itself.
 
-use crate::request::{Caller, Millis, RequestId, ServingKey, Who};
+use crate::request::{Caller, Millis, Request, RequestId, ServingKey, Who};
 use crate::scheduler::Scheduler;
 
 /// Why a request waits.
@@ -54,7 +54,7 @@ impl Scheduler {
                     key: waiting.request.plan.key.clone(),
                     waited: now.saturating_sub(waiting.request.arrived),
                     left: waiting.deadline.saturating_sub(now),
-                    waiting_for: self.waiting_for(&waiting.request.plan.key),
+                    waiting_for: self.waiting_for(&waiting.request),
                 })
                 .collect(),
             loading: self.loading.as_ref().map(|loading| ActivityStatus {
@@ -66,10 +66,11 @@ impl Scheduler {
         }
     }
 
-    fn waiting_for(&self, key: &ServingKey) -> WaitingFor {
+    fn waiting_for(&self, request: &Request) -> WaitingFor {
+        let own = self.loading.iter().map(|loading| &loading.plan.key);
+        let mut loads = own.chain(&self.observed.loading);
         match &self.loading {
-            _ if self.observed.loading.contains(key) => WaitingFor::ItsModel,
-            Some(loading) if loading.plan.key == *key => WaitingFor::ItsModel,
+            _ if loads.any(|key| request.is_for(key)) => WaitingFor::ItsModel,
             Some(loading) => WaitingFor::AnotherLoad(loading.plan.key.clone()),
             None => match self.observed.loading.first() {
                 Some(other) => WaitingFor::AnotherLoad(other.clone()),

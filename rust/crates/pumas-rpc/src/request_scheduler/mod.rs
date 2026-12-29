@@ -33,11 +33,12 @@ use crate::handlers::{ask_router, RouterWord};
 use crate::provider_clients::LlamaModelState;
 use crate::saved_file::SavedFile;
 use crate::server::AppState;
-use plan::Planned;
+use plan::{Load, Planned};
 use pumas_library::access::{AccessPolicy, ModelRef, OperationName, Principal};
 use pumas_library::models::{
     ModelServeErrorCode, ServeModelRequest, ServedModelLoadState, ServedModelStatus,
 };
+use pumas_library::OpenAiGatewayEndpoint;
 use pumas_scheduler::{
     Millis, Needs, Refusal, RefusalCode, Request, RequestId, Scheduler, ServingKey, WaitingFor, Who,
 };
@@ -82,6 +83,7 @@ enum Answer {
     /// Whether the scheduler loaded the model for it.
     Admitted {
         loaded: bool,
+        serving: ServingKey,
     },
     Refused(Refusal),
     /// It lost the permission it had when it began to wait.
@@ -98,6 +100,9 @@ struct Waiter {
     /// How to start its model.
     key: ServingKey,
     start: ServeModelRequest,
+    /// Pumas chose the runtime profile, so it can choose another.
+    profile_is_free: bool,
+    endpoint: Option<OpenAiGatewayEndpoint>,
     /// The scheduler loaded its model while it waited.
     loaded: bool,
     answer: oneshot::Sender<Answer>,
@@ -307,21 +312,43 @@ impl RequestScheduler {
             return Ok(Waited::NotScheduled);
         }
         let arrived = self.now();
-        let (mut plan, start, joins) = match plan::plan(self, state, &settings, asked).await? {
-            Planned::NotOurs => return Ok(Waited::NotScheduled),
+        let mut in_memory = None;
+        let mut planned = plan::plan(self, state, &settings, asked).await?;
+        if let Planned::Load(load) = &planned {
+            let key = &load.plan.key;
+            if load.unknown || self.core().rules.is_unsettled(key) {
+                // The router may be able to tell by now.
+                if let Ok(RouterWord::Model(now)) = ask_router(state, &load.start, true).await {
+                    self.core().rules.settled(key);
+                    // It has its memory already, or is taking it.
+                    in_memory = (now != LlamaModelState::Unloaded).then(|| key.clone());
+                    planned = plan::plan(self, state, &settings, asked).await?;
+                }
+            }
+        }
+        let Load {
+            mut plan,
+            start,
+            joins,
+            profile_is_free,
+            ..
+        } = match planned {
+            Planned::NotOurs => {
+                return Ok(match in_memory {
+                    None => Waited::NotScheduled,
+                    // What the router told shows already.
+                    Some(serving) => {
+                        slot.admitted(self.now().saturating_sub(arrived), false, serving);
+                        Waited::Admitted
+                    }
+                });
+            }
             Planned::Refused(refusal) => return refuse(None, refusal),
             Planned::Load(load) => *load,
         };
         record.set_meant_model(ModelRef::Local(plan.key.model.clone()));
-        if self.core().rules.is_unsettled(&plan.key) {
-            // The router may be able to tell by now.
-            if let Ok(RouterWord::Model(now)) = ask_router(state, &start, true).await {
-                self.core().rules.settled(&plan.key);
-                if now != LlamaModelState::Unloaded {
-                    // It has its memory already, or is taking it.
-                    plan.needs = Needs::default();
-                }
-            }
+        if in_memory.is_some() {
+            plan.needs = Needs::default();
         }
         // Shared calls pause while the owner waits (ADR 0017 section 3).
         let _owner = asked
@@ -340,6 +367,7 @@ impl RequestScheduler {
             arrived,
             from_network: hints.from_network,
             joins,
+            any_profile: asked.profile.is_none(),
         };
         let (answer, answered) = oneshot::channel();
         let entered = {
@@ -359,6 +387,8 @@ impl RequestScheduler {
                             loaded: core.loading.as_ref() == Some(&key),
                             key: key.clone(),
                             start,
+                            profile_is_free,
+                            endpoint: asked.endpoint,
                             answer,
                         };
                         core.waiters.insert(id, waiter);
@@ -390,8 +420,8 @@ impl RequestScheduler {
         };
         let waited = self.now().saturating_sub(arrived);
         match answer {
-            Answer::Admitted { loaded } => {
-                slot.admitted(waited, loaded);
+            Answer::Admitted { loaded, serving } => {
+                slot.admitted(waited, loaded, serving);
                 Ok(Waited::Admitted)
             }
             Answer::Refused(refusal) => refuse(
@@ -486,6 +516,7 @@ impl RequestScheduler {
                     profile_id: loading.key.profile,
                     elapsed_ms: loading.ran,
                     usual_ms: loading.usual_time,
+                    can_be_stopped: false,
                 }),
             running: {
                 let mut running: BTreeMap<ServingKey, u32> = BTreeMap::new();

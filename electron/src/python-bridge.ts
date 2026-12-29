@@ -77,7 +77,11 @@ export const HEALTH_CHECK_INTERVAL_MS = 30_000;
  */
 export const HEALTH_FAILURES_BEFORE_RESTART = 3;
 
-export function rpcRequestTimeoutMs(method: string): number {
+export function rpcRequestTimeoutMs(method: string): number | null {
+  // A model may take as long to load as it needs. The backend follows the load
+  // and ends it when its server falls silent, so no time is too long here; when
+  // the backend goes, its socket closes.
+  if (method === 'serve_model') return null;
   // Managed Python may need a uv bootstrap, interpreter install, index scan,
   // and several wheel previews before the RPC returns any bytes. Allow these
   // operations 15 minutes while keeping a finite HTTP socket deadline.
@@ -90,8 +94,7 @@ export function rpcRequestTimeoutMs(method: string): number {
     || method === 'switch_version'
     || method === 'set_default_version'
     || method === 'remove_version'
-    || method === 'launch_runtime_profile'
-    || method === 'serve_model') return 900_000;
+    || method === 'launch_runtime_profile') return 900_000;
   // A typed model operation runs as long as its generation or transcription
   // does; the backend ends it when this socket closes, so the deadline only
   // bounds an abandoned call.
@@ -1250,7 +1253,7 @@ export class PythonBridge {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(requestBody),
         },
-        timeout: requestTimeoutMs,
+        ...(requestTimeoutMs === null ? {} : { timeout: requestTimeoutMs }),
         ...(sourceCall ? { agent: new http.Agent({ proxyEnv: {}, keepAlive: false }) } : {}),
       };
 
@@ -1328,11 +1331,13 @@ export class PythonBridge {
         req.destroy();
       };
       this.pendingRpcCalls.add(cancelPending);
-      deadline = this.timerController.setTimeout(() => {
-        if (settled) return;
-        finish(new Error('RPC request timeout'));
-        req.destroy();
-      }, requestTimeoutMs);
+      if (requestTimeoutMs !== null) {
+        deadline = this.timerController.setTimeout(() => {
+          if (settled) return;
+          finish(new Error('RPC request timeout'));
+          req.destroy();
+        }, requestTimeoutMs);
+      }
 
       try {
         req.write(requestBody);

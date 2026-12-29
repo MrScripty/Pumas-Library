@@ -11,14 +11,23 @@ use pumas_scheduler::RequestId;
 use serde_json::Value;
 
 /// The state after a change, and why it was refused.
-fn outcome(state: &AppState, changed: Result<(), String>) -> pumas_library::Result<Value> {
+async fn outcome(state: &AppState, changed: Result<(), String>) -> pumas_library::Result<Value> {
     let usage = state.api.usage_ledger().map(drop).map_err(|error| {
         format!("requests are not scheduled, because their records cannot be kept: {error}")
     });
+    let mut scheduler = state.request_scheduler.state(usage);
+    if let Some(loading) = &mut scheduler.queue.loading {
+        let loads = state.api.get_serving_status().await?.snapshot.loads;
+        loading.can_be_stopped = loads.iter().any(|load| {
+            load.can_be_stopped
+                && load.model_id == loading.model_id
+                && load.profile_id.as_str() == loading.profile_id
+        });
+    }
     Ok(serde_json::to_value(RequestSchedulerOutcome {
         success: changed.is_ok(),
         reason: changed.err(),
-        scheduler: state.request_scheduler.state(usage),
+        scheduler,
     })?)
 }
 
@@ -26,7 +35,7 @@ pub(crate) async fn get_request_scheduler(
     state: &AppState,
     _params: &Value,
 ) -> pumas_library::Result<Value> {
-    outcome(state, Ok(()))
+    outcome(state, Ok(())).await
 }
 
 pub(crate) async fn set_request_scheduler(
@@ -35,7 +44,7 @@ pub(crate) async fn set_request_scheduler(
 ) -> pumas_library::Result<Value> {
     let SetRequestSchedulerParams { enabled, settings } =
         parse_params("set_request_scheduler", params)?;
-    outcome(state, state.request_scheduler.set(enabled, settings))
+    outcome(state, state.request_scheduler.set(enabled, settings)).await
 }
 
 pub(crate) async fn set_key_may_load(
@@ -48,7 +57,7 @@ pub(crate) async fn set_key_may_load(
         true => state.request_scheduler.set_key_may_load(key_id, may_load),
         false => Err("there is no such endpoint key".to_owned()),
     };
-    outcome(state, changed)
+    outcome(state, changed).await
 }
 
 pub(crate) async fn cancel_waiting_request(
@@ -63,7 +72,7 @@ pub(crate) async fn cancel_waiting_request(
         true => Ok(()),
         false => Err("the request does not wait any more".to_owned()),
     };
-    outcome(state, changed)
+    outcome(state, changed).await
 }
 
 pub(crate) async fn forget_model_run(
@@ -78,4 +87,5 @@ pub(crate) async fn forget_model_run(
         state,
         state.request_scheduler.forget_run(&model_id, &profile_id),
     )
+    .await
 }

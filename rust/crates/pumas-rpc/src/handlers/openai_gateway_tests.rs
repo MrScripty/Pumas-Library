@@ -52,6 +52,7 @@ fn snapshot(served_models: Vec<ServedModelStatus>) -> ServingStatusSnapshot {
         served_models,
         router_profiles: Vec::new(),
         last_errors: Vec::new(),
+        loads: Vec::new(),
     }
 }
 

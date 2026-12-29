@@ -374,12 +374,23 @@ async fn a_load_with_an_unknown_outcome_settles_once_the_router_tells_it() {
         s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
     };
     let begin = || fixture.owner.begin_router_model_operation(&id, &receipt);
+    let start = crate::models::ServeModelRequest {
+        model_id: "model/a".into(),
+        config: serde_json::from_value(serde_json::json!({
+            "provider": "llama_cpp", "profile_id": id, "device_mode": "cpu",
+            "keep_loaded": true, "model_alias": "quick",
+        }))
+        .unwrap(),
+    };
     for (told, loaded) in [("loaded", 1), ("unloaded", 0)] {
+        publish(root, response("unloaded"));
+        wait_snapshot(&serving, |s| s.served_models.is_empty()).await;
+        let load = serving.begin_load(&start).unwrap();
         publish(root, response("loading"));
-        wait_snapshot(&serving, |s| s.endpoint.model_count == 0).await;
         let mut operation = begin().unwrap();
         operation.mark_loading("model/a").unwrap();
-        drop(operation);
+        // Whoever started it left.
+        drop((operation, load));
         // Still on its way, so nothing is settled.
         wait_snapshot(&serving, uncertain).await;
         assert!(begin().is_err());
@@ -389,6 +400,18 @@ async fn a_load_with_an_unknown_outcome_settles_once_the_router_tells_it() {
         })
         .await;
         assert_eq!(settled.endpoint.model_count, loaded, "{told}");
+        // Its row says so too, without a person, and keeps the model's name.
+        let row = &settled.served_models[0];
+        assert_eq!(row.model_alias.as_deref(), Some("quick"), "{told}");
+        let code = row.last_error.as_ref().map(|error| error.code);
+        let (state, reason) = match loaded {
+            1 => (ServedModelLoadState::Loaded, None),
+            _ => (
+                ServedModelLoadState::Failed,
+                Some(crate::models::ModelServeErrorCode::ProviderLoadFailed),
+            ),
+        };
+        assert_eq!((row.load_state, code), (state, reason), "{told}");
         begin().unwrap().finish().unwrap();
     }
     // Another doubt than about a load is not for the router to end.

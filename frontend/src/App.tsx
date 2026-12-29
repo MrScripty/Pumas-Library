@@ -12,6 +12,7 @@ import { EnginePage, type PresetSetup } from './components/calm/EnginePage';
 import { MemoryBand, type MemoryPreview } from './components/calm/MemoryBand';
 import { Rail } from './components/calm/Rail';
 import { RunPanel } from './components/calm/RunPanel';
+import { StopLoading } from './components/calm/StopLoading';
 import { StopServedButton } from './components/calm/StopServedButton';
 import { TitleBar } from './components/calm/TitleBar';
 import { Toasts, useToasts } from './components/calm/Toasts';
@@ -261,17 +262,25 @@ export default function InferencePluginsApp() {
   }, [runtimeProfiles, servingStatus]);
 
   const renderStop = useCallback(
-    (row: ServedModelStatus) => (
-      <StopServedButton
-        modelName={modelNames.get(row.model_id) ?? row.model_alias ?? row.model_id}
-        served={row}
-        profiles={runtimeProfiles.profiles}
-        servedModels={servingStatus.servedModels}
-        observation={servingStatus.controlObservation}
-        onSettled={refreshServing}
-      />
-    ),
-    [modelNames, refreshServing, runtimeProfiles.profiles, servingStatus.controlObservation, servingStatus.servedModels]
+    (row: ServedModelStatus) => {
+      const modelName = modelNames.get(row.model_id) ?? row.model_alias ?? row.model_id;
+      const load = servingStatus.snapshot?.loads?.find(
+        (candidate) => candidate.model_id === row.model_id && candidate.profile_id === row.profile_id
+      );
+      if (load) return <StopLoading load={load} modelName={modelName} />;
+      if (row.load_state !== 'loaded') return <span />;
+      return (
+        <StopServedButton
+          modelName={modelName}
+          served={row}
+          profiles={runtimeProfiles.profiles}
+          servedModels={servingStatus.servedModels}
+          observation={servingStatus.controlObservation}
+          onSettled={refreshServing}
+        />
+      );
+    },
+    [modelNames, refreshServing, runtimeProfiles.profiles, servingStatus.controlObservation, servingStatus.snapshot, servingStatus.servedModels]
   );
 
   const navigate = useCallback((next: CalmView) => {

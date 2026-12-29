@@ -22,7 +22,7 @@ function off(more: Partial<RequestSchedulerState> = {}): RequestSchedulerState {
 const busy = off({
   enabled: true,
   queue: {
-    loading: { model_id: 'llm/acme/alpha', profile_id: 'router', elapsed_ms: 12_000, usual_ms: 95_000 },
+    loading: { model_id: 'llm/acme/alpha', profile_id: 'router', elapsed_ms: 12_000, usual_ms: 95_000, can_be_stopped: true },
     running: [{ model_id: 'llm/acme/beta', profile_id: 'router', requests: 2 }],
     waiting: [
       { id: 4, caller: 'owner', app: null, group: null, model_id: 'llm/acme/alpha', profile_id: 'router', waited_ms: 12_000, left_ms: 588_000, reason: 'its model is being loaded' },
@@ -48,6 +48,7 @@ function open(scheduler: RequestSchedulerState, next = scheduler, reason: string
     set_key_may_load: vi.fn(answer),
     cancel_waiting_request: vi.fn(answer),
     forget_model_run: vi.fn(answer),
+    unserve_model: vi.fn(() => Promise.resolve({ success: true, unloaded: reason === null, error: reason })),
     get_access_policy: vi.fn(() => Promise.resolve(POLICY)),
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
@@ -63,6 +64,13 @@ afterEach(() => {
 const onSwitch = () => screen.findByRole('switch', { name: /Load models on demand/ });
 
 describe('RequestsPage', () => {
+  it('stops a load that takes too long, and says when it was not stopped', async () => {
+    const { api, user } = open(busy, busy, 'the router does not answer');
+    await user.click(await screen.findByRole('button', { name: 'Stop loading Alpha' }));
+    expect(api.unserve_model).toHaveBeenCalledWith({ model_id: 'llm/acme/alpha', profile_id: 'router' });
+    expect(await screen.findByRole('alert')).toHaveTextContent('the router does not answer');
+  });
+
   it('says what turning it on does, and shows no queue while it is off', async () => {
     const { api, user } = open(off(), off({ enabled: true }));
     const toggle = await onSwitch();

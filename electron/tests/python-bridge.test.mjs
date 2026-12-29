@@ -19,7 +19,7 @@ import {
 test('managed-Python Torch requests have finite bridge deadlines', () => {
   assert.equal(rpcRequestTimeoutMs('preview_torch_runtime'), 900_000);
   for (const method of ['trial_torch_runtime', 'switch_version', 'set_default_version',
-    'remove_version', 'launch_runtime_profile', 'serve_model']) {
+    'remove_version', 'launch_runtime_profile']) {
     assert.equal(rpcRequestTimeoutMs(method), 900_000, `${method} may wait for a slow Torch import`);
   }
   assert.equal(rpcRequestTimeoutMs('get_model_parts'), 900_000);
@@ -29,6 +29,7 @@ test('managed-Python Torch requests have finite bridge deadlines', () => {
   assert.equal(rpcRequestTimeoutMs('backfill_library_companion_files'), 21_600_000);
   assert.equal(rpcRequestTimeoutMs('backfill_model_companion_files'), 21_600_000);
   assert.equal(rpcRequestTimeoutMs('get_torch_runtime_options'), 900_000);
+  assert.equal(rpcRequestTimeoutMs('serve_model'), null, 'a load takes as long as it needs');
 });
 
 test('bridge applies method-specific socket deadlines to Torch requests', async () => {
@@ -71,7 +72,8 @@ test('bridge applies method-specific socket deadlines to Torch requests', async 
   await bridge.call('preview_torch_runtime', { tag: 'v2.10.0' });
   await bridge.call('trial_torch_runtime', { tag: 'v2.10.0', profileId: 'torch-profile' });
   await bridge.call('install_version', { tag: 'v2.10.0' });
-  assert.deepEqual(seen.map((request) => request.timeout), [900_000, 900_000, 60_000]);
+  await bridge.call('serve_model', { request: {} });
+  assert.deepEqual(seen.map((request) => request.timeout), [900_000, 900_000, 60_000, undefined]);
   assert.equal(timers.pendingCount(), 0);
 });
 

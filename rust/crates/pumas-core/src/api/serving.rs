@@ -333,6 +333,18 @@ impl PumasApi {
         self.primary().serving_service.begin_load(request)
     }
 
+    /// Stop a load that is under way, and wait until it is over. `false` when
+    /// there is none that can be stopped.
+    pub async fn stop_serving_load(
+        &self,
+        model_id: &str,
+        profile_id: Option<&RuntimeProfileId>,
+    ) -> Result<bool> {
+        self.try_primary()?;
+        let serving = &self.primary().serving_service;
+        Ok(serving.stop_load(model_id, profile_id).await)
+    }
+
     pub fn record_served_model_for_operation(
         &self,
         operation: &crate::serving::ServingLoadOperation,

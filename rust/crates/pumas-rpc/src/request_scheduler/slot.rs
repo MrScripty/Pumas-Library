@@ -107,6 +107,8 @@ struct State {
     turn: Option<Turn>,
     /// How long it waited, and whether a model was loaded for it.
     waited: Option<(Millis, bool)>,
+    /// The serving it was admitted to.
+    admitted: Option<ServingKey>,
     refusal: Option<ScheduleRefusal>,
 }
 
@@ -158,8 +160,19 @@ impl Slot {
         drop(former);
     }
 
-    pub(super) fn admitted(&self, waited: Millis, loaded: bool) {
-        self.state().waited = Some((waited, loaded));
+    pub(super) fn admitted(&self, waited: Millis, loaded: bool, serving: ServingKey) {
+        let mut state = self.state();
+        state.waited = Some((waited, loaded));
+        if let Some(turn) = &mut state.turn {
+            turn.key = serving.clone();
+        }
+        state.admitted = Some(serving);
+    }
+
+    /// The serving the request waited for. It may go by another name than the
+    /// one the request used.
+    pub(crate) fn admitted_to(&self) -> Option<ServingKey> {
+        self.state().admitted.clone()
     }
 
     pub(super) fn refused(&self, waited: Option<Millis>, refusal: ScheduleRefusal) {

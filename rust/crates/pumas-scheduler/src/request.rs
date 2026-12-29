@@ -83,6 +83,8 @@ pub struct Request {
     /// Somebody else is loading the model already. If that fails, so does this:
     /// a load that failed is not repeated for one who waited for it.
     pub joins: bool,
+    /// It named no runtime profile, so the model may run on any.
+    pub any_profile: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -262,5 +264,13 @@ fn words(time: Millis) -> String {
         (1, 0) => "1 minute".into(),
         (minutes, 0) => format!("{minutes} minutes"),
         (minutes, seconds) => format!("{minutes} min {seconds} s"),
+    }
+}
+
+impl Request {
+    /// Whether this serving is of the model it asks for.
+    pub(crate) fn is_for(&self, serving: &ServingKey) -> bool {
+        let key = &self.plan.key;
+        key == serving || (self.any_profile && key.model == serving.model)
     }
 }

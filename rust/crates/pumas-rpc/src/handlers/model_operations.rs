@@ -120,7 +120,8 @@ pub(crate) async fn files_for(
         let operation = &operation;
         let access = AccessTo { caller, operation };
         let profile = text("profile");
-        found = openai_gateway::select_served_model(state, access, model, profile, None).await;
+        let endpoint = openai_gateway::endpoint_of(path);
+        found = openai_gateway::select_served_model(state, access, model, profile, endpoint).await;
     }
     match found {
         Ok(OpenAiServedModelLookup::Denied(denial)) => {
@@ -156,13 +157,22 @@ async fn named(
         caller,
         operation: &[],
     };
-    let found = match wait_for {
-        None => openai_gateway::find_selected_served_model(state, access, model, profile).await,
-        Some(operation) => {
-            let access = AccessTo { caller, operation };
-            openai_gateway::select_served_model(state, access, model, profile, None).await
+    let mut found = openai_gateway::find_for_request(state, access, model, profile).await;
+    if let (
+        Some(operation),
+        Ok(OpenAiServedModelLookup::NotFound | OpenAiServedModelLookup::Denied(_)),
+    ) = (wait_for, &found)
+    {
+        // It is loaded only for what the caller may have it do.
+        let access = AccessTo { caller, operation };
+        let waited = openai_gateway::select_served_model(state, access, model, profile, None).await;
+        if !matches!(
+            waited,
+            Ok(OpenAiServedModelLookup::NotFound | OpenAiServedModelLookup::Denied(_))
+        ) {
+            found = waited;
         }
-    };
+    }
     match found {
         Ok(OpenAiServedModelLookup::Found(model)) => Ok(Selected::Local(model)),
         Ok(OpenAiServedModelLookup::Remote(model)) => Ok(Selected::Remote(model)),

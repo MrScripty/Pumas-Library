@@ -58,6 +58,8 @@ pub(crate) struct LoadingModel {
     pub(crate) elapsed_ms: u64,
     /// How long it took the last time.
     pub(crate) usual_ms: Option<u64>,
+    /// The owner can end it with `unserve_model`.
+    pub(crate) can_be_stopped: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

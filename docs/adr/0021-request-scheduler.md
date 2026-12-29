@@ -77,6 +77,10 @@ else the first one whose runtime can run it, with the device that profile is set
 to. A profile that another model fills comes after those with room, unless the
 model is routed to it. *To change:* the order is one function.
 
+A request that names no profile uses its model wherever it is loaded, also when
+someone starts it on another profile while the request waits. When another model
+takes a profile that Pumas had chosen, a profile is chosen again.
+
 **D4. Who may cause a load.** The owner, and an endpoint key only when the owner
 allows that key to. This holds on the local and the network listener, because
 ADR 0020 lets a network caller only use what is served. A connector's callers
@@ -122,8 +126,9 @@ run, and how long it took the last time.
 
 A load on llama.cpp has no time limit, by hand or on demand. It is followed for as
 long as the server says that it is loading and its process lives, and given up
-after 60 seconds without such a sign. The other runtimes report no progress and
-keep their limits.
+after 60 seconds without such a sign. The status shows since when it runs, and the
+owner can end it at any time by stopping the model, its profile, or Pumas. The other
+runtimes report no progress and keep their limits.
 
 ### Unloading
 
@@ -154,7 +159,8 @@ model lists and requests for loaded models always find room. This follows from
 the gateway's own bound. One caller gets half of the places, unless nobody else
 can call. The owner can set fewer. A request from the network also holds one of the
 network listener's places while it waits, so at most half of those, in all and for
-each key, are for waiting.
+each key, are for waiting. Its body stays in memory while it waits, so a few very
+large bodies can fill the listener's share of memory before the places run out.
 
 **D15. What a streaming client gets while it waits: nothing.** The status line is
 sent when the request starts, so that a refusal still has its status. The wait

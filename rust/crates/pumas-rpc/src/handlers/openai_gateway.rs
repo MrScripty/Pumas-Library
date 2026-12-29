@@ -32,6 +32,7 @@ use pumas_library::models::{
 use pumas_library::remote_providers::DiscoveredRemoteModel;
 use pumas_library::runtime_profiles::OwnedRuntimeProfileObservation;
 use pumas_library::{OpenAiGatewayEndpoint, ProviderRegistry};
+use pumas_scheduler::ServingKey;
 use serde_json::{json, Map, Value};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -2246,8 +2247,7 @@ pub(super) async fn select_served_model(
     profile: Option<&str>,
     endpoint: Option<OpenAiGatewayEndpoint>,
 ) -> pumas_library::Result<OpenAiServedModelLookup> {
-    let find = || find_selected_served_model(state, access, requested_model, profile);
-    let found = find().await?;
+    let found = find_for_request(state, access, requested_model, profile).await?;
     if !matches!(
         found,
         OpenAiServedModelLookup::NotFound | OpenAiServedModelLookup::Denied(_)
@@ -2264,9 +2264,32 @@ pub(super) async fn select_served_model(
     // Boxed: a request for a served model does not carry its state.
     match Box::pin(state.request_scheduler.wait(state, asked)).await? {
         Waited::NotScheduled => Ok(found),
-        Waited::Admitted => find().await,
+        Waited::Admitted => find_for_request(state, access, requested_model, profile).await,
         Waited::Refused(refusal) => Ok(OpenAiServedModelLookup::Refused(refusal)),
     }
+}
+
+/// [`find_selected_served_model`], for a request that may have waited. The model
+/// it waited for can go by another name than the request used: someone else may
+/// have started it.
+pub(super) async fn find_for_request(
+    state: &AppState,
+    access: AccessTo<'_>,
+    requested_model: &str,
+    profile: Option<&str>,
+) -> pumas_library::Result<OpenAiServedModelLookup> {
+    let record = access.caller.open_record();
+    match record.and_then(|record| record.slot().admitted_to()) {
+        Some(ServingKey { model, profile }) => {
+            find_selected_served_model(state, access, &model, Some(&profile)).await
+        }
+        None => find_selected_served_model(state, access, requested_model, profile).await,
+    }
+}
+
+/// The endpoint a request at `path` is for, when it is one of OpenAI's.
+pub(super) fn endpoint_of(path: &str) -> Option<OpenAiGatewayEndpoint> {
+    openai_gateway_policy_for_path(path).map(|policy| policy.endpoint)
 }
 
 /// The model for a request. One with an `admission` had its model before, and
@@ -2280,7 +2303,7 @@ async fn served_model_for(
     admission: Option<&OperationAdmission<'_>>,
 ) -> pumas_library::Result<OpenAiServedModelLookup> {
     match admission {
-        Some(_) => find_selected_served_model(state, access, model, profile).await,
+        Some(_) => find_for_request(state, access, model, profile).await,
         None => select_served_model(state, access, model, profile, endpoint).await,
     }
 }
@@ -2294,7 +2317,7 @@ pub(crate) async fn wait_for_model(
     model: &str,
     profile: Option<&str>,
 ) {
-    let endpoint = openai_gateway_policy_for_path(path).map(|policy| policy.endpoint);
+    let endpoint = endpoint_of(path);
     let operation = match path {
         "/v1/audio/transcriptions" => access::capability_names(Capability::AudioTranscription),
         "/v1/audio/speech" => access::capability_names(Capability::SpeechGeneration),

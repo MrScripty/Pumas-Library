@@ -33,9 +33,7 @@ pub(super) enum Planned {
     /// know that something has: the answer is the same as without it.
     NotOurs,
     Refused(ScheduleRefusal),
-    /// What it would take, how it would be started, and whether somebody else is
-    /// at it already.
-    Load(Box<(LoadPlan, ServeModelRequest, bool)>),
+    Load(Box<Load>),
 }
 
 /// Whether a serving fills its runtime profile.
@@ -57,6 +55,19 @@ pub(super) fn takes_whole_profile(
         }),
         _ => false,
     }
+}
+
+/// How the scheduler would get the model loaded.
+pub(super) struct Load {
+    /// What it would take.
+    pub(super) plan: LoadPlan,
+    pub(super) start: ServeModelRequest,
+    /// Somebody else is at it already.
+    pub(super) joins: bool,
+    /// Nobody knows what became of its last load.
+    pub(super) unknown: bool,
+    /// Pumas chose the runtime profile, so it can choose another.
+    pub(super) profile_is_free: bool,
 }
 
 /// About the start a serving came from, for one that somebody else began. It is
@@ -89,7 +100,7 @@ enum Named {
     Nothing,
     Several,
     /// Somebody started it, or its start is not settled.
-    Started(ServeModelRequest),
+    Started(Box<ServedModelStatus>),
     Library {
         model_id: String,
         run: Option<Run>,
@@ -128,7 +139,7 @@ async fn named(
     }
     if let Some(row) = unsettled {
         return Ok(match may_use(&row.model_id) {
-            true => Named::Started(request_of(&row)),
+            true => Named::Started(Box::new(row)),
             false => Named::Nothing,
         });
     }
@@ -187,13 +198,18 @@ pub(super) async fn plan(
                 "more than one library model that is not loaded goes by {model}; use the id of one"
             ),
         ))),
-        Named::Started(request) => Ok(match may_not_load(settings, caller, model) {
+        Named::Started(row) => Ok(match may_not_load(settings, caller, model) {
             Some(refusal) => Planned::Refused(refusal),
-            None => Planned::Load(Box::new((
-                load_plan(scheduler, state, &profiles, &request).await,
-                request,
-                true,
-            ))),
+            None => {
+                let start = request_of(&row);
+                Planned::Load(Box::new(Load {
+                    plan: load_plan(scheduler, state, &profiles, &start).await,
+                    start,
+                    joins: true,
+                    unknown: super::outcome_unknown(&row),
+                    profile_is_free: false,
+                }))
+            }
         }),
         Named::Library { model_id, run } => {
             let recorded = run.map(|run| ServeModelRequest {
@@ -287,6 +303,7 @@ async fn plan_library(
             told(caller, &reason)
         )));
     }
+    let profile_is_free = recorded.is_none() && asked.profile.is_none();
     let request = match recorded {
         Some(request) => request,
         None => {
@@ -294,32 +311,9 @@ async fn plan_library(
             let Ok(profile) = profile else {
                 return Ok(Planned::NotOurs);
             };
-            let served = state.api.get_serving_status().await?.snapshot.served_models;
-            // The scheduler unloads nothing to make room, so a profile that
-            // another model fills is the last choice.
-            let full = |id: &RuntimeProfileId| {
-                served.iter().any(|row| {
-                    row.profile_id == *id
-                        && !matches!(
-                            row.load_state,
-                            ServedModelLoadState::Unloaded | ServedModelLoadState::Failed
-                        )
-                        && takes_whole_profile(&state.provider_registry, profiles, row.provider, id)
-                })
-            };
-            match state
-                .api
-                .computed_serving_config(&model_id, profile.as_ref(), full)
-                .await?
-            {
-                ProfileChoice::Config(config) => {
-                    let request = ServeModelRequest {
-                        model_id,
-                        config: *config,
-                    };
-                    crate::handlers::request_with_effective_gateway_alias(state, request).await?
-                }
-                ProfileChoice::None(reason) => {
+            match computed(state, profiles, &model_id, profile.as_ref()).await? {
+                Ok(request) => request,
+                Err(reason) => {
                     return refused(unavailable(format!(
                         "{model} cannot be loaded: {}",
                         told(caller, &reason)
@@ -328,21 +322,14 @@ async fn plan_library(
             }
         }
     };
-    if let Some(endpoint) = asked.endpoint {
-        let provider = request.config.provider;
-        if !crate::handlers::provider_supports_openai_gateway_endpoint(
-            provider,
-            endpoint,
-            &state.provider_registry,
-        ) {
-            return refused(ScheduleRefusal::new(
-                ErrorCode::InvalidRequest,
-                format!(
-                    "{model} runs on {}, which does not answer this route",
-                    crate::handlers::enum_name(&provider)
-                ),
-            ));
-        }
+    if !answers(state, &request, asked.endpoint) {
+        return refused(ScheduleRefusal::new(
+            ErrorCode::InvalidRequest,
+            format!(
+                "{model} runs on {}, which does not answer this route",
+                crate::handlers::enum_name(&request.config.provider)
+            ),
+        ));
     }
     if let Some(reason) = start_refusal(state, &request).await? {
         return refused(unavailable(format!(
@@ -350,11 +337,79 @@ async fn plan_library(
             told(caller, &reason)
         )));
     }
-    Ok(Planned::Load(Box::new((
-        load_plan(scheduler, state, profiles, &request).await,
-        request,
-        false,
-    ))))
+    Ok(Planned::Load(Box::new(Load {
+        plan: load_plan(scheduler, state, profiles, &request).await,
+        start: request,
+        joins: false,
+        unknown: false,
+        profile_is_free,
+    })))
+}
+
+/// The settings a model that never ran is started with, or why there are none.
+async fn computed(
+    state: &AppState,
+    profiles: &RuntimeProfilesSnapshot,
+    model_id: &str,
+    profile: Option<&RuntimeProfileId>,
+) -> pumas_library::Result<Result<ServeModelRequest, String>> {
+    let served = state.api.get_serving_status().await?.snapshot.served_models;
+    // The scheduler unloads nothing to make room, so a profile that another
+    // model fills is the last choice.
+    let full = |id: &RuntimeProfileId| {
+        served.iter().any(|row| {
+            row.profile_id == *id
+                && !matches!(
+                    row.load_state,
+                    ServedModelLoadState::Unloaded | ServedModelLoadState::Failed
+                )
+                && takes_whole_profile(&state.provider_registry, profiles, row.provider, id)
+        })
+    };
+    let choice = state.api.computed_serving_config(model_id, profile, full);
+    Ok(match choice.await? {
+        ProfileChoice::Config(config) => {
+            let request = ServeModelRequest {
+                model_id: model_id.to_owned(),
+                config: *config,
+            };
+            Ok(crate::handlers::request_with_effective_gateway_alias(state, request).await?)
+        }
+        ProfileChoice::None(reason) => Err(reason),
+    })
+}
+
+fn answers(
+    state: &AppState,
+    request: &ServeModelRequest,
+    endpoint: Option<OpenAiGatewayEndpoint>,
+) -> bool {
+    endpoint.is_none_or(|endpoint| {
+        crate::handlers::provider_supports_openai_gateway_endpoint(
+            request.config.provider,
+            endpoint,
+            &state.provider_registry,
+        )
+    })
+}
+
+/// Another way to load a model whose runtime profile was taken by another one
+/// while the request waited, when there is one.
+pub(super) async fn elsewhere(
+    scheduler: &RequestScheduler,
+    state: &AppState,
+    model_id: &str,
+    endpoint: Option<OpenAiGatewayEndpoint>,
+) -> pumas_library::Result<Option<(LoadPlan, ServeModelRequest)>> {
+    let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
+    let Ok(request) = computed(state, &profiles, model_id, None).await? else {
+        return Ok(None);
+    };
+    if !answers(state, &request, endpoint) || start_refusal(state, &request).await?.is_some() {
+        return Ok(None);
+    }
+    let plan = load_plan(scheduler, state, &profiles, &request).await;
+    Ok(Some((plan, request)))
 }
 
 /// What a start would be refused for. Memory is for the scheduler to judge,

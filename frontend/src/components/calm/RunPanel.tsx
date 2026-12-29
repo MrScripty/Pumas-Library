@@ -55,6 +55,7 @@ import {
 import { ModelPartsPanel } from '../ModelPartsPanel';
 import { useModelParts } from '../useModelParts';
 import { useModelRunOptions } from './useModelRunOptions';
+import { StopLoading } from './StopLoading';
 import { TryPanel } from './TryPanel';
 
 
@@ -400,6 +401,7 @@ export function RunPanel({
       row.provider === served.provider &&
       row.load_state === 'loaded'
   );
+  const load = servingStatus.snapshot?.loads?.find((row) => row.model_id === model.id && row.profile_id === profileId);
   const isRunning = served?.load_state === 'loaded';
   const isLoading = actions.isLoading || actions.actionPhase === 'starting';
   const phase: 'setup' | 'loading' | 'running' = isRunning ? 'running' : isLoading ? 'loading' : 'setup';
@@ -628,9 +630,12 @@ export function RunPanel({
               </button>
             </>
           ) : (
-            <button type="button" className="btn" onClick={onClose}>
-              Close; loading continues
-            </button>
+            <>
+              <button type="button" className="btn" onClick={onClose}>
+                Close; loading continues
+              </button>
+              {load && <StopLoading load={load} modelName={model.name} />}
+            </>
           )}
         </div>
       </aside>

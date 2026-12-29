@@ -327,6 +327,7 @@ async fn model_load_case(
             &request,
             &request.model_id,
             budget,
+            std::future::pending(),
             || Ok(owned),
             || Ok(listener_owned),
         )
@@ -539,6 +540,7 @@ async fn router_b9090_unloaded_failed_catalog_is_ready_before_explicit_load() {
                     &request,
                     &request.model_id,
                     Duration::from_secs(1),
+                    std::future::pending(),
                     || Ok(true),
                     || Ok(true),
                 )
@@ -648,6 +650,7 @@ async fn router_context_preparation_reloads_once_before_one_load_and_runtime_pro
             &request,
             &request.model_id,
             Duration::from_secs(5),
+            std::future::pending(),
             || Ok(true),
             || Ok(true),
         )

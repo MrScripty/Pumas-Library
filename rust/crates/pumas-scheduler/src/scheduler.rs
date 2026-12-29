@@ -57,8 +57,9 @@ pub enum LoadOutcome {
 /// What to do now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
-    /// The request runs. It counts as running until [`Scheduler::leave`].
-    Admit(RequestId),
+    /// The request runs, on this serving of its model. It counts as running
+    /// until [`Scheduler::leave`].
+    Admit(RequestId, ServingKey),
     Refuse(RequestId, Refusal),
     /// Load the model, once, and report with [`Scheduler::load_ended`].
     Load(LoadPlan),
@@ -213,8 +214,9 @@ impl Scheduler {
         });
         let own = self.loading.as_ref().map(|loading| &loading.plan.key);
         for waiting in &mut self.waiting {
-            let key = &waiting.request.plan.key;
-            waiting.request.joins |= own != Some(key) && observed.loading.contains(key);
+            let request = &mut waiting.request;
+            let mut others = observed.loading.iter().filter(|key| own != Some(key));
+            request.joins |= others.any(|key| request.is_for(key));
         }
         self.observed = observed;
     }
@@ -283,7 +285,7 @@ impl Scheduler {
     /// What to do now. Nothing is decided twice: what it answers has happened
     /// as far as the scheduler is concerned.
     pub fn decide(&mut self, now: Millis) -> Vec<Decision> {
-        let mut decisions = self.expire(now);
+        let mut decisions = self.refuse_late(now);
         self.admit_loaded(&mut decisions);
         self.refuse_uncertain(&mut decisions);
         self.refuse_joined(&mut decisions);
@@ -324,9 +326,14 @@ impl Scheduler {
         self.waiting.iter().map(|waiting| waiting.deadline).min()
     }
 
-    /// Refuse the requests whose time is over. A part of [`Scheduler::decide`],
-    /// for when what is served cannot be observed.
+    /// Refuse the requests whose time is over, and decide nothing else: for when
+    /// what is served cannot be observed. A memory sample is of no use then.
     pub fn expire(&mut self, now: Millis) -> Vec<Decision> {
+        self.free = None;
+        self.refuse_late(now)
+    }
+
+    fn refuse_late(&mut self, now: Millis) -> Vec<Decision> {
         let again = self.soon(now);
         let loading = self.loading.as_ref().map(|loading| {
             let ran = now.saturating_sub(loading.since);
@@ -347,16 +354,20 @@ impl Scheduler {
     }
 
     fn admit_loaded(&mut self, decisions: &mut Vec<Decision>) {
-        let loaded = &self.observed.loaded;
-        for waiting in self.waiting.extract_if(.., |waiting| {
-            loaded
-                .iter()
-                .any(|model| model.key == waiting.request.plan.key)
-        }) {
-            let Request { plan, caller, .. } = waiting.request;
-            self.running
-                .insert(waiting.id, (plan.key, Some(caller.who)));
-            decisions.push(Decision::Admit(waiting.id));
+        let mut place = 0;
+        while let Some(Waiting { id, request, .. }) = self.waiting.get(place) {
+            let loaded = || self.observed.loaded.iter().map(|model| &model.key);
+            let serving = loaded()
+                .find(|key| **key == request.plan.key)
+                .or_else(|| loaded().find(|key| request.is_for(key)));
+            let Some(serving) = serving.cloned() else {
+                place += 1;
+                continue;
+            };
+            let running = (serving.clone(), Some(request.caller.who.clone()));
+            self.running.insert(*id, running);
+            decisions.push(Decision::Admit(*id, serving));
+            self.waiting.remove(place);
         }
     }
 
@@ -383,8 +394,9 @@ impl Scheduler {
         let own = self.loading.as_ref().map(|loading| &loading.plan.key);
         let observed = &self.observed;
         let over = self.waiting.extract_if(.., |waiting| {
-            let key = &waiting.request.plan.key;
-            waiting.request.joins && own != Some(key) && !observed.loading.contains(key)
+            let request = &waiting.request;
+            let loads = observed.loading.iter().chain(own);
+            request.joins && !loads.into_iter().any(|key| request.is_for(key))
         });
         for waiting in over {
             let key = waiting.request.plan.key;
@@ -401,6 +413,20 @@ impl Scheduler {
     fn does_not_fit(&mut self, key: &ServingKey, why: Why) -> Vec<Decision> {
         let refusal = Refusal::new(RefusalCode::ModelDoesNotFit, why);
         self.refuse_all(&refusal, |waiting| waiting.request.plan.key == *key)
+    }
+
+    /// The requests whose runtime profile is taken by another model.
+    pub fn crowded_out(&self) -> Vec<RequestId> {
+        let taken = |waiting: &&Waiting| self.profile_in_use(&waiting.request.plan).is_some();
+        let waiting = self.waiting.iter().filter(taken);
+        waiting.map(|waiting| waiting.id).collect()
+    }
+
+    /// Load the model of a waiting request in another way.
+    pub fn plan_again(&mut self, id: RequestId, plan: LoadPlan) {
+        if let Some(waiting) = self.waiting.iter_mut().find(|waiting| waiting.id == id) {
+            waiting.request.plan = plan;
+        }
     }
 
     /// Why the profile cannot take the model, when it runs one at a time and

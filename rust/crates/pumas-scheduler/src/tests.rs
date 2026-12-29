@@ -149,6 +149,7 @@ impl Computer {
             arrived: self.now,
             from_network: false,
             joins: false,
+            any_profile: true,
         };
         let id = self.scheduler.arrive(self.now, request)?;
         self.drive();
@@ -204,7 +205,7 @@ impl Computer {
 
     fn answer(&mut self, decision: Decision) {
         let (id, end) = match decision {
-            Decision::Admit(id) => (id, Ok(self.now)),
+            Decision::Admit(id, _) => (id, Ok(self.now)),
             Decision::Refuse(id, refusal) => (id, Err(refusal)),
             other => panic!("{other:?}"),
         };
@@ -570,6 +571,7 @@ fn a_load_somebody_else_began_is_waited_for() {
             arrived: 0,
             from_network: false,
             joins: false,
+            any_profile: true,
         };
         scheduler.arrive(0, request).unwrap()
     };
@@ -597,7 +599,7 @@ fn a_load_somebody_else_began_is_waited_for() {
     });
     assert_eq!(
         scheduler.decide(1),
-        [Decision::Admit(its), Decision::SampleMemory]
+        [Decision::Admit(its, key("theirs")), Decision::SampleMemory]
     );
     scheduler.memory_sampled(Memory::default());
     let [Decision::Load(plan)] = &scheduler.decide(1)[..] else {
@@ -642,6 +644,7 @@ fn requests_from_the_network_have_fewer_places() {
             arrived: 0,
             from_network,
             joins: false,
+            any_profile: true,
         };
         scheduler.arrive(0, request).map_err(|refusal| refusal.why)
     };
@@ -680,6 +683,7 @@ fn nothing_is_loaded_while_a_model_is_on_its_way_out() {
         arrived: 0,
         from_network: false,
         joins: false,
+        any_profile: true,
     };
     scheduler.arrive(0, request).unwrap();
     scheduler.observe(Observation {
@@ -732,4 +736,86 @@ fn what_stays_free_on_the_gpu_is_not_held_back_in_the_ram() {
         reason.contains("34.0 GiB are free, of which 6.0 GiB"),
         "{reason}"
     );
+}
+
+/// A request for `name`, planned on its own profile.
+fn request_for(name: &str) -> Request {
+    Request {
+        caller: owner(),
+        plan: model(name, 1).plan,
+        max_wait: None,
+        arrived: 0,
+        from_network: false,
+        joins: false,
+        any_profile: true,
+    }
+}
+
+/// A model loaded here, and one that is on its way.
+fn seen(loaded: &[ServingKey], loading: &[ServingKey]) -> Observation {
+    let loaded = loaded.iter().map(|key| LoadedModel {
+        key: key.clone(),
+        takes_whole_profile: true,
+    });
+    Observation {
+        loaded: loaded.collect(),
+        loading: loading.to_vec(),
+        ..Observation::default()
+    }
+}
+
+#[test]
+fn a_model_that_was_started_elsewhere_meanwhile_is_used_there() {
+    let elsewhere = ServingKey::new("a", "another profile");
+    let mut scheduler = Scheduler::new(settings());
+    let any = scheduler.arrive(0, request_for("a")).unwrap();
+    let named = Request {
+        any_profile: false,
+        ..request_for("a")
+    };
+    let named = scheduler.arrive(0, named).unwrap();
+    // It is waited for there, and not loaded a second time.
+    scheduler.observe(seen(&[], std::slice::from_ref(&elsewhere)));
+    assert_eq!(scheduler.decide(0), []);
+    assert_eq!(
+        scheduler.status(0).waiting[0].waiting_for,
+        WaitingFor::ItsModel
+    );
+    scheduler.observe(seen(std::slice::from_ref(&elsewhere), &[]));
+    // One that names a profile gets its model there and nowhere else.
+    assert_eq!(
+        scheduler.decide(0),
+        [
+            Decision::Admit(any, elsewhere.clone()),
+            Decision::SampleMemory
+        ]
+    );
+    assert_eq!(scheduler.status(0).running, [(elsewhere, Some(Who::Owner))]);
+    scheduler.leave(named);
+}
+
+#[test]
+fn a_request_whose_profile_was_taken_can_be_planned_again() {
+    let mut scheduler = Scheduler::new(settings());
+    let id = scheduler.arrive(0, request_for("a")).unwrap();
+    assert_eq!(scheduler.crowded_out(), []);
+    let other = ServingKey::new("b", "profile of a");
+    scheduler.observe(seen(&[other], &[]));
+    assert_eq!(scheduler.crowded_out(), [id]);
+    let mut plan = model("a", 1).plan;
+    plan.key.profile = "a free one".into();
+    scheduler.plan_again(id, plan.clone());
+    assert_eq!(scheduler.crowded_out(), []);
+    scheduler.memory_sampled(Memory::default());
+    assert_eq!(scheduler.decide(0), [Decision::Load(plan)]);
+}
+
+#[test]
+fn a_memory_sample_is_not_kept_while_nothing_can_be_observed() {
+    let mut scheduler = Scheduler::new(settings());
+    scheduler.arrive(0, request_for("a")).unwrap();
+    scheduler.observe(Observation::default());
+    scheduler.memory_sampled(Memory::default());
+    assert_eq!(scheduler.expire(SECOND), []);
+    assert_eq!(scheduler.decide(MINUTE), [Decision::SampleMemory]);
 }

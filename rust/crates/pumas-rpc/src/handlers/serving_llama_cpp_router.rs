@@ -5,8 +5,8 @@ use super::serving::{
     non_critical_failure_response, serving_error,
 };
 use super::serving_llama_cpp_shared::{
-    llama_cpp_runtime_support_error, profile_llama_cpp_runtime, provider_request_model_id,
-    running_llama_cpp_version_dir, LoadWatch, LOAD_SILENCE,
+    called_off, llama_cpp_runtime_support_error, profile_llama_cpp_runtime,
+    provider_request_model_id, running_llama_cpp_version_dir, CalledOff, LoadWatch, LOAD_SILENCE,
 };
 use crate::provider_clients::LlamaModelState;
 use crate::server::AppState;
@@ -19,6 +19,7 @@ use pumas_library::runtime_profiles::{
     OwnedRuntimeProfileObservation, RuntimeProfileLaunchOverrides,
 };
 use serde_json::Value;
+use std::future::Future;
 use std::time::Duration;
 use tracing::warn;
 
@@ -132,11 +133,22 @@ pub(super) async fn serve_llama_cpp_router_model(
     {
         return non_critical_failure_response(state, error).await;
     }
-    let mut operation = match &owned {
-        Some(owned) => match state
+    let begin = |owned| {
+        let profile_id = &request.config.profile_id;
+        state
             .api
-            .begin_owned_router_model_operation(&request.config.profile_id, owned)
-        {
+            .begin_owned_router_model_operation(profile_id, owned)
+    };
+    let mut operation = match &owned {
+        Some(owned) => match match begin(owned) {
+            // After a load of this model with an unknown outcome, the router may
+            // be able to tell by now.
+            Err(refused) => match ask_router(state, &request, true).await {
+                Ok(RouterWord::Model(_)) => begin(owned),
+                _ => Err(refused),
+            },
+            begun => begun,
+        } {
             Ok(operation) => Some(operation),
             Err(error) => {
                 return non_critical_failure_response(
@@ -221,6 +233,7 @@ pub(super) async fn serve_llama_cpp_router_model(
         &request,
         &router_model_id,
         LOAD_SILENCE,
+        called_off(state, load_operation),
         ownership_matches,
         owns_listener,
     )
@@ -446,6 +459,7 @@ async fn load_router_model(
     request: &ServeModelRequest,
     model_id: &str,
     silence: Duration,
+    called_off: impl Future<Output = CalledOff>,
     ownership_matches: impl Fn() -> Result<bool, String>,
     owns_listener: impl Fn() -> Result<bool, String>,
 ) -> Result<(), ModelServeError> {
@@ -485,7 +499,28 @@ async fn load_router_model(
             }
         }
     };
-    load.await
+    let ended = tokio::select! {
+        ended = load => ended,
+        why = called_off => {
+            // The router goes on with it unless it is told. When Pumas quits, its
+            // own routers end, and one that someone else runs may go on.
+            if why == CalledOff::Stopped && owned().is_ok() {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                let _ = tokio::time::timeout_at(deadline, async {
+                    client.unload_model(endpoint, model_id).await?;
+                    let mut state = client.router_model_state(endpoint, model_id, false, deadline);
+                    while state.await? != Some(LlamaModelState::Unloaded) {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        state = client.router_model_state(endpoint, model_id, false, deadline);
+                    }
+                    Ok::<_, String>(())
+                })
+                .await;
+            }
+            Err(why.reason())
+        }
+    };
+    ended
         .map_err(|message| serving_error(ModelServeErrorCode::ProviderLoadFailed, message, request))
 }
 
@@ -564,10 +599,9 @@ pub(crate) async fn ask_router(
     };
     // A router of Pumas is closed to other loads until this one is settled.
     let settles = take_over || answer == LlamaModelState::Unloaded;
-    if let Some(owned) = owned.filter(|_| settles) {
-        state
-            .api
-            .settle_owned_router_load(profile_id, &owned, &model)?;
+    if settles {
+        let owned = owned.as_ref();
+        state.api.settle_router_load(profile_id, owned, &model)?;
     }
     Ok(RouterWord::Model(answer))
 }

@@ -839,6 +839,7 @@ fn request_scheduler_fixtures() -> Value {
                 profile_id: "llama-cpp-default".into(),
                 elapsed_ms: 1_000,
                 usual_ms: Some(20_000),
+                can_be_stopped: true,
             }),
             running: vec![RunningModel {
                 model_id: "llm/example/other".into(),

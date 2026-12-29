@@ -9,6 +9,7 @@ use pumas_library::models::{
     ServeModelRequest,
 };
 use pumas_library::runtime_profiles::RuntimeProfileLaunchOverrides;
+use pumas_library::serving::ServingLoadOperation;
 use pumas_library::ProviderRegistry;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -65,6 +66,31 @@ impl LoadWatch {
                 self.silence.as_secs()
             ))
         })
+    }
+}
+
+/// Why nobody waits for a load any more that the server goes on with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CalledOff {
+    /// The owner stopped it, or its runtime profile.
+    Stopped,
+    Quitting,
+}
+
+impl CalledOff {
+    pub(super) fn reason(self) -> String {
+        match self {
+            Self::Stopped => "the load was stopped".into(),
+            Self::Quitting => "Pumas is quitting".into(),
+        }
+    }
+}
+
+/// Until the load is called off.
+pub(super) async fn called_off(state: &AppState, load: &ServingLoadOperation) -> CalledOff {
+    tokio::select! {
+        () = load.stopped() => CalledOff::Stopped,
+        () = state.shutdown_request.clone().requested() => CalledOff::Quitting,
     }
 }
 

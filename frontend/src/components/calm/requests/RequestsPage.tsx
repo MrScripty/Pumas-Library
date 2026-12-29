@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Box, Clock, LoaderCircle, Play, X } from 'lucide-react';
+import { Box, Clock, LoaderCircle, Play, Square, X } from 'lucide-react';
 import type { ModelInfo } from '../../../types/apps';
 import type { RequestSchedulerSettings, RequestSchedulerState } from '../../../types/api-access';
 import { useCallers } from '../../../hooks/useCallers';
@@ -123,6 +123,20 @@ function Queue({ queue, name, busy, change }: {
                 </span>
               </span>
               <span className="meta">{waited(loading.elapsed_ms)}</span>
+              {loading.can_be_stopped && (
+                <RowAct
+                  label={`Stop loading ${name(loading.model_id)}`}
+                  disabled={busy}
+                  onClick={() => void change(async (api) => {
+                    const { model_id, profile_id } = loading;
+                    const stopped = await api.unserve_model({ model_id, profile_id });
+                    const now = await api.get_request_scheduler();
+                    return stopped.unloaded ? now : { ...now, success: false, reason: stopped.error ?? 'The load was not stopped.' };
+                  })}
+                >
+                  <Square className="i sm" aria-hidden="true" />
+                </RowAct>
+              )}
             </li>
           )}
           {running.map((entry) => (

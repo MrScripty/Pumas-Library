@@ -128,6 +128,17 @@ export interface ServingStatusSnapshot {
   served_models: ServedModelStatus[];
   last_errors: ModelServeError[];
   router_profiles?: RouterProfileSyncStatus[];
+  /** The starts Pumas is busy with now. */
+  loads?: LoadInProgress[];
+}
+
+/** A model start that is under way. It can take as long as its engine says that it goes on. */
+export interface LoadInProgress {
+  model_id: string;
+  profile_id: string;
+  started_at: string;
+  /** `unserve_model` ends it. */
+  can_be_stopped: boolean;
 }
 
 /** How many requests one served model's runtime takes at once, and from where that is known. */

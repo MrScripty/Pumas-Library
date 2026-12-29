@@ -8,8 +8,8 @@ use super::serving_llama_cpp_router::{
     serve_llama_cpp_router_model, unserve_llama_cpp_router_model,
 };
 use super::serving_llama_cpp_shared::{
-    llama_cpp_launch_overrides, llama_cpp_runtime_support_error, profile_llama_cpp_runtime,
-    LoadWatch, LOAD_SILENCE,
+    called_off, llama_cpp_launch_overrides, llama_cpp_runtime_support_error,
+    profile_llama_cpp_runtime, LoadWatch, LOAD_SILENCE,
 };
 use crate::server::AppState;
 use pumas_library::models::{
@@ -47,6 +47,8 @@ pub(super) async fn serve_llama_cpp_model(
         .await;
     };
 
+    // Its loads have no time limit, so the owner can end them.
+    operation.can_be_stopped();
     if profile.provider_mode == RuntimeProviderMode::LlamaCppRouter {
         return serve_llama_cpp_router_model(state, request, operation).await;
     }
@@ -166,10 +168,11 @@ pub(super) async fn serve_llama_cpp_model(
         let model_path = model_path
             .to_str()
             .ok_or("llama.cpp owned launch has no valid model path".to_string())?;
-        wait_for_dedicated_readiness(
+        let identities = [model_path, request.model_id.as_str()];
+        let ready = wait_for_dedicated_readiness(
             &state.llama_cpp_router_client,
             owned.endpoint_url.as_str(),
-            &[model_path, request.model_id.as_str()],
+            &identities,
             LOAD_SILENCE,
             || {
                 state
@@ -186,8 +189,11 @@ pub(super) async fn serve_llama_cpp_model(
                         "llama.cpp listener ownership could not be established".to_string()
                     })
             },
-        )
-        .await?;
+        );
+        tokio::select! {
+            ready = ready => ready?,
+            why = called_off(state, operation) => return Err(why.reason()),
+        }
         Ok(owned)
     }
     .await;

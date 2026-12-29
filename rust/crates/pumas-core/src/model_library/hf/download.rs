@@ -27,6 +27,7 @@ use crate::model_library::mutation_authority::{
     DownloadCancellation, ModelFinalImportCapability, ModelPartialImportCapability,
 };
 use crate::model_library::types::{DownloadRequest, DownloadStatus, ModelDownloadProgress};
+use crate::model_library::volumes::drive_lock::DriveLock;
 use crate::model_library::SelectedArtifactIdentity;
 use crate::model_library::{RecoveryDownloadAdmission, VerifiedDownloadRecovery};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -2224,12 +2225,15 @@ impl PreparedDownloadTask {
     }
 
     /// Close the folder of a download on a volume. Windows does not rename or
-    /// remove a folder while something in it is open.
-    fn close_folder(&mut self) -> Result<()> {
-        if let DownloadDestination::Managed(opened) = &self.destination {
-            self.destination = DownloadDestination::resting(opened)?;
-        }
-        Ok(())
+    /// remove a folder while something in it is open. Returns the lock on the
+    /// drive, which is held until the work there is done.
+    fn close_folder(&mut self) -> Result<Option<Arc<DriveLock>>> {
+        let DownloadDestination::Managed(opened) = &self.destination else {
+            return Ok(None);
+        };
+        let drive = opened.drive();
+        self.destination = DownloadDestination::resting(opened)?;
+        Ok(drive)
     }
 
     async fn look_how_far_it_is(
@@ -2237,7 +2241,7 @@ impl PreparedDownloadTask {
         context: &TaskContext,
         volume: &VolumeTarget,
     ) -> Result<VolumeDownloadStage> {
-        self.close_folder()?;
+        let _drive = self.close_folder()?;
         let stage = volume
             .stage(context, &self.cancel_flag, &self.download_publications)
             .await?;
@@ -2248,7 +2252,7 @@ impl PreparedDownloadTask {
     }
 
     async fn finish_on_volume(&mut self, context: &TaskContext, verified: Verified) -> Result<()> {
-        self.close_folder()?;
+        let _drive = self.close_folder()?;
         let volume = self.volume.as_ref().ok_or_else(|| PumasError::Config {
             message: "Only a download to a volume is finished there".into(),
         })?;
@@ -6472,7 +6476,12 @@ impl HuggingFaceClient {
                             filesystem_cleanup_failed = true;
                         }
                         if volume_target.is_some() {
-                            // Windows removes no folder that is open.
+                            // Windows removes no folder that is open. The
+                            // drive stays locked until it is gone.
+                            let _drive = cleanup_destination
+                                .capability()
+                                .ok()
+                                .and_then(|folder| folder.drive());
                             if let Ok(closed) = cleanup_destination
                                 .capability()
                                 .and_then(DownloadDestination::resting)

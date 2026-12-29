@@ -561,7 +561,7 @@ impl DownloadDestinationRoot {
     ) -> Result<Self> {
         let mut root = RecoveryRoot::open(path)?.ok_or_else(invalid_capability_path)?;
         root.on_volume = true;
-        root._drive = drive;
+        root.drive = drive.map(Arc::new);
         root.initialize_library_id()?;
         Ok(Self(Arc::new(root)))
     }
@@ -710,7 +710,7 @@ struct RecoveryRoot {
     /// are known by the root's own id.
     on_volume: bool,
     /// Keeps that drive from being opened by itself while this is open.
-    _drive: Option<super::volumes::drive_lock::DriveLock>,
+    drive: Option<Arc<super::volumes::drive_lock::DriveLock>>,
     root: Dir,
     root_source_path: PathBuf,
     root_canonical_path: PathBuf,
@@ -728,7 +728,7 @@ impl RecoveryRoot {
         let root_canonical_path = std::fs::canonicalize(library_root).map_err(PumasError::from)?;
         let authority = Self {
             on_volume: false,
-            _drive: None,
+            drive: None,
             library_id: read_library_id(&root)?,
             root,
             root_source_path: library_root.to_path_buf(),
@@ -902,7 +902,7 @@ impl RecoveryRoot {
         }
         let validator = Self {
             on_volume: self.on_volume,
-            _drive: None,
+            drive: None,
             root: self.root.try_clone()?,
             root_source_path: self.root_source_path.clone(),
             root_canonical_path: self.root_canonical_path.clone(),
@@ -1049,6 +1049,11 @@ impl DownloadRecoveryDestination {
                 Ok(())
             },
         )
+    }
+
+    /// The lock on its volume, to keep that when the folder is closed.
+    pub(crate) fn drive(&self) -> Option<Arc<super::volumes::drive_lock::DriveLock>> {
+        self.authority.drive.clone()
     }
 
     pub(crate) fn volume(&self) -> Option<&super::download_store::DownloadVolume> {

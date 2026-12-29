@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::model_library::volumes::alone::AloneVolume;
+use crate::model_library::volumes::drive_lock::DriveLock;
 use crate::model_library::volumes::{LibraryVolumeIssueCode, VolumeRefusal};
 use std::collections::BTreeMap;
 
@@ -20,18 +21,6 @@ fn snapshot(drive: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
             (entry.path().to_path_buf(), bytes)
         })
         .collect()
-}
-
-/// Rename a library that has just been closed. Windows waits for the last of
-/// its files.
-async fn rename_library(from: &Path, to: &Path) {
-    for _ in 0..WAIT.as_millis() / 20 {
-        if std::fs::rename(from, to).is_ok() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    std::fs::rename(from, to).unwrap();
 }
 
 fn unchanged(before: &BTreeMap<PathBuf, Vec<u8>>, drive: &Path, when: &str) {
@@ -186,6 +175,34 @@ async fn a_download_and_a_volume_open_alone_take_turns() {
     keeping.abort();
 }
 
+/// The drive is locked at every step until the model is at home, also between
+/// them, and free when the download is done.
+#[tokio::test]
+async fn the_drive_stays_locked_until_the_model_is_at_home() {
+    let Some(setup) = Setup::new(ext4).await else {
+        return;
+    };
+    setup.hub.stalls.store(false, Ordering::SeqCst);
+    let state = setup.state();
+    let steps = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&steps);
+    setup.library().at_volume_steps(move |step| {
+        let free = DriveLock::alone(&state, Duration::ZERO).is_ok();
+        seen.lock().unwrap().push((step.to_string(), free));
+    });
+    let id = setup.start().await.unwrap();
+    wait_for(&setup.api, &id, DownloadStatus::Completed).await;
+    let steps = steps.lock().unwrap().clone();
+    for step in STEPS {
+        assert!(
+            steps.contains(&(step.to_string(), false)),
+            "{step}: {steps:?}"
+        );
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    drop(hold_soon(&setup, scratch.path()).await);
+}
+
 #[tokio::test]
 async fn a_download_is_cancelled_without_a_drive_that_is_open_alone() {
     let Some(setup) = Setup::new(ext4).await else {
@@ -226,22 +243,14 @@ async fn a_download_waits_when_its_drive_is_back_but_open_alone() {
     waits(&setup, &id).await;
     // Nothing keeps the drive that is gone busy, and so not the lock on it.
     #[cfg(target_os = "linux")]
-    for _ in 0..WAIT.as_millis() / 20 {
-        let open = std::fs::read_dir("/proc/self/fd")
-            .unwrap()
-            .filter_map(|file| std::fs::read_link(file.ok()?.path()).ok())
-            .filter(|file| file.starts_with(&setup.drive))
-            .count();
-        if open == 0 {
-            break;
+    {
+        for _ in 0..WAIT.as_millis() / 20 {
+            if open_below(&setup.drive).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    #[cfg(target_os = "linux")]
-    for file in std::fs::read_dir("/proc/self/fd").unwrap() {
-        if let Ok(file) = std::fs::read_link(file.unwrap().path()) {
-            assert!(!file.starts_with(&setup.drive), "{file:?} is still open");
-        }
+        assert_eq!(open_below(&setup.drive), Vec::<PathBuf>::new());
     }
     std::fs::rename(&kept, &setup.drive).unwrap();
     let alone = hold(&setup, scratch.path()).unwrap();
@@ -323,7 +332,7 @@ async fn an_unfinished_download_stays_when_the_drive_joins_another_library() {
     let hub = setup.hub.base.clone();
     let blank = tempfile::tempdir().unwrap();
     setup.api = open(blank.path(), &setup.drive, setup.facts, &hub).await;
-    rename_library(&own, &hidden).await;
+    rename(&own, &hidden).await;
 
     let (other, answer) = offer(&setup, top.path()).await;
     assert!(
@@ -347,7 +356,7 @@ async fn an_unfinished_download_stays_when_the_drive_joins_another_library() {
     unchanged(&before_payloads, &setup.state().join("payloads"), "joined");
 
     // Its own library is told, and keeps what it has.
-    rename_library(&hidden, &own).await;
+    rename(&hidden, &own).await;
     setup.api = open(setup.top.path(), &setup.drive, setup.facts, &hub).await;
     setup.client().restore_persisted_downloads().await.unwrap();
     setup.look().await;
@@ -381,7 +390,7 @@ async fn a_verified_download_is_not_taken_over_by_another_library() {
             setup.top.path().join("pumas"),
             setup.top.path().join("away"),
         );
-        rename_library(&own, &hidden).await;
+        rename(&own, &hidden).await;
         let waiting = !setup.payloads().is_empty();
         let before = snapshot(&setup.drive);
         let top = tempfile::tempdir().unwrap();
@@ -398,7 +407,7 @@ async fn a_verified_download_is_not_taken_over_by_another_library() {
             unchanged(&before, &setup.drive, step);
             // Then its own library finishes it.
             drop((library, other));
-            rename_library(&hidden, &own).await;
+            rename(&hidden, &own).await;
             finish(&mut setup, &id, step).await;
             continue;
         }

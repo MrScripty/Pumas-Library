@@ -423,7 +423,7 @@ download, unless only the steps above were left. The volume stays registered whi
 a download to it is unfinished.
 
 **Another Pumas uses the drive.** A download that runs holds the lock of the
-volume, shared, for as long as its folder is open, so no other Pumas can open the
+volume, shared, until its model has its home, so no other Pumas can open the
 drive by itself or take it over; the refusal there names the download. One that is
 paused or waits holds nothing. While the drive is open by itself elsewhere, a new
 download is refused before anything is fetched, and one that is resumed waits with

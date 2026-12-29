@@ -260,6 +260,32 @@ impl Setup {
     }
 }
 
+/// What this process has open in `folder`. Windows neither renames nor
+/// removes a folder while something in it is open; Linux tells what is.
+#[cfg(target_os = "linux")]
+fn open_below(folder: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+        .filter(|path| path.starts_with(folder))
+        .collect()
+}
+
+/// Rename a folder that Pumas may still be closing.
+async fn rename(from: &Path, to: &Path) {
+    for _ in 0..WAIT.as_millis() / 10 {
+        #[cfg(target_os = "linux")]
+        let closed = open_below(from).is_empty();
+        #[cfg(not(target_os = "linux"))]
+        let closed = true;
+        if closed && std::fs::rename(from, to).is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{} is still open", from.display());
+}
+
 async fn look(api: &PumasApi) {
     let library = api.primary().model_library.clone();
     tokio::task::spawn_blocking(move || {
@@ -389,7 +415,7 @@ async fn a_download_survives_a_restart_without_its_drive() {
     assert!(setup.api.pause_hf_download(&id).await.unwrap());
     wait_for(&setup.api, &id, DownloadStatus::Paused).await;
     let elsewhere = setup.drive.with_file_name("elsewhere");
-    std::fs::rename(&setup.drive, &elsewhere).unwrap();
+    rename(&setup.drive, &elsewhere).await;
     setup.restart().await;
     let away = status(&setup.api, &id).await.unwrap();
     assert_eq!(away.status, DownloadStatus::Paused);
@@ -405,6 +431,58 @@ async fn a_download_survives_a_restart_without_its_drive() {
     assert!(setup.api.resume_hf_download(&id).await.unwrap());
     wait_for(&setup.api, &id, DownloadStatus::Completed).await;
     setup.assert_at_home("after a restart").await;
+}
+
+/// Nothing in the folder is open when it is renamed into the library, the
+/// first time and after a stop.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_folder_is_closed_before_it_is_renamed() {
+    for stopped in [
+        None,
+        Some("download: placed"),
+        Some("migrate: records copied"),
+    ] {
+        let mut setup = match stopped {
+            Some(step) => Setup::stopped_at(ext4, step).await.unwrap(),
+            None => {
+                let setup = Setup::new(ext4).await.unwrap();
+                setup.hub.stalls.store(false, Ordering::SeqCst);
+                (setup, String::new())
+            }
+        };
+        if stopped.is_some() {
+            setup.0.restart().await;
+        }
+        let (setup, id) = setup;
+        let payloads = setup.state().join("payloads");
+        let steps = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&steps);
+        setup.library().at_volume_steps(move |step| {
+            // `payloads` itself is not renamed, and may be open.
+            let mut open = open_below(&payloads);
+            open.retain(|path| *path != payloads);
+            seen.lock().unwrap().push((step.to_string(), open));
+        });
+        let id = if stopped.is_some() {
+            setup.look().await;
+            let now = status(&setup.api, &id).await.unwrap().status;
+            if matches!(now, DownloadStatus::Error | DownloadStatus::Paused) {
+                setup.api.resume_hf_download(&id).await.unwrap();
+            }
+            id
+        } else {
+            setup.start().await.unwrap()
+        };
+        wait_for(&setup.api, &id, DownloadStatus::Completed).await;
+        setup.assert_at_home("closed").await;
+        let steps = steps.lock().unwrap().clone();
+        let renamed = |(step, _): &(String, _)| step == "migrate: folder renamed";
+        assert!(steps.iter().any(renamed), "{stopped:?}: {steps:?}");
+        for (step, open) in steps {
+            assert_eq!(open, Vec::<PathBuf>::new(), "{stopped:?}, {step}");
+        }
+    }
 }
 
 /// Finishing fails at each step. After a restart it goes on when a person
@@ -578,7 +656,7 @@ async fn a_placed_download_goes_on_when_its_drive_is_back_somewhere_else() {
             return;
         };
         let elsewhere = setup.drive.with_file_name("elsewhere");
-        std::fs::rename(&setup.drive, &elsewhere).unwrap();
+        rename(&setup.drive, &elsewhere).await;
         setup.drive = elsewhere;
         setup.go_on(&id).await;
         wait_for(&setup.api, &id, DownloadStatus::Completed).await;
@@ -597,7 +675,7 @@ async fn a_folder_that_was_moved_away_is_not_taken_for_lost() {
     setup.library().stop_volume_work_at(None);
     let folder = setup.payloads().remove(0);
     let aside = setup.drive.join("aside");
-    std::fs::rename(&folder, &aside).unwrap();
+    rename(&folder, &aside).await;
     // It is told at once, or by the download that goes on.
     let error = match setup.api.resume_hf_download(&id).await {
         Err(error) => error.to_string(),
@@ -619,7 +697,7 @@ async fn a_folder_that_was_moved_away_is_not_taken_for_lost() {
         "{error}"
     );
     assert!(setup.library().library_root().join(&model).exists());
-    std::fs::rename(&aside, &folder).unwrap();
+    rename(&aside, &folder).await;
     assert!(setup.api.resume_hf_download(&id).await.unwrap());
     wait_for(&setup.api, &id, DownloadStatus::Completed).await;
     setup.assert_at_home("moved back").await;
@@ -708,7 +786,6 @@ async fn what_speaks_against_a_volume_is_told_before_the_download() {
     assert_eq!(refused(second).0, VolumeRefusalCode::ModelExistsOnVolume);
     let main = setup.api.start_hf_download(&request()).await;
     assert_eq!(refused(main).0, VolumeRefusalCode::ModelExistsOnVolume);
-    assert_eq!(setup.payloads().len(), 1);
     // The volume stays registered for it.
     let outcome = setup
         .library()
@@ -725,6 +802,7 @@ async fn what_speaks_against_a_volume_is_told_before_the_download() {
             now.downloaded_bytes == Some(SENT as u64)
         })
         .await;
+    assert_eq!(setup.payloads().len(), 1);
     assert!(setup.api.pause_hf_download(&id).await.unwrap());
     wait_for(&setup.api, &id, DownloadStatus::Paused).await;
     assert!(setup.api.resume_hf_download(&id).await.unwrap());
@@ -897,7 +975,7 @@ async fn cancelling_keeps_the_files_of_a_model_that_was_renamed() {
     assert!(setup.library().volume_move_holds(&model, &main));
     let renamed = setup.library().library_root().join("llm/acme/renamed");
     std::fs::create_dir_all(renamed.parent().unwrap()).unwrap();
-    std::fs::rename(&main, &renamed).unwrap();
+    rename(&main, &renamed).await;
     setup.library().index().delete_with_records(&model).unwrap();
     assert!(setup.api.cancel_hf_download(&id).await.unwrap());
     wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;

@@ -1686,11 +1686,11 @@ async fn a_file_put_into_the_folder_of_a_deleted_model_is_kept() {
 }
 
 /// A deletion stopped before the folder on the drive was removed. What was in
-/// it then goes when it is finished; another version of a weight, with an older
-/// time, stays.
+/// it then goes when it is finished. Another version of a weight, with an older
+/// time, stays, and so does a file that comes while the folder is looked at.
 #[tokio::test]
 async fn a_late_deletion_removes_only_what_was_there() {
-    for replaced in [false, true] {
+    for (replaced, added) in [(false, false), (true, false), (false, true)] {
         let mut homed = Homed::new().await;
         // Put there by hand, and in no record.
         std::fs::write(homed.home().join("todo.txt"), "mine").unwrap();
@@ -1707,6 +1707,19 @@ async fn a_late_deletion_removes_only_what_was_there() {
             put_weight(&home_dir(&homed.away(), MODEL).join(FILES[0]), &other);
         }
         homed.plug_in();
+        if added {
+            let place = homed.home().join("late.txt");
+            *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+                if step == "copy: files compared" {
+                    std::fs::write(&place, "late").unwrap();
+                }
+            }));
+            homed.library().recover_volume_moves().await.unwrap();
+            *lock(&homed.library().volumes.at_step) = None;
+            let late = homed.home().join("late.txt");
+            assert_eq!(std::fs::read(&late).unwrap(), b"late");
+            std::fs::remove_file(&late).unwrap();
+        }
         restart(&mut homed.fixture).await;
         assert_eq!(homed.home().exists(), replaced);
         if replaced {

@@ -3095,16 +3095,29 @@ impl ModelLibrary {
         folder: &Path,
         moved_back: bool,
     ) -> Result<()> {
+        self.while_unchanged(journal, folder, |_| {
+            if moved_back {
+                self.require_moved_back(journal, folder)?;
+            }
+            self.require_nothing_only_in_copy(journal, folder, |file| {
+                moved_back && journal.files.iter().any(|moved| moved.there() == file)
+            })
+        })
+    }
+
+    /// Look through the files of `folder`, which can take long, before it is
+    /// removed. Fail when one there changed meanwhile.
+    fn while_unchanged(
+        &self,
+        journal: &MoveJournal,
+        folder: &Path,
+        look_through: impl FnOnce(&ModelFiles) -> Result<()>,
+    ) -> Result<()> {
         let list =
             || ModelFiles::read(folder).map_err(|error| PumasError::io_with_path(error, folder));
         let before = list()?;
         let as_read = AsRead::of(journal, folder, before.regular.keys());
-        if moved_back {
-            self.require_moved_back(journal, folder)?;
-        }
-        self.require_nothing_only_in_copy(journal, folder, |file| {
-            moved_back && journal.files.iter().any(|moved| moved.there() == file)
-        })?;
+        look_through(&before)?;
         self.volumes.stop("copy: files compared")?;
         let now = list()?;
         as_read.require_unchanged(folder, now.regular.keys())?;
@@ -3167,32 +3180,34 @@ impl ModelLibrary {
                                 .is_ok_and(|hash| hash == weight.sha256)
                     })
         };
-        let there =
-            ModelFiles::read(folder).map_err(|error| PumasError::io_with_path(error, folder))?;
-        let added = there
-            .regular
-            .keys()
-            .chain(&there.foreign)
-            .chain(there.placed.keys())
-            .filter(|file| !of_the_system(file))
-            .find(|file| {
-                (later && !known(file))
-                    || self
-                        .volumes
-                        .journals
-                        .changed_since(journal, &folder.join(file))
-            })
-            .map(|file| file.display().to_string())
-            .or_else(|| (later && there.unfinished).then(|| "an unfinished download".to_string()));
-        match added {
-            Some(file) => Err(PumasError::Other(format!(
-                "{file} is in the folder of {}, which was deleted, and Pumas did not leave it \
+        self.while_unchanged(journal, folder, |there| {
+            let added = there
+                .regular
+                .keys()
+                .chain(&there.foreign)
+                .chain(there.placed.keys())
+                .filter(|file| !of_the_system(file))
+                .find(|file| {
+                    (later && !known(file))
+                        || self
+                            .volumes
+                            .journals
+                            .changed_since(journal, &folder.join(file))
+                })
+                .map(|file| file.display().to_string())
+                .or_else(|| {
+                    (later && there.unfinished).then(|| "an unfinished download".to_string())
+                });
+            match added {
+                Some(file) => Err(PumasError::Other(format!(
+                    "{file} is in the folder of {}, which was deleted, and Pumas did not leave it \
                  there like that. Copy what you still need from {}, then delete that folder",
-                journal.model_id,
-                folder.display()
-            ))),
-            None => Ok(()),
-        }
+                    journal.model_id,
+                    folder.display()
+                ))),
+                None => Ok(()),
+            }
+        })
     }
 
     fn clean_moved_back(&self, journal: &MoveJournal) -> Result<()> {

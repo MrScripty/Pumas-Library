@@ -3266,6 +3266,14 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let registry =
             crate::registry::LibraryRegistry::open_at(&temp.path().join("registry.db")).unwrap();
+        let api = open_registered_instance(&temp, &registry).await;
+        (temp, api, registry)
+    }
+
+    async fn open_registered_instance(
+        temp: &TempDir,
+        registry: &crate::registry::LibraryRegistry,
+    ) -> crate::PumasApi {
         let api = crate::PumasApi::builder(temp.path().join("root"))
             .auto_create_dirs(true)
             .with_registry(registry.clone())
@@ -3278,7 +3286,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(registry.list_instances().unwrap().len(), 1);
-        (temp, api, registry)
+        api
     }
 
     async fn start_scan(api: &crate::PumasApi, scope: ReconcileScope) -> ReconciliationReceiver {
@@ -3438,7 +3446,6 @@ mod tests {
 
     /// A model whose record names another family than its folder: a scan moves
     /// it to `audio/openai/whisper`.
-    #[cfg(unix)]
     fn add_misplaced_model(api: &crate::PumasApi) -> (std::path::PathBuf, std::path::PathBuf) {
         let bucket = api.primary().model_library.library_root().join("audio");
         let folder = bucket.join("old/whisper");
@@ -3543,6 +3550,46 @@ mod tests {
             .list_intent_model_deletion_claims()
             .unwrap()
             .is_empty());
+    }
+
+    /// v0.9.0 and v0.9.1 kept the claims of a move that failed, and no later
+    /// version could move or delete the model.
+    #[tokio::test]
+    async fn a_model_that_v0_9_could_not_move_is_moved_after_an_update() {
+        let (temp, api, registry) = registered_instance().await;
+        let (old, new) = add_misplaced_model(&api);
+        let library = api.primary().model_library.clone();
+        library.index_model_dir(&old).await.unwrap();
+        for model_id in ["audio/old/whisper", "audio/openai/whisper"] {
+            library
+                .index()
+                .claim_intent_model_deletion(model_id, uuid::Uuid::new_v4())
+                .unwrap();
+        }
+        // The other copy of the same repository must not end the scan early.
+        let copy = library.library_root().join("audio/copy/whisper");
+        std::fs::create_dir_all(&copy).unwrap();
+        for folder in [&old, &copy] {
+            std::fs::write(folder.join("model.safetensors"), folder.to_str().unwrap()).unwrap();
+            let mut metadata = library.load_metadata(folder).unwrap().unwrap_or_default();
+            metadata.repo_id = Some("openai/whisper".into());
+            library.save_metadata(folder, &metadata).await.unwrap();
+        }
+        drop(library);
+        api.shutdown_instance().await.unwrap();
+        drop(api);
+
+        let api = open_registered_instance(&temp, &registry).await;
+        let scan = start_scan(&api, ReconcileScope::AllModels).await;
+        scan.await.unwrap().unwrap();
+        assert!(!old.exists() && new.join("model.safetensors").exists());
+        let index = api.primary().model_library.index();
+        assert!(index
+            .list_intent_model_deletion_claims()
+            .unwrap()
+            .is_empty());
+        api.shutdown_instance().await.unwrap();
+        assert!(registry.list_instances().unwrap().is_empty());
     }
 
     #[cfg(unix)]

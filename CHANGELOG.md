@@ -340,6 +340,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   folder above it is read-only, Pumas could not close, and no later scan moved
   the model. If nothing was moved, Pumas closes now, and the next full scan
   tries again.
+- A model that v0.9.0 or v0.9.1 could not move to another folder is no longer
+  stuck. The next full scan moves it if the disk shows that nothing was moved.
+  Otherwise the model stays as it is, and the log and a refused change say why.
+  Such a model no longer stops the scan when the library has another copy of it.
 
 ### Documentation
 

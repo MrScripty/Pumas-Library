@@ -540,6 +540,43 @@ impl LibraryMutationAuthority {
         self.acquire_under_grant_noting(index, targets, grant, refusal)
     }
 
+    /// [`Self::acquire_noting`] for a move of `source` to `target`. The same
+    /// move may have failed before and left its claims, as v0.9 always did. If
+    /// it moved nothing, they are taken over. This holds the library root, so
+    /// they cannot belong to a move that still runs, here or in another process.
+    pub(crate) fn acquire_move_noting(
+        &self,
+        index: &ModelIndex,
+        targets: &[(String, PathBuf)],
+        source: &DownloadRecoveryDestination,
+        target: &DownloadRecoveryDestination,
+        refusal: &CustodyRefusal,
+    ) -> Result<LibraryMutationGuard> {
+        let grant = Arc::new(self.root.try_acquire_execution_grant()?);
+        let refused = match self.acquire_under_grant_noting(index, targets, grant.clone(), refusal)
+        {
+            Err(error @ PumasError::Validation { .. }) => error,
+            outcome => return outcome,
+        };
+        self.validate_targets(targets)?;
+        match claims_of_move_that_moved_nothing(index, source, target)? {
+            Some(claims) => {
+                tracing::info!(
+                    "Taking over the claims of an earlier move of {} that moved nothing",
+                    source.library_model_id()
+                );
+                Ok(LibraryMutationGuard {
+                    index: Some(index.clone()),
+                    claims,
+                    _grant: grant,
+                    _deletion_execution: None,
+                    mutation_started: false,
+                })
+            }
+            None => Err(refused),
+        }
+    }
+
     pub(crate) fn protect_metadata(
         &self,
         targets: &[(String, PathBuf)],
@@ -631,7 +668,7 @@ impl LibraryMutationAuthority {
                     release_unstarted(index, &claims)?;
                     return Err(PumasError::Validation {
                         field: "model_library.mutation".into(),
-                        message: format!("Model {model_id} has an active deletion claim"),
+                        message: left_claim_reason(&model_id),
                     });
                 }
             }
@@ -1002,6 +1039,40 @@ impl LibraryMutationGuard {
             None => Ok(()),
         }
     }
+}
+
+/// Why a model with a claim that no running change owns is left as it is.
+pub(crate) fn left_claim_reason(model_id: &str) -> String {
+    format!(
+        "An earlier change of {model_id} did not finish and may be half done, so Pumas leaves \
+         this model as it is"
+    )
+}
+
+/// Both claims of an earlier move of `source` to `target`, if the disk shows
+/// that it moved nothing. The caller holds the library root. A claim does not
+/// say which change took it: a deletion takes only one of the two, and a move
+/// that got as far as the record has written the new ID to it.
+fn claims_of_move_that_moved_nothing(
+    index: &ModelIndex,
+    source: &DownloadRecoveryDestination,
+    target: &DownloadRecoveryDestination,
+) -> Result<Option<Vec<(String, Uuid)>>> {
+    let (old_id, new_id) = (source.library_model_id(), target.library_model_id());
+    let claims = index
+        .list_intent_model_deletion_claims()?
+        .into_iter()
+        .filter(|claim| [&old_id, &new_id].contains(&&claim.model_id))
+        .map(|claim| (claim.model_id, claim.claim_token))
+        .collect::<Vec<_>>();
+    let unmoved = claims.len() == 2
+        && matches!(
+            source.read_model_metadata(),
+            Ok(Some(record)) if record.model_id.as_ref().is_none_or(|id| *id == old_id)
+                && serde_json::to_value(&record)
+                    .is_ok_and(|record| source.move_changed_nothing(target, &record))
+        );
+    Ok(unmoved.then_some(claims))
 }
 
 fn release_unstarted(index: &ModelIndex, claims: &[(String, Uuid)]) -> Result<()> {

@@ -902,7 +902,9 @@ impl DownloadRecoveryDestination {
             .any(|claim| claim.model_id == self.library_model_id())
         {
             return Err(PumasError::Config {
-                message: "Download destination has unresolved intent deletion custody".into(),
+                message: crate::model_library::mutation_authority::left_claim_reason(
+                    &self.library_model_id(),
+                ),
             });
         }
         Ok(())

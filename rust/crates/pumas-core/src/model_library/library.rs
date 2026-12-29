@@ -56,8 +56,8 @@ use crate::model_library::hashing::{verify_blake3, verify_sha256};
 use crate::model_library::identifier::{identify_model_type, ModelTypeInfo};
 use crate::model_library::importer::detect_dllm_from_config_json;
 use crate::model_library::mutation_authority::{
-    authority_unavailable, owned_mutation_outcome, CustodyRefusal, LibraryImportGuard,
-    LibraryMutationAuthority, MutationTargets, ANOTHER_MODELS_FOLDER,
+    authority_unavailable, left_claim_reason, owned_mutation_outcome, CustodyRefusal,
+    LibraryImportGuard, LibraryMutationAuthority, MutationTargets, ANOTHER_MODELS_FOLDER,
 };
 use crate::model_library::naming::normalize_name;
 use crate::model_library::package_facts::{
@@ -5552,8 +5552,13 @@ impl ModelLibrary {
             .run_blocking("claim model reclassification", move || {
                 let source_destination = relocation_root.resolve(&relocation_source_path)?;
                 let target_destination = relocation_root.resolve(&relocation_target_path)?;
-                let mutation =
-                    authority.acquire_noting(&mutation_index, &claim_targets, &refusal)?;
+                let mutation = authority.acquire_move_noting(
+                    &mutation_index,
+                    &claim_targets,
+                    &source_destination,
+                    &target_destination,
+                    &refusal,
+                )?;
                 let held_metadata = match source_destination.read_model_metadata() {
                     Ok(metadata) => metadata,
                     Err(error) => {
@@ -5881,6 +5886,24 @@ impl ModelLibrary {
             .unwrap_or_default()
     }
 
+    /// The IDs that changes which did not finish still claim, each with the
+    /// reason why Pumas changes nothing there. Fails while the library is in
+    /// use, since the claims can belong to a change that runs.
+    pub(crate) fn unfinished_changes(&self) -> Result<Vec<(String, String)>> {
+        let _grant = self
+            .mutation_authority()?
+            .root()
+            .try_acquire_execution_grant()?;
+        let claims = self.index.list_intent_model_deletion_claims()?;
+        Ok(claims
+            .into_iter()
+            .map(|claim| {
+                let reason = left_claim_reason(&claim.model_id);
+                (claim.model_id, reason)
+            })
+            .collect())
+    }
+
     /// Cleanup duplicate model directories that share the same repo_id.
     ///
     /// The pass is conservative:
@@ -5908,6 +5931,13 @@ impl ModelLibrary {
         let mut mutated = false;
         let mut by_repo: HashMap<String, Vec<DuplicateRepoEntry>> = HashMap::new();
         let model_dirs: Vec<PathBuf> = self.model_dirs().collect();
+        // The library root is held, so no running change owns these claims.
+        let left_claims = self
+            .index
+            .list_intent_model_deletion_claims()?
+            .into_iter()
+            .map(|claim| claim.model_id)
+            .collect::<HashSet<_>>();
 
         for model_dir in model_dirs {
             let Some(model_id) = self.get_model_id(&model_dir) else {
@@ -5983,6 +6013,22 @@ impl ModelLibrary {
                 let Some(preferred) = entries.first().cloned() else {
                     continue;
                 };
+                // One such model must not stop the scan of all the others.
+                let claimed = entries
+                    .iter()
+                    .filter(|entry| left_claims.contains(&entry.model_id))
+                    .map(|entry| (entry.model_id.clone(), left_claim_reason(&entry.model_id)))
+                    .collect::<Vec<_>>();
+                if !claimed.is_empty() {
+                    tracing::debug!(
+                        "Duplicate cleanup passes over the copies of {}: an earlier change of one did not finish",
+                        preferred.model_id
+                    );
+                    report.blocked_models.extend(claimed);
+                    report.unresolved_duplicate_dirs += entries.len() - 1;
+                    report.unresolved_duplicate_groups += 1;
+                    continue;
+                }
                 let claim_targets = entries
                     .iter()
                     .map(|entry| (entry.model_id.clone(), entry.model_dir.clone()))
@@ -6871,7 +6917,8 @@ pub struct DuplicateRepoCleanupReport {
     /// Number of metadata files whose `model_id` was normalized to on-disk path.
     pub normalized_metadata_ids: usize,
     /// Eligible model IDs retained because copied publication is not finalized,
-    /// with the actionable per-model refusal. These are not removed duplicates.
+    /// or because an earlier change did not finish, with the actionable
+    /// per-model refusal. These are not removed duplicates.
     #[serde(default)]
     pub blocked_models: Vec<(String, String)>,
 }
@@ -11915,6 +11962,262 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    const LEFT: &str = "audio/old/whisper";
+    const WANTED: &str = "audio/openai/whisper";
+
+    /// The library after a scan of v0.9.0 or v0.9.1 failed to move `LEFT` to
+    /// `WANTED`, as the next start finds it. These versions took both claims,
+    /// failed to rename the folder and left the claims. `changed` is what happened to the files since then.
+    async fn library_with_left_claims(
+        claimed: &[&str],
+        changed: impl FnOnce(&Path),
+    ) -> (TempDir, ModelLibrary) {
+        let (temp_dir, library) = setup_library().await;
+        let root = library.library_root().to_path_buf();
+        let model_dir = root.join(LEFT);
+        std::fs::create_dir_all(&model_dir).unwrap();
+        write_min_safetensors(&model_dir.join("model.safetensors"));
+        std::fs::write(
+            model_dir.join("config.json"),
+            r#"{"architectures":["WhisperForConditionalGeneration"],"model_type":"whisper"}"#,
+        )
+        .unwrap();
+        let metadata = ModelMetadata {
+            model_id: Some(LEFT.into()),
+            model_type: Some("audio".into()),
+            family: Some("openai".into()),
+            ..Default::default()
+        };
+        library.save_metadata(&model_dir, &metadata).await.unwrap();
+        library.index_model_dir(&model_dir).await.unwrap();
+        library
+            .index()
+            .set_link_exclusion(LEFT, "comfyui", true)
+            .unwrap();
+        drop(library);
+        let database = rusqlite::Connection::open(root.join("models.db")).unwrap();
+        for model_id in claimed {
+            database
+                .execute(
+                    "INSERT INTO intent_deletion_claims(model_id, claim_token, created_at)
+                     VALUES (?1, ?2, ?3)",
+                    [
+                        *model_id,
+                        &uuid::Uuid::new_v4().to_string(),
+                        "2026-12-24T10:11:12.131415+00:00",
+                    ],
+                )
+                .unwrap();
+        }
+        drop(database);
+        changed(&root);
+        let library = ModelLibrary::new(&root).await.unwrap();
+        install_test_mutation_authority(&temp_dir, &library);
+        (temp_dir, library)
+    }
+
+    fn left_claims(library: &ModelLibrary) -> Vec<String> {
+        let claims = library.index().list_intent_model_deletion_claims().unwrap();
+        claims.into_iter().map(|claim| claim.model_id).collect()
+    }
+
+    #[tokio::test]
+    async fn a_move_that_v0_9_left_undone_is_done_by_the_next_scan() {
+        let (_temp_dir, library) = library_with_left_claims(&[LEFT, WANTED], |_| {}).await;
+        let result = library.reclassify_all_models().await.unwrap();
+        assert_eq!(result.errors, []);
+        assert_eq!(result.changes, [(LEFT.to_string(), WANTED.to_string())]);
+        let root = library.library_root();
+        assert!(!root.join(LEFT).exists());
+        assert!(root.join(WANTED).join("model.safetensors").exists());
+        assert!(library.index().get(LEFT).unwrap().is_none());
+        assert!(library.index().is_link_excluded(WANTED, "comfyui").unwrap());
+        assert!(left_claims(&library).is_empty());
+        library.delete_model(WANTED, false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn claims_stay_unless_the_disk_shows_that_nothing_was_moved() {
+        fn rename(root: &Path, to: &str) {
+            std::fs::create_dir_all(root.join(to).parent().unwrap()).unwrap();
+            std::fs::rename(root.join(LEFT), root.join(to)).unwrap();
+        }
+        const ELSEWHERE: &str = "audio/mine/whisper";
+        const BOTH: &[&str] = &[LEFT, WANTED];
+        // What is claimed, what changed, and the model that a scan refuses.
+        type Case = (
+            &'static str,
+            &'static [&'static str],
+            fn(&Path),
+            Option<&'static str>,
+        );
+        let cases: [Case; 6] = [
+            // A deletion that did not finish claims one model.
+            ("only the model", &[LEFT], |_| {}, Some(LEFT)),
+            ("only the new ID", &[WANTED], |_| {}, Some(LEFT)),
+            // The move got as far as the record. Then a person moved it back.
+            (
+                "the record has the new ID",
+                BOTH,
+                |root| {
+                    let record = root.join(LEFT).join(METADATA_FILENAME);
+                    let text = std::fs::read_to_string(&record).unwrap();
+                    assert!(text.contains(LEFT));
+                    std::fs::write(&record, text.replace(LEFT, WANTED)).unwrap();
+                },
+                Some(LEFT),
+            ),
+            (
+                "something is at the new place",
+                BOTH,
+                |root| std::fs::create_dir_all(root.join(WANTED)).unwrap(),
+                Some(LEFT),
+            ),
+            // By hand, or by a move that stopped before the record. The model
+            // is where it belongs, so a scan has nothing to move.
+            (
+                "moved to the new place",
+                BOTH,
+                |root| rename(root, WANTED),
+                None,
+            ),
+            (
+                "moved by hand to another family",
+                BOTH,
+                |root| rename(root, ELSEWHERE),
+                Some(ELSEWHERE),
+            ),
+        ];
+        for (case, claimed, change, refused) in cases {
+            let (_temp_dir, library) = library_with_left_claims(claimed, change).await;
+            let result = library.reclassify_all_models().await.unwrap();
+            assert_eq!(result.changes, [], "{case}");
+            let errors = result.errors;
+            assert_eq!(errors.first().map(|(id, _)| id.as_str()), refused, "{case}");
+            if let Some((_, reason)) = errors.first() {
+                assert!(
+                    reason.contains("did not finish") || reason.contains("already exists"),
+                    "{case}: {reason}"
+                );
+            }
+            assert_eq!(left_claims(&library), claimed, "{case}");
+            let place = refused.unwrap_or(WANTED);
+            let weights = library.library_root().join(place).join("model.safetensors");
+            assert!(weights.exists(), "{case}");
+            // The scan says so for each of them, also where nothing is to move.
+            let unfinished = library.unfinished_changes().unwrap();
+            assert_eq!(unfinished.len(), claimed.len(), "{case}");
+            for ((model_id, reason), claim) in unfinished.iter().zip(claimed) {
+                assert_eq!(model_id, claim, "{case}");
+                assert!(reason.contains("did not finish"), "{case}: {reason}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn claims_of_a_move_that_still_runs_are_left_alone() {
+        let (_temp_dir, library) = library_with_left_claims(&[LEFT, WANTED], |_| {}).await;
+        // As another process does, which holds the library for the whole move.
+        let other =
+            crate::model_library::DownloadDestinationRoot::open(library.library_root()).unwrap();
+        let running = other.try_acquire_execution_grant().unwrap();
+        let result = library.reclassify_all_models().await.unwrap();
+        assert_eq!(result.deferred.len(), 1);
+        assert_eq!(left_claims(&library), [LEFT, WANTED]);
+        assert!(library.library_root().join(LEFT).exists());
+        drop(running);
+        let result = library.reclassify_all_models().await.unwrap();
+        assert_eq!(result.changes.len(), 1);
+        assert!(left_claims(&library).is_empty());
+    }
+
+    /// The checks that the move itself makes, without the early ones of a scan.
+    #[tokio::test]
+    async fn left_claims_are_taken_over_only_if_disk_and_downloads_allow_it() {
+        for (case, taken) in [
+            ("nothing was moved", true),
+            ("something is at the new place", false),
+            ("the download state cannot be read", false),
+        ] {
+            let (temp_dir, library) = library_with_left_claims(&[LEFT, WANTED], |_| {}).await;
+            let root = library.library_root().to_path_buf();
+            match case {
+                "something is at the new place" => {
+                    std::fs::create_dir_all(root.join(WANTED)).unwrap()
+                }
+                "the download state cannot be read" => std::fs::write(
+                    temp_dir.path().join("download-state/downloads.json"),
+                    r#"{"schema_version":4,"downloads":{}}"#,
+                )
+                .unwrap(),
+                _ => {}
+            }
+            let authority = library.mutation_authority().unwrap();
+            let acquired = authority.acquire_move_noting(
+                library.index(),
+                &[LEFT, WANTED].map(|id| (id.to_string(), root.join(id))),
+                &authority.root().resolve(&root.join(LEFT)).unwrap(),
+                &authority.root().resolve(&root.join(WANTED)).unwrap(),
+                &CustodyRefusal::default(),
+            );
+            assert_eq!(left_claims(&library), [LEFT, WANTED], "{case}");
+            match acquired {
+                Ok(mutation) => {
+                    assert!(taken, "{case}");
+                    mutation.finish_unchanged().unwrap();
+                    assert!(left_claims(&library).is_empty());
+                }
+                Err(error) => {
+                    assert!(!taken, "{case}: {error}");
+                    let unreadable = case == "the download state cannot be read";
+                    let error = error.to_string();
+                    assert_eq!(error.contains("must be an array"), unreadable, "{error}");
+                    assert_eq!(error.contains("did not finish"), !unreadable, "{error}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_left_claim_does_not_stop_the_cleanup_of_other_duplicates() {
+        let (_temp_dir, library) = library_with_left_claims(&[LEFT, WANTED], |_| {}).await;
+        let root = library.library_root().to_path_buf();
+        let repo_of = |model_id: &str| match model_id {
+            LEFT | "audio/other/whisper" => "openai/whisper",
+            _ => "acme/tiny",
+        };
+        for model_id in [
+            LEFT,
+            "audio/other/whisper",
+            "llm/acme/tiny",
+            "llm/copy/tiny",
+        ] {
+            let model_dir = root.join(model_id);
+            std::fs::create_dir_all(&model_dir).unwrap();
+            if model_id != "llm/copy/tiny" {
+                write_min_safetensors(&model_dir.join("model.safetensors"));
+            }
+            let mut metadata = library
+                .load_metadata(&model_dir)
+                .unwrap()
+                .unwrap_or_default();
+            metadata.model_id = Some(model_id.into());
+            metadata.repo_id = Some(repo_of(model_id).into());
+            library.save_metadata(&model_dir, &metadata).await.unwrap();
+            library.index_model_dir(&model_dir).await.unwrap();
+        }
+        let report = library.cleanup_duplicate_repo_entries().unwrap();
+        assert_eq!(report.duplicate_repo_groups, 2);
+        assert_eq!(report.removed_duplicate_dirs, 1);
+        assert_eq!(report.unresolved_duplicate_dirs, 1);
+        assert_eq!(report.unresolved_duplicate_groups, 1);
+        assert_eq!(report.blocked_models.len(), 1);
+        assert_eq!(report.blocked_models[0].0, LEFT);
+        assert!(!root.join("llm/copy/tiny").exists());
+        assert!(root.join(LEFT).exists() && root.join("audio/other/whisper").exists());
+        assert_eq!(left_claims(&library), [LEFT, WANTED]);
     }
 
     #[tokio::test]

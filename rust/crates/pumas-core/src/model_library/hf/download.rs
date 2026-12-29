@@ -7751,10 +7751,7 @@ mod tests {
             .claim_intent_model_deletion("llm/acme/model", uuid::Uuid::new_v4())
             .unwrap();
         let error = client.resume_download("paused").await.unwrap_err();
-        assert!(
-            error.to_string().contains("intent deletion custody"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("did not finish"), "{error}");
         assert_eq!(
             client.downloads.read().await["paused"].status,
             DownloadStatus::Paused
@@ -7792,10 +7789,7 @@ mod tests {
         .await
         .expect("claim refusal must precede upstream work")
         .unwrap_err();
-        assert!(
-            error.to_string().contains("intent deletion custody"),
-            "{error}"
-        );
+        assert!(error.to_string().contains("did not finish"), "{error}");
         assert!(!temp.path().join("model").exists());
         assert!(client
             .persistence()

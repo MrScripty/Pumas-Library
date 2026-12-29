@@ -69,6 +69,11 @@ mod network_endpoint;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use network_endpoint::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod request_scheduler;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[allow(unused_imports)]
+pub(crate) use request_scheduler::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod connector_status;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 #[allow(unused_imports)]

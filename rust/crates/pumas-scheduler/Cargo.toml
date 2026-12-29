@@ -1,0 +1,14 @@
+[package]
+name = "pumas-scheduler"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Decides when gateway requests wait and which local model is loaded for them (no I/O)"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { workspace = true }

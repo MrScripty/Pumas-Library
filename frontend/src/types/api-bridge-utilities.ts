@@ -21,6 +21,8 @@ import type {
   SetAccessSettingsRequest,
   SetNetworkEndpointRequest,
   UseNetworkCertificateRequest,
+  RequestSchedulerResponse,
+  SetRequestSchedulerRequest,
 } from './api-access';
 import type {
   ClearUsageResponse,
@@ -163,6 +165,15 @@ export interface DesktopBridgeUtilityAPI {
   /** Replaces the certificate: clients must trust the new one. */
   create_network_certificate(): Promise<NetworkEndpointResponse>;
   use_network_certificate(certificate: UseNetworkCertificateRequest): Promise<NetworkEndpointResponse>;
+  /** Loading models on demand: settings, queue and the models that ran (ADR 0021). */
+  get_request_scheduler(): Promise<RequestSchedulerResponse>;
+  /** Each field present replaces that setting. */
+  set_request_scheduler(change: SetRequestSchedulerRequest): Promise<RequestSchedulerResponse>;
+  /** Whether requests with an endpoint key may have models loaded. */
+  set_key_may_load(keyId: string, mayLoad: boolean): Promise<RequestSchedulerResponse>;
+  cancel_waiting_request(id: number): Promise<RequestSchedulerResponse>;
+  /** Forget the settings a model was last started with on a profile. */
+  forget_model_run(modelId: string, profileId: string): Promise<RequestSchedulerResponse>;
 
   // ========================================
   // Usage ledger (ADR 0018 section 7)

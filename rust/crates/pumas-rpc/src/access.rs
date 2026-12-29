@@ -329,4 +329,4 @@ pub(crate) fn refusal(path: &str, status: StatusCode, code: ErrorCode, reason: &
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
-mod unkeyed_tests;
+pub(crate) mod unkeyed_tests;

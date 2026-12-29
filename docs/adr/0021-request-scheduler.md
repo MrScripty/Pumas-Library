@@ -73,8 +73,9 @@ means two unloaded models is refused as ambiguous. A loaded model always wins.
 and runtime profile, also while scheduling is off, and nothing but the start's
 settings is kept. The latest one is used. The owner can see and remove it.
 Computed settings use the profile routed to the model, else the default profile,
-else the first one whose runtime can run it, with the device and context that
-profile has. *To change:* the order is one function.
+else the first one whose runtime can run it, with the device that profile is set
+to. A profile that another model fills comes after those with room, unless the
+model is routed to it. *To change:* the order is one function.
 
 **D4. Who may cause a load.** The owner, and an endpoint key only when the owner
 allows that key to. This holds on the local and the network listener, because
@@ -90,19 +91,20 @@ samples are kept for each device.
 
 **D6. What fits.** The estimate of the Run panel is compared with the memory that
 is free in a new sample, less what the owner keeps free (nothing by default). So
-memory of other programs is never counted as available. When the need or the
+memory of other programs is never counted as available. Several GPUs count
+together, and a model that can lie partly in system memory may use both kinds. When the need or the
 free memory is unknown, the load is tried and the runtime decides.
 *To change:* the amount to keep free is a setting.
 
 **D7. Not loadable.** A model on a drive that is away or open alone elsewhere, one
-that is being moved, or one with missing files is refused with that reason, before
-anything is unloaded.
+that is being moved, or one with missing files is refused with that reason
+(`capability_unavailable`, `x-should-retry: false`), before anything is unloaded.
 
 **D8. Failures.** A failed load is reported to every request that waited for it,
 and only a new request tries again. That includes a load that failed for memory
 although it seemed to fit, because another program took it: nothing more is
 unloaded for it. When the outcome is unknown, requests for that model are refused
-until its profile has been stopped.
+until the owner started it by hand or stopped its profile.
 
 **D8a. A load outlives its requests.** A large model on a hard disk can take longer
 than a request may wait. The request is then refused with `wait_expired`, but the

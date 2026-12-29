@@ -46,6 +46,8 @@ function open(answer: AccessPolicyResponse = policy(), overrides: Record<string,
   const ok = vi.fn(() => Promise.resolve({ success: true }));
   const api = {
     get_access_policy: vi.fn(() => Promise.resolve(answer)),
+    // Network access has its own tests.
+    get_network_endpoint: vi.fn(() => new Promise(() => undefined)),
     set_access_grant: ok,
     remove_access_grant: vi.fn(() => Promise.resolve({ success: true })),
     set_access_settings: vi.fn(() => Promise.resolve({ success: true })),

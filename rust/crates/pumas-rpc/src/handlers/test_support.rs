@@ -123,10 +123,13 @@ pub(crate) async fn build_test_app_state_with_api(
             &api.launcher_data_dir(),
             api.secret_store(),
         );
+        let request_scheduler =
+            crate::request_scheduler::RequestScheduler::open(&api.metadata_dir());
         AppState {
             #[cfg(feature = "s3")]
             s3_imports: crate::s3_imports::S3Imports::unavailable(),
             shutdown_request: crate::server::ShutdownRequest::default(),
+            request_scheduler,
             catalog_projection: crate::catalog_projection::CatalogProjection::unavailable(),
             api: api.into(),
             version_managers: Arc::new(RwLock::new(Default::default())),

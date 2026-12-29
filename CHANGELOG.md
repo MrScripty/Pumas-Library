@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Models can be loaded when a request asks for them
+  ([#471](https://github.com/MrScripty/Pumas-Library/issues/471)). It is off until
+  you turn it on, on the new Requests page. A request for a library model that is
+  not loaded then waits while Pumas loads it, with the settings it last ran with.
+  All requests for a model share one load, and a load that takes longer than a
+  request may wait goes on for the next one. A model that does not fit in the
+  memory that is free, or whose drive is away, is refused with the reason. Nothing
+  is unloaded to make room, a failed load is not repeated by itself, and no request
+  is moved to another model. An endpoint key may cause loads only when you allow
+  it. The page shows what loads, runs and waits, and cancels a wait.
 - Cloud models can be shared through a connector such as Community Tokens. It is
   off until you choose a model, one at a time, and each provider asks first: the
   prompts of strangers go to it under your account, you pay and answer for them,

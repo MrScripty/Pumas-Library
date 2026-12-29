@@ -78,7 +78,9 @@ async fn gateway_test_state_with_clients(
         &api.launcher_data_dir(),
         api.secret_store(),
     );
+    let request_scheduler = crate::request_scheduler::RequestScheduler::open(&api.metadata_dir());
     let state = Arc::new(AppState {
+        request_scheduler,
         #[cfg(feature = "s3")]
         s3_imports: crate::s3_imports::S3Imports::unavailable(),
         shutdown_request: crate::server::ShutdownRequest::default(),

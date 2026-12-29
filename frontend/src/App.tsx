@@ -19,6 +19,7 @@ import { projectEngines, type Engine } from './components/calm/engines';
 import { AccessPage } from './components/calm/access/AccessPage';
 import { CloudPage } from './components/calm/cloud/CloudPage';
 import { SharingPage } from './components/calm/sharing/SharingPage';
+import { RequestsPage } from './components/calm/requests/RequestsPage';
 import { UsagePage } from './components/calm/usage/UsagePage';
 import type { CalmView, EngineSetupNeed, LibraryFilter } from './components/calm/navigation';
 import { useThemePreference } from './components/calm/useThemePreference';
@@ -411,6 +412,8 @@ export default function InferencePluginsApp() {
           <CloudPage theme={theme.resolved} />
         ) : view.kind === 'access' ? (
           <AccessPage libraryModels={libraryModels} onCopy={copy} onShowSharing={() => setView({ kind: 'sharing' })} />
+        ) : view.kind === 'requests' ? (
+          <RequestsPage libraryModels={libraryModels} />
         ) : view.kind === 'usage' ? (
           <UsagePage libraryModels={libraryModels} engineNames={engineNames} />
         ) : view.kind === 'engine' ? (

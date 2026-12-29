@@ -121,7 +121,7 @@ pub(super) async fn serve(api: &PumasApi, endpoint: &str, id: &str, alias: &str)
 
 /// Give library model `id` its record. The server reads the library again
 /// when it starts, so this comes after, and the record is on disk too.
-pub(super) fn catalogue(library: &ModelLibrary, id: &str, task: &str) {
+pub(crate) fn catalogue(library: &ModelLibrary, id: &str, task: &str) {
     let path = library.library_root().join(id);
     std::fs::create_dir_all(&path).unwrap();
     let (family, name) = id.split_once('/').unwrap().1.split_once('/').unwrap();
@@ -133,6 +133,7 @@ pub(super) fn catalogue(library: &ModelLibrary, id: &str, task: &str) {
         "official_name": name,
         "cleaned_name": name,
         "task_type_primary": task,
+        "size_bytes": 1 << 20,
     });
     // The same in both places, so it does not matter when the scan ends.
     std::fs::write(path.join("metadata.json"), metadata.to_string()).unwrap();

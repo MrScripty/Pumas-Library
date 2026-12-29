@@ -53,6 +53,7 @@ pub use s3_sources::{
 };
 mod serving;
 mod serving_capacity;
+mod serving_plans;
 mod serving_slots;
 #[cfg(feature = "s3")]
 pub use s3_models::{

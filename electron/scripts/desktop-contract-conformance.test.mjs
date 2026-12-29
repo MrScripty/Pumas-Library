@@ -1314,6 +1314,8 @@ test('runtime, serving, model-operation, artifact, local Ollama, plugin and vers
     ['access.key_issued', contract.decodeEndpointKeyOutcome],
     ['network_endpoint.on', contract.decodeNetworkEndpointOutcome],
     ['network_endpoint.refused', contract.decodeNetworkEndpointOutcome],
+    ['request_scheduler.busy', contract.decodeRequestSchedulerOutcome],
+    ['request_scheduler.refused', contract.decodeRequestSchedulerOutcome],
     ['operation_status_success', contract.decodeOperationStatusOutcome],
     ['operation_status_failed', contract.decodeOperationStatusOutcome],
     ['operation_status_failed_because', contract.decodeOperationStatusOutcome],

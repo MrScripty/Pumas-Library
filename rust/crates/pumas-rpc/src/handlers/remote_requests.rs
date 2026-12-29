@@ -39,7 +39,7 @@ const MAX_ANSWER: usize = MAX_BYTES;
 const MAX_EVENT: usize = 8 * 1024 * 1024;
 /// Official OpenAI and Anthropic clients send a request again after a server
 /// error, unless this header says not to. The first may have been charged.
-const NO_RETRY: &str = "x-should-retry";
+pub(crate) const NO_RETRY: &str = "x-should-retry";
 
 /// A request for one cloud model, in OpenAI's form.
 pub(super) struct RemoteRequest<'a> {

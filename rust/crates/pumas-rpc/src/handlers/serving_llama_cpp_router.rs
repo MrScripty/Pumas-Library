@@ -10,9 +10,9 @@ use super::serving_llama_cpp_shared::{
 };
 use crate::server::AppState;
 use pumas_library::models::{
-    ModelServeError, ModelServeErrorCode, RuntimeManagementMode, RuntimeProfileConfig,
-    RuntimeProviderId, ServeModelRequest, ServeModelResponse, ServedModelLoadState,
-    ServedModelStatus,
+    ModelServeError, ModelServeErrorCode, RuntimeLifecycleState, RuntimeManagementMode,
+    RuntimeProfileConfig, RuntimeProviderId, RuntimeProviderMode, ServeModelRequest,
+    ServeModelResponse, ServedModelLoadState, ServedModelStatus,
 };
 use pumas_library::runtime_profiles::{
     OwnedRuntimeProfileObservation, RuntimeProfileLaunchOverrides,
@@ -505,6 +505,46 @@ async fn failed_load_settled(
         .router_model_unloaded(endpoint, model_id, deadline)
         .await;
     matches!(unloaded, Ok(true)) && owned()
+}
+
+/// Whether a load that failed on this profile can no longer succeed by itself,
+/// for one who is not told by the load. A router goes on loading after its
+/// caller gave up; the other runtimes' answers are final.
+pub(crate) async fn failed_load_is_over(
+    state: &AppState,
+    request: &ServeModelRequest,
+) -> pumas_library::Result<bool> {
+    let profile_id = &request.config.profile_id;
+    let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
+    let is_router = profiles.profiles.iter().any(|profile| {
+        profile.profile_id == *profile_id
+            && profile.provider_mode == RuntimeProviderMode::LlamaCppRouter
+    });
+    let runs = !profiles.statuses.iter().any(|status| {
+        status.profile_id == *profile_id
+            && matches!(
+                status.state,
+                RuntimeLifecycleState::Stopped | RuntimeLifecycleState::Failed
+            )
+    });
+    if !is_router || !runs {
+        return Ok(true);
+    }
+    let endpoint = state
+        .api
+        .resolve_model_runtime_profile_endpoint(
+            RuntimeProviderId::LlamaCpp,
+            &request.model_id,
+            Some(profile_id.clone()),
+        )
+        .await?;
+    let model = provider_request_model_id(request, &state.provider_registry);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let unloaded = state
+        .llama_cpp_router_client
+        .router_model_unloaded(endpoint.as_str(), &model, deadline)
+        .await;
+    Ok(matches!(unloaded, Ok(true)))
 }
 
 async fn router_endpoint_after_launch(

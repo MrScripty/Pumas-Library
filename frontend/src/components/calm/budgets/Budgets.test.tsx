@@ -7,6 +7,7 @@ import { Budgets } from './Budgets';
 
 const callers: Callers = {
   names: new Map([['owner', 'Owner'], ['endpoint_key:k1', 'Laptop']]),
+  keys: [],
   budgeted: [{ principal: 'owner', name: 'Owner' }, { principal: 'endpoint_key:k1', name: 'Laptop' }],
   users: ['Sam'],
   userOf: new Map([['endpoint_key:k1', 'Sam']]),

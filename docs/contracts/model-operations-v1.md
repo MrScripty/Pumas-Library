@@ -125,6 +125,43 @@ Local models cost nothing, so caps do not concern them.
 | `X-Pumas-Group-Max-Cost: 2.00` | everything recorded under the request's `X-Pumas-Group` |
 | `X-Pumas-App-Max-Cost: 5.00; period=day` | everything recorded under its `X-Pumas-App` in the `day`, `week` or `month` |
 
+## Models that are not loaded
+
+By default a request for a local model that is not loaded is refused. The owner
+of a Pumas can turn on loading on demand
+([ADR 0021](../adr/0021-request-scheduler.md)). A request for a library model then
+waits while Pumas loads it, on every route that names a model. `GET /v1/models`
+also lists the models that ran before, with `"loaded": false`.
+
+| Header | Meaning |
+| --- | --- |
+| `X-Pumas-Max-Wait: 90` | wait at most so many seconds, less than the owner allows |
+| `X-Pumas-Load: never` | do not wait; answer as if loading on demand were off |
+
+A response to a request that waited has `X-Pumas-Waited-Ms`, and
+`X-Pumas-Loaded: true` when a load was what it waited for. Nothing is sent before
+the wait is over, also for a stream.
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `queue_full` | 503 | too many requests wait, in all or from this caller; see `Retry-After` |
+| `wait_expired` | 503 | the longest wait is over; see `Retry-After`. A load that began goes on, and a later request uses it |
+| `model_does_not_fit` | 503 | there is too little free memory, or its runtime profile holds another model |
+| `load_failed` | 502 | the runtime could not load it; the message says why |
+| `load_outcome_unknown` | 502 | nobody knows whether it was loaded; the owner has to start it by hand or stop its runtime profile first |
+| `cancelled` | 503 | the owner or the caller cancelled the request, or Pumas quits |
+
+All but the first two carry `x-should-retry: false`. Pumas never repeats a load by
+itself and never moves a request to another model. A model whose files cannot be
+read, because its drive is away or it is being moved, is `capability_unavailable`
+with that reason. An endpoint key needs the owner's leave to have models loaded;
+without it the answer is `access_denied`. Calls from a connector never load
+anything.
+
+`GET /scheduler/status`, on the local address only, says what is loading, what
+runs and which requests wait. The owner sees all requests, an endpoint key its
+own. `DELETE /scheduler/requests/{id}` cancels one that waits.
+
 ## Request grammar
 
 `POST /v1/model-operations` has one request shape:

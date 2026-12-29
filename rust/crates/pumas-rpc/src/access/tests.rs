@@ -31,6 +31,16 @@ impl Pumas {
 
     /// Also serve these models: the runtime's address, library id and alias.
     pub(crate) async fn start_with(more: &[(String, &str, &str)]) -> Self {
+        Self::start_prepared(more, &[], async |_| {}).await
+    }
+
+    /// The same, with these library models that nothing serves, after `prepare`
+    /// has set something up.
+    pub(crate) async fn start_prepared(
+        more: &[(String, &str, &str)],
+        unserved: &[&str],
+        prepare: impl AsyncFnOnce(&pumas_library::PumasApi),
+    ) -> Self {
         let root = tempfile::TempDir::new().unwrap();
         let (runtime, seen) = spawn_runtime().await;
         let (secrets, memory) = SecretStore::in_memory();
@@ -41,6 +51,7 @@ impl Pumas {
         for (runtime, id, alias) in more {
             serve(&api, runtime, id, alias).await;
         }
+        prepare(&api).await;
         let library = api.model_library().clone();
         let policy = api.access_policy().unwrap();
         let usage = api.usage_ledger().unwrap();
@@ -50,6 +61,9 @@ impl Pumas {
         catalogue(&library, WRITER, "text-generation");
         catalogue(&library, VECTORS, "feature-extraction");
         for (_, id, _) in more {
+            catalogue(&library, id, "text-generation");
+        }
+        for id in unserved {
             catalogue(&library, id, "text-generation");
         }
         Self {

@@ -93,6 +93,8 @@ pub(super) async fn serve_validated(
         return non_critical_failure_response(state, error).await;
     }
 
+    let began = std::time::Instant::now();
+    let started = request.clone();
     let result = execute_serving_load(&state.api, request, async |request, operation| match state
         .provider_registry
         .get(request.config.provider)
@@ -140,6 +142,12 @@ pub(super) async fn serve_validated(
     })
     .await?;
     let mut response: ServeModelResponse = serde_json::from_value(result)?;
+    if response.loaded && response.load_error.is_none() {
+        state
+            .request_scheduler
+            .record_run(started, began.elapsed())
+            .await;
+    }
     if let Some(snapshot) = &mut response.snapshot {
         decorate_serving_snapshot(state, snapshot);
     }
@@ -313,7 +321,7 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
     }
 }
 
-async fn request_with_effective_gateway_alias(
+pub(crate) async fn request_with_effective_gateway_alias(
     state: &AppState,
     mut request: ServeModelRequest,
 ) -> pumas_library::Result<ServeModelRequest> {

@@ -1110,6 +1110,45 @@ impl ModelLibrary {
 
     /// What to say of a model whose files are all on the main drive, when a
     /// move of it is not over.
+    /// Why the files of `model_id` cannot be read now: it is being moved, its
+    /// drive is away or open somewhere else, or some of its files are gone.
+    pub(crate) fn files_unavailable(&self, model_id: &str) -> Result<Option<String>> {
+        if self.volumes.running_move(model_id).is_some() {
+            return Ok(Some(format!("{model_id} is being moved to another drive")));
+        }
+        let registry = self.volumes.registry();
+        let registered = registry.load()?;
+        let resolutions: Vec<VolumeResolution> = registered
+            .iter()
+            .map(|volume| registry.resolve(volume))
+            .collect();
+        let journals = self.volumes.journals.list()?;
+        if let Some(journal) = journals
+            .iter()
+            .find(|journal| journal.model_id == model_id && blocks_model(journal))
+        {
+            return Ok(Some(self.interruption_reason(
+                journal,
+                &registered,
+                &resolutions,
+            )));
+        }
+        let links = placed_links(&self.library_root.join(model_id));
+        if links.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .describe_placement(
+                model_id,
+                &links,
+                &registered,
+                &resolutions,
+                &journals,
+                &HashMap::new(),
+            )
+            .reason)
+    }
+
     fn placement_without_links(
         &self,
         model_id: String,

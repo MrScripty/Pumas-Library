@@ -10,6 +10,7 @@ integration, and experimental host-language adapters.
 | `pumas-library` (`crates/pumas-core`) | Library state, metadata, SQLite index, imports, downloads, reconciliation, runtime profiles, and serving contracts |
 | `pumas-app-manager` | External runtime installation, version selection, processes, and service clients |
 | `pumas-rpc` | Desktop sidecar, HTTP/JSON-RPC dispatch, events, and `/v1` gateway |
+| `pumas-scheduler` | Rules by which gateway requests wait for a model to be loaded, without I/O |
 | `pumas-uniffi` | Experimental UniFFI adapter; no supported host binding ([status](../docs/native-bindings.md)) |
 | `pumas-rustler` | Experimental Rustler/NIF conversion surface; no supported host binding |
 

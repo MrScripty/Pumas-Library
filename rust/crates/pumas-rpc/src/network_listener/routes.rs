@@ -75,6 +75,8 @@ pub(super) const WITHHELD: &[(&str, &str)] = &[
         crate::handlers::model_card_assets::MODEL_CARD_ASSETS_PATH,
         "shows model cards in the window",
     ),
+    ("/scheduler/status", "is for apps on this computer"),
+    ("/scheduler/requests/{id}", "is for apps on this computer"),
 ];
 
 /// How long a body may pause, and take in all.
@@ -465,6 +467,10 @@ async fn check_body(
     };
     drop(parsing);
     let waiting = async {
+        if let Some(Wanted { model, profile }) = &wanted {
+            let profile = profile.as_deref();
+            handlers::wait_for_model(&shared.state, &caller, &path, model, profile).await;
+        }
         match turns_of(&shared, &caller, wanted).await {
             Some(turns) => Some((turns.take().await, turns)),
             None => None,

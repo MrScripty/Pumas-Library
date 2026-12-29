@@ -1,0 +1,134 @@
+import { render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ModelInfo } from '../../../types/apps';
+import type { RequestSchedulerState } from '../../../types/api-access';
+import { RequestsPage } from './RequestsPage';
+
+const GIB = 1024 ** 3;
+const SETTINGS = { max_wait_seconds: 600, places: 47, keep_free_gpu_bytes: 0, keep_free_system_bytes: 0 };
+const RUN = {
+  model_id: 'llm/acme/alpha', profile_id: 'router', provider: 'llama_cpp' as const, model_alias: 'quick',
+  device_mode: 'auto' as const, context_size: 8192, started_at: '2026-12-29T10:00:00Z', load_ms: 95_000,
+};
+
+function off(more: Partial<RequestSchedulerState> = {}): RequestSchedulerState {
+  return {
+    enabled: false, problem: null, settings: SETTINGS, most_places: 47, keys_that_load: [],
+    queue: { waiting: [], loading: null, running: [] }, model_runs: [], ...more,
+  };
+}
+
+const busy = off({
+  enabled: true,
+  queue: {
+    loading: { model_id: 'llm/acme/alpha', profile_id: 'router', elapsed_ms: 12_000, usual_ms: 95_000 },
+    running: [{ model_id: 'llm/acme/beta', profile_id: 'router', requests: 2 }],
+    waiting: [
+      { id: 4, caller: 'owner', app: null, group: null, model_id: 'llm/acme/alpha', profile_id: 'router', waited_ms: 12_000, left_ms: 588_000, reason: 'its model is being loaded' },
+      { id: 5, caller: 'endpoint_key:k1', app: 'Notes', group: 'Night', model_id: 'llm/acme/gone', profile_id: 'router', waited_ms: 3_000, left_ms: 597_000, reason: 'Alpha is being loaded first' },
+    ],
+  },
+});
+
+const POLICY = {
+  keys: [
+    { id: 'k1', label: 'Laptop', user: 'Sam', created_at: '2026-12-01T00:00:00Z' },
+    { id: 'k2', label: 'Old', created_at: '2026-12-01T00:00:00Z', revoked_at: '2026-12-02T00:00:00Z' },
+  ],
+  principals: [{ principal: 'owner', name: 'This machine' }],
+  grants: [], operations: [], require_endpoint_key: false,
+};
+
+function open(scheduler: RequestSchedulerState, next = scheduler, reason: string | null = null) {
+  const answer = vi.fn(() => Promise.resolve({ success: reason === null, reason, scheduler: next }));
+  const api = {
+    get_request_scheduler: vi.fn(() => Promise.resolve({ success: true, reason: null, scheduler })),
+    set_request_scheduler: answer,
+    set_key_may_load: vi.fn(answer),
+    cancel_waiting_request: vi.fn(answer),
+    forget_model_run: vi.fn(answer),
+    get_access_policy: vi.fn(() => Promise.resolve(POLICY)),
+  };
+  (window as unknown as { electronAPI: unknown }).electronAPI = api;
+  const models = [{ id: 'llm/acme/alpha', name: 'Alpha' }, { id: 'llm/acme/beta', name: 'Beta' }] as unknown as ModelInfo[];
+  render(<RequestsPage libraryModels={models} />);
+  return { api, user: userEvent.setup() };
+}
+
+afterEach(() => {
+  delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+});
+
+const onSwitch = () => screen.findByRole('switch', { name: /Load models on demand/ });
+
+describe('RequestsPage', () => {
+  it('says what turning it on does, and shows no queue while it is off', async () => {
+    const { api, user } = open(off(), off({ enabled: true }));
+    const toggle = await onSwitch();
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('A request for a model that is not loaded waits while Pumas loads it, instead of being refused.')).toBeInTheDocument();
+    expect(screen.queryByTestId('requests-queue')).not.toBeInTheDocument();
+    api.get_request_scheduler.mockResolvedValue({ success: true, reason: null, scheduler: off({ enabled: true }) });
+    await user.click(toggle);
+    expect(api.set_request_scheduler).toHaveBeenCalledWith({ enabled: true });
+    expect(await screen.findByText('Nothing runs or waits.')).toBeInTheDocument();
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('shows what loads, runs and waits, and cancels a wait', async () => {
+    const { api, user } = open(busy);
+    const loading = await screen.findByRole('listitem', { name: 'Loading Alpha' });
+    expect(loading).toHaveTextContent('took 1 min 35 s the last time');
+    expect(loading).toHaveTextContent('12 s');
+    expect(screen.getByRole('listitem', { name: 'Running on Beta' })).toHaveTextContent('2 requests');
+    // A model that is not in the library shows by its id.
+    const waiting = await screen.findByRole('listitem', { name: 'Laptop waits for llm/acme/gone' });
+    expect(waiting).toHaveTextContent('Laptop · Notes · Night · Alpha is being loaded first');
+    await user.click(within(waiting).getByRole('button', { name: 'Cancel the request of Laptop' }));
+    expect(api.cancel_waiting_request).toHaveBeenCalledWith(5);
+  });
+
+  it('lets a key have models loaded, and leaves out revoked ones', async () => {
+    const { api, user } = open(off({ enabled: true }));
+    const key = await screen.findByRole('switch', { name: /Laptop/ });
+    expect(screen.queryByRole('switch', { name: /Old/ })).not.toBeInTheDocument();
+    await user.click(key);
+    expect(api.set_key_may_load).toHaveBeenCalledWith('k1', true);
+  });
+
+  it('saves all limits together, and shows the reason when they are refused', async () => {
+    const { api, user } = open(off({ enabled: true }), off({ enabled: true }), 'from 1 to 47 requests can be allowed to wait');
+    const wait = await screen.findByRole('spinbutton', { name: 'Longest wait (minutes)' });
+    expect(wait).toHaveValue(10);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    await user.clear(wait);
+    await user.type(wait, '2.5');
+    const gpu = screen.getByRole('spinbutton', { name: 'Keep free on the GPU (GB)' });
+    await user.clear(gpu);
+    await user.type(gpu, '4');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(api.set_request_scheduler).toHaveBeenCalledWith({
+      settings: { max_wait_seconds: 150, places: 47, keep_free_gpu_bytes: 4 * GIB, keep_free_system_bytes: 0 },
+    });
+    expect(await screen.findByTestId('requests-refusal')).toHaveTextContent('from 1 to 47');
+    expect(wait).toHaveValue(2.5);
+  });
+
+  it('lists the settings models last ran with, and forgets them', async () => {
+    const { api, user } = open(off({ model_runs: [RUN] }));
+    await user.click(await screen.findByText(/Settings that models last ran with/));
+    const run = screen.getByRole('listitem', { name: 'Alpha' });
+    expect(run).toHaveTextContent('as quick · router · 8K context · loaded in 1 min 35 s');
+    await user.click(within(run).getByRole('button', { name: 'Forget the settings of Alpha' }));
+    expect(api.forget_model_run).toHaveBeenCalledWith('llm/acme/alpha', 'router');
+  });
+
+  it('shows why it cannot work, and why there is no answer', async () => {
+    const { api } = open(off({ enabled: true, problem: 'the usage ledger cannot be used' }));
+    expect(await screen.findByTestId('requests-problem')).toHaveTextContent('the usage ledger cannot be used');
+    api.get_request_scheduler.mockRejectedValue(new Error('the backend is gone'));
+    await waitFor(() => expect(api.get_request_scheduler.mock.calls.length).toBeGreaterThan(1), { timeout: 3000 });
+    expect(await onSwitch()).toHaveAttribute('aria-checked', 'true');
+  });
+});

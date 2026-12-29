@@ -27,11 +27,11 @@ async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
 }
 
 /// Pumas with its network listener on a loopback address.
-struct Network {
-    pumas: Pumas,
+pub(crate) struct Network {
+    pub(crate) pumas: Pumas,
     port: u16,
-    key: String,
-    key_id: String,
+    pub(crate) key: String,
+    pub(crate) key_id: String,
     principal: Principal,
 }
 
@@ -64,7 +64,7 @@ async fn settings(pumas: &Pumas, port: u16, encryption: &str) -> Value {
 }
 
 impl Network {
-    async fn open(pumas: Pumas, encryption: &str) -> Self {
+    pub(crate) async fn open(pumas: Pumas, encryption: &str) -> Self {
         let port = free_port();
         let settings = settings(&pumas, port, encryption).await;
         let answer = pumas
@@ -103,7 +103,7 @@ impl Network {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 
-    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+    pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         reqwest::Client::new().request(method, self.url(path))
     }
 
@@ -261,8 +261,9 @@ fn main_server_routes() -> Vec<String> {
             .to_owned(),
         });
     }
-    // Other ways to add routes would pass this test by.
-    assert_eq!(source.matches(".merge(").count(), 1);
+    // Other ways to add routes would pass this test by. The two merged routers
+    // are in this file.
+    assert_eq!(source.matches(".merge(").count(), 2);
     for other in [
         ".nest(",
         ".nest_service(",

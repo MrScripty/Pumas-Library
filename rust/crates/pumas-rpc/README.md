@@ -269,6 +269,28 @@ pumas-rpc --network-address 192.168.1.2 --network-port 9400
   `use_network_certificate`. These settings are saved.
 - Revoking a key or turning access off ends its open streams at once.
 
+## Loading models on demand
+
+Off by default ([ADR 0021](../../../docs/adr/0021-request-scheduler.md)). While it
+is on, a request for a library model that is not loaded waits until Pumas has
+loaded it. The
+[contract](../../../docs/contracts/model-operations-v1.md#models-that-are-not-loaded)
+has the headers, refusals and routes for clients. The owner's side is JSON-RPC:
+
+- `get_request_scheduler`: settings, queue, and the settings each model last ran
+  with, which it is loaded with again.
+- `set_request_scheduler`: `enabled`, and `settings` (longest wait, requests that
+  may wait, memory to keep free).
+- `set_key_may_load`: whether requests with an endpoint key may cause loads.
+- `cancel_waiting_request` and `forget_model_run`.
+
+Settings are in `request_scheduler.json` and the runs in `model_runs.json`, in the
+launcher data. A file that cannot be read is kept, and nothing is loaded on
+demand until it is repaired or removed.
+
+`crates/pumas-scheduler` holds the rules, without I/O or a clock.
+`src/request_scheduler/driver.rs` is the only place that acts on them.
+
 ## Explicit S3 model import
 
 The optional `s3` Cargo feature composes the existing native

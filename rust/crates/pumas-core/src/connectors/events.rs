@@ -267,8 +267,10 @@ fn map_event(mapping: &EventMapping, source_type: String, value: &Value) -> Even
         .is_some_and(|reason| detailed.terminal_reasons.contains(reason));
     record.code = string_at(value, detailed.code.as_deref());
     record.message = string_at(value, detailed.message.as_deref());
-    record.about_update = string_at(value, detailed.update_command.as_deref())
-        .is_some_and(|command| !command.is_empty());
+    record.about_update = record
+        .code
+        .as_ref()
+        .is_some_and(|code| detailed.update_codes.contains(code));
     record
 }
 
@@ -315,6 +317,25 @@ mod tests {
         assert_eq!(call.event, ConnectorEvent::Call);
         assert_eq!(call.endpoint, Some(ConnectorEndpoint::Chat));
         assert_eq!(call.outcome.as_deref(), Some("refused"));
+
+        // The gateway puts its update command on every notice it sends to a
+        // running box, so only the code says what one is about.
+        for (code, about_update) in [
+            (r#""code":"update_available","#, true),
+            (r#""code":"unsupported_version","#, true),
+            (r#""code":"maintenance","#, false),
+            ("", false),
+        ] {
+            let line = format!(
+                r#"{{"v":1,"type":"update_notice","level":"info",{code}"message":"Hello","update_command":"ct-agent update"}}"#
+            );
+            let DecodedLine::Event(notice) = decoder.decode(line.as_bytes(), false) else {
+                panic!("a notice event");
+            };
+            assert_eq!(notice.event, ConnectorEvent::Notice);
+            assert_eq!(notice.message.as_deref(), Some("Hello"));
+            assert_eq!(notice.about_update, about_update, "{line}");
+        }
 
         let DecodedLine::Event(stopped) = decoder.decode(
             br#"{"v":1,"type":"stopped","reason":"already_serving"}"#,

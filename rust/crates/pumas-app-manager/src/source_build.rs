@@ -247,7 +247,7 @@ pub fn build_and_install(
         progress(BuildStage::ResolveRef);
         let commit = resolve_ref(&git, tools, &dirs, spec)?;
         if let Ok(Some(current)) = installed(install_root) {
-            if current.commit == commit {
+            if current.source == "development" && current.commit == commit {
                 return Ok(current);
             }
         }

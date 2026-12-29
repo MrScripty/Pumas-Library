@@ -487,10 +487,9 @@ pub struct DetailedEventMapping {
     /// `error` and `notice`: its text.
     #[serde(default)]
     pub message: Option<String>,
-    /// `notice`: the command that updates the connector outside Pumas. A
-    /// notice that has one is about an update. Pumas never runs it.
+    /// `notice`: the codes of notices about an update of the connector.
     #[serde(default)]
-    pub update_command: Option<String>,
+    pub update_codes: Vec<String>,
 }
 
 impl DetailedEventMapping {
@@ -508,7 +507,7 @@ impl DetailedEventMapping {
             ("terminalReasons", !self.terminal_reasons.is_empty()),
             ("code", self.code.is_some()),
             ("message", self.message.is_some()),
-            ("updateCommand", self.update_command.is_some()),
+            ("updateCodes", !self.update_codes.is_empty()),
         ] {
             if present {
                 fields.push(name);
@@ -528,7 +527,6 @@ impl DetailedEventMapping {
             ("reason", &self.reason),
             ("code", &self.code),
             ("message", &self.message),
-            ("updateCommand", &self.update_command),
         ]
         .into_iter()
         .filter_map(|(name, value)| value.as_deref().map(|value| (name, value)))
@@ -549,7 +547,7 @@ fn allowed_fields(event: ConnectorEvent) -> &'static [&'static str] {
         ConnectorEvent::Call => &["outcome", "endpoint"],
         ConnectorEvent::Stopped => &["reason", "terminalReasons"],
         ConnectorEvent::Error => &["code", "message"],
-        ConnectorEvent::Notice => &["code", "message", "updateCommand"],
+        ConnectorEvent::Notice => &["code", "message", "updateCodes"],
         ConnectorEvent::Starting
         | ConnectorEvent::Online
         | ConnectorEvent::EngineLost

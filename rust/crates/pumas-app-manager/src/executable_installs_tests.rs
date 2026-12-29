@@ -27,7 +27,9 @@ pub(crate) fn stand_in(to: &Path, version: &str) -> Vec<String> {
             .unwrap()
             .write_all(version.as_bytes())
             .unwrap();
-        vec!["/d".into(), "/c".into(), "echo".into(), version.into()]
+        // `echo` prints the quotes that one argument with spaces gets.
+        let command = ["/d", "/c", "echo"].into_iter();
+        command.chain(version.split(' ')).map(Into::into).collect()
     }
 }
 
@@ -143,8 +145,9 @@ fn a_program_that_does_not_answer_replaces_nothing() {
     let error = installs
         .publish('b', broken, vec!["version".into()])
         .unwrap_err();
+    // macOS gives a file it does not know to `sh`, which fails instead.
     assert!(
-        error.starts_with("the new agent.exe was not installed: it did not start"),
+        error.starts_with("the new agent.exe was not installed: "),
         "{error}"
     );
     assert_eq!(installed(&installs.root()).unwrap(), Some(first));

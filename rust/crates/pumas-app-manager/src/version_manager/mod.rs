@@ -50,6 +50,7 @@ mod install_failure_tests;
 mod install_tag_tests;
 mod installed_devices;
 mod installer;
+pub(crate) use installer::{sync_native_directory, sync_native_file, sync_native_tree};
 mod managed_depot_lease;
 mod managed_python;
 #[cfg(all(test, unix))]

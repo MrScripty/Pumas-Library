@@ -249,6 +249,20 @@ fn a_rebuild_of_the_same_head_reuses_the_install() {
 }
 
 #[test]
+fn a_release_of_the_same_commit_is_not_taken_for_its_build() {
+    let fakes = fakes("1.27.0", "go1.27.5");
+    let built = build(&fakes).unwrap();
+    let mut release = built.clone();
+    release.source = "release".into();
+    std::fs::write(
+        built.executable.with_file_name("receipt.json"),
+        serde_json::to_vec(&release).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(build(&fakes).unwrap().source, "development");
+}
+
+#[test]
 fn a_tampered_install_is_reported() {
     let fakes = fakes("1.27.0", "go1.27.5");
     let receipt = build(&fakes).unwrap();

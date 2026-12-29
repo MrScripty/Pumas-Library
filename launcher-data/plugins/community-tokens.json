@@ -336,7 +336,10 @@
           "to": "notice",
           "code": "/code",
           "message": "/message",
-          "updateCommand": "/update_command"
+          "updateCodes": [
+            "update_available",
+            "unsupported_version"
+          ]
         },
         "error": {
           "to": "error",

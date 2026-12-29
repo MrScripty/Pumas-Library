@@ -1577,8 +1577,9 @@ impl ModelLibrary {
                 if before.is_none() || homes::seen(&source) != before {
                     return Ok(false);
                 }
+                let made = homes::stamp(&copy)?;
                 homes::take_name(&copy, &folder, relative)?;
-                let at_home = homes::look(&folder.join(relative));
+                let at_home = homes::look(&folder.join(relative)).filter(|now| now.0 == made);
                 self.volumes.stop("add: weight at home")?;
                 copied.relative = relative.to_path_buf();
                 self.index

@@ -10,7 +10,7 @@ use super::*;
 use crate::index::{ModelHome, ModelRecords, VolumeIndex};
 use crate::model_library::volumes::homes::{
     self, complete, copy_file, keep_records, look, make_parents, rename_folder, replaced_dir,
-    same_content, settle, InPlaceOf, Look, Use,
+    same_content, settle, stamp, InPlaceOf, Look, Use,
 };
 
 impl ModelLibrary {
@@ -342,7 +342,10 @@ impl ModelLibrary {
                 let regular =
                     std::fs::symlink_metadata(&here).is_ok_and(|metadata| metadata.is_file());
                 if !regular {
-                    copy_file(&folder, main, relative, InPlaceOf::Link)?;
+                    let copied = copy_file(&folder, main, relative, InPlaceOf::Link)?;
+                    if stamp(&here)? != copied {
+                        return Err(changed_meanwhile(&here, &folder));
+                    }
                     as_read.written(here);
                 } else if !journal
                     .files

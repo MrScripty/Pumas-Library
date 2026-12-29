@@ -1651,7 +1651,8 @@ async fn an_original_stays_when_its_copy_was_replaced() {
 }
 
 /// A model is deleted while its drive is away, and a person puts a file into
-/// its folder there without Pumas. The folder waits for a person.
+/// its folder there without Pumas, with the older time that copying keeps.
+/// The folder waits for a person.
 #[tokio::test]
 async fn a_file_put_into_the_folder_of_a_deleted_model_is_kept() {
     let mut homed = Homed::new().await;
@@ -1663,7 +1664,15 @@ async fn a_file_put_into_the_folder_of_a_deleted_model_is_kept() {
     }));
     homed.library().delete_model(MODEL, false).await.unwrap();
     *lock(&homed.library().volumes.at_step) = None;
-    std::fs::write(home_dir(&homed.away(), MODEL).join("mine.txt"), "mine").unwrap();
+    let mine = home_dir(&homed.away(), MODEL).join("mine.txt");
+    put_weight(&mine, b"mine");
+    // As Windows sees it, or Linux on exFAT: only the older time of writing.
+    let journal = homed.library().volumes.journals.list().unwrap().remove(0);
+    assert!(!homed
+        .library()
+        .volumes
+        .journals
+        .written_since(&journal, &mine));
     homed.plug_in();
     restart(&mut homed.fixture).await;
     let mine = homed.home().join("mine.txt");

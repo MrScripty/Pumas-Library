@@ -2878,7 +2878,9 @@ impl ModelLibrary {
                                     if journal.home || !folder.is_dir() {
                                         return Ok(());
                                     }
-                                    if !journal.model_deleted {
+                                    if journal.model_deleted {
+                                        self.require_unused_since(journal, &folder, true)?;
+                                    } else {
                                         // The originals should all be there.
                                         self.require_not_needed(journal, &folder, false)?;
                                     }
@@ -3123,28 +3125,54 @@ impl ModelLibrary {
     }
 
     /// Fail when a file was put into the folder of a deleted model since it
-    /// was deleted, on another computer for example.
-    fn require_unused_since(&self, journal: &MoveJournal, folder: &Path) -> Result<()> {
+    /// was deleted, on another computer for example. With `later`, the folder
+    /// was not removed right away, and files that Pumas does not know keep it
+    /// too: one that was copied there may have kept its older time.
+    fn require_unused_since(
+        &self,
+        journal: &MoveJournal,
+        folder: &Path,
+        later: bool,
+    ) -> Result<()> {
         if !folder.is_dir() {
             return Ok(());
         }
+        let manifest = self.volumes.journals.read_manifest(&journal.payload_id)?;
+        let weights: Vec<_> = manifest
+            .iter()
+            .flat_map(|manifest| &manifest.files)
+            .chain(&journal.files)
+            .collect();
+        let settled = Settled::read(&self.library_root, &journal.payload_id);
+        let known = |file: &Path| {
+            settled.left_at_home(file, folder)
+                || weights.iter().any(|weight| {
+                    weight.there() == file
+                        && std::fs::symlink_metadata(folder.join(file))
+                            .is_ok_and(|now| now.is_file() && now.len() == weight.size)
+                })
+        };
         let there =
             ModelFiles::read(folder).map_err(|error| PumasError::io_with_path(error, folder))?;
         let added = there
             .regular
             .keys()
             .chain(&there.foreign)
+            .chain(there.placed.keys())
             .filter(|file| !of_the_system(file))
             .find(|file| {
-                self.volumes
-                    .journals
-                    .changed_since(journal, &folder.join(file))
-            });
+                (later && !known(file))
+                    || self
+                        .volumes
+                        .journals
+                        .changed_since(journal, &folder.join(file))
+            })
+            .map(|file| file.display().to_string())
+            .or_else(|| (later && there.unfinished).then(|| "an unfinished download".to_string()));
         match added {
             Some(file) => Err(PumasError::Other(format!(
-                "{} was put into the folder of {}, or changed there, after the model was deleted. \
-                 Copy what you still need from {}, then delete that folder",
-                file.display(),
+                "{file} is in the folder of {}, which was deleted, and Pumas did not leave it \
+                 there like that. Copy what you still need from {}, then delete that folder",
                 journal.model_id,
                 folder.display()
             ))),
@@ -3179,12 +3207,12 @@ impl ModelLibrary {
                 "A placed copy is kept because another model links to it"
             );
         } else if journal.home {
-            self.require_unused_since(journal, &home_dir(&root, &journal.model_id))?;
+            self.require_unused_since(journal, &home_dir(&root, &journal.model_id), true)?;
             self.remove_home(journal, &root)?;
         } else {
             let folder = journal.copy().dir(&root);
             if journal.model_deleted {
-                self.require_unused_since(journal, &folder)?;
+                self.require_unused_since(journal, &folder, true)?;
             }
             // Without the folder, a person has finished this.
             if folder.is_dir() && !journal.model_deleted {
@@ -3326,17 +3354,18 @@ impl ModelLibrary {
                 journal.phase = JournalPhase::Cleaning;
                 self.volumes.journals.write(&journal)?;
                 self.after_switch(&journal.model_id);
-                self.finish_cleaning(&journal)
+                self.finish_cleaning(&journal, true)
             }
             (JournalKind::ToPrimary, JournalPhase::Cleaning) | (JournalKind::DeletePayload, _) => {
-                self.finish_cleaning(&journal)
+                self.finish_cleaning(&journal, true)
             }
         }
     }
 
     /// Remove a placed payload nothing links to any more. `Ok(false)`
-    /// while its volume is offline (the journal then stays).
-    fn finish_cleaning(&self, journal: &MoveJournal) -> Result<bool> {
+    /// while its volume is offline (the journal then stays). `later` when a
+    /// deletion did not get to it right away.
+    fn finish_cleaning(&self, journal: &MoveJournal, later: bool) -> Result<bool> {
         let registry = self.volumes.registry();
         let Some(root) = registry.find(&journal.volume_id)?.and_then(|volume| {
             registry
@@ -3357,11 +3386,11 @@ impl ModelLibrary {
             } else if self.kept_for_use_elsewhere(journal, &root)? {
                 // Only the journal goes.
             } else if journal.home {
-                self.require_unused_since(journal, &home_dir(&root, &journal.model_id))?;
+                self.require_unused_since(journal, &home_dir(&root, &journal.model_id), later)?;
                 self.remove_home(journal, &root)?;
             } else {
                 let folder = journal.copy().dir(&root);
-                self.require_unused_since(journal, &folder)?;
+                self.require_unused_since(journal, &folder, later)?;
                 remove_dir_if_present(&folder)?;
                 sync_dir(&payloads_root(&root))?;
                 self.forget_payload(&journal.payload_id)?;
@@ -3831,7 +3860,7 @@ impl ModelLibrary {
             }
         }
         for journal in journals {
-            match self.finish_cleaning(journal) {
+            match self.finish_cleaning(journal, false) {
                 Ok(true) => {}
                 Ok(false) => tracing::info!(
                     model_id = journal.model_id,

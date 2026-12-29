@@ -265,13 +265,14 @@ pub(crate) fn require_space(size: u64, source: &Path, to: &Path) -> Result<()> {
 }
 
 /// Copy `relative` of the folder `from` into the existing folder `to`. The
-/// copy is synced, read back and compared before it takes the name.
+/// copy is synced, read back and compared before it takes the name. The answer
+/// says how it looked then, so that one written since is told.
 pub(crate) fn copy_file(
     from: &Path,
     to: &Path,
     relative: &Path,
     in_place_of: InPlaceOf,
-) -> Result<ManifestFile> {
+) -> Result<Stamp> {
     let target = to.join(relative);
     let parent = target.parent().unwrap_or(to);
     require_real_folders(to, relative.parent().unwrap_or(Path::new("")))?;
@@ -281,7 +282,8 @@ pub(crate) fn copy_file(
     require_space(size, &source, to)?;
     let copied = copy_verified(&source, &temporary, to, None, &CopyControl::default())
         .map_err(copy_problem)
-        .and_then(|mut copied| {
+        .and_then(|_| {
+            let written = stamp(&temporary)?;
             let expected = match in_place_of {
                 InPlaceOf::Nothing => !exists(&target),
                 InPlaceOf::Link => {
@@ -303,8 +305,7 @@ pub(crate) fn copy_file(
             }
             .map_err(|error| PumasError::io_with_path(error, &target))?;
             sync_up(parent, to)?;
-            copied.relative = relative.to_path_buf();
-            Ok(copied)
+            Ok(written)
         });
     if copied.is_err() {
         let _ = std::fs::remove_file(&temporary);
@@ -675,16 +676,16 @@ pub(crate) fn settle(
         let (main_then, home_then) = match (on_main, at_home) {
             (true, false) => {
                 let now_main = stamp(&in_main)?;
-                copy_file(main, home, relative, InPlaceOf::Nothing)?;
+                let copied = copy_file(main, home, relative, InPlaceOf::Nothing)?;
                 result.home_written = true;
-                (now_main, stamp(&in_home)?)
+                (now_main, copied)
             }
             (false, true) => {
                 let now_home = stamp(&in_home)?;
-                copy_file(home, main, relative, InPlaceOf::Nothing)?;
+                let copied = copy_file(home, main, relative, InPlaceOf::Nothing)?;
                 // An older copy of the drive does not have it.
                 result.home_written = true;
-                (stamp(&in_main)?, now_home)
+                (copied, now_home)
             }
             _ => {
                 let (now_main, now_home) = (stamp(&in_main)?, stamp(&in_home)?);
@@ -705,14 +706,14 @@ pub(crate) fn settle(
                     if keep == Use::Main || (main_written && home_written) {
                         set_aside(to, relative, aside)?;
                     }
-                    copy_file(from, to, relative, InPlaceOf::File(lost))?;
+                    let copied = copy_file(from, to, relative, InPlaceOf::File(lost))?;
                     // Also when the home had the newer one: a copy of the
                     // drive from before has an older one.
                     result.home_written = true;
                     if take_main {
-                        (now_main, stamp(&in_home)?)
+                        (now_main, copied)
                     } else {
-                        (stamp(&in_main)?, now_home)
+                        (copied, now_home)
                     }
                 } else {
                     // Perhaps copied by a run that stopped before it could say
@@ -765,7 +766,7 @@ pub(crate) fn two_versions(
     Ok(None)
 }
 
-fn stamp(path: &Path) -> Result<Stamp> {
+pub(crate) fn stamp(path: &Path) -> Result<Stamp> {
     std::fs::metadata(path)
         .map(|metadata| Stamp::of(&metadata))
         .map_err(|error| PumasError::io_with_path(error, path))
@@ -818,8 +819,7 @@ pub(crate) fn complete(
         let (from, to) = (main.join(relative), home.join(relative));
         let from_then = stamp(&from)?;
         let to_then = if !exists(&to) {
-            copy_file(main, home, relative, InPlaceOf::Nothing)?;
-            stamp(&to)?
+            copy_file(main, home, relative, InPlaceOf::Nothing)?
         } else if !there.regular.contains_key(relative) {
             return Err(PumasError::Other(format!(
                 "{} has the name of another file of the model there: the names differ only in \
@@ -834,8 +834,7 @@ pub(crate) fn complete(
                 if let Some(aside) = aside.filter(|_| !settled.left_at_home(relative, home)) {
                     set_aside(home, relative, aside)?;
                 }
-                copy_file(main, home, relative, InPlaceOf::File(to_then))?;
-                stamp(&to)?
+                copy_file(main, home, relative, InPlaceOf::File(to_then))?
             }
         };
         settled.files.insert(

@@ -77,7 +77,7 @@ pub(crate) use reconciliation::{
     start_intent_reconciliation, start_model_library_watcher, ReconcileScope,
     ReconciliationCoordinator, WatcherWriteSuppressor, WATCHER_WRITE_SUPPRESSION_TTL,
 };
-pub(crate) use runtime_tasks::{RuntimeTaskContext, RuntimeTasks};
+pub(crate) use runtime_tasks::{panic_message, RuntimeTaskContext, RuntimeTasks};
 pub(crate) use state::PrimaryState;
 
 #[cfg(feature = "test-support")]

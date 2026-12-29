@@ -20,6 +20,8 @@ pub(crate) mod model_card_assets;
 mod model_operations;
 mod models;
 #[cfg(feature = "inference-plugins")]
+mod network_endpoint;
+#[cfg(feature = "inference-plugins")]
 mod openai_gateway;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_audio;
@@ -127,8 +129,13 @@ pub(crate) mod artifacts;
 pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_artifacts};
 #[cfg(feature = "inference-plugins")]
 pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
+#[cfg(all(test, feature = "inference-plugins"))]
+pub(crate) use model_operations::samples;
 #[cfg(feature = "inference-plugins")]
-pub(crate) use model_operations::{capability_name, enum_name};
+pub(crate) use model_operations::{
+    capability_name, contract_refusal, enum_name, files_for, rewrite_files, FilesFor, Readers,
+    Unread,
+};
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
@@ -139,6 +146,8 @@ pub(crate) use openai_gateway::{
 };
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
+#[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway_images::check as check_image_request;
 #[cfg(feature = "inference-plugins")]
 pub(crate) use openai_gateway_model_echo::{echo_in_json, SseModelEcho};
 
@@ -2385,6 +2394,22 @@ async fn dispatch_method(
         "rotate_endpoint_key" => boxed(|| access::rotate_endpoint_key(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "revoke_endpoint_key" => boxed(|| access::revoke_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_network_endpoint" => {
+            boxed(|| network_endpoint::get_network_endpoint(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "set_network_endpoint" => {
+            boxed(|| network_endpoint::set_network_endpoint(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "create_network_certificate" => {
+            boxed(|| network_endpoint::create_network_certificate(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "use_network_certificate" => {
+            boxed(|| network_endpoint::use_network_certificate(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
         "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
         #[cfg(feature = "inference-plugins")]

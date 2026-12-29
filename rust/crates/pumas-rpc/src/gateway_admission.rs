@@ -31,7 +31,7 @@ use axum::Router;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Semaphore;
 
 /// Event streams the desktop holds open: one per `/events/*` route.
 const DESKTOP_EVENT_STREAMS: usize = 5;
@@ -163,22 +163,25 @@ async fn admit_gateway_request(
         );
         return response;
     };
-    next.run(request).await.map(|body| {
-        Body::new(PermitBody {
-            body,
-            _permit: permit,
-        })
-    })
+    held_until_delivered(next.run(request).await, permit)
 }
 
-/// A response body that holds its admission permit until it is delivered or
-/// dropped.
-struct PermitBody {
+/// `response`, holding `held` until its body is delivered or dropped.
+pub(crate) fn held_until_delivered(
+    response: Response,
+    held: impl Send + Unpin + 'static,
+) -> Response {
+    response.map(|body| Body::new(HoldingBody { body, _held: held }))
+}
+
+/// A response body that holds something, such as its admission permit, until
+/// it is delivered or dropped.
+struct HoldingBody<T> {
     body: Body,
-    _permit: OwnedSemaphorePermit,
+    _held: T,
 }
 
-impl http_body::Body for PermitBody {
+impl<T: Send + Unpin + 'static> http_body::Body for HoldingBody<T> {
     type Data = axum::body::Bytes;
     type Error = axum::Error;
 

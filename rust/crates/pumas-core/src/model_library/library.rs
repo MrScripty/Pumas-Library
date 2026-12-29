@@ -208,6 +208,8 @@ pub(crate) type ModelImportedNotifier = Arc<dyn Fn(&str) + Send + Sync>;
 #[cfg(feature = "test-support")]
 type BlockingEffectObserver = Arc<dyn Fn(&'static str) + Send + Sync>;
 #[cfg(test)]
+type ImportReadHook = Arc<dyn Fn(&'static str) + Send + Sync>;
+#[cfg(test)]
 type HfCompletionValidationHook = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,6 +300,9 @@ pub struct ModelLibrary {
     blocking_effect_observer: Arc<StdMutex<Option<BlockingEffectObserver>>>,
     #[cfg(test)]
     hf_completion_validation_hook: Arc<StdMutex<Option<HfCompletionValidationHook>>>,
+    /// Called with the name of each step of an import that only reads.
+    #[cfg(test)]
+    pub(crate) import_read_hook: Arc<StdMutex<Option<ImportReadHook>>>,
 }
 
 impl ModelLibrary {
@@ -409,6 +414,8 @@ impl ModelLibrary {
             blocking_effect_observer: Arc::new(StdMutex::new(None)),
             #[cfg(test)]
             hf_completion_validation_hook: Arc::new(StdMutex::new(None)),
+            #[cfg(test)]
+            import_read_hook: Arc::new(StdMutex::new(None)),
         };
 
         // Rebuild index from existing metadata files on disk
@@ -675,6 +682,35 @@ impl ModelLibrary {
         tokio::task::spawn_blocking(work)
             .await
             .map_err(|error| PumasError::Other(format!("Library blocking effect failed: {error}")))
+    }
+
+    /// Like [`Self::run_import_blocking`], for work that only reads. Files can
+    /// be anything, and a panic over them changed nothing: it fails the read,
+    /// and the import decides whether something is half done.
+    pub(crate) async fn run_import_read<T: Send + 'static>(
+        &self,
+        operation: &'static str,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
+        #[cfg(test)]
+        let work = {
+            let hook = self.import_read_hook.lock().unwrap().clone();
+            move || {
+                if let Some(hook) = hook {
+                    hook(operation);
+                }
+                work()
+            }
+        };
+        let work = move || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|panic| {
+                PumasError::Other(format!(
+                    "Import step `{operation}` panicked: {}",
+                    crate::api::panic_message(panic)
+                ))
+            })
+        };
+        self.run_import_blocking(operation, work).await?
     }
 
     async fn validate_import_effect_async(&self, model_dir: &Path) -> Result<()> {
@@ -5419,7 +5455,9 @@ impl ModelLibrary {
         let refusal = refusal.clone();
         tasks
             .run_owned("reclassify model relocation", move |context| async move {
-                owned_mutation_outcome(
+                let unchanged = AtomicBool::new(true);
+                let moving_id = model_id.clone();
+                let outcome = owned_mutation_outcome(
                     library
                         .reclassify_model_relocation_owned(
                             model_id,
@@ -5434,9 +5472,18 @@ impl ModelLibrary {
                             authority,
                             context,
                             refusal,
+                            &unchanged,
                         )
                         .await,
-                )
+                );
+                match outcome {
+                    // Nothing is half done, so this must not fail shutdown.
+                    Err(error) if unchanged.load(Ordering::Acquire) => {
+                        tracing::warn!("Could not move {moving_id}, it stays in place: {error}");
+                        Ok(Err(error))
+                    }
+                    outcome => outcome,
+                }
             })
             .await?
     }
@@ -5565,6 +5612,7 @@ impl ModelLibrary {
         authority: LibraryMutationAuthority,
         context: crate::api::RuntimeTaskContext,
         refusal: CustodyRefusal,
+        unchanged: &AtomicBool,
     ) -> Result<Option<String>> {
         self.require_finalized_import_edit(&old_dir, Some(&original_metadata))?;
         let expected_publication = if original_metadata.import_publication.is_some() {
@@ -5580,7 +5628,7 @@ impl ModelLibrary {
         let relocation_root = authority.root().clone();
         let relocation_source_path = old_dir.clone();
         let relocation_target_path = new_dir.clone();
-        let (mut mutation, source_destination, target_destination) = context
+        let claimed = context
             .run_blocking("claim model reclassification", move || {
                 let source_destination = relocation_root.resolve(&relocation_source_path)?;
                 let target_destination = relocation_root.resolve(&relocation_target_path)?;
@@ -5600,69 +5648,96 @@ impl ModelLibrary {
                         message: "Reclassification source metadata disappeared".into(),
                     });
                 };
-                let metadata_matches = match (
+                let (held, original) = match (
                     serde_json::to_value(&held_metadata),
                     serde_json::to_value(&original_metadata),
                 ) {
-                    (Ok(held), Ok(original)) => held == original,
+                    (Ok(held), Ok(original)) => (held, original),
                     (Err(error), _) | (_, Err(error)) => {
                         mutation.finish_unstarted()?;
                         return Err(error.into());
                     }
                 };
-                if !metadata_matches {
+                if held != original {
                     mutation.finish_unstarted()?;
                     return Err(PumasError::Validation {
                         field: "model_library.mutation".into(),
                         message: "Reclassification source changed after preflight".into(),
                     });
                 }
-                Ok::<_, PumasError>((mutation, source_destination, target_destination))
+                Ok::<_, PumasError>((mutation, source_destination, target_destination, original))
             })
-            .await??;
-        if !tokio::fs::try_exists(&old_dir).await? || tokio::fs::try_exists(&new_dir).await? {
-            context
-                .run_blocking("release unstarted model reclassification", move || {
-                    mutation.finish_unstarted()
-                })
-                .await??;
-            return Err(PumasError::Validation {
-                field: "model_library.mutation".into(),
-                message: "Reclassification paths changed while acquiring custody".into(),
-            });
-        }
-        if !self.identity_is_free(&new_model_id)? {
-            // A row at the target would make the index move drop the rows
-            // that name this model; refuse before anything moves.
-            context
-                .run_blocking("release unstarted model reclassification", move || {
-                    mutation.finish_unstarted()
-                })
-                .await??;
-            return Err(stale_target_row(&new_model_id));
-        }
-        if let Some(expected) = &expected_publication {
-            if serde_json::to_value(self.index.get(&old_model_id)?)?
-                != serde_json::to_value(Some(expected))?
-            {
-                mutation.finish_unstarted()?;
-                return Err(PumasError::Validation {
-                    field: "import_publication".into(),
-                    message: "Source publication generation changed before reclassification".into(),
-                });
+            .await?;
+        let (mut mutation, source_destination, target_destination, original) = match claimed {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                // Nothing is touched yet. Only a claim could stay behind.
+                let free = self
+                    .index
+                    .list_intent_model_deletion_claims()
+                    .is_ok_and(|claims| {
+                        !claims
+                            .iter()
+                            .any(|claim| [&old_model_id, &new_model_id].contains(&&claim.model_id))
+                    });
+                unchanged.store(free, Ordering::Release);
+                return Err(error);
             }
-        }
-        mutation.mark_started();
-        // Only a missing model that nobody recorded anything about is left here.
-        self.index.delete(&new_model_id)?;
-
+        };
+        unchanged.store(false, Ordering::Release);
         let rename_source = source_destination.clone();
         let rename_target = target_destination.clone();
-        context
-            .run_blocking("move reclassified model", move || {
-                rename_source.rename_model_directory_noreplace(&rename_target)
-            })
-            .await??;
+        let moved = async {
+            if !tokio::fs::try_exists(&old_dir).await? || tokio::fs::try_exists(&new_dir).await? {
+                return Err(PumasError::Validation {
+                    field: "model_library.mutation".into(),
+                    message: "Reclassification paths changed while acquiring custody".into(),
+                });
+            }
+            if !self.identity_is_free(&new_model_id)? {
+                // A row at the target would make the index move drop the rows
+                // that name this model; refuse before anything moves.
+                return Err(stale_target_row(&new_model_id));
+            }
+            if let Some(expected) = &expected_publication {
+                if serde_json::to_value(self.index.get(&old_model_id)?)?
+                    != serde_json::to_value(Some(expected))?
+                {
+                    return Err(PumasError::Validation {
+                        field: "import_publication".into(),
+                        message: "Source publication generation changed before reclassification"
+                            .into(),
+                    });
+                }
+            }
+            mutation.mark_started();
+            context
+                .run_blocking("move reclassified model", move || {
+                    rename_source.rename_model_directory_noreplace(&rename_target)
+                })
+                .await?
+        }
+        .await;
+        if let Err(error) = moved {
+            let settled = context
+                .run_blocking("settle failed model move", move || {
+                    if mutation.started() {
+                        if !source_destination.move_changed_nothing(&target_destination, &original)
+                        {
+                            return Ok(false);
+                        }
+                        // The move may have made the folder above the new place.
+                        if let Err(error) = target_destination.remove_empty_parents() {
+                            tracing::debug!("An empty folder of a failed move stays: {error}");
+                        }
+                    }
+                    mutation.finish_unchanged()?;
+                    Ok::<_, PumasError>(true)
+                })
+                .await??;
+            unchanged.store(settled, Ordering::Release);
+            return Err(error);
+        }
 
         metadata.model_id = Some(new_model_id.clone());
         metadata.model_type = Some(normalize_name(&new_type));
@@ -5678,6 +5753,8 @@ impl ModelLibrary {
             })
             .await??;
         if let Some(expected) = expected_publication {
+            // Only a missing model that nobody recorded anything about is left.
+            self.index.delete(&new_model_id)?;
             self.project_owned_import_move(&expected, &moved_destination, &moved_metadata)?;
         } else {
             self.settle_relocated_index(&old_model_id, &new_model_id, &new_dir, &moved_metadata)
@@ -5729,8 +5806,11 @@ impl ModelLibrary {
         metadata: &ModelMetadata,
     ) -> Result<()> {
         // The relocation refused a stale row at the target before it moved
-        // anything, so the target identity is free here.
+        // anything: only a missing model that nobody recorded anything about is
+        // left there. Without the old row, a scan that saw the moved folder has
+        // carried it over already, and the row at the target is the model's own.
         if self.index.get(old_model_id)?.is_some() {
+            self.index.delete(new_model_id)?;
             let record = projection::metadata_to_record(new_model_id, new_dir, metadata);
             self.index
                 .replace_model_id_preserving_references(old_model_id, &record)?;

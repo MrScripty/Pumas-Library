@@ -27,6 +27,8 @@ mod http_transport;
 mod launch;
 mod local_enumeration;
 #[cfg(feature = "inference-plugins")]
+mod network_listener;
+#[cfg(feature = "inference-plugins")]
 mod onnx_host;
 mod owner_retention;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
@@ -36,6 +38,8 @@ mod provider_clients;
 mod public_text;
 #[cfg(feature = "inference-plugins")]
 mod request_record;
+#[cfg(feature = "inference-plugins")]
+mod request_rules;
 #[cfg(feature = "s3")]
 mod s3_imports;
 #[cfg(feature = "s3")]
@@ -173,6 +177,10 @@ struct Args {
     /// process. Other launchers do not pass it and keep their stdin semantics.
     #[arg(long)]
     exit_on_stdin_eof: bool,
+
+    #[cfg(feature = "inference-plugins")]
+    #[command(flatten)]
+    network: network_listener::NetworkFlags,
 
     /// Enable debug logging for the Pumas crates (RUST_LOG, when set, takes precedence)
     #[arg(short, long)]

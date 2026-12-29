@@ -2,6 +2,8 @@
 pub(super) mod audio;
 mod decision;
 pub(super) mod ffmpeg;
+mod fresh_media;
+mod fresh_picture;
 mod generation;
 mod kept_area;
 mod mesh;
@@ -24,6 +26,7 @@ mod video_tests;
 pub(super) mod vision;
 #[cfg(test)]
 mod vision_tests;
+mod webp_codes;
 
 pub(super) use self::stream::Decoder as SseDecoder;
 use self::types::*;
@@ -40,6 +43,9 @@ use axum::{
     response::{IntoResponse, Response},
     Extension, Json,
 };
+#[cfg(test)]
+pub(crate) use fresh_media::samples;
+pub(crate) use fresh_media::{rewrite_files, Readers, Unread};
 use pumas_library::{
     models::{RuntimeProviderId, ServedModelStatus},
     remote_providers::DiscoveredRemoteModel,
@@ -71,6 +77,55 @@ fn reject(id: Option<String>, rejection: impl Into<Rejection>) -> Response {
     let rejection = rejection.into();
     error(status_for(rejection.code), id, rejection, false)
 }
+/// Who reads the files of a request.
+pub(crate) enum FilesFor {
+    Runtime,
+    /// A cloud provider, by the rules for its requests.
+    Cloud,
+    /// Nobody: the request is refused.
+    Refused(Response),
+}
+
+/// Decide who reads the files in `body`, a request to `path`, before Pumas
+/// does. Whatever else is wrong with the request is for its handler to say.
+pub(crate) async fn files_for(
+    state: &AppState,
+    caller: &Caller,
+    path: &str,
+    body: &serde_json::Value,
+) -> FilesFor {
+    let text = |name| body.get(name).and_then(serde_json::Value::as_str);
+    let refused = |code, reason: String| {
+        FilesFor::Refused(match openai_gateway::operation_names(path) {
+            Some(_) => access::refusal(path, status_for(code), code, &reason),
+            None => reject(readable_request_id(body), Rejection::new(code, reason)),
+        })
+    };
+    let Some(model) = text("model") else {
+        let reason = "the request must name a model";
+        return refused(ErrorCode::InvalidRequest, reason.to_owned());
+    };
+    // The operation of a typed request is known once it is resolved.
+    let operation = openai_gateway::operation_names(path).unwrap_or_default();
+    let find = async |caller: &Caller| {
+        let operation = &operation;
+        let access = AccessTo { caller, operation };
+        openai_gateway::find_selected_served_model(state, access, model, text("profile")).await
+    };
+    // The request's record is told by whoever answers it.
+    let mut found = find(&caller.principal().clone().into()).await;
+    if matches!(found, Ok(OpenAiServedModelLookup::Denied(_))) {
+        found = find(caller).await;
+    }
+    match found {
+        Ok(OpenAiServedModelLookup::Denied(denial)) => {
+            refused(ErrorCode::AccessDenied, denial.reason)
+        }
+        Ok(OpenAiServedModelLookup::Remote(_)) => FilesFor::Cloud,
+        _ => FilesFor::Runtime,
+    }
+}
+
 /// The model a caller named.
 enum Selected {
     Local(Box<ServedModelStatus>),
@@ -514,6 +569,20 @@ fn not_admitted_code(status: StatusCode) -> ErrorCode {
     }
 }
 
+/// Decode a request from its original bytes, so that duplicate fields are
+/// refused: a `Value` would keep only the last one.
+fn decode(bytes: &[u8]) -> Result<modality::ModalityRequest, Rejection> {
+    serde_json::from_slice(bytes).map_err(|schema| {
+        Rejection::invalid(format!("request does not match the contract: {schema}"))
+    })
+}
+
+/// Why `bytes` are no model operation request, for a listener that writes the
+/// request anew before the route reads it.
+pub(crate) fn contract_refusal(bytes: &[u8]) -> Option<String> {
+    decode(bytes).err().map(|rejection| rejection.message)
+}
+
 pub async fn handle_model_operations(
     State(state): State<Arc<AppState>>,
     caller: Caller,
@@ -559,16 +628,9 @@ pub async fn handle_model_operations(
         }
     };
     let id = readable_request_id(&value);
-    // Deserialize from the original bytes so duplicate fields remain invalid
-    // rather than being collapsed by the inspection Value above.
-    let request: modality::ModalityRequest = match serde_json::from_slice(&bytes) {
+    let request = match decode(&bytes) {
         Ok(request) => request,
-        Err(schema) => {
-            return reject(
-                id,
-                Rejection::invalid(format!("request does not match the contract: {schema}")),
-            )
-        }
+        Err(rejection) => return reject(id, rejection),
     };
     operate(state, &caller, disconnect, request).await
 }
@@ -587,7 +649,9 @@ async fn operate(
         caller.record(|record| record.set_operation(&access::capability_names(capability)));
     }
     let mut request = request;
-    if let Err(rejection) = decode_audio_files(&mut request, &state, disconnect.as_ref()).await {
+    if let Err(rejection) =
+        decode_audio_files(&mut request, &state, caller, disconnect.as_ref()).await
+    {
         return reject(id, rejection);
     }
     if let Err(rejection) = request.validate() {
@@ -924,16 +988,20 @@ async fn prepare_provider_request(
 }
 
 /// Decode every audio file in the request (`encoding: "file"`) into the PCM
-/// primitive with the host's FFmpeg, before validation and before any runtime
-/// sees it; WAV needs no FFmpeg. Without FFmpeg other formats are refused with
-/// the reason naming it.
+/// primitive with the host's FFmpeg, before any runtime sees it; WAV needs no
+/// FFmpeg. Without FFmpeg other formats are refused with the reason naming it.
+/// Nothing opens a file of a request that would be refused whatever it holds.
 async fn decode_audio_files(
     request: &mut modality::ModalityRequest,
     state: &AppState,
+    caller: &Caller,
     disconnect: Option<&Extension<RequestDisconnect>>,
 ) -> Result<(), Rejection> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let files = request.audio_files();
+    if files.is_empty() {
+        return Ok(());
+    }
     if files.len() > parts::MAX_AUDIO_CLIPS {
         return Err(Rejection::new(
             ErrorCode::RequestLimit,
@@ -944,12 +1012,25 @@ async fn decode_audio_files(
             ),
         ));
     }
-    for fields in files {
-        let file = STANDARD
-            .decode(fields.data_base64.as_bytes())
-            .map_err(|_| {
-                Rejection::invalid("an audio file's data_base64 is not standard padded base64")
-            })?;
+    let silence = audio::Pcm {
+        encoding: audio::SampleFormat::S16le,
+        sample_rate_hz: 16_000,
+        channels: 1,
+        data: vec![0; 3_200],
+    };
+    let encoded: Vec<String> = files
+        .into_iter()
+        .map(|fields| std::mem::take(fields.data_base64))
+        .collect();
+    let mut silent = request.clone();
+    for fields in silent.audio_files() {
+        fields.hold(&silence);
+    }
+    may_run(state, caller, disconnect, silent).await?;
+    for (fields, encoded) in request.audio_files().into_iter().zip(encoded) {
+        let file = STANDARD.decode(encoded).map_err(|_| {
+            Rejection::invalid("an audio file's data_base64 is not standard padded base64")
+        })?;
         let decoded = tokio::select! {
             biased;
             () = state.shutdown_request.clone().requested() => return Err(ErrorCode::TransportLost.into()),
@@ -962,13 +1043,48 @@ async fn decode_audio_files(
             }
             ffmpeg::ConversionError::Invalid(reason) => Rejection::invalid(reason),
         })?;
-        *fields.encoding = pcm.encoding.encoding();
-        *fields.sample_rate_hz = pcm.sample_rate_hz;
-        *fields.channels = pcm.channels;
-        *fields.sample_count = pcm.frames();
-        *fields.data_base64 = STANDARD.encode(&pcm.data);
+        fields.hold(&pcm);
     }
     Ok(())
+}
+
+/// Whether the served model can do what `request` asks for, and the caller may
+/// use it for that.
+async fn may_run(
+    state: &AppState,
+    caller: &Caller,
+    disconnect: Option<&Extension<RequestDisconnect>>,
+    request: modality::ModalityRequest,
+) -> Result<(), Rejection> {
+    request.validate()?;
+    let served = named(state, caller, &request.model, request.profile.as_deref()).await?;
+    let policy = access_policy(state)?;
+    let decide = |capability| {
+        let operation = access::capability_names(capability);
+        caller.record(|record| record.set_operation(&operation));
+        let denial = match &served {
+            Selected::Local(model) => caller.decide(&policy, &model.model_id, &operation).denied(),
+            Selected::Remote(model) => {
+                remote_models::denied(state, model, &policy, caller, &operation)
+            }
+        };
+        denial.map_or(Ok(()), |denial| {
+            Err(Rejection::new(ErrorCode::AccessDenied, denial.reason))
+        })
+    };
+    // "You may not" comes before "it cannot".
+    request.capability.map_or(Ok(()), decide)?;
+    let resolved = match &served {
+        Selected::Local(model) => {
+            let (modalities, declarations) =
+                operation_descriptors(state, model, disconnect).await?;
+            request.resolve_with(&declarations, &modalities.unavailable)
+        }
+        Selected::Remote(model) => {
+            request.resolve_with(&remote_models::capabilities_of(state, model), &[])
+        }
+    }?;
+    decide(resolved.capability)
 }
 
 /// Chat over messages with image or audio parts.

@@ -118,9 +118,11 @@ the records along, removes it (`index/model_index/model_records.rs`).
 Shutdown waits for a scan that still works. A scan that failed, or that ends
 early because Pumas closes, is only logged, since the next start scans again.
 This includes a model that cannot be registered because its files cannot be read
-or its record cannot be written. A change that failed half-way, such as the move
-of a model, still fails shutdown and keeps the instance entry, also when a scan
-started it.
+or its record cannot be written, and a move that moved nothing: it was not
+begun, or the disk shows the model still in its old folder and nothing at the
+new place. Such a move gives back its claims on both model IDs, so that the next
+full scan can do it. A change that may be half done still fails shutdown and
+keeps the instance entry, also when a scan started it.
 
 The index grows only with its contents. `index/model_index/content_change.rs`
 decides whether something meaningful changed; without that, no history or feed
@@ -164,9 +166,17 @@ one-way offline upgrade in [Opening an older library](library-upgrade.md);
 ordinary startup never converts them.
 
 Secrets are not library state: the Hugging Face token, a saved GitHub API
-token, S3 source credentials, connector tokens and endpoint keys live only in
-the OS keychain, through the one store in `pumas-core` (`secret_store`).
+token, S3 source credentials, connector tokens, endpoint keys and the private key
+of the network certificate live only in the OS keychain, through the one store in `pumas-core` (`secret_store`).
 Nothing falls back to a plain-text file. See [ADR 0016](adr/0016-one-secret-store.md).
+
+## Network Access
+
+`pumas-rpc` listens on loopback only. The owner can also open the model endpoint
+to containers and other computers, with endpoint keys, through a second listener
+with its own router: `rust/crates/pumas-rpc/src/network_listener/`. It is a
+projection of the same handlers, limited to an allow list of routes and request
+fields. See [ADR 0020](adr/0020-network-model-endpoint.md).
 
 ## Desktop Boundary
 

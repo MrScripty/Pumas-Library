@@ -318,10 +318,11 @@ pub struct AudioClip {
 pub enum AudioEncoding {
     PcmS16le,
     PcmF32le,
-    /// Input only: `data_base64` holds an audio file in any format the host's
-    /// FFmpeg decodes (WAV needs none); `sample_rate_hz`, `channels` and
-    /// `sample_count` are omitted. Pumas decodes it to `pcm_s16le` before
-    /// validation, so no runtime receives a file.
+    /// Input only: `data_base64` holds an audio file: WAV, MP3, AAC, AC-3,
+    /// FLAC, WavPack, Ogg, M4A or MP4, WebM or Matroska, AIFF, AU, CAF, W64, AMR
+    /// or WMA. All but WAV need the host's FFmpeg; `sample_rate_hz`, `channels`
+    /// and `sample_count` are omitted. Pumas decodes it to `pcm_s16le`, so no
+    /// runtime receives a file.
     File,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -1286,7 +1287,7 @@ pub enum OptionName {
 /// `semantic_task` are optional selectors that narrow resolution; they never
 /// grant runtime or model authority (`handlers/model_operations/modality.rs`).
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModalityRequest {
     pub contract_version: u32,
@@ -1308,7 +1309,7 @@ pub struct ModalityRequest {
 }
 
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "export-contract", schemars(rename = "ModalityInput"))]
 pub enum Input {
@@ -1363,14 +1364,14 @@ pub enum Input {
     },
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModalityMessage {
     pub role: Role,
     pub content: Content,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 #[cfg_attr(feature = "export-contract", schemars(rename = "ModalityContent"))]
 pub enum Content {
@@ -1378,7 +1379,7 @@ pub enum Content {
     Parts(Vec<Part>),
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "export-contract", schemars(rename = "ModalityPart"))]
 pub enum Part {

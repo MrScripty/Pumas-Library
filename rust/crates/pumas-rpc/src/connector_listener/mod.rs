@@ -42,7 +42,6 @@ use pumas_library::secret_store::Secret;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -287,7 +286,7 @@ pub(crate) struct ConnectorListenerStatus {
 /// State shared by the listener's request tasks and its handle.
 pub(super) struct Shared {
     pub(super) config: RwLock<Arc<ConnectorListenerConfig>>,
-    pub(super) admission_open: AtomicBool,
+    pub(super) admission_open: watch::Sender<bool>,
     /// The owner turned sharing off: calls to cloud models end now.
     pub(super) cloud_ended: watch::Sender<bool>,
     pub(super) deps: ConnectorListenerDeps,
@@ -316,8 +315,15 @@ impl Shared {
             .unwrap_or(0)
     }
 
+    /// Resolves when nothing more is admitted.
+    pub(super) async fn admission_closed(&self) {
+        // The sender is in `self`, so the wait cannot fail.
+        let mut open = self.admission_open.subscribe();
+        let _ = open.wait_for(|open| !*open).await;
+    }
+
     fn state(&self) -> ListenerState {
-        if !self.admission_open.load(Ordering::SeqCst) {
+        if !*self.admission_open.borrow() {
             ListenerState::Closed
         } else if self.deps.owner_activity.is_active() {
             ListenerState::Paused {
@@ -354,7 +360,7 @@ impl ConnectorListener {
         })?;
         let shared = Arc::new(Shared {
             config: RwLock::new(Arc::new(config)),
-            admission_open: AtomicBool::new(true),
+            admission_open: watch::Sender::new(true),
             cloud_ended: watch::Sender::new(false),
             deps,
             in_flight: watch::Sender::new(0),
@@ -406,9 +412,9 @@ impl ConnectorListenerHandle {
         Ok(())
     }
 
-    /// Refuse new shared calls from now on; calls in flight continue.
+    /// Refuse new shared calls from now on; calls that a model has continue.
     pub(crate) fn close_admission(&self) {
-        self.shared.admission_open.store(false, Ordering::SeqCst);
+        self.shared.admission_open.send_replace(false);
     }
 
     /// End the calls to cloud models that run, each of which costs the owner

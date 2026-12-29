@@ -474,6 +474,20 @@ describe('SharingPage: enrolment', () => {
     expect(enrol).toBeEnabled();
   });
 
+  it('leaves the backend to refuse a command sent before its server was shown', async () => {
+    const { api } = installApi(status());
+    api.read_connector_enrollment_code.mockReturnValue(new Promise(() => undefined));
+    api.start_connector_enrollment.mockResolvedValue({ success: false, reason: 'nothing was sent: this command enrols with https://other.example.org' });
+    render(<SharingPage libraryModels={models} />);
+    const field = await screen.findByTestId('connector-invite-code');
+    fireEvent.change(field, { target: { value: 'install --server https://other.example.org EXAMPLE' } });
+    fireEvent.submit(field.closest('form') as HTMLFormElement);
+    // No server is passed that the user has not seen.
+    expect(api.start_connector_enrollment).toHaveBeenCalledWith('community-tokens', 'install --server https://other.example.org EXAMPLE', undefined);
+    expect(await screen.findByTestId('connector-refusal')).toHaveTextContent('nothing was sent');
+    expect(field).toHaveValue('install --server https://other.example.org EXAMPLE');
+  });
+
   it('marks the server, not the code, when the server is the wrong one, and waits until it is whole', async () => {
     const { api } = installApi(status());
     const reason = 'a server is an http or https address';

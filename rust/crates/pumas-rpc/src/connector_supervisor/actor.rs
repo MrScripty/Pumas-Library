@@ -1654,7 +1654,7 @@ impl Actor {
             .map_err(|refused| refused.reason)?;
         if let (Some(named), None) = (&entered.server, &chosen) {
             return Err(format!(
-                "the command enrols with {named}, not {}; pass it as the server to use it",
+                "nothing was sent: this command enrols with {named}, not {}. If that is right, enrol again (start_connector_enrollment with that server)",
                 network.default_server
             ));
         }

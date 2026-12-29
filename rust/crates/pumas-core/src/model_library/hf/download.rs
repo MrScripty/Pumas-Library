@@ -7622,15 +7622,8 @@ impl HuggingFaceClient {
         .await
     }
 
-    /// Resume a paused or errored download from its `.part` file.
-    ///
-    /// While other library work holds the library root, this waits up to
-    /// about 20 seconds for it, then fails with
-    /// [`PumasError::LibraryRootHeld`] naming the holder. A download that is
-    /// not known while the library root is busy, or whose destination is on
-    /// another library volume whose root is busy, still fails at once with
-    /// [`PumasError::DownloadRootBusy`].
-    pub async fn resume_download(&self, download_id: &str) -> Result<bool> {
+    /// [`Self::resume_download`], without waiting for a volume.
+    pub(super) async fn try_resume_download(&self, download_id: &str) -> Result<bool> {
         // One wait budget for the whole request, retry included.
         let deadline = self.user_resume_deadline();
         let stands = super::user_resume::RefusalStands::default();

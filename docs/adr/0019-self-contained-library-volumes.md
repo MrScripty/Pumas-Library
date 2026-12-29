@@ -422,6 +422,20 @@ the bytes it has. After a restart of Pumas a person resumes it, like every
 download, unless only the steps above were left. The volume stays registered while
 a download to it is unfinished.
 
+**Another Pumas uses the drive.** A download that runs holds the lock of the
+volume, shared, for as long as its folder is open, so no other Pumas can open the
+drive by itself or take it over; the refusal there names the download. One that is
+paused or waits holds nothing. While the drive is open by itself elsewhere, a new
+download is refused before anything is fetched, and one that is resumed waits with
+the reason, writes nothing, and goes on by itself when the drive is free.
+An unfinished download is not in the volume's records. Whoever opens the drive by
+itself or adds it does not take its folder for a model. A library that added the
+drive reports the folder as files it does not know, and says that they may be an
+unfinished download, which only costs downloading again. While the files
+are complete and the model does not have its home yet, the volume cannot be added
+to another library: only its own library can name those files. In the short time
+between the records and the rename it cannot be opened by itself either.
+
 **Cancelling.** The files that the download brought are removed from the volume,
 after reading them: only a file that is proven to be the published one goes, and
 a changed or added one stays. If the model was not in the library yet, its links

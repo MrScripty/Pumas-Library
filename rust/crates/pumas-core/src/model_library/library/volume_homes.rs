@@ -9,6 +9,7 @@ use super::*;
 use crate::index::{
     found_index, portable_metadata, volume_index_problem, HomeVolumes, ModelHome, VolumeIndex,
 };
+use crate::model_library::download_recovery::remove_empty_root;
 use crate::model_library::volumes::drive_lock::{DriveLock, DriveLockError};
 use crate::model_library::volumes::filesystem::FilesystemFacts;
 use crate::model_library::volumes::homes::{
@@ -19,7 +20,6 @@ use crate::model_library::volumes::look::{plain_path, read_small_file, MAX_RECOR
 use crate::model_library::volumes::placement::{home_dir, volume_library};
 use crate::model_library::volumes::{
     VolumeRecordsChoice, VolumeRecordsOutcome, INDEX_FILENAME, LIBRARY_STATE_DIR,
-    VOLUME_LIBRARY_DIR,
 };
 
 /// The copy of the library's database from before it could name homes on
@@ -251,6 +251,26 @@ impl VolumeService {
                     ),
                     error => format!("the drive in {} cannot be locked: {error}", root.display()),
                 })
+            })
+    }
+
+    /// The same for as long as a download writes to the drive.
+    pub(super) fn hold_drive_for_download(&self, root: &Path) -> Result<Option<DriveLock>> {
+        self.share_drive(root, Duration::from_secs(1))
+            .map_err(|error| match error {
+                DriveLockError::Held => VolumeRefusal::new(
+                    VolumeRefusalCode::VolumeInUse,
+                    format!(
+                        "another Pumas has the drive in {} open by itself. The download goes on \
+                         when that one is closed",
+                        root.display()
+                    ),
+                )
+                .into_error(),
+                error => PumasError::Other(format!(
+                    "the drive in {} cannot be locked: {error}",
+                    root.display()
+                )),
             })
     }
 
@@ -2209,14 +2229,8 @@ impl ModelLibrary {
         if !empty {
             return;
         }
-        for name in [
-            INDEX_FILENAME,
-            ".pumas-library-id.json",
-            ".pumas-library-id.lock",
-        ] {
-            let _ = std::fs::remove_file(library.join(name));
-        }
-        let _ = std::fs::remove_dir(root.join(VOLUME_STATE_DIR).join(VOLUME_LIBRARY_DIR));
+        let _ = std::fs::remove_file(library.join(INDEX_FILENAME));
+        remove_empty_root(&library);
     }
 }
 

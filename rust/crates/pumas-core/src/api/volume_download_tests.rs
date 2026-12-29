@@ -20,6 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
+mod alone;
+
 const NAME: &str = "filesystem-name";
 const FILES: [(&str, &[u8]); 2] = [
     ("model-00001.safetensors", FIRST),

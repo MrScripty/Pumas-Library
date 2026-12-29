@@ -10,7 +10,7 @@ use super::drive_lock::{DriveLock, DriveLockError};
 use super::filesystem::FilesystemProbe;
 use super::homes::METADATA;
 use super::journal::PAYLOAD_RECORD;
-use super::look::{Deadline, Look, MAX_READ_WHOLE_BYTES, MAX_RECORD_BYTES};
+use super::look::{drive_in_use, Deadline, Look, MAX_READ_WHOLE_BYTES, MAX_RECORD_BYTES};
 use super::mounts::{MountList, MountSource};
 use super::registry::{marker_path, read_marker, volume_label};
 use super::types::{FoundVolumeCode, FoundVolumeKind, VolumeRefusal, VolumeRefusalCode};
@@ -92,10 +92,7 @@ impl AloneVolume {
         let volume_id = look_through(&root, &shown, scratch, mounts, OPEN_LIMIT)?;
         let state = root.join(VOLUME_STATE_DIR);
         let lock = DriveLock::alone(&state, PATIENCE).map_err(|error| match error {
-            DriveLockError::Held => VolumeRefusal::new(
-                VolumeRefusalCode::VolumeInUse,
-                format!("another Pumas is using {shown}. Close it first"),
-            ),
+            DriveLockError::Held => drive_in_use(&root, &shown),
             error => VolumeRefusal::new(
                 VolumeRefusalCode::NotWritable,
                 format!("{shown} cannot be opened: {error}"),

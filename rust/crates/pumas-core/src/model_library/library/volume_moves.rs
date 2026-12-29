@@ -1366,14 +1366,26 @@ impl ModelLibrary {
                         .flatten()
                         .map(|manifest| manifest.model_id),
                     bytes: Some(tree_bytes(&payload)),
-                    reason: format!(
-                        "model files on {} that no link in this library points to. Pumas keeps \
-                         them. Before you remove {}, make sure that no other library or backup \
-                         links to them, and that their model did not leave this library while the \
-                         drive was away",
-                        volume.label,
-                        payload.display()
-                    ),
+                    // The record is written when all files are there.
+                    reason: if homes::exists(&payload.join(PAYLOAD_RECORD)) {
+                        format!(
+                            "model files on {} that no link in this library points to. Pumas \
+                             keeps them. Before you remove {}, make sure that no other library or \
+                             backup links to them, and that their model did not leave this \
+                             library while the drive was away",
+                            volume.label,
+                            payload.display()
+                        )
+                    } else {
+                        format!(
+                            "files on {} that this library does not know. They may be a download \
+                             that another library has not finished. Then removing {} only costs \
+                             downloading them again, and that library can go on with it until \
+                             then. Pumas keeps them",
+                            volume.label,
+                            payload.display()
+                        )
+                    },
                     path: Some(payload.display().to_string()),
                 });
             }

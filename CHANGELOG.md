@@ -154,7 +154,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   that drive, with nothing on the main drive first. Pumas checks the space, the
   drive and whether the library already has the model before it downloads. When
   the drive is pulled out, the download waits, and goes on by itself when the
-  drive is back, also at another place. `download_model_from_hf` and
+  drive is back, also at another place. It also waits while another Pumas has the
+  drive open by itself, and that is not possible while the download runs.
+  `download_model_from_hf` and
   `start_model_download_from_hf` take an optional `volume_id`. The progress of a
   download has `volumeId`, and `waitingForVolume` with the reason. A start that a
   volume refuses has the code in `volume_refusal`, as in the volume methods.

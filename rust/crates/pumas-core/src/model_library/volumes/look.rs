@@ -11,12 +11,14 @@ use super::mounts::MountList;
 use super::placement::{parse_placed_target, same_path, valid_payload_id};
 use super::registry::{marker_path, VolumeMarker};
 use super::types::{
-    FoundLeftOut, FoundModel, FoundModelFile, FoundModelFileState, FoundVolumeCode, FoundVolumeKind,
+    FoundLeftOut, FoundModel, FoundModelFile, FoundModelFileState, FoundVolumeCode,
+    FoundVolumeKind, VolumeRefusal, VolumeRefusalCode,
 };
 use super::{INDEX_FILENAME, PAYLOADS_DIR, VOLUME_LIBRARY_DIR, VOLUME_STATE_DIR};
 use crate::index::found_index::{
     read_found_index, FoundIndexAccess, FoundIndexError, FoundIndexProblem,
 };
+use crate::model_library::download_recovery::is_root_id_file;
 use crate::platform::filesystem::open_real_file;
 use std::collections::HashSet;
 use std::io::Read;
@@ -703,15 +705,19 @@ impl Look<'_> {
         for entry in std::fs::read_dir(payloads).map_err(unreadable)? {
             self.deadline.check()?;
             let entry = entry.map_err(unreadable)?;
+            if is_root_id_file(&entry) {
+                continue;
+            }
             kept.file(&entry.file_name().to_string_lossy())?;
             folders.push(entry.path());
         }
         folders.sort();
-        let mut listed: HashSet<String> = contents
+        let recorded: HashSet<String> = contents
             .models
             .iter()
             .map(|model| model.model_id.clone())
             .collect();
+        let mut listed = recorded.clone();
         for folder in folders {
             self.deadline.check()?;
             let name = folder
@@ -720,6 +726,17 @@ impl Look<'_> {
                 .unwrap_or_default();
             match self.payload(payloads, &name, volume_id, &mut contents.kept) {
                 Ok(model) if listed.insert(model.model_id.clone()) => contents.models.push(model),
+                Ok(model) if recorded.contains(&model.model_id) => contents.leave_out(
+                    &name,
+                    LookRefusal::new(
+                        FoundVolumeCode::MarkerDamaged,
+                        format!(
+                            "the library it belongs to has not finished giving {} its folder \
+                             here. Open that library once while the drive is connected",
+                            model.model_id
+                        ),
+                    ),
+                ),
                 Ok(model) => contents.leave_out(
                     &name,
                     LookRefusal::new(
@@ -862,6 +879,40 @@ impl Contents {
             reason: refusal.reason,
         });
     }
+}
+
+/// Why the volume in `root` cannot be locked alone. Another Pumas holds it,
+/// and what it may be doing there is told.
+pub(crate) fn drive_in_use(root: &Path, shown: &str) -> VolumeRefusal {
+    let why = match unfinished_download(root) {
+        Some(repo) => format!(
+            "another Pumas is using {shown}. A download of {repo} to it is not finished: pause \
+             that download there, or wait until it is finished, then try again"
+        ),
+        None => format!("another Pumas is using {shown}. Try again when it is closed"),
+    };
+    VolumeRefusal::new(VolumeRefusalCode::VolumeInUse, why)
+}
+
+/// What a download that is not finished on the volume in `root` brings, from
+/// the note it keeps in its folder.
+fn unfinished_download(root: &Path) -> Option<String> {
+    let until = Instant::now() + std::time::Duration::from_secs(1);
+    let payloads = root.join(VOLUME_STATE_DIR).join(PAYLOADS_DIR);
+    if !std::fs::symlink_metadata(&payloads).ok()?.is_dir() {
+        return None;
+    }
+    std::fs::read_dir(payloads)
+        .ok()?
+        .take_while(|_| Instant::now() < until)
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .find_map(|entry| {
+            let note = entry.path().join(".pumas_download");
+            let bytes = read_small_file(&note, MAX_RECORD_BYTES).ok()??;
+            let note: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            Some(shown(note.get("repo_id")?.as_str()?))
+        })
 }
 
 /// Refusals about the drive or its size end the look; the others are about

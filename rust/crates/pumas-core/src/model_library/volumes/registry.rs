@@ -22,6 +22,7 @@ use super::types::{
 use super::{LIBRARY_STATE_DIR, MARKER_FILENAME, REGISTRY_FILENAME, VOLUME_STATE_DIR};
 use crate::error::{PumasError, Result};
 use crate::metadata::{atomic_read_json, atomic_write_json};
+use crate::model_library::download_recovery::{is_root_id_file, remove_empty_root};
 use crate::platform::platform_display_path;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -221,13 +222,7 @@ pub(crate) struct VolumeRegistry {
 }
 
 fn being_marked(root: &Path) -> VolumeRefusal {
-    VolumeRefusal::new(
-        VolumeRefusalCode::VolumeInUse,
-        format!(
-            "another Pumas is using {} now. Try again when it is closed",
-            root.display()
-        ),
-    )
+    super::look::drive_in_use(root, &platform_display_path(root))
 }
 
 /// What can be proven about the library a marker names, seen from another
@@ -829,12 +824,14 @@ impl VolumeRegistry {
         let payloads = root.join(VOLUME_STATE_DIR).join(super::PAYLOADS_DIR);
         // A folder without a record is a download that is not finished. It
         // stays there, and no model of that library needs it.
-        let unfinished = |folder: &Path| {
-            std::fs::symlink_metadata(folder.join(super::journal::PAYLOAD_RECORD))
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        let unfinished = |entry: &std::fs::DirEntry| {
+            let record = entry.path().join(super::journal::PAYLOAD_RECORD);
+            is_root_id_file(entry)
+                || std::fs::symlink_metadata(record)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         };
         let left = std::fs::read_dir(&payloads).is_ok_and(|mut entries| {
-            entries.any(|entry| !entry.is_ok_and(|entry| unfinished(&entry.path())))
+            entries.any(|entry| !entry.is_ok_and(|entry| unfinished(&entry)))
         });
         if left {
             return Err(VolumeRefusal::new(
@@ -1107,9 +1104,8 @@ impl VolumeRegistry {
                         if let Err(error) = std::fs::remove_file(marker_path(&root)) {
                             kept(&error);
                         }
-                        for empty in [super::PAYLOADS_DIR, super::STAGING_DIR] {
-                            let _ = std::fs::remove_dir(state.join(empty));
-                        }
+                        remove_empty_root(&state.join(super::PAYLOADS_DIR));
+                        let _ = std::fs::remove_dir(state.join(super::STAGING_DIR));
                         lock.remove_empty_folder(&state);
                     }
                     Ok(Some(_)) => kept(&"it is another library's now"),

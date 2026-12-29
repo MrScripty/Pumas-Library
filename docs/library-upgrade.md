@@ -45,6 +45,9 @@ Connect the drive and open **Library maintenance → Library volumes**. Under
   belongs to one library at a time: where it came from, its models are listed but
   unavailable, until you add it there again.
 
+A download to the drive that is running has to be paused first. An unfinished one
+stays on the drive, and its own library goes on with it when the drive is free.
+
 Neither works for a drive that only holds weight files from version 0.9.0. Open
 its library once with this version while the drive is connected. A drive with
 links, pipes or other mounts inside its library is refused, and nothing on it is

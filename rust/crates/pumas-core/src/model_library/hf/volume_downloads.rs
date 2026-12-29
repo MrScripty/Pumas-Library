@@ -446,11 +446,12 @@ impl VolumeTarget {
             return None;
         }
         if let PumasError::VolumeRefused {
-            code: VolumeRefusalCode::RecordsNotRead,
+            code: VolumeRefusalCode::RecordsNotRead | VolumeRefusalCode::VolumeInUse,
             reason,
         } = error
         {
-            // It is connected, and read as soon as the library is free.
+            // It is connected, and read as soon as the library is free, or
+            // free when another Pumas closes it.
             return Some(reason.clone());
         }
         let until = tokio::time::Instant::now() + DRIVE_SETTLES;
@@ -571,12 +572,12 @@ impl VolumeWaits {
 pub(super) fn files_seen(
     folder: &std::path::Path,
     files: &[FileToDownload],
-) -> BTreeMap<PathBuf, crate::model_library::volumes::homes::Seen> {
+) -> BTreeMap<PathBuf, crate::model_library::volumes::homes::Look> {
     files
         .iter()
         .filter_map(|file| {
             let relative = PathBuf::from(&file.filename);
-            let seen = crate::model_library::volumes::homes::seen(&folder.join(&relative))?;
+            let seen = crate::model_library::volumes::homes::look(&folder.join(&relative))?;
             Some((relative, seen))
         })
         .collect()
@@ -689,7 +690,7 @@ impl HuggingFaceClient {
             if !go_on {
                 continue;
             }
-            match self.resume_download(&download_id).await {
+            match self.try_resume_download(&download_id).await {
                 Ok(true) => tracing::info!(download_id, "A download goes on: its volume is back"),
                 Ok(false) => {}
                 Err(PumasError::DownloadRootBusy | PumasError::LibraryRootHeld { .. }) => {
@@ -714,6 +715,51 @@ impl HuggingFaceClient {
                 .await
                 .values()
                 .any(|state| state.goes_on_with_volume().is_some())
+    }
+
+    /// Resume a paused or errored download from its `.part` file.
+    ///
+    /// While other library work holds the library root, this waits up to
+    /// about 20 seconds for it, then fails with
+    /// [`PumasError::LibraryRootHeld`] naming the holder. A download that is
+    /// not known while the library root is busy, or whose destination is on
+    /// another library volume whose root is busy, still fails at once with
+    /// [`PumasError::DownloadRootBusy`]. One to a volume that another Pumas
+    /// has open by itself is resumed when that one is closed, and says so
+    /// until then.
+    pub async fn resume_download(&self, download_id: &str) -> Result<bool> {
+        match self.try_resume_download(download_id).await {
+            Err(PumasError::VolumeRefused {
+                code: VolumeRefusalCode::VolumeInUse,
+                reason,
+            }) if self.wait_until_free(download_id, &reason).await => Ok(true),
+            answer => answer,
+        }
+    }
+
+    /// Have a download that a person resumes go on when its volume is free.
+    /// `false` when it is not one that can.
+    async fn wait_until_free(&self, download_id: &str, reason: &str) -> bool {
+        {
+            let mut downloads = self.downloads.write().await;
+            let Some(state) = downloads.get_mut(download_id).filter(|state| {
+                matches!(state.status, DownloadStatus::Paused | DownloadStatus::Error)
+                    && !state.task_registered
+                    && state
+                        .destination
+                        .as_ref()
+                        .is_some_and(|destination| destination.on_volume().is_some())
+            }) else {
+                return false;
+            };
+            state.status = DownloadStatus::Paused;
+            state.error = None;
+            state.pause_flag.store(false, Ordering::Release);
+            state.waits_for_volume = Some(reason.to_string());
+        }
+        self.volume_waits.began();
+        self.download_publications.publish().await;
+        true
     }
 
     /// Say why a download still waits although its volume is connected.

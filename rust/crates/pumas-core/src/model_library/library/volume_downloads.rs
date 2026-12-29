@@ -15,7 +15,7 @@ use crate::model_library::companion_files::git_blob_oid;
 use crate::model_library::download_recovery::RootExecutionGrant;
 use crate::model_library::download_store::DownloadVolume;
 use crate::model_library::volumes::filesystem::admit_writes;
-use crate::model_library::volumes::homes::{self, seen, Seen, DATABASE_BYTES};
+use crate::model_library::volumes::homes::{self, look, Look, DATABASE_BYTES};
 use crate::model_library::volumes::journal::{hash_file, ManifestFile};
 use crate::model_library::volumes::LIBRARY_STATE_DIR;
 use crate::model_library::DownloadDestinationRoot;
@@ -44,7 +44,7 @@ pub(crate) enum VolumeDownloadStage {
 /// known that they can be fetched again.
 #[derive(Debug, Clone)]
 pub(crate) struct FreshDownload {
-    pub(super) files: BTreeMap<PathBuf, (ManifestFile, Seen)>,
+    pub(super) files: BTreeMap<PathBuf, (ManifestFile, Look)>,
 }
 
 /// How a finished download was given its home.
@@ -80,7 +80,7 @@ impl ExpectedFile {
     /// Whether `path` is this file, so that it can be fetched again. Reads it
     /// whole. `false` when nothing proves it, or it was written meanwhile.
     fn is_at(&self, path: &Path, control: &CopyControl) -> Result<bool> {
-        let Some(before) = seen(path) else {
+        let Some(before) = look(path) else {
             return Ok(false);
         };
         let same = match (&self.sha256, &self.git_oid) {
@@ -95,7 +95,7 @@ impl ExpectedFile {
                 .is_ok_and(|oid| oid.eq_ignore_ascii_case(expected)),
             (None, None) => false,
         };
-        Ok(same && seen(path).as_ref() == Some(&before))
+        Ok(same && look(path).as_ref() == Some(&before))
     }
 }
 
@@ -105,7 +105,7 @@ impl FreshDownload {
     /// hash whenever a download goes on are read again here.
     pub(crate) fn new(
         folder: &Path,
-        before: &BTreeMap<PathBuf, Seen>,
+        before: &BTreeMap<PathBuf, Look>,
         verified: Vec<(PathBuf, u64, String)>,
         not_compared: &BTreeSet<PathBuf>,
     ) -> std::result::Result<Self, PathBuf> {
@@ -119,7 +119,7 @@ impl FreshDownload {
                 }
             }
             let now =
-                seen(&folder.join(&relative)).filter(|now| before.get(&relative) == Some(now));
+                look(&folder.join(&relative)).filter(|now| before.get(&relative) == Some(now));
             let Some(now) = now else {
                 return Err(relative);
             };
@@ -149,7 +149,7 @@ impl FreshDownload {
             && self
                 .files
                 .iter()
-                .all(|(relative, (_, then))| seen(&folder.join(relative)).as_ref() == Some(then));
+                .all(|(relative, (_, then))| look(&folder.join(relative)).as_ref() == Some(then));
         if !unchanged {
             return Ok(false);
         }
@@ -182,16 +182,20 @@ impl ModelLibrary {
             Err(refused)
                 if matches!(
                     refused.code,
-                    VolumeRefusalCode::RecordsNotRead | VolumeRefusalCode::VolumeOffline
+                    // The lock below tells whether that still is so.
+                    VolumeRefusalCode::RecordsNotRead
+                        | VolumeRefusalCode::VolumeOffline
+                        | VolumeRefusalCode::VolumeInUse
                 ) =>
             {
                 self.volume_root_now(volume_id)?
             }
             Err(refused) => return Err(refused.into_error()),
         };
+        let drive = self.volumes.hold_drive_for_download(&root)?;
         let payloads = payloads_root(&root);
         create_dir_once(&payloads)?;
-        DownloadDestinationRoot::open_on_volume(&payloads)
+        DownloadDestinationRoot::open_on_volume(&payloads, drive)
     }
 
     /// Changes after every look at the volumes, so after a drive came or left.
@@ -213,7 +217,13 @@ impl ModelLibrary {
     pub(crate) fn volume_is_not_read(&self, volume_id: &str, ask: bool) -> Result<Option<String>> {
         match self.volumes.changeable_root(volume_id) {
             Ok(_) => Ok(None),
-            Err(refused) if refused.code == VolumeRefusalCode::RecordsNotRead => {
+            Err(refused)
+                if matches!(
+                    refused.code,
+                    // It was when the records were read last.
+                    VolumeRefusalCode::RecordsNotRead | VolumeRefusalCode::VolumeInUse
+                ) =>
+            {
                 if ask {
                     self.volumes.changed.notify_one();
                 }
@@ -310,6 +320,7 @@ impl ModelLibrary {
         if let Some(refused) = files_too_large(&facts, sizes, &volume.label) {
             return Ok(Err(refused));
         }
+        let downloads = self.open_volume_downloads(volume_id)?;
         self.open_volume_library(&volume, &root)?;
         Ok(Ok(VolumeDownloadPlan {
             volume: DownloadVolume {
@@ -317,7 +328,7 @@ impl ModelLibrary {
                 model_id: model_id.to_string(),
             },
             folder: uuid::Uuid::new_v4().to_string(),
-            root: self.open_volume_downloads(volume_id)?,
+            root: downloads,
         }))
     }
 

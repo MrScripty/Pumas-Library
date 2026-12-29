@@ -14,7 +14,9 @@ use super::*;
 use crate::index::{ModelHome, VolumeIndex};
 use crate::model_library::volumes::filesystem::keeps_renamed_folders;
 use crate::model_library::volumes::homes::DATABASE_BYTES;
-use crate::model_library::volumes::homes::{complete, make_parents, rename_folder, Use};
+use crate::model_library::volumes::homes::{
+    complete, make_parents, rename_folder, replaced_dir, Use,
+};
 use crate::model_library::volumes::journal::hash_file;
 use crate::model_library::volumes::{HeldBackModel, VolumeCompletion};
 
@@ -413,7 +415,9 @@ impl ModelLibrary {
         self.volumes.stop("migrate: started")?;
 
         let mut settled = Settled::read(&self.library_root, &journal.payload_id);
-        complete(&journal.model_dir, &folder, &mut settled)?;
+        // A person may have edited one since it was checked.
+        let aside = replaced_dir(&self.library_root, &model_id);
+        complete(&journal.model_dir, &folder, &mut settled, Some(&aside))?;
         self.write_home_details(&model_id, &journal.model_dir, &folder)?;
         settled.hash_later(journal.files.iter().map(|file| file.relative.clone()));
         settled.write(&self.library_root, &journal.payload_id)?;

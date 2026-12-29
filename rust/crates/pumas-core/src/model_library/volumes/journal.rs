@@ -250,6 +250,26 @@ impl JournalStore {
         }
     }
 
+    /// Whether the file at `path` was written, or put there, after `journal`
+    /// was written. A file that was copied there with its time of writing is
+    /// told by its time of change, which only Unix has.
+    pub(crate) fn changed_since(&self, journal: &MoveJournal, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (Ok(journal), Ok(now)) = (
+                std::fs::metadata(self.journal_path(&journal.move_id)),
+                std::fs::symlink_metadata(path),
+            ) else {
+                return true;
+            };
+            let written = (journal.mtime(), journal.mtime_nsec());
+            (now.mtime(), now.mtime_nsec()) > written || (now.ctime(), now.ctime_nsec()) > written
+        }
+        #[cfg(not(unix))]
+        self.written_since(journal, path)
+    }
+
     /// Whether nobody can have put another file at `path`, on the drive of
     /// the journals, since `journal` was written. A file that was moved there
     /// keeps an older time of writing; only Unix tells when that happened. A

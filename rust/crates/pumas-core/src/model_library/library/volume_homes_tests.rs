@@ -1165,6 +1165,30 @@ async fn a_weight_replaced_on_either_side_while_a_move_back_ends_is_kept() {
     }
 }
 
+/// A note in the home is edited after it was compared. The edit is kept.
+#[tokio::test]
+async fn a_note_edited_in_the_home_while_a_move_back_ends_is_kept() {
+    let mut homed = Homed::new().await;
+    let note = homed.home().join("notes.txt");
+    std::fs::write(&note, "both").unwrap();
+    std::fs::write(homed.dir.join("notes.txt"), "both").unwrap();
+    let place = note.clone();
+    *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+        if step == "move back: files settled" {
+            std::fs::write(&place, "edited").unwrap();
+        }
+    }));
+    move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    *lock(&homed.library().volumes.at_step) = None;
+    assert_eq!(std::fs::read(&note).unwrap(), b"edited");
+    // The next time the main drive's stays in use, and this one is set aside.
+    restart(&mut homed.fixture).await;
+    assert!(!homed.home().exists());
+    let aside =
+        crate::model_library::volumes::homes::replaced_dir(&homed.fixture.library_root, MODEL);
+    assert_eq!(std::fs::read(aside.join("notes.txt")).unwrap(), b"edited");
+}
+
 /// The drive's copy was changed, in the same size, before the originals were
 /// replaced by links to it. They are the only ones of their version.
 #[tokio::test]
@@ -1581,6 +1605,75 @@ async fn an_original_stays_when_its_copy_was_taken_away() {
     look_after(&homed);
     assert!(is_link(&added), "copied again");
     assert_eq!(std::fs::read(&added).unwrap(), b"all of it");
+}
+
+/// Another version, of the same size, takes the place of the copy on the drive
+/// after it was compared. The original is not replaced by a link to it.
+#[tokio::test]
+async fn an_original_stays_when_its_copy_was_replaced() {
+    let content = vec![7; weights(FILES[0]).len()];
+    let replace_at = |library: &ModelLibrary, step: &'static str, path: PathBuf| {
+        let content = content.clone();
+        *lock(&library.volumes.at_step) = Some(Arc::new(move |now: &str| {
+            if now == step {
+                std::fs::remove_file(&path).unwrap();
+                std::fs::write(&path, &content).unwrap();
+            }
+        }));
+    };
+    // While a model moves out.
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &FILES).await;
+    let copy = home_dir(&fixture.drive.canonicalize().unwrap(), MODEL).join(FILES[0]);
+    replace_at(&fixture.library, "move out: home entered", copy.clone());
+    move_and_wait(&fixture.library, MODEL, &volume).await;
+    *lock(&fixture.library.volumes.at_step) = None;
+    fixture.library.recover_volume_moves().await.unwrap();
+    reads_whole(&dir, "after the move");
+    assert!(is_regular(&dir.join(FILES[0])));
+    assert_eq!(std::fs::read(&copy).unwrap(), content);
+
+    // While both sides are compared.
+    let homed = Homed::new().await;
+    let original = homed.dir.join(FILES[0]);
+    std::fs::remove_file(&original).unwrap();
+    put_weight(&original, &weights(FILES[0]));
+    let copy = homed.home().join(FILES[0]);
+    replace_at(homed.library(), "edit: files compared", copy.clone());
+    read_again(&homed);
+    look_after(&homed);
+    *lock(&homed.library().volumes.at_step) = None;
+    look_after(&homed);
+    assert!(is_regular(&original));
+    assert_eq!(std::fs::read(&original).unwrap(), weights(FILES[0]));
+    assert_eq!(std::fs::read(&copy).unwrap(), content);
+}
+
+/// A model is deleted while its drive is away, and a person puts a file into
+/// its folder there without Pumas. The folder waits for a person.
+#[tokio::test]
+async fn a_file_put_into_the_folder_of_a_deleted_model_is_kept() {
+    let mut homed = Homed::new().await;
+    let (drive, away) = (homed.fixture.drive.clone(), homed.away());
+    *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+        if step == "edit: home committed" {
+            std::fs::rename(&drive, &away).unwrap();
+        }
+    }));
+    homed.library().delete_model(MODEL, false).await.unwrap();
+    *lock(&homed.library().volumes.at_step) = None;
+    std::fs::write(home_dir(&homed.away(), MODEL).join("mine.txt"), "mine").unwrap();
+    homed.plug_in();
+    restart(&mut homed.fixture).await;
+    let mine = homed.home().join("mine.txt");
+    assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+    let report = homed.library().list_library_volumes().await.unwrap();
+    assert!(format!("{report:?}").contains("mine.txt"), "{report:?}");
+    std::fs::remove_file(&mine).unwrap();
+    restart(&mut homed.fixture).await;
+    assert!(!homed.home().exists());
+    assert!(homed.codes().await.is_empty());
 }
 
 #[tokio::test]

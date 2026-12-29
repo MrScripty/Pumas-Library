@@ -9,8 +9,8 @@ use super::volume_homes::{is_volume_refusal, DELETED};
 use super::*;
 use crate::index::{ModelHome, ModelRecords, VolumeIndex};
 use crate::model_library::volumes::homes::{
-    self, complete, copy_file, keep_records, make_parents, rename_folder, replaced_dir,
-    same_content, seen, settle, InPlaceOf, Stamp, Use,
+    self, complete, copy_file, keep_records, look, make_parents, rename_folder, replaced_dir,
+    same_content, settle, InPlaceOf, Look, Use,
 };
 
 impl ModelLibrary {
@@ -136,7 +136,7 @@ impl ModelLibrary {
             });
         }
         let mut settled = Settled::default();
-        complete(&journal.model_dir, staging, &mut settled)?;
+        complete(&journal.model_dir, staging, &mut settled, None)?;
         self.write_home_details(&model_id, &journal.model_dir, staging)?;
         settled.write(&self.library_root, &journal.payload_id)?;
         sync_tree(staging)?;
@@ -367,6 +367,7 @@ impl ModelLibrary {
             if let Some(relative) = settling.conflicting.first() {
                 return Err(PumasError::Other(two_versions(relative, &journal.model_id)));
             }
+            self.volumes.stop("move back: files settled")?;
             // Copying and comparing took time too.
             let there = only_known_files(&folder)?;
             let mine =
@@ -382,6 +383,13 @@ impl ModelLibrary {
                 )));
             }
             as_read.require_unchanged(&folder, weights(&there))?;
+            let written = there
+                .regular
+                .iter()
+                .find(|(file, weight)| !**weight && !settled.left_at_home(file, &folder));
+            if let Some((file, _)) = written {
+                return Err(changed_meanwhile(&folder.join(file), &folder));
+            }
         }
         self.volumes.stop("move back: files complete")?;
         self.remove_home(journal, root)
@@ -400,14 +408,6 @@ pub(super) fn two_versions(relative: &Path, model_id: &str) -> String {
 /// Reading weights takes long, and a person may put another version in place of
 /// one that was read already.
 pub(super) struct AsRead(BTreeMap<PathBuf, Option<Look>>);
-
-/// Size, time of writing and, on Unix, time of change. Without the number of
-/// the file: on FAT and exFAT, Linux may give it another one while it is read.
-type Look = (Stamp, Option<(i64, i64)>);
-
-fn look(path: &Path) -> Option<Look> {
-    seen(path).map(|(stamp, file)| (stamp, file.map(|file| (file.ctime, file.ctime_nsec))))
-}
 
 impl AsRead {
     /// Those of `journal`, and the ones `there`, in the copy in `folder`.
@@ -463,15 +463,19 @@ impl AsRead {
                     .map(|relative| folder.join(relative))
             });
         match changed {
-            Some(path) => Err(PumasError::Other(format!(
-                "{} was changed while Pumas compared the files, so {} is kept until they are \
-                 compared again",
-                path.display(),
-                folder.display()
-            ))),
+            Some(path) => Err(changed_meanwhile(&path, folder)),
             None => Ok(()),
         }
     }
+}
+
+pub(super) fn changed_meanwhile(path: &Path, folder: &Path) -> PumasError {
+    PumasError::Other(format!(
+        "{} was changed while Pumas compared the files, so {} is kept until they are compared \
+         again",
+        path.display(),
+        folder.display()
+    ))
 }
 
 fn weights(files: &ModelFiles) -> impl Iterator<Item = &PathBuf> {

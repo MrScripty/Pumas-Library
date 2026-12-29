@@ -1090,7 +1090,7 @@ async fn a_file_put_into_the_copy_while_a_move_back_ends_is_kept() {
         let content = vec![7; weights("b.gguf").len()];
         let (place, other) = (file.clone(), content.clone());
         *lock(&fixture.library.volumes.at_step) = Some(Arc::new(move |step: &str| {
-            if step == "move back: files compared" {
+            if step == "copy: files compared" {
                 let _ = std::fs::remove_file(&place);
                 std::fs::write(&place, &other).unwrap();
             }
@@ -1152,6 +1152,19 @@ async fn an_undone_move_of_v0_9_keeps_the_copy_of_a_missing_original() {
     restart(&mut fixture).await;
     assert_eq!(std::fs::read(&copy).unwrap(), weights("b.gguf"));
     std::fs::copy(&copy, dir.join("b.gguf")).unwrap();
+    // A note is put there while the files are compared.
+    let note = copy.with_file_name("todo.txt");
+    let place = note.clone();
+    *lock(&fixture.library.volumes.at_step) = Some(Arc::new(move |step: &str| {
+        if step == "copy: files compared" {
+            std::fs::write(&place, "mine").unwrap();
+        }
+    }));
+    fixture.library.find_library_volumes().await.unwrap();
+    fixture.library.recover_volume_moves().await.unwrap();
+    *lock(&fixture.library.volumes.at_step) = None;
+    assert_eq!(std::fs::read(&note).unwrap(), b"mine");
+    std::fs::remove_file(&note).unwrap();
     restart(&mut fixture).await;
     assert_eq!(payload_count(&fixture.drive), 0);
     assert_complete(&dir, &["a.gguf", "b.gguf"]);
@@ -1168,9 +1181,17 @@ async fn a_move_back_keeps_the_last_copy_of_a_small_file() {
     let payload = place_as_v0_9(&fixture, MODEL, &volume);
     let folder = payloads_root(&fixture.drive.canonicalize().unwrap()).join(&payload);
     let mut settled = Settled::default();
-    complete(&dir, &folder, &mut settled).unwrap();
+    complete(&dir, &folder, &mut settled, None).unwrap();
     settled.write(&fixture.library_root, &payload).unwrap();
     let config = std::fs::read(dir.join("config.json")).unwrap();
+    // One that was edited there since is set aside.
+    std::fs::write(folder.join("config.json"), "edited there").unwrap();
+    let aside = fixture.library_root.join("aside");
+    complete(&dir, &folder, &mut settled, Some(&aside)).unwrap();
+    assert_eq!(std::fs::read(folder.join("config.json")).unwrap(), config);
+    let edited = std::fs::read(aside.join("config.json")).unwrap();
+    assert_eq!(edited, b"edited there");
+    settled.write(&fixture.library_root, &payload).unwrap();
     std::fs::remove_file(dir.join("config.json")).unwrap();
     let (_, reason) = refused(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
     assert!(reason.contains("config.json"), "{reason}");

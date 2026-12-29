@@ -14,7 +14,9 @@ use crate::model_library::volumes::filesystem::{
     write_failure_code, FilesystemProbe,
 };
 use crate::model_library::volumes::finder::{self, OwnVolumes, VolumeFinder};
-use crate::model_library::volumes::homes::{copy_problem, missing_bytes, ModelFiles, Settled};
+use crate::model_library::volumes::homes::{
+    copy_problem, look, missing_bytes, ModelFiles, Settled,
+};
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, hash_file, new_journal, remove_dir_if_present,
     remove_file_if_present, replace_with_symlink, sync_dir, sync_tree, CopyControl, CopyError,
@@ -42,7 +44,7 @@ use crate::model_library::volumes::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
-use volume_home_moves::AsRead;
+use volume_home_moves::{changed_meanwhile, AsRead};
 
 /// How long a switch waits between attempts to take the library lock.
 const SWITCH_RETRY: Duration = Duration::from_millis(250);
@@ -2298,6 +2300,12 @@ impl ModelLibrary {
             return MoveEnd::Failed(refused.code, refused.reason);
         }
         entry.set_phase(ModelMovePhase::Switching);
+        // Renaming their folder leaves the files as they are.
+        let copies: Vec<_> = journal
+            .files
+            .iter()
+            .map(|file| look(&staging.join(&file.relative)))
+            .collect();
         if let Err(end) = self.give_home(&mut journal, &staging) {
             return end;
         }
@@ -2324,6 +2332,11 @@ impl ModelLibrary {
                 continue;
             }
             let copy = payload.join(&file.relative);
+            if look(&copy).is_some_and(|now| copies[index].as_ref() != Some(&now)) {
+                // A person put another version there.
+                self.keep_newer_file(&journal, &file.relative);
+                continue;
+            }
             let replaced = crate::model_library::volumes::homes::require_copy(&copy, file.size)
                 .and_then(|()| {
                     replace_with_symlink(
@@ -2867,11 +2880,7 @@ impl ModelLibrary {
                                     }
                                     if !journal.model_deleted {
                                         // The originals should all be there.
-                                        self.require_nothing_only_in_copy(
-                                            journal,
-                                            &folder,
-                                            |_| false,
-                                        )?;
+                                        self.require_not_needed(journal, &folder, false)?;
                                     }
                                     remove_dir_if_present(&folder)
                                 })
@@ -3080,6 +3089,69 @@ impl ModelLibrary {
         }
     }
 
+    /// Fail unless the library has every file of the v0.9.0 copy `folder`, and
+    /// nothing there changed while that was looked at. With `moved_back`, the
+    /// files of the journal must be as the move left them; otherwise they are
+    /// compared like the others.
+    fn require_not_needed(
+        &self,
+        journal: &MoveJournal,
+        folder: &Path,
+        moved_back: bool,
+    ) -> Result<()> {
+        let list =
+            || ModelFiles::read(folder).map_err(|error| PumasError::io_with_path(error, folder));
+        let before = list()?;
+        let as_read = AsRead::of(journal, folder, before.regular.keys());
+        if moved_back {
+            self.require_moved_back(journal, folder)?;
+        }
+        self.require_nothing_only_in_copy(journal, folder, |file| {
+            moved_back && journal.files.iter().any(|moved| moved.there() == file)
+        })?;
+        self.volumes.stop("copy: files compared")?;
+        let now = list()?;
+        as_read.require_unchanged(folder, now.regular.keys())?;
+        if !now.same_names(&before) {
+            return Err(PumasError::Other(format!(
+                "a file was added to {0} or taken from it while Pumas compared the files, so {0} \
+                 is kept until they are compared again",
+                folder.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Fail when a file was put into the folder of a deleted model since it
+    /// was deleted, on another computer for example.
+    fn require_unused_since(&self, journal: &MoveJournal, folder: &Path) -> Result<()> {
+        if !folder.is_dir() {
+            return Ok(());
+        }
+        let there =
+            ModelFiles::read(folder).map_err(|error| PumasError::io_with_path(error, folder))?;
+        let added = there
+            .regular
+            .keys()
+            .chain(&there.foreign)
+            .filter(|file| !of_the_system(file))
+            .find(|file| {
+                self.volumes
+                    .journals
+                    .changed_since(journal, &folder.join(file))
+            });
+        match added {
+            Some(file) => Err(PumasError::Other(format!(
+                "{} was put into the folder of {}, or changed there, after the model was deleted. \
+                 Copy what you still need from {}, then delete that folder",
+                file.display(),
+                journal.model_id,
+                folder.display()
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn clean_moved_back(&self, journal: &MoveJournal) -> Result<()> {
         let registry = self.volumes.registry();
         let root = registry.find(&journal.volume_id)?.and_then(|volume| {
@@ -3107,31 +3179,16 @@ impl ModelLibrary {
                 "A placed copy is kept because another model links to it"
             );
         } else if journal.home {
+            self.require_unused_since(journal, &home_dir(&root, &journal.model_id))?;
             self.remove_home(journal, &root)?;
         } else {
             let folder = journal.copy().dir(&root);
+            if journal.model_deleted {
+                self.require_unused_since(journal, &folder)?;
+            }
             // Without the folder, a person has finished this.
             if folder.is_dir() && !journal.model_deleted {
-                let list = || {
-                    ModelFiles::read(&folder)
-                        .map_err(|error| PumasError::io_with_path(error, &folder))
-                };
-                let before = list()?;
-                let as_read = AsRead::of(journal, &folder, before.regular.keys());
-                self.require_moved_back(journal, &folder)?;
-                self.require_nothing_only_in_copy(journal, &folder, |file| {
-                    journal.files.iter().any(|moved| moved.there() == file)
-                })?;
-                self.volumes.stop("move back: files compared")?;
-                let now = list()?;
-                as_read.require_unchanged(&folder, now.regular.keys())?;
-                if !now.same_names(&before) {
-                    return Err(PumasError::Other(format!(
-                        "a file was added to {0} or taken from it while Pumas compared the \
-                         files, so {0} is kept until they are compared again",
-                        folder.display()
-                    )));
-                }
+                self.require_not_needed(journal, &folder, true)?;
             }
             remove_dir_if_present(&folder)?;
             sync_dir(&payloads_root(&root))?;
@@ -3300,9 +3357,12 @@ impl ModelLibrary {
             } else if self.kept_for_use_elsewhere(journal, &root)? {
                 // Only the journal goes.
             } else if journal.home {
+                self.require_unused_since(journal, &home_dir(&root, &journal.model_id))?;
                 self.remove_home(journal, &root)?;
             } else {
-                remove_dir_if_present(&journal.copy().dir(&root))?;
+                let folder = journal.copy().dir(&root);
+                self.require_unused_since(journal, &folder)?;
+                remove_dir_if_present(&folder)?;
                 sync_dir(&payloads_root(&root))?;
                 self.forget_payload(&journal.payload_id)?;
             }
@@ -3362,6 +3422,7 @@ impl ModelLibrary {
         };
         for file in &files {
             let copy = payload.join(&file.relative);
+            let copy_then = look(&copy);
             let copy_size = std::fs::symlink_metadata(&copy)
                 .ok()
                 .filter(|metadata| metadata.is_file())
@@ -3405,6 +3466,10 @@ impl ModelLibrary {
                             |source| file_identity(&metadata) == Some(source),
                         ) =>
                 {
+                    // Reading takes long.
+                    if look(&copy) != copy_then {
+                        return Err(changed_meanwhile(&copy, &payload));
+                    }
                     replace_with_symlink(&path, &copy, &journal.move_id)?;
                 }
                 Ok(_) if journal.home => {

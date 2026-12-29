@@ -1347,6 +1347,7 @@ impl ModelLibrary {
             &aside,
             &self.volumes.closing,
         )?;
+        self.volumes.stop("edit: files compared")?;
         let unrecorded = match payload {
             Some(payload) => self.unrecorded_weights(payload, &result.equal)?,
             None => Vec::new(),
@@ -1365,6 +1366,7 @@ impl ModelLibrary {
                 &main.join(relative),
                 &folder.join(relative),
                 weight.before.as_ref(),
+                weight.at_home.as_ref(),
             )?;
         }
         if let Some(payload) = payload.filter(|_| settled != before) {
@@ -1576,6 +1578,7 @@ impl ModelLibrary {
                     return Ok(false);
                 }
                 homes::take_name(&copy, &folder, relative)?;
+                let at_home = homes::look(&folder.join(relative));
                 self.volumes.stop("add: weight at home")?;
                 copied.relative = relative.to_path_buf();
                 self.index
@@ -1583,8 +1586,12 @@ impl ModelLibrary {
                 self.record_new_weights(payload, &folder, &[copied])?;
                 self.volumes.stop("add: weight recorded")?;
                 // Saving the records can take long enough for another version.
-                let linked =
-                    homes::link_unchanged(&source, &folder.join(relative), before.as_ref())?;
+                let linked = homes::link_unchanged(
+                    &source,
+                    &folder.join(relative),
+                    before.as_ref(),
+                    at_home.as_ref(),
+                )?;
                 self.volumes.stop("add: link made")?;
                 Ok(linked)
             });

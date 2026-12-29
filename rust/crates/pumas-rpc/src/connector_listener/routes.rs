@@ -4,8 +4,10 @@ use super::cloud::{self, CloudOffer, Retold, Unfit};
 use super::usage::{shared_answer, CallRecord, CallUsage, InFlight, BUSY_CODE, LISTENER_REFUSALS};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared, SharedModel};
 use crate::access::Caller;
+use crate::handlers::{Readers, Unread};
 use crate::http_transport::RequestDisconnect;
 use crate::request_record::Ending;
+use crate::request_rules::{self, BodyRules, Sender};
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -23,6 +25,8 @@ const MAX_BODY_BYTES: usize = crate::server::MAX_REQUEST_BODY_BYTES;
 /// More than any error of the pipeline.
 const MAX_ERROR_BYTES: usize = 64 * 1024;
 
+pub(super) static READERS: Readers = Readers::new();
+
 /// Tool-calling fields, refused unless the owner allows tools.
 const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
 /// Server-side integrations, always refused.
@@ -30,6 +34,16 @@ const INTEGRATION_FIELDS: [&str; 2] = ["integrations", "mcp_servers"];
 
 /// Counts the calls to all cloud models together. No model has this id.
 const CLOUD_CALLS: &str = "cloud models";
+
+/// What a call to a local model may hold.
+fn body_rules(endpoint: ConnectorEndpoint) -> BodyRules {
+    match endpoint {
+        ConnectorEndpoint::Chat => BodyRules::Chat,
+        ConnectorEndpoint::Images => BodyRules::Image,
+        ConnectorEndpoint::Speech => BodyRules::Speech,
+        ConnectorEndpoint::Transcriptions => BodyRules::Upload,
+    }
+}
 
 const BUSY: &str = "This box is busy; retry later.";
 /// A shared model no profile serves now.
@@ -464,6 +478,18 @@ async fn watch_cloud(
     }
 }
 
+/// What a caller is told when a local model did not answer. A request that is
+/// itself at fault fails again however often it is sent.
+fn neutral_reason(status: StatusCode) -> &'static str {
+    match status {
+        StatusCode::BAD_REQUEST
+        | StatusCode::PAYLOAD_TOO_LARGE
+        | StatusCode::UNSUPPORTED_MEDIA_TYPE
+        | StatusCode::UNPROCESSABLE_ENTITY => "The model could not take this request.",
+        _ => "The model could not answer this call; retry later.",
+    }
+}
+
 /// What a caller is told when a cloud model did not answer. The pipeline's
 /// own words and codes say how the owner stands with the provider.
 fn cloud_failure(status: StatusCode) -> Response {
@@ -505,6 +531,7 @@ async fn shared_call(
             )
         }
     };
+    let arrived = body.len();
     let mut decoded = match decode(endpoint, &parts.headers, body).await {
         Ok(decoded) => decoded,
         Err(response) => return response,
@@ -624,23 +651,44 @@ async fn shared_call(
             }
         }
     } else {
+        if let Decoded::Json(object) = &mut decoded {
+            let rules = body_rules(endpoint);
+            if let Err(reason) = request_rules::check_fields(rules, Sender::Connector, object) {
+                return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+            }
+        }
         let served = shared
             .deps
             .serving
             .served_models()
             .await
             .unwrap_or_default();
-        if !served
+        let Some(entry) = served
             .iter()
-            .any(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
-        {
+            .find(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
+        else {
             return unserved();
+        };
+        match (endpoint, &mut decoded) {
+            (ConnectorEndpoint::Chat, Decoded::Json(object)) => {
+                let context = entry["context_length"].as_u64();
+                if let Err(reason) = request_rules::bound_numbers(object, context) {
+                    return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+                }
+            }
+            // The route would refuse it too, but its answer stays hidden.
+            (ConnectorEndpoint::Images, Decoded::Json(object)) => {
+                if let Err(reason) = crate::handlers::check_image_request(object) {
+                    return refuse(StatusCode::BAD_REQUEST, "field_not_allowed", &reason);
+                }
+            }
+            _ => {}
         }
     }
     // Admission: lower priority than the owner. Nothing is admitted after
     // admission closed, nor on this machine's own engines while an owner
     // generation is in flight. A cloud model takes nothing from that one.
-    if !shared.admission_open.load(Ordering::SeqCst)
+    if !*shared.admission_open.borrow()
         || (!model.is_cloud && shared.deps.owner_activity.is_active())
     {
         usage.finish(Outcome::Refused, Some(BUSY_CODE));
@@ -673,7 +721,6 @@ async fn shared_call(
         drop(in_flight);
         return busy();
     }
-
     // The generation lifetime's disconnect path: the caller leaving, or the
     // owner: a generation that cannot run beside this one or, for a cloud
     // model, a setting that no longer allows it.
@@ -707,6 +754,37 @@ async fn shared_call(
             std::future::pending::<()>().await;
         }
     });
+    // The engine gets files that Pumas wrote. A cloud model gets text only.
+    if let Decoded::Json(object) = &mut decoded {
+        let files = request_rules::files(body_rules(endpoint), object);
+        let read = tokio::select! {
+            biased;
+            () = RequestDisconnect::from_signal(disconnect.clone()).disconnected() => None,
+            () = shared.admission_closed() => None,
+            read = crate::handlers::rewrite_files(files, arrived, &READERS) => Some(read),
+        };
+        let refused = match read {
+            Some(Ok(_)) => None,
+            Some(Err(Unread::Busy)) => {
+                usage.finish(Outcome::Refused, Some(BUSY_CODE));
+                Some(busy())
+            }
+            Some(Err(Unread::Refused(reason))) => Some(refuse(
+                StatusCode::BAD_REQUEST,
+                "field_not_allowed",
+                &reason,
+            )),
+            None => {
+                usage.finish(Outcome::Cancelled, None);
+                Some(busy())
+            }
+        };
+        if let Some(refused) = refused {
+            watcher.abort();
+            drop(in_flight);
+            return refused;
+        }
+    }
     let record = CallRecord {
         usage: usage.clone(),
         alias: model.alias.clone(),
@@ -764,11 +842,7 @@ async fn shared_call(
         if model.is_cloud {
             return cloud_failure(parts.status);
         }
-        let mut neutral = error(
-            parts.status,
-            "call_failed",
-            "The model could not answer this call; retry later.",
-        );
+        let mut neutral = error(parts.status, "call_failed", neutral_reason(parts.status));
         if let Some(retry) = parts.headers.get(header::RETRY_AFTER) {
             neutral
                 .headers_mut()

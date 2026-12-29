@@ -37,6 +37,8 @@ pub(crate) mod runtime_listener;
 // Internal lifetime composition; crash recovery still requires complete effect custody.
 #[allow(dead_code)]
 pub(crate) mod store_lifetime;
+#[cfg(windows)]
+pub mod windows_adapters;
 
 // Re-export commonly used items
 pub use paths::{

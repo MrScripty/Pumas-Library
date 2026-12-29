@@ -241,6 +241,18 @@ async fn an_error_inside_a_stream_ends_the_record() {
 }
 
 #[tokio::test]
+async fn an_error_that_is_the_whole_answer_is_no_completed_request() {
+    for (body, outcome) in [
+        (r#"{"error":{"message":"out of memory"}}"#, Outcome::Failed),
+        (r#"{"error":null,"choices":[]}"#, Outcome::Completed),
+    ] {
+        let fixture = fixture();
+        read(fixture.observe(answer(200, "application/json", body))).await;
+        assert_eq!(fixture.ended().await, (outcome, None));
+    }
+}
+
+#[tokio::test]
 async fn an_answer_that_is_not_read_to_its_end_is_cancelled_or_unknown() {
     use futures::StreamExt;
     // The caller leaves after the first piece.

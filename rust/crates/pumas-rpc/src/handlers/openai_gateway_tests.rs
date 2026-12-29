@@ -5,6 +5,7 @@ use axum::body::{to_bytes, Bytes};
 use axum::extract::{OriginalUri, State};
 use axum::http::{header, StatusCode};
 use pumas_app_manager::SizeCalculator;
+use pumas_library::access::Principal;
 use pumas_library::models::{
     RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeProfileId, RuntimeProviderId,
     ServedModelLoadState, ServingEndpointStatus, ServingStatusSnapshot,
@@ -101,6 +102,7 @@ async fn gateway_test_state_with_clients(
         #[cfg(feature = "inference-plugins")]
         connectors: Default::default(),
         remote_providers,
+        network: Default::default(),
         trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
             reqwest::Client::new().into(),
             crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
@@ -306,6 +308,29 @@ async fn proxy_response_maps_truncated_body_to_bad_gateway() {
     let error: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(error["error"]["type"], "pumas_error");
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn another_caller_gets_an_engine_reason_with_every_path_left_out() {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/someone".into());
+    let told = async |path: &str, caller: Caller| {
+        let body = json!({"error": {"message": format!("unsupported value {path}")}}).to_string();
+        // The server takes a text that lives as long as the test.
+        let endpoint = spawn_gateway_response_server(StatusCode::BAD_REQUEST, body.leak()).await;
+        let answer = reqwest::Client::new().get(endpoint).send().await.unwrap();
+        let answer = proxy_response(answer, None, &caller).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        let answer = to_bytes(answer.into_body(), 1_048_576).await.unwrap();
+        let answer: Value = serde_json::from_slice(&answer).unwrap();
+        answer["error"]["message"].as_str().unwrap().to_owned()
+    };
+    let key = || Caller::from(Principal::EndpointKey("key".into()));
+    assert_eq!(told(&home, key()).await, "unsupported value [path]");
+    assert_eq!(told("/srv/other", key()).await, "unsupported value [path]");
+    assert_eq!(
+        told("/srv/other", Caller::owner()).await,
+        "unsupported value /srv/other"
+    );
 }
 
 async fn spawn_hanging_gateway_server() -> String {
@@ -2699,7 +2724,7 @@ async fn an_image_request_with_an_unknown_field_names_it() {
         body["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("unknown field `style`"),
+            .contains("the field \"style\" is not supported"),
         "{body}"
     );
 }

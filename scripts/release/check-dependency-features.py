@@ -21,6 +21,9 @@ FORBIDDEN_FEATURES = {
 # Features a target's own dependency requires: zip 9 enables nix `fs` on macOS
 # and the BSDs for its permission handling.
 TARGET_REQUIRED_FEATURES = {"aarch64-apple-darwin": {"nix": {"fs"}}}
+# Features only the RPC with inference uses: network access to the model
+# endpoint lists this computer's addresses (ADR 0020).
+DEFAULT_RPC_REQUIRED_FEATURES = {"sysinfo": {"network"}}
 
 
 def check_ort_features(tree, scope):
@@ -103,6 +106,8 @@ def check(s3=False):
                     # isolated-secrets drops the OS keychain (ADR 0016).
                     raise RuntimeError(f"{target} {package}: product graph enabled {name} fixtures")
                 required = TARGET_REQUIRED_FEATURES.get(target, {}).get(name, set())
+                if not headless:
+                    required = required | DEFAULT_RPC_REQUIRED_FEATURES.get(name, set())
                 excess = enabled & (FORBIDDEN_FEATURES.get(name, set()) - required)
                 if excess:
                     raise RuntimeError(f"{target} {package}: unnecessary {name} features: {excess}")

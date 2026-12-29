@@ -6395,7 +6395,8 @@ impl HuggingFaceClient {
                             ),
                         }
                     }
-                    let out_of_reach = volume_target.is_some() && opened.is_none();
+                    let mut out_of_reach = volume_target.is_some() && opened.is_none();
+                    let recorded = cleanup_destination.clone();
                     let mut cleanup_destination = opened.unwrap_or(cleanup_destination);
                     let protected = async {
                         if out_of_reach {
@@ -6406,7 +6407,7 @@ impl HuggingFaceClient {
                         }
                         task_context.with_root_grant(cleanup_destination.capability()?.execution_root()).await
                     }.await;
-                    let task_context = match protected {
+                    let mut task_context = match protected {
                         Ok(context) => context,
                         Err(error) => {
                             Self::refuse_cancel(&downloads, &download_publications, &finalizer_id, &task_context, &error).await;
@@ -6427,11 +6428,43 @@ impl HuggingFaceClient {
                     // it fails, or Pumas stops here, the download is still
                     // recorded, and can go on or be cancelled after a restart.
                     if let Some(target) = &volume_target {
-                        let folder = (!out_of_reach)
-                            .then(|| cleanup_destination.display_path().to_path_buf());
-                        if let Err(error) =
-                            target.withdraw(&task_context, folder, expected_files).await
-                        {
+                        let withdrawn = loop {
+                            let folder = (!out_of_reach)
+                                .then(|| cleanup_destination.display_path().to_path_buf());
+                            let withdrawn = target
+                                .withdraw(&task_context, folder, expected_files.clone())
+                                .await;
+                            if out_of_reach {
+                                break withdrawn;
+                            }
+                            // That can take long. The drive may be gone since, or
+                            // be back, or be open by itself elsewhere.
+                            if !target.is_cut_off(&task_context, &cleanup_destination).await {
+                                break withdrawn;
+                            }
+                            match target.open(&task_context).await {
+                                Err(error) => {
+                                    info!(
+                                        "Download {finalizer_id} is cancelled without its \
+                                         volume: {error}"
+                                    );
+                                    out_of_reach = true;
+                                    cleanup_destination = recorded.clone();
+                                    task_context = task_context.without_root_grant();
+                                }
+                                Ok(folder) => {
+                                    match task_context
+                                        .with_root_grant(folder.execution_root())
+                                        .await
+                                    {
+                                        Ok(held) => task_context = held,
+                                        Err(error) => break Err(error),
+                                    }
+                                    cleanup_destination = DownloadDestination::Managed(folder);
+                                }
+                            }
+                        };
+                        if let Err(error) = withdrawn {
                             Self::refuse_cancel(&downloads, &download_publications, &finalizer_id, &task_context, &error).await;
                             return;
                         }

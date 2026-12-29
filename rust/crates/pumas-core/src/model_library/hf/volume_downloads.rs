@@ -11,7 +11,6 @@ use super::types::{
     DownloadCompletionInfo, DownloadDestination, DownloadState, FileToDownload, VolumeDestination,
 };
 use super::HuggingFaceClient;
-use crate::acquisition::task_custody::BlockingTaskError;
 use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::download_recovery::DownloadDestinationRoot;
 use crate::model_library::download_store::DownloadPersistence;
@@ -113,41 +112,22 @@ impl VolumeTarget {
         &self.destination.recorded.relative_target
     }
 
-    /// Run `work` on the library in the task's custody.
+    /// Run `work` on the library in the task's custody, when a job is free.
     async fn with_library<T: Send + 'static>(
         &self,
         context: &TaskContext,
         what: &'static str,
         work: impl FnOnce(&ModelLibrary) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let work = Arc::new(std::sync::Mutex::new(Some(work)));
-        loop {
-            let (library, work) = (self.library(), Arc::clone(&work));
-            let ran = context
-                .run_fallible_blocking_named(what, move || {
-                    let work = work
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    // A refusal is an answer, not a failed effect.
-                    Ok::<_, std::convert::Infallible>(match work {
-                        Some(work) => work(&library),
-                        None => Err(PumasError::Other(format!("{what}: it ran before"))),
-                    })
-                })
-                .await;
-            match ran {
-                Ok(answer) => return answer.unwrap_or_else(|never| match never {}),
-                // It did not start. A job is free again soon, and a failed
-                // cancel would hold up the whole library.
-                Err(BlockingTaskError::CapacityExhausted { .. }) => {
-                    tokio::time::sleep(LOOK_AGAIN).await;
-                }
-                Err(error) => {
-                    return Err(error.into_pumas_error("A volume download was not observed"))
-                }
-            }
-        }
+        let library = self.library();
+        context
+            .run_when_free(what, move || {
+                // A refusal is an answer, not a failed effect.
+                Ok::<_, std::convert::Infallible>(work(&library))
+            })
+            .await
+            .map_err(|error| error.into_pumas_error("A volume download was not observed"))?
+            .unwrap_or_else(|never| match never {})
     }
 
     /// The folder of the download, wherever its drive is now.
@@ -171,6 +151,20 @@ impl VolumeTarget {
             Ok(opened)
         })
         .await
+    }
+
+    /// Whether the drive went since `folder` was opened, also when it is back.
+    pub(super) async fn is_cut_off(
+        &self,
+        context: &TaskContext,
+        folder: &DownloadDestination,
+    ) -> bool {
+        let folder = folder.clone();
+        self.with_library(context, "look at the folder of a download", move |_| {
+            folder.persisted_identity()
+        })
+        .await
+        .is_err()
     }
 
     /// The library's grant, shared with other downloads and waited for while

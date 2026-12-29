@@ -1081,6 +1081,59 @@ async fn a_waiting_download_is_cancelled_cleanly() {
     assert_eq!(ended.waiting_for_volume, None);
 }
 
+/// The drive goes while a cancel waits for its turn to remove files. It may be
+/// back by then, or another Pumas has it open by itself.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_drive_is_pulled_while_a_cancel_waits() {
+    for then in ["away", "back", "elsewhere"] {
+        let (setup, id) = Setup::stopped_at(ext4, "download: placed").await.unwrap();
+        let kept = setup.drive.with_file_name("kept");
+        let scratch = tempfile::tempdir().unwrap();
+        let removals = setup.client().hold_removals().await;
+        let (cancelled, other) = tokio::join!(setup.api.cancel_hf_download(&id), async {
+            setup
+                .until(&id, "the cancel begins", |now| {
+                    now.status == DownloadStatus::Cancelling
+                })
+                .await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            pull(&setup.drive, &kept);
+            if then != "away" {
+                pull(&kept, &setup.drive);
+            }
+            let other = (then == "elsewhere").then(|| {
+                let root = setup.drive.join("pumas");
+                crate::model_library::volumes::alone::AloneVolume::open(&root, scratch.path())
+                    .unwrap()
+            });
+            drop(removals);
+            other
+        });
+        assert!(cancelled.unwrap(), "{then}");
+        let ended = setup
+            .until(&id, "it ends", |now| {
+                matches!(
+                    now.status,
+                    DownloadStatus::Cancelled | DownloadStatus::Error
+                )
+            })
+            .await;
+        assert_eq!(ended.status, DownloadStatus::Cancelled, "{then}: {ended:?}");
+        drop(other);
+        if then == "away" {
+            pull(&kept, &setup.drive);
+        }
+        let left = usize::from(then != "back");
+        assert_eq!(setup.payloads().len(), left, "{then}");
+        // Nothing holds the library up.
+        setup.library().stop_volume_work_at(None);
+        setup.look().await;
+        let id = setup.start().await.unwrap();
+        wait_for(&setup.api, &id, DownloadStatus::Completed).await;
+    }
+}
+
 /// A person who pauses a download that waits for its drive decides when it
 /// goes on.
 #[cfg(unix)]

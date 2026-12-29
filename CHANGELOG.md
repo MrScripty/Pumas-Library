@@ -286,6 +286,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - In a narrow window the page no longer gets wider than the window, which hid the
   close button and the ends of lines.
+- Cancelling many downloads at the same time no longer fails when Pumas is busy.
+  Such a failure kept the library from changing anything else. The cancels wait
+  for their turn now, and one whose drive is pulled out meanwhile ends without
+  the drive.
 - Several copies of Pumas that mark one drive at the same moment no longer
   replace each other's marker: one at a time reads and writes it.
 - When moving a model back to the main drive stopped half way, background work

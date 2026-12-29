@@ -252,11 +252,10 @@ impl RequestScheduler {
     /// is on, so that it is right when it is turned on.
     pub(crate) fn runs_on(&self, slot: &Slot, caller: &Caller, model: &ServedModelStatus) {
         let key = key_of(model);
-        // A connector's call is nobody's here.
-        let Some(who) = who(caller).filter(|_| !slot.counts_for(&key)) else {
+        if slot.counts_for(&key) {
             return;
-        };
-        let id = self.core().rules.run(key.clone(), who);
+        }
+        let id = self.core().rules.run(key.clone(), who(caller));
         slot.set_turn(slot::Turn::new(self.clone(), id, key));
     }
 
@@ -491,7 +490,7 @@ impl RequestScheduler {
             running: {
                 let mut running: BTreeMap<ServingKey, u32> = BTreeMap::new();
                 for (key, whose) in status.running {
-                    if caller.is_owner() || who(caller).as_ref() == Some(&whose) {
+                    if caller.is_owner() || (whose.is_some() && who(caller) == whose) {
                         *running.entry(key).or_default() += 1;
                     }
                 }

@@ -100,7 +100,8 @@ pub struct Scheduler {
     last_id: u64,
     /// In the order they arrived.
     pub(crate) waiting: Vec<Waiting>,
-    pub(crate) running: BTreeMap<RequestId, (ServingKey, Who)>,
+    /// On which model, and whose. A call through a connector is nobody's.
+    pub(crate) running: BTreeMap<RequestId, (ServingKey, Option<Who>)>,
     pub(crate) observed: Observation,
     pub(crate) loading: Option<Loading>,
     /// Loads that ended without anyone knowing how, until the model is seen
@@ -138,7 +139,7 @@ impl Scheduler {
     }
 
     /// A request that runs on a loaded model without having waited.
-    pub fn run(&mut self, key: ServingKey, who: Who) -> RequestId {
+    pub fn run(&mut self, key: ServingKey, who: Option<Who>) -> RequestId {
         let id = self.next_id();
         self.running.insert(id, (key, who));
         id
@@ -353,7 +354,8 @@ impl Scheduler {
                 .any(|model| model.key == waiting.request.plan.key)
         }) {
             let Request { plan, caller, .. } = waiting.request;
-            self.running.insert(waiting.id, (plan.key, caller.who));
+            self.running
+                .insert(waiting.id, (plan.key, Some(caller.who)));
             decisions.push(Decision::Admit(waiting.id));
         }
     }

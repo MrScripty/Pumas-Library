@@ -1026,9 +1026,9 @@ fn a_key_is_told_only_of_its_own_running_requests() {
     let laptop: Caller = Principal::EndpointKey("laptop".into()).into();
     let phone: Caller = Principal::EndpointKey("phone".into()).into();
     let owner = Caller::owner();
-    for caller in [&owner, &laptop, &laptop] {
-        let who = who(caller).unwrap();
-        scheduler.core().rules.run(key.clone(), who);
+    let shared: Caller = Principal::Plugin("community-tokens".into()).into();
+    for caller in [&owner, &laptop, &laptop, &shared] {
+        scheduler.core().rules.run(key.clone(), who(caller));
     }
     let requests = |caller: &Caller| {
         let running = scheduler.queue(caller, None).running;
@@ -1037,7 +1037,8 @@ fn a_key_is_told_only_of_its_own_running_requests() {
             .map(|model| model.requests)
             .collect::<Vec<_>>()
     };
-    assert_eq!(requests(&owner), [3]);
+    assert_eq!(requests(&owner), [4], "shared calls too");
+    assert!(requests(&shared).is_empty());
     assert_eq!(requests(&laptop), [2]);
     assert!(requests(&phone).is_empty());
 }

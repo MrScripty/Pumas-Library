@@ -38,8 +38,8 @@ pub struct QueueStatus {
     pub waiting: Vec<WaitingStatus>,
     pub loading: Option<ActivityStatus>,
     /// Each request that runs, those that never waited included: on which model
-    /// and whose.
-    pub running: Vec<(ServingKey, Who)>,
+    /// and whose. A call through a connector is nobody's.
+    pub running: Vec<(ServingKey, Option<Who>)>,
 }
 
 impl Scheduler {

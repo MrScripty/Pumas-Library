@@ -544,8 +544,8 @@ fn running_requests_are_counted_until_they_leave() {
     pc.pass(MINUTE);
     let key = pc.model("a").plan.key.clone();
     let theirs = Who::Key("laptop".into());
-    let direct = pc.scheduler.run(key.clone(), theirs.clone());
-    let both = [(key.clone(), Who::Owner), (key.clone(), theirs)];
+    let direct = pc.scheduler.run(key.clone(), Some(theirs.clone()));
+    let both = [(key.clone(), Some(Who::Owner)), (key.clone(), Some(theirs))];
     assert_eq!(pc.scheduler.status(0).running, both);
     pc.scheduler.leave(direct);
     assert_eq!(pc.scheduler.status(0).running, both[..1]);

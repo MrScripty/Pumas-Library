@@ -75,7 +75,7 @@ async fn path_exists(path: &Path) -> Result<bool> {
     })
 }
 
-fn sync_native_directory(path: &Path) -> Result<()> {
+pub(crate) fn sync_native_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     let directory = File::open(path);
     #[cfg(windows)]
@@ -98,7 +98,7 @@ fn sync_native_directory(path: &Path) -> Result<()> {
         .map_err(|error| PumasError::io_with_path(error, path))
 }
 
-fn sync_native_file(path: &Path) -> Result<()> {
+pub(crate) fn sync_native_file(path: &Path) -> Result<()> {
     let metadata =
         std::fs::symlink_metadata(path).map_err(|error| PumasError::io_with_path(error, path))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -125,7 +125,7 @@ fn sync_native_file(path: &Path) -> Result<()> {
         .map_err(|error| PumasError::io_with_path(error, path))
 }
 
-fn sync_native_tree(root: &Path) -> Result<()> {
+pub(crate) fn sync_native_tree(root: &Path) -> Result<()> {
     VersionInstaller::validate_native_output(root)?;
     let mut directories = Vec::new();
     for entry in walkdir::WalkDir::new(root).follow_links(false) {

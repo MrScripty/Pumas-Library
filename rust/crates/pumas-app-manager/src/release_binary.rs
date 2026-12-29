@@ -344,7 +344,7 @@ pub async fn install(
         Ok(()) => {
             let new = NewInstall {
                 install_root: install_root.to_owned(),
-                id: commit.clone(),
+                id: sha256.clone(),
                 entry: spec.entry.clone(),
                 from: downloaded,
                 expected: Some(sha256),

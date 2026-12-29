@@ -390,6 +390,9 @@ async fn a_release_installs_its_checked_asset_with_the_shared_receipt() {
     assert_eq!(receipt.asset.as_deref(), Some("ct-agent-linux-amd64"));
     assert_eq!(receipt.sha256, sha256_hex(&agent));
     assert_eq!(std::fs::read(&receipt.executable).unwrap(), agent);
+    // A build of the same commit would have that commit's directory.
+    assert!(installs.join(&receipt.sha256).is_dir());
+    assert!(!installs.join(COMMIT).exists());
     assert_eq!(source_build::installed(&installs).unwrap(), Some(receipt));
     assert!(!root.path().join("scratch").exists());
 }

@@ -3,6 +3,7 @@
 //! (`previous`), which the user can go back to. Source builds and downloads
 //! share this layout, so a connector runs either the same way.
 
+use crate::version_manager::{sync_native_directory, sync_native_file, sync_native_tree};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -101,7 +102,9 @@ pub fn restore_previous(
 #[derive(Debug, Clone)]
 pub(crate) struct NewInstall {
     pub install_root: PathBuf,
-    /// Its directory: the commit it is, or the SHA-256 of a download.
+    /// Its directory: the commit of a build, or the SHA-256 of a program
+    /// that was published. A build and a release of one commit are different
+    /// files, so they must not share one.
     pub id: String,
     /// The executable's file name.
     pub entry: String,
@@ -125,7 +128,8 @@ pub(crate) struct Staged {
 
 /// Install `new` with the receipt `receipt` makes, and make it the install
 /// that runs. Nothing is replaced before the new executable is whole, has
-/// the checked SHA-256, and has started and answered its version request.
+/// the checked SHA-256, and has started and answered its version request,
+/// nor before it is on the disk, so a power cut leaves one that runs.
 /// The install that ran before is kept to go back to; older ones go.
 pub(crate) fn publish(
     new: &NewInstall,
@@ -143,6 +147,7 @@ pub(crate) fn publish(
         let dir = install_root.join(id);
         let _ = std::fs::remove_dir_all(&dir);
         rename(&staging, &dir).map_err(failed)?;
+        sync_native_directory(install_root).map_err(unsynced)?;
         switch_to(install_root, id)?;
         Ok(receipt)
     });
@@ -156,6 +161,10 @@ pub(crate) fn publish(
 
 fn failed(error: std::io::Error) -> String {
     format!("the install failed: {error}")
+}
+
+fn unsynced(error: pumas_library::PumasError) -> String {
+    format!("the install failed: it cannot be written to the disk: {error}")
 }
 
 fn stage(
@@ -199,6 +208,7 @@ fn stage(
     });
     let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
     std::fs::write(staging.join(RECEIPT), bytes).map_err(failed)?;
+    sync_native_tree(staging).map_err(unsynced)?;
     Ok(receipt)
 }
 
@@ -255,9 +265,10 @@ fn read_pointer(install_root: &Path, name: &str) -> Result<Option<String>, Strin
 
 fn write_pointer(install_root: &Path, name: &str, id: &str) -> Result<(), String> {
     let pointer = install_root.join(format!("{name}.tmp"));
-    std::fs::write(&pointer, id)
-        .and_then(|()| std::fs::rename(&pointer, install_root.join(name)))
-        .map_err(failed)
+    std::fs::write(&pointer, id).map_err(failed)?;
+    sync_native_file(&pointer).map_err(unsynced)?;
+    std::fs::rename(&pointer, install_root.join(name)).map_err(failed)?;
+    sync_native_directory(install_root).map_err(unsynced)
 }
 
 fn read_install(install_root: &Path, id: &str) -> Result<SourceBuildReceipt, String> {

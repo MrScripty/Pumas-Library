@@ -160,8 +160,8 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   set; each Pumas event carries only its own fields. `reconnecting` may carry
   the connector's `reason` (why the connection ended, shown in the status)
   and `tokenRefused` (a boolean that is true when the network refused the
-  box token). `notice` is something the network says to this box; one with an
-  `updateCommand` is about an update, which Pumas shows and never runs.
+  box token). `notice` is something the network says to this box; `updateCodes`
+  lists the codes of those about an update, which the user makes in Pumas.
   `results` lists which error codes need the user and which may
   be retried, and `tokenRefused` the terminal codes that mean the network
   refused the box token; for those the status tells the owner to remove the

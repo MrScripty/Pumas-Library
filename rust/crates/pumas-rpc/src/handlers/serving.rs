@@ -1,5 +1,6 @@
 //! User-directed model serving RPC handlers.
 
+use super::ask_router;
 use super::parse_params;
 use super::serving_llama_cpp::{serve_llama_cpp_model, unserve_llama_cpp_model};
 use super::serving_onnx::{serve_onnx_model, unserve_onnx_model};
@@ -94,6 +95,11 @@ pub(super) async fn serve_validated(
         return non_critical_failure_response(state, error).await;
     }
 
+    if has_unknown_outcome(state, &request.model_id, Some(&request.config.profile_id)).await? {
+        // It keeps its place until its router tells what became of it, which it
+        // may be able to by now. If not, the start is refused below.
+        let _ = ask_router(state, &request, true).await;
+    }
     let began = std::time::Instant::now();
     let started = request.clone();
     let result = execute_serving_load(&state.api, request, async |request, operation| match state
@@ -206,6 +212,20 @@ pub(super) async fn unless_llama_cpp(
     })
 }
 
+/// Whether nobody knows what became of a load of the model.
+async fn has_unknown_outcome(
+    state: &AppState,
+    model_id: &str,
+    profile_id: Option<&RuntimeProfileId>,
+) -> pumas_library::Result<bool> {
+    let served = state.api.get_serving_status().await?.snapshot.served_models;
+    Ok(served.iter().any(|row| {
+        row.model_id == model_id.trim()
+            && profile_id.is_none_or(|id| *id == row.profile_id)
+            && crate::request_scheduler::outcome_unknown(row)
+    }))
+}
+
 pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: UnserveModelParams = parse_params("unserve_model", params)?;
     let find = || {
@@ -242,6 +262,7 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
     }
     let _lifecycle = lifecycle;
     let mut stopped = false;
+    let mut unconfirmed = None;
     if served.is_none() {
         // It may still be loading.
         let UnserveModelRequest {
@@ -250,14 +271,19 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             ..
         } = &command.request;
         let load = state.api.stop_serving_load(model_id, profile_id.as_ref());
-        stopped = load.await?;
+        if load.await? {
+            stopped = !has_unknown_outcome(state, model_id, profile_id.as_ref()).await?;
+            unconfirmed = (!stopped).then(|| {
+                "Pumas stopped waiting for the load, but the llama.cpp router did not confirm that it ended. The model may still use memory".to_owned()
+            });
+        }
         // It can have ended well just before.
         served = find().await?;
     }
     let Some(served_status) = served else {
         return Ok(serde_json::to_value(UnserveModelResponse {
             success: true,
-            error: None,
+            error: unconfirmed,
             unloaded: stopped,
             snapshot: Some(current_serving_snapshot(state).await?),
         })?);

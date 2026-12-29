@@ -30,6 +30,7 @@ test('managed-Python Torch requests have finite bridge deadlines', () => {
   assert.equal(rpcRequestTimeoutMs('backfill_model_companion_files'), 21_600_000);
   assert.equal(rpcRequestTimeoutMs('get_torch_runtime_options'), 900_000);
   assert.equal(rpcRequestTimeoutMs('serve_model'), null, 'a load takes as long as it needs');
+  assert.equal(rpcRequestTimeoutMs('unserve_model'), null, 'it can wait for a load to end');
 });
 
 test('bridge applies method-specific socket deadlines to Torch requests', async () => {

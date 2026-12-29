@@ -121,16 +121,23 @@ pub(super) async fn serve_llama_cpp_router_model(
         model_id: &router_model_id,
         deadline: preparation_deadline,
     };
-    if let Err(error) = router_endpoint_after_launch(
-        &state.llama_cpp_router_client,
-        endpoint.as_str(),
-        &request,
-        readiness,
-        ownership_matches,
-        owns_listener,
-    )
-    .await
-    {
+    let ready = tokio::select! {
+        ready = router_endpoint_after_launch(
+            &state.llama_cpp_router_client,
+            endpoint.as_str(),
+            &request,
+            readiness,
+            ownership_matches,
+            owns_listener,
+        ) => ready,
+        // Nothing was asked of the router yet.
+        why = called_off(state, load_operation) => Err(serving_error(
+            ModelServeErrorCode::ProviderLoadFailed,
+            why.reason(),
+            &request,
+        )),
+    };
+    if let Err(error) = ready {
         return non_critical_failure_response(state, error).await;
     }
     let begin = |owned| {
@@ -227,28 +234,35 @@ pub(super) async fn serve_llama_cpp_router_model(
             .await;
         }
     }
-    if let Err(error) = load_router_model(
+    if let Err(mut error) = load_router_model(
         &state.llama_cpp_router_client,
         endpoint.as_str(),
         &request,
         &router_model_id,
         LOAD_SILENCE,
         called_off(state, load_operation),
-        ownership_matches,
-        owns_listener,
+        || Ok(ownership_matches()? && owns_listener()?),
     )
     .await
     {
         // A model that did not start leaves the router as it was, so it goes
         // on serving its other models.
-        let settled = failed_load_settled(
-            &state.llama_cpp_router_client,
-            endpoint.as_str(),
-            &router_model_id,
-            ownership_matches,
-            owns_listener,
-        )
-        .await;
+        let settled = tokio::select! {
+            settled = failed_load_settled(
+                &state.llama_cpp_router_client,
+                endpoint.as_str(),
+                &router_model_id,
+                ownership_matches,
+                owns_listener,
+            ) => settled,
+            () = state.shutdown_request.clone().requested() => false,
+        };
+        // A load ends with the process it ran in. Otherwise the router may
+        // still be busy with it, so it is not to be started again.
+        let ended_with_router = matches!(ownership_matches(), Ok(false));
+        if !settled && !ended_with_router {
+            error.code = ModelServeErrorCode::Unknown;
+        }
         if let Some(operation) = operation.filter(|_| settled) {
             if let Err(error) = operation.finish() {
                 warn!(%error, "llama.cpp router operation could not be released after a failed load");
@@ -383,7 +397,7 @@ fn router_operation_admission_message(error: &pumas_library::PumasError) -> &'st
         pumas_library::PumasError::Other(message)
             if message == "Router model operation is busy" =>
         {
-            "llama.cpp router model operation is busy"
+            "this llama.cpp router is loading or unloading a model; wait until it is done, or stop that load"
         }
         _ => "llama.cpp router model operation ownership is unavailable",
     }
@@ -460,14 +474,12 @@ async fn load_router_model(
     model_id: &str,
     silence: Duration,
     called_off: impl Future<Output = CalledOff>,
-    ownership_matches: impl Fn() -> Result<bool, String>,
-    owns_listener: impl Fn() -> Result<bool, String>,
+    owned: impl Fn() -> Result<bool, String>,
 ) -> Result<(), ModelServeError> {
     let owned = || -> Result<(), String> {
-        if ownership_matches()? && owns_listener()? {
-            Ok(())
-        } else {
-            Err("llama.cpp router owned process exited or changed during the load".into())
+        match owned()? {
+            true => Ok(()),
+            false => Err("llama.cpp router owned process exited or changed during the load".into()),
         }
     };
     let load = async {
@@ -573,7 +585,10 @@ pub(crate) async fn ask_router(
         status.profile_id == *profile_id
             && matches!(
                 status.state,
-                RuntimeLifecycleState::Stopped | RuntimeLifecycleState::Failed
+                // Its loads end with it.
+                RuntimeLifecycleState::Stopping
+                    | RuntimeLifecycleState::Stopped
+                    | RuntimeLifecycleState::Failed
             )
     });
     if !is_router || !runs {

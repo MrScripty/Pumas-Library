@@ -328,8 +328,7 @@ async fn model_load_case(
             &request.model_id,
             budget,
             std::future::pending(),
-            || Ok(owned),
-            || Ok(listener_owned),
+            || Ok(owned && listener_owned),
         )
         .await;
         stop.send(()).unwrap();
@@ -542,7 +541,6 @@ async fn router_b9090_unloaded_failed_catalog_is_ready_before_explicit_load() {
                     Duration::from_secs(1),
                     std::future::pending(),
                     || Ok(true),
-                    || Ok(true),
                 )
                 .await
             }
@@ -652,7 +650,6 @@ async fn router_context_preparation_reloads_once_before_one_load_and_runtime_pro
             Duration::from_secs(5),
             std::future::pending(),
             || Ok(true),
-            || Ok(true),
         )
         .await
         .unwrap();
@@ -668,6 +665,59 @@ async fn router_context_preparation_reloads_once_before_one_load_and_runtime_pro
     assert_eq!(events.iter().filter(|event| **event == "reload").count(), 1);
     assert_eq!(events.iter().filter(|event| **event == "load").count(), 1);
     assert_eq!(events.last(), Some(&"props"));
+}
+
+/// A stop is told to the router, unless the process that loaded is gone.
+#[tokio::test]
+async fn a_load_that_is_stopped_is_ended_in_its_router_only() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    for its_router_runs in [true, false] {
+        let unloaded = Arc::new(AtomicBool::new(false));
+        let (told, asked) = (unloaded.clone(), unloaded.clone());
+        let state = move || {
+            let state = ["loading", "unloaded"][usize::from(asked.load(Ordering::SeqCst))];
+            async move {
+                axum::Json(serde_json::json!({"data": [
+                    {"id": "models/example.gguf", "status": {"value": state}}
+                ]}))
+            }
+        };
+        let done = || async { axum::Json(serde_json::json!({"success": true})) };
+        let app = axum::Router::new()
+            .route("/v1/models", axum::routing::get(state))
+            .route("/models/load", axum::routing::post(done))
+            .route(
+                "/models/unload",
+                axum::routing::post(move || {
+                    told.store(true, Ordering::SeqCst);
+                    done()
+                }),
+            );
+        let (endpoint, stop, server) = mock_router(app).await;
+        let client = crate::provider_clients::LlamaCppRouterClient::new(reqwest::Client::new());
+        let request = request();
+        let stopped = AtomicBool::new(false);
+        let load = load_router_model(
+            &client,
+            &endpoint,
+            &request,
+            &request.model_id,
+            Duration::from_secs(60),
+            async {
+                tokio::time::sleep(Duration::from_millis(600)).await;
+                stopped.store(true, Ordering::SeqCst);
+                CalledOff::Stopped
+            },
+            || Ok(its_router_runs || !stopped.load(Ordering::SeqCst)),
+        );
+        let ended = tokio::time::timeout(Duration::from_secs(20), load).await;
+        assert!(ended.unwrap().is_err());
+        assert_eq!(unloaded.load(Ordering::SeqCst), its_router_runs);
+        drop(client);
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    }
 }
 
 /// Serve `app` on a loopback port until the returned sender stops it.
@@ -909,7 +959,7 @@ fn router_model_admission_preserves_explicit_uncertain_recovery() {
         router_operation_admission_message(&pumas_library::PumasError::Other(
             "Router model operation is busy".into(),
         )),
-        "llama.cpp router model operation is busy"
+        "this llama.cpp router is loading or unloading a model; wait until it is done, or stop that load"
     );
     assert_eq!(
         router_operation_admission_message(&pumas_library::PumasError::Other(

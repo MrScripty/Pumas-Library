@@ -111,9 +111,11 @@ although it seemed to fit, because another program took it: nothing more is
 unloaded for it. The same holds for a load that someone else began: those who
 waited for it are told that it failed, and it is not repeated for them.
 
-The outcome of a load is unknown only when the runtime falls silent or its answers
-say nothing. Then requests for that model are refused until the runtime tells what
-became of it, the owner starts it by hand, or its profile is stopped. A llama.cpp
+The outcome of a load is unknown only when the runtime falls silent, its answers
+say nothing, or it does not confirm that a load that was stopped ended. Then requests for that model are refused until the runtime tells what
+became of it, the owner starts it by hand, or its profile is stopped. A start by
+hand asks the router first, and is refused while it still does not answer. A
+request stays with the router that has the model in memory. A llama.cpp
 router is asked again at the next request, and one that Pumas started is asked all
 the time, so this mostly settles without a person.
 
@@ -127,7 +129,8 @@ run, and how long it took the last time.
 A load on llama.cpp has no time limit, by hand or on demand. It is followed for as
 long as the server says that it is loading and its process lives, and given up
 after 60 seconds without such a sign. The status shows since when it runs, and the
-owner can end it at any time by stopping the model, its profile, or Pumas. The other
+owner can end it at any time by stopping the model, its profile, or Pumas. Until
+then a router that Pumas started takes no other load or unload, and says so. The other
 runtimes report no progress and keep their limits.
 
 ### Unloading

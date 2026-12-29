@@ -82,6 +82,9 @@ export function rpcRequestTimeoutMs(method: string): number | null {
   // and ends it when its server falls silent, so no time is too long here; when
   // the backend goes, its socket closes.
   if (method === 'serve_model') return null;
+  // It can stop a load, which waits until the server let go of the model. The
+  // backend bounds each step.
+  if (method === 'unserve_model') return null;
   // Managed Python may need a uv bootstrap, interpreter install, index scan,
   // and several wheel previews before the RPC returns any bytes. Allow these
   // operations 15 minutes while keeping a finite HTTP socket deadline.

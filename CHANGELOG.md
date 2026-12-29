@@ -290,7 +290,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   router's model with an unknown outcome until its profile was stopped. Now the
   load is followed while the server says that it goes on, and given up after
   60 seconds without a sign. You see how long a model has been loading, and can
-  stop the load. When a router that fell silent answers again, Pumas sees by
+  stop the load. Unloading another model from the same router while it loads one
+  is refused with that reason instead of waiting. When a router that fell silent answers again, Pumas sees by
   itself whether the model is loaded.
 - The Sharing page asks for the models and request types to share before the
   enrolment form, and says there what is still missing before a code is sent.

@@ -32,6 +32,8 @@ pub(super) enum Planned {
     /// Nothing the scheduler could load has this name, or the caller may not
     /// know that something has: the answer is the same as without it.
     NotOurs,
+    /// It is served by now.
+    Served,
     Refused(ScheduleRefusal),
     Load(Box<Load>),
 }
@@ -98,12 +100,13 @@ fn unavailable(reason: impl Into<String>) -> ScheduleRefusal {
 /// What the name stands for.
 enum Named {
     Nothing,
+    Served,
     Several,
     /// Somebody started it, or its start is not settled.
     Started(Box<ServedModelStatus>),
     Library {
         model_id: String,
-        run: Option<Run>,
+        run: Option<Box<Run>>,
     },
 }
 
@@ -129,8 +132,7 @@ async fn named(
             && profile.is_none_or(|profile| row.profile_id.as_str() == profile)
     }) {
         match row.load_state {
-            // It keeps its name; why it was not found is another matter.
-            ServedModelLoadState::Loaded => return Ok(Named::Nothing),
+            ServedModelLoadState::Loaded => return Ok(Named::Served),
             ServedModelLoadState::Failed if !super::outcome_unknown(&row) => {}
             // It is on its way out, so its next start is a new one.
             ServedModelLoadState::Unloading | ServedModelLoadState::Unloaded => {}
@@ -174,6 +176,7 @@ async fn named(
         0 => Named::Nothing,
         1 => {
             let (model_id, run) = found.remove(0);
+            let run = run.map(Box::new);
             Named::Library { model_id, run }
         }
         _ => Named::Several,
@@ -192,6 +195,7 @@ pub(super) async fn plan(
     let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
     match named(scheduler, state, &policy, &profiles, asked).await? {
         Named::Nothing => Ok(Planned::NotOurs),
+        Named::Served => Ok(Planned::Served),
         Named::Several => Ok(Planned::Refused(ScheduleRefusal::new(
             ErrorCode::AmbiguousModel,
             format!(

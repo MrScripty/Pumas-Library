@@ -2316,12 +2316,16 @@ pub(crate) async fn wait_for_model(
     path: &str,
     model: &str,
     profile: Option<&str>,
+    capability: Option<Capability>,
 ) {
     let endpoint = endpoint_of(path);
     let operation = match path {
         "/v1/audio/transcriptions" => access::capability_names(Capability::AudioTranscription),
         "/v1/audio/speech" => access::capability_names(Capability::SpeechGeneration),
-        _ => endpoint.map(endpoint_operation_names).unwrap_or_default(),
+        _ => match endpoint {
+            Some(endpoint) => endpoint_operation_names(endpoint),
+            None => capability.map(access::capability_names).unwrap_or_default(),
+        },
     };
     let operation = &operation;
     let access = AccessTo { caller, operation };

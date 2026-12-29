@@ -140,7 +140,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Whether a load of it ended without anyone knowing how.
-fn outcome_unknown(model: &ServedModelStatus) -> bool {
+pub(crate) fn outcome_unknown(model: &ServedModelStatus) -> bool {
     model.load_state == ServedModelLoadState::Failed
         && model
             .last_error
@@ -322,7 +322,20 @@ impl RequestScheduler {
                     self.core().rules.settled(key);
                     // It has its memory already, or is taking it.
                     in_memory = (now != LlamaModelState::Unloaded).then(|| key.clone());
-                    planned = plan::plan(self, state, &settings, asked).await?;
+                    let again = plan::plan(self, state, &settings, asked).await?;
+                    planned = match (planned, again) {
+                        // It is loaded where it is in memory, and nowhere else.
+                        (Planned::Load(first), Planned::Load(again))
+                            if in_memory.is_some() && first.plan.key != again.plan.key =>
+                        {
+                            Planned::Load(Box::new(Load {
+                                joins: false,
+                                unknown: false,
+                                ..*first
+                            }))
+                        }
+                        (_, again) => again,
+                    };
                 }
             }
         }
@@ -333,8 +346,9 @@ impl RequestScheduler {
             profile_is_free,
             ..
         } = match planned {
-            Planned::NotOurs => {
+            planned @ (Planned::NotOurs | Planned::Served) => {
                 return Ok(match in_memory {
+                    None if matches!(planned, Planned::Served) => Waited::Admitted,
                     None => Waited::NotScheduled,
                     // What the router told shows already.
                     Some(serving) => {

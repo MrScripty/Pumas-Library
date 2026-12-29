@@ -37,8 +37,13 @@ struct Runtime {
     hangs_up: watch::Sender<bool>,
     away: watch::Sender<bool>,
     loaded: Mutex<BTreeSet<String>>,
+    /// It is busy loading these.
+    loading: Mutex<BTreeSet<String>>,
+    /// It does not end a load that goes on.
+    keeps_loading: watch::Sender<bool>,
     /// Every load it was asked for, in order.
     loads: Mutex<Vec<String>>,
+    unloads: Mutex<Vec<String>>,
 }
 
 impl Runtime {
@@ -49,7 +54,10 @@ impl Runtime {
             hangs_up: watch::Sender::new(false),
             away: watch::Sender::new(false),
             loaded: Mutex::default(),
+            loading: Mutex::default(),
+            keeps_loading: watch::Sender::new(false),
             loads: Mutex::default(),
+            unloads: Mutex::default(),
         });
         let app = axum::Router::new()
             .route(
@@ -58,12 +66,12 @@ impl Runtime {
                     if *runtime.away.borrow() {
                         return StatusCode::BAD_GATEWAY.into_response();
                     }
-                    let loaded = lock(&runtime.loaded).clone();
+                    let (loaded, loading) = (lock(&runtime.loaded), lock(&runtime.loading));
                     let row = |id: &str| {
-                        let value = if loaded.contains(id) {
-                            "loaded"
-                        } else {
-                            "unloaded"
+                        let value = match loaded.contains(id) {
+                            true => "loaded",
+                            false if loading.contains(id) => "loading",
+                            false => "unloaded",
                         };
                         json!({"id": id, "status": {"value": value}})
                     };
@@ -76,12 +84,15 @@ impl Runtime {
                     async |State(runtime): State<Arc<Self>>, body: axum::Json<Value>| {
                         let model = body["model"].as_str().unwrap().to_owned();
                         lock(&runtime.loads).push(model.clone());
-                        if lock(&runtime.loaded).contains(&model) {
+                        if lock(&runtime.loaded).contains(&model)
+                            || !lock(&runtime.loading).insert(model.clone())
+                        {
                             let reason = "model is already running";
                             return (StatusCode::BAD_REQUEST, reason).into_response();
                         }
                         let mut gate = runtime.lets_load.subscribe();
                         gate.wait_for(|open| *open).await.unwrap();
+                        let goes_on = lock(&runtime.loading).remove(&model);
                         if *runtime.hangs_up.borrow() {
                             runtime.away.send_replace(true);
                             return StatusCode::BAD_GATEWAY.into_response();
@@ -89,7 +100,9 @@ impl Runtime {
                         if let Some(reason) = lock(&runtime.fails).clone() {
                             return (StatusCode::INTERNAL_SERVER_ERROR, reason).into_response();
                         }
-                        lock(&runtime.loaded).insert(model);
+                        if goes_on {
+                            lock(&runtime.loaded).insert(model);
+                        }
                         axum::Json(json!({"success": true})).into_response()
                     },
                 ),
@@ -98,8 +111,14 @@ impl Runtime {
                 "/models/unload",
                 axum::routing::post(
                     async |State(runtime): State<Arc<Self>>, body: axum::Json<Value>| {
-                        lock(&runtime.loaded).remove(body["model"].as_str().unwrap());
-                        axum::Json(json!({"success": true}))
+                        let model = body["model"].as_str().unwrap();
+                        lock(&runtime.unloads).push(model.to_owned());
+                        if *runtime.keeps_loading.borrow() {
+                            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        }
+                        lock(&runtime.loaded).remove(model);
+                        lock(&runtime.loading).remove(model);
+                        axum::Json(json!({"success": true})).into_response()
                     },
                 ),
             )
@@ -281,12 +300,22 @@ impl Setup {
     }
 
     async fn unload(&self, model: &str) {
-        let request = json!({"model_id": model, "provider": "llama_cpp", "profile_id": "router"});
-        let answer = self
-            .pumas
-            .rpc("unserve_model", json!({"request": request}))
-            .await;
+        let answer = self.stop(model, "router").await;
         assert_eq!(answer["unloaded"], true, "{answer}");
+    }
+
+    async fn stop(&self, model: &str, profile: &str) -> Value {
+        let request = json!({"model_id": model, "provider": "llama_cpp", "profile_id": profile});
+        let request = json!({"request": request});
+        soon(self.pumas.rpc("unserve_model", request)).await
+    }
+
+    /// The owner starts the model by hand.
+    async fn start(&self, model: &str, profile: &str) -> Value {
+        let config = json!({"provider": "llama_cpp", "profile_id": profile, "device_mode": "cpu",
+            "keep_loaded": true});
+        let request = json!({"request": {"model_id": model, "config": config}});
+        soon(self.pumas.rpc("serve_model", request)).await
     }
 }
 
@@ -518,15 +547,55 @@ async fn a_load_whose_outcome_is_unknown_is_not_repeated_until_it_is_settled() {
     // The owner starts it by hand.
     setup.runtime.hangs_up.send_replace(false);
     setup.runtime.away.send_replace(false);
-    let config = json!({"provider": "llama_cpp", "profile_id": "router", "device_mode": "cpu",
-        "keep_loaded": true});
-    let request = json!({"request": {"model_id": ALPHA, "config": config}});
-    let served = setup.pumas.rpc("serve_model", request).await;
+    let served = setup.start(ALPHA, "router").await;
     assert_eq!(served["loaded"], true, "{served}");
     ok(send(setup.chat(ALPHA)).await);
     setup.unload(ALPHA).await;
     ok(send(setup.chat(ALPHA)).await);
     assert_eq!(setup.runtime.loads(), [ALPHA; 3]);
+    setup.pumas.shut_down().await;
+}
+
+/// The same for a start by hand, which nothing else settles while scheduling is
+/// off.
+#[tokio::test]
+async fn a_start_by_hand_with_an_unknown_outcome_can_be_repeated_by_hand() {
+    let setup = Setup::off().await;
+    setup.runtime.hangs_up.send_replace(true);
+    let first = setup.start(ALPHA, "router").await;
+    assert_eq!(first["load_error"]["code"], "unknown", "{first}");
+    // Not while nobody can tell.
+    let second = setup.start(ALPHA, "router").await;
+    assert_eq!(second["loaded"], false, "{second}");
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
+    setup.runtime.hangs_up.send_replace(false);
+    setup.runtime.away.send_replace(false);
+    let third = setup.start(ALPHA, "router").await;
+    assert_eq!(third["loaded"], true, "{third}");
+    setup.pumas.shut_down().await;
+}
+
+/// Its last good start was on another profile, but it is in memory here.
+#[tokio::test]
+async fn a_model_is_not_loaded_a_second_time_beside_a_load_that_was_unknown() {
+    let (other, endpoint) = Runtime::start().await;
+    let setup = Setup::prepared(async |api| add_router(api, "other", &endpoint).await).await;
+    assert_eq!(setup.start(ALPHA, "other").await["loaded"], true);
+    assert_eq!(setup.stop(ALPHA, "other").await["unloaded"], true);
+    setup.runtime.hangs_up.send_replace(true);
+    let first = setup.start(ALPHA, "router").await;
+    assert_eq!(first["load_error"]["code"], "unknown", "{first}");
+    setup.set(json!({"enabled": true})).await;
+
+    // By now it tells that it still loads the model.
+    lock(&setup.runtime.loading).insert(ALPHA.into());
+    setup.runtime.hangs_up.send_replace(false);
+    setup.runtime.away.send_replace(false);
+    let waits = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.until(|queue| queue["loading"].is_object()).await;
+    lock(&setup.runtime.loaded).insert(ALPHA.into());
+    ok(soon(waits).await.unwrap());
+    assert_eq!(other.loads(), [ALPHA], "once, by hand");
     setup.pumas.shut_down().await;
 }
 
@@ -572,18 +641,38 @@ async fn the_owner_can_stop_a_load_that_does_not_end() {
     assert_eq!(load["model_id"], ALPHA, "{status}");
     assert_eq!(load["can_be_stopped"], true);
     assert!(load["started_at"].is_string());
-    let request = json!({"model_id": ALPHA, "provider": "llama_cpp", "profile_id": "router"});
-    let unload = setup
-        .pumas
-        .rpc("unserve_model", json!({"request": request}));
-    let answer = soon(unload).await;
+    let answer = setup.stop(ALPHA, "router").await;
     assert_eq!(answer["unloaded"], true, "{answer}");
+    assert_eq!(*lock(&setup.runtime.unloads), [ALPHA]);
     let got = soon(waits).await.unwrap();
     assert_eq!(got.code(), "load_failed", "{}", got.2);
     assert!(got.reason().contains("the load was stopped"), "{}", got.2);
     // The router was told, so nothing is uncertain and it can load again.
     setup.runtime.holds_loads(false);
     ok(send(setup.chat(ALPHA)).await);
+    setup.pumas.shut_down().await;
+}
+
+/// The router does not end the load, so nobody claims that it did, and the model
+/// is not loaded again beside it.
+#[tokio::test]
+async fn a_stop_that_the_router_does_not_confirm_leaves_the_outcome_unknown() {
+    let setup = Setup::on().await;
+    setup.runtime.holds_loads(true);
+    setup.runtime.keeps_loading.send_replace(true);
+    let waits = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.runtime.until_asked().await;
+    let answer = setup.stop(ALPHA, "router").await;
+    assert_eq!(answer["unloaded"], false, "{answer}");
+    let error = answer["error"].as_str().unwrap_or_default();
+    assert!(error.contains("did not confirm"), "{answer}");
+    let got = soon(waits).await.unwrap();
+    assert_eq!(got.code(), "load_outcome_unknown", "{}", got.2);
+    // The next request hears that the load goes on, and waits for it.
+    let waits = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.until(|queue| queue["loading"].is_object()).await;
+    lock(&setup.runtime.loaded).insert(ALPHA.into());
+    ok(soon(waits).await.unwrap());
     setup.pumas.shut_down().await;
 }
 
@@ -599,15 +688,11 @@ async fn quitting_does_not_wait_for_a_load() {
 
     let setup = Setup::off().await;
     setup.runtime.holds_loads(true);
-    let config = json!({"provider": "llama_cpp", "profile_id": "router", "device_mode": "cpu",
-        "keep_loaded": true});
-    let request = json!({"request": {"model_id": ALPHA, "config": config}});
     let quit = async {
         setup.runtime.until_asked().await;
         setup.pumas.shut_down().await;
     };
-    let (ended, ()) =
-        soon(async { tokio::join!(setup.pumas.rpc("serve_model", request), quit) }).await;
+    let (ended, ()) = tokio::join!(setup.start(ALPHA, "router"), quit);
     assert_eq!(ended["loaded"], false, "{ended}");
 }
 
@@ -650,6 +735,15 @@ async fn a_request_from_the_network_waits_like_one_from_here() {
     let params = json!({"key_id": network.key_id, "may_load": true});
     let allowed = network.pumas.rpc("set_key_may_load", params).await;
     assert_eq!(allowed["success"], true, "{allowed}");
+    // What a typed request states is known before anything is loaded for it.
+    let typed = json!({"contract_version": 1, "request_id": "r", "model": ALPHA,
+        "capability": "image_generation", "input": {"kind": "text", "text": "a cat"},
+        "output": "png_base64",
+        "options": {"kind": "image_generation", "width": 64, "height": 64}});
+    let request = network.request(Method::POST, "/v1/model-operations");
+    let got = send(request.bearer_auth(&network.key).json(&typed)).await;
+    assert!(got.2.to_string().contains("text model"), "{}", got.2);
+    assert!(runtime.loads().is_empty());
     let (one, other) = tokio::join!(ask(), ask());
     for got in [one, other] {
         assert_eq!(got.header(LOADED_HEADER), Some("true"));

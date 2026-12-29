@@ -122,6 +122,10 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   page shows with the code in them: the words `before` the code, and the
   `serverVariable` or `serverFlag` that names a server. Pumas then accepts a
   whole pasted command, reads its code and server, and never runs it.
+  `links` names pages of the network's site by `label` and `path`. The Sharing
+  view shows them after a link to `homepage`, on the server the box is
+  enrolled with, else on `defaultServer`. A path with `{box}` is about this
+  computer and shows once it is enrolled.
   Each is optional; the Sharing view shows generic wording without them.
 - `presentation.image` optionally names the connector's mark, an `.svg` or
   `.png` the frontend ships in `frontend/public/`. `presentation.imageDark`

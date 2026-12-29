@@ -109,12 +109,17 @@ function ConnectorGlyph({ descriptor, theme, state, pip }: {
   );
 }
 
-/** Licence and source, one quiet line. */
-function MetaRow({ descriptor, children }: { descriptor: ConnectorDescriptor; children?: ReactNode }) {
+/** Licence, source and the network's own pages, one quiet line. The backend gives the pages' addresses. */
+function MetaRow({ descriptor, status, children }: {
+  descriptor: ConnectorDescriptor;
+  status: ConnectorStatus | null;
+  children?: ReactNode;
+}) {
   return (
     <p className="meta-row" data-testid="connector-meta">
       <span>{descriptor.license.spdx}</span>
       <ExternalLink href={descriptor.license.source}>Source</ExternalLink>
+      {status?.links.map(({ label, url }) => <ExternalLink key={label} href={url} title={url}>{label}</ExternalLink>)}
       {children}
     </p>
   );
@@ -173,7 +178,7 @@ function ConnectorPage({ descriptor, status, refusal, busy, run, libraryModels, 
         >
           <ConnectorInstallAction descriptor={descriptor} status={status} busy={busy} run={run} />
           {refusal && <p className="message error" role="alert" data-testid="connector-refusal">{refusal}</p>}
-          <MetaRow descriptor={descriptor} />
+          <MetaRow descriptor={descriptor} status={status} />
         </NotInstalled>
       </article>
     );
@@ -268,7 +273,7 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
         }
         actions={policy && <SharingActions id={id} sharing={policy.sharing} stopping={Boolean(stopping)} busy={busy} run={run} />}
       />
-      <MetaRow descriptor={descriptor}>
+      <MetaRow descriptor={descriptor} status={status}>
         <OtherInstalls
           descriptor={descriptor}
           options={descriptor.install_options.filter((option) => !option.default && option.kind !== installed?.source)}

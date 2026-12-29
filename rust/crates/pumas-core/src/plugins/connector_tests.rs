@@ -248,6 +248,77 @@ fn enrolment_guidance_is_optional_and_checked() {
 }
 
 #[test]
+fn links_lead_to_the_server_of_the_enrolment() {
+    let manifest = decode(&shipped()).unwrap();
+    let network = &manifest.as_connector().unwrap().connector.network;
+    let on = |server: &str, box_name: Option<&str>| {
+        let links = network.links.iter();
+        links
+            .map(|link| (link.label.clone(), link.on(server, box_name)))
+            .collect::<Vec<_>>()
+    };
+    let live = |url: &str| ("Live network".to_owned(), Some(url.to_owned()));
+    let this = |url: Option<&str>| ("This computer".to_owned(), url.map(str::to_owned));
+    assert_eq!(
+        on(&network.default_server, None),
+        [live("https://communitytokens.org/dashboard"), this(None)]
+    );
+    let other = "http://127.0.0.1:8080";
+    assert_eq!(
+        on(other, Some("orange-box")),
+        [
+            live("http://127.0.0.1:8080/dashboard"),
+            this(Some("http://127.0.0.1:8080/hero?box=orange-box"))
+        ]
+    );
+    // A server names the box, so its name stays inside its place.
+    assert_eq!(
+        on(other, Some("a&b=/../#x y"))[1],
+        this(Some(
+            "http://127.0.0.1:8080/hero?box=a%26b%3D%2F..%2F%23x%20y"
+        ))
+    );
+    for server in ["javascript:alert(1)", "file:///etc", "not a url", ""] {
+        assert_eq!(network.links[0].on(server, None), None, "{server}");
+        assert_eq!(network.homepage_on(server), None, "{server}");
+    }
+
+    assert_eq!(
+        network.homepage_on(&network.default_server).as_deref(),
+        Some("https://communitytokens.org/")
+    );
+    assert_eq!(
+        network.homepage_on(other).as_deref(),
+        Some("http://127.0.0.1:8080/")
+    );
+    // One on another site than the network's servers is not moved.
+    let mut apart = network.clone();
+    apart.homepage = "https://example.org/about".into();
+    assert_eq!(
+        apart.homepage_on(other).as_deref(),
+        Some("https://example.org/about")
+    );
+
+    for path in [
+        "dashboard",
+        "//evil.example",
+        "/a b",
+        "/{name}",
+        "",
+        "/\\\\evil.example",
+    ] {
+        refused(
+            |value| value["connector"]["network"]["links"][0]["path"] = path.into(),
+            "must be a path on the network's server",
+        );
+    }
+    refused(
+        |value| value["connector"]["network"]["links"][0]["label"] = " ".into(),
+        "connector.network.links label \" \" must be one line of text",
+    );
+}
+
+#[test]
 fn a_connector_mark_is_an_optional_shipped_image() {
     let manifest = decode(&shipped()).unwrap();
     let presentation = manifest

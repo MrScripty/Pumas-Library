@@ -79,6 +79,10 @@ function status(overrides: Partial<ConnectorStatus> = {}): ConnectorStatus {
       commit: COMMIT,
       go_version: '1.25.1',
     },
+    links: [
+      { label: 'Website', url: 'https://communitytokens.org/' },
+      { label: 'Live network', url: 'https://communitytokens.org/dashboard' },
+    ],
     malformed_lines: 0,
     unknown_events: 0,
     policy: {
@@ -391,6 +395,26 @@ describe('SharingPage: notice', () => {
     render(<SharingPage libraryModels={models} />);
     await screen.findByTestId('connector-enrolment');
     expect(screen.queryByTestId('connector-notice')).toBeNull();
+  });
+});
+
+describe('SharingPage: the network’s pages', () => {
+  it('links to them in the quiet line, before and after installing, and opens them in the browser', async () => {
+    const { api, push } = installApi(status({ install: { state: 'not_installed' } }));
+    render(<SharingPage libraryModels={models} />);
+    const names = () => within(screen.getByTestId('connector-meta')).getAllByRole('link').map((link) => link.textContent);
+    await screen.findByTestId('connector-install');
+    expect(names()).toEqual(['Source', 'Website', 'Live network']);
+    push(status());
+    expect(names()).toEqual(['Source', 'Website', 'Live network']);
+    push(status({ links: [
+      { label: 'Website', url: 'http://127.0.0.1:8080/' },
+      { label: 'Live network', url: 'http://127.0.0.1:8080/dashboard' },
+      { label: 'This computer', url: 'http://127.0.0.1:8080/hero?box=orange-box' },
+    ] }));
+    expect(names()).toEqual(['Source', 'Website', 'Live network', 'This computer']);
+    fireEvent.click(screen.getByRole('link', { name: 'This computer' }));
+    expect(api.open_url).toHaveBeenCalledWith('http://127.0.0.1:8080/hero?box=orange-box');
   });
 });
 

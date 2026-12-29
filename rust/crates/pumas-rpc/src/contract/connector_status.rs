@@ -105,6 +105,15 @@ pub(crate) enum ConnectorBlockerCode {
     Held,
 }
 
+/// A page of the connector's network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorLink {
+    pub(crate) label: String,
+    /// An http or https address.
+    pub(crate) url: String,
+}
+
 /// One install of the connector's program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -436,6 +445,11 @@ pub(crate) struct ConnectorStatus {
     /// having picked none.
     #[serde(skip_serializing_if = "Option::is_none")]
     shared_models_reason: Option<String>,
+    /// Pages of the network to open in the browser: its website first, then
+    /// those its plugin names. They are on the server this box is enrolled
+    /// with, else on the default one. One about this box is there only once
+    /// it is enrolled.
+    links: Vec<ConnectorLink>,
 }
 
 /// The fields of a [`ConnectorStatus`], built by the supervisor.
@@ -456,6 +470,7 @@ pub(crate) struct ConnectorStatusParts {
     pub(crate) unknown_events: u64,
     pub(crate) reconciled: Option<String>,
     pub(crate) models_note: Option<String>,
+    pub(crate) links: Vec<ConnectorLink>,
 }
 
 pub(crate) struct ConnectorPolicyParts {
@@ -610,6 +625,7 @@ impl ConnectorStatus {
             unknown_events: parts.unknown_events,
             reconciled: parts.reconciled,
             shared_models_reason: parts.models_note,
+            links: parts.links,
         }
     }
 }

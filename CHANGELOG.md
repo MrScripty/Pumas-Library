@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the status names the install that stays (`installed`) and the one to go back to
   (`previous_install`). Plugin manifests can declare `direct_download` sources,
   `versionArgs` and `untested` variants.
+- The Community Tokens page links to the network's website and its live view, and
+  once this computer is enrolled, to its own page there. On another gateway they
+  lead to that gateway's pages. The addresses come from the plugin's manifest and
+  open in your browser.
+  ([#506](https://github.com/MrScripty/Pumas-Library/issues/506))
 - Cloud models can be shared through a connector such as Community Tokens. It is
   off until you choose a model, one at a time, and each provider asks first: the
   prompts of strangers go to it under your account, you pay and answer for them,

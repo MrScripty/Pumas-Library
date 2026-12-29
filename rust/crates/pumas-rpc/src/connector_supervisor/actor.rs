@@ -15,7 +15,7 @@ use crate::connector_listener::{
 };
 use crate::contract::{
     CloudSharingRefusal, ConnectorBlocker, ConnectorBlockerCode, ConnectorCommandOutcome,
-    ConnectorEngine, ConnectorEnrolment, ConnectorInstall, ConnectorPauseReason,
+    ConnectorEngine, ConnectorEnrolment, ConnectorInstall, ConnectorLink, ConnectorPauseReason,
     ConnectorPickedCloudModel, ConnectorPolicyParts, ConnectorState, ConnectorStatus,
     ConnectorStatusParts, ConnectorTokenPlace, ConnectorUsageParts, SetConnectorPolicyParams,
 };
@@ -421,6 +421,7 @@ fn placeholder_status() -> ConnectorStatus {
         unknown_events: 0,
         reconciled: None,
         models_note: None,
+        links: Vec::new(),
     })
 }
 
@@ -1031,10 +1032,25 @@ impl Actor {
             unknown_events: self.unknown_events,
             reconciled: self.reconciled.clone(),
             models_note: self.models_note(offers_local || offers_cloud),
+            links: self.links(),
         });
         self.status.send_replace(status.clone());
         let _ = self.updates.send(status.clone());
         status
+    }
+
+    fn links(&self) -> Vec<ConnectorLink> {
+        let network = &self.manifest.connector.network;
+        let enrolment = self.settings.enrolment.as_ref();
+        let server = enrolment.map_or(&network.default_server, |it| &it.server);
+        let box_name = enrolment.map(|it| it.box_name.as_str());
+        let website = ("Website".to_owned(), network.homepage_on(server));
+        let pages = network.links.iter();
+        let pages = pages.map(|link| (link.label.clone(), link.on(server, box_name)));
+        std::iter::once(website)
+            .chain(pages)
+            .filter_map(|(label, url)| Some(ConnectorLink { label, url: url? }))
+            .collect()
     }
 
     /// Why nothing is shared though the connector runs, or would not be once

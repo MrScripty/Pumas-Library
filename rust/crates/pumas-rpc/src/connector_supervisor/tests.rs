@@ -969,6 +969,36 @@ async fn a_failed_enrolment_shows_its_code_and_cancel_stops_it() {
     assert!(harness.memory.services().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn links_lead_to_the_server_this_box_is_enrolled_with() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    let before = harness.status()["links"].clone();
+    assert_eq!(
+        before,
+        json!([
+            {"label": "Website", "url": "https://communitytokens.org/"},
+            {"label": "Live network", "url": "https://communitytokens.org/dashboard"},
+        ])
+    );
+    harness.enrol().await;
+    assert_eq!(
+        harness.status()["links"],
+        json!([
+            {"label": "Website", "url": "http://127.0.0.1:9/"},
+            {"label": "Live network", "url": "http://127.0.0.1:9/dashboard"},
+            {"label": "This computer", "url": "http://127.0.0.1:9/hero?box=testbox"},
+        ])
+    );
+    let outcome = harness.command(Command::RemoveEnrollment).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    assert_eq!(harness.status()["links"], before);
+}
+
 /// Issue #502: a code was refused, and the next one enrolled.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_code_is_not_shown_once_another_attempt_starts() {
@@ -2335,6 +2365,8 @@ async fn v0_9_0_settings_become_grants_once_and_the_connector_is_as_it_was() {
                 let mut status = status.clone();
                 let install = status["install"].as_object_mut().unwrap();
                 let label = install.remove("label");
+                // And the network's pages.
+                status.as_object_mut().unwrap().remove("links");
                 label == Some(json!("e7ce08f (main)")) && status == before
             })
             .await;

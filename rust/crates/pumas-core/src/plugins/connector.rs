@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
+use url::Url;
 
 use super::manifest::{
     identity_violations, is_app_id, presentation_mark_violations, release_violations,
@@ -120,6 +121,9 @@ pub struct Network {
     /// run.
     #[serde(default)]
     pub enroll_commands: Vec<EnrollCommand>,
+    /// Pages of the network's site to link to, beside its `homepage`.
+    #[serde(default)]
+    pub links: Vec<NetworkLink>,
     /// The gateway `{server_url}` names unless the user overrides it.
     pub default_server: String,
     /// Whether the user may name another gateway.
@@ -128,6 +132,54 @@ pub struct Network {
     /// What the network's operator receives from this machine, shown in the
     /// sharing notice.
     pub discloses: Vec<String>,
+}
+
+/// A page that every server of the network has.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct NetworkLink {
+    /// What the link is called, such as "Live network".
+    pub label: String,
+    /// The page's path on the server. With `{box}`, the enrolled box's name,
+    /// it is a page about this computer, and there is none before enrolling.
+    pub path: String,
+}
+
+impl NetworkLink {
+    const BOX: &'static str = "{box}";
+
+    /// The page on `server`, for the box enrolled there. None when the page
+    /// needs a box and there is none, or the address is not http or https.
+    pub fn on(&self, server: &str, box_name: Option<&str>) -> Option<String> {
+        let path = match box_name {
+            Some(name) => self.path.replace(Self::BOX, &urlencoding::encode(name)),
+            None if self.path.contains(Self::BOX) => return None,
+            None => self.path.clone(),
+        };
+        page(server, &path)
+    }
+}
+
+impl Network {
+    /// The homepage on `server`, the one this box is enrolled with. A
+    /// homepage that is not on the network's default server stays.
+    pub fn homepage_on(&self, server: &str) -> Option<String> {
+        let homepage = Url::parse(&self.homepage).ok()?;
+        let default = Url::parse(&self.default_server).ok()?;
+        if homepage.origin() != default.origin() {
+            return Some(self.homepage.clone());
+        }
+        page(server, homepage.path())
+    }
+}
+
+/// `path` on `server`, which has to be an http or https address.
+fn page(server: &str, path: &str) -> Option<String> {
+    let server = Url::parse(server).ok()?;
+    let page = server.join(path).ok()?;
+    (matches!(server.scheme(), "http" | "https") && page.origin() == server.origin())
+        .then(|| page.into())
 }
 
 /// A code that does not belong in the enrolment field.
@@ -955,6 +1007,26 @@ fn network_violations(network: &Network, fail: &mut impl FnMut(String)) {
                     ));
                 }
             }
+        }
+    }
+    for link in &network.links {
+        if !is_one_line_text(&link.label) {
+            fail(format!(
+                "connector.network.links label {:?} must be one line of text",
+                link.label
+            ));
+        }
+        let rest = link.path.replace(NetworkLink::BOX, "box");
+        if !is_one_word(&rest)
+            || !rest.starts_with('/')
+            || rest.contains(['{', '}', '\\'])
+            || rest.starts_with("//")
+        {
+            fail(format!(
+                "connector.network.links path {:?} must be a path on the network's server, in \
+                 which {{box}} may stand for the enrolled box",
+                link.path
+            ));
         }
     }
     if network.discloses.is_empty() {

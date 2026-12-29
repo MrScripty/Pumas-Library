@@ -28,7 +28,10 @@ mod publication_observation;
 mod retained_publication;
 pub use retained_publication::RetainedImportOutcome;
 mod volume_moves;
-pub(crate) use volume_moves::{change_refusal, is_volume_refusal, VolumeService};
+pub(crate) use volume_moves::{
+    change_refusal, is_volume_refusal, DownloadedHome, ExpectedFile, FreshDownload,
+    PendingVolumeDownload, VolumeDownloadStage, VolumeService,
+};
 #[cfg(test)]
 mod record_durability_tests;
 #[cfg(test)]
@@ -72,6 +75,7 @@ use crate::model_library::types::{
     HuggingFaceEvidence, ModelMetadata, ModelOverrides, ModelReviewFilter, ModelReviewItem,
     ModelType, SubmitModelReviewResult,
 };
+use crate::model_library::volumes::look::recorded_file;
 use crate::model_library::{
     normalize_architecture_family, normalize_artifact_path_slug, normalize_recommended_backend,
     normalize_review_reasons, normalize_task_signature, push_review_reason,
@@ -320,17 +324,62 @@ impl ModelLibrary {
         library_root: impl Into<PathBuf>,
         store_lifetime: crate::platform::store_lifetime::StoreLifetime,
     ) -> Result<Self> {
-        let library_root = library_root.into();
+        Self::open(library_root.into(), None, store_lifetime).await
+    }
+
+    /// Open the library on `volume` without the library it belongs to (ADR
+    /// 0019 §4). What belongs to this computer goes to `on_this_computer`.
+    pub(crate) async fn open_volume_alone(
+        volume: super::volumes::alone::AloneVolume,
+        on_this_computer: PathBuf,
+        store_lifetime: crate::platform::store_lifetime::StoreLifetime,
+    ) -> Result<Self> {
+        Self::open(
+            volume.library(),
+            Some((volume, on_this_computer)),
+            store_lifetime,
+        )
+        .await
+    }
+
+    async fn open(
+        library_root: PathBuf,
+        alone: Option<(super::volumes::alone::AloneVolume, PathBuf)>,
+        store_lifetime: crate::platform::store_lifetime::StoreLifetime,
+    ) -> Result<Self> {
         let effect_lifetime = store_lifetime.clone();
+        let link_folder = alone.as_ref().map(|(_, folder)| folder.clone());
         let (library_root, library_display_root, index, link_registry) = store_lifetime
             .spawn_blocking(move || {
-                std::fs::create_dir_all(&library_root)?;
+                match &link_folder {
+                    Some(folder) => std::fs::create_dir_all(folder)?,
+                    None => std::fs::create_dir_all(&library_root)?,
+                }
                 let library_root = library_root.canonicalize()?;
+                if link_folder.is_none()
+                    && crate::index::is_volume_index(&library_root.join(DB_FILENAME))
+                {
+                    return Err(PumasError::Validation {
+                        field: "library_volumes".into(),
+                        message: format!(
+                            "{} is one volume of a library. Pumas opens it by itself only after \
+                             checking the drive",
+                            library_root.display()
+                        ),
+                    });
+                }
                 let library_display_root =
                     PathBuf::from(crate::platform::platform_display_path(&library_root));
                 let db_path = library_root.join(DB_FILENAME);
-                let registry_path = library_root.join("link_registry.json");
+                // Links into apps are this computer's.
+                let registry_path = link_folder
+                    .as_deref()
+                    .unwrap_or(&library_root)
+                    .join("link_registry.json");
                 let index = ModelIndex::new_with_store_lifetime(&db_path, effect_lifetime.clone())?;
+                if link_folder.is_some() {
+                    index.forget_what_is_not_a_volumes()?;
+                }
                 let link_registry =
                     LinkRegistry::new_with_store_lifetime(registry_path, effect_lifetime);
                 Ok::<_, PumasError>((library_root, library_display_root, index, link_registry))
@@ -345,7 +394,10 @@ impl ModelLibrary {
 
         link_registry.load().await?;
 
-        let volumes = Arc::new(VolumeService::new(&library_root));
+        let volumes = Arc::new(match alone {
+            None => VolumeService::new(&library_root),
+            Some((volume, folder)) => VolumeService::for_alone(volume, &folder),
+        });
         index.install_home_volumes(volumes.clone());
         let library = Self {
             store_lifetime,
@@ -930,11 +982,15 @@ impl ModelLibrary {
             .min_depth(1)
             .into_iter()
             .filter_entry(|entry| {
+                // What the library keeps about its volumes holds details of
+                // models that are not in it.
                 !entry.file_type().is_dir()
-                    || !entry
+                    || !(entry
                         .file_name()
                         .to_string_lossy()
                         .starts_with(super::importer::TEMP_IMPORT_PREFIX)
+                        || entry.depth() == 1
+                            && entry.file_name() == super::volumes::LIBRARY_STATE_DIR)
             })
             .filter_map(|e| e.ok())
             .filter(|e| {
@@ -1006,6 +1062,18 @@ impl ModelLibrary {
         };
         if claimed && metadata.is_none() {
             metadata = Some(ModelMetadata::default());
+        }
+        if let (Some(metadata), Some(_), Some(id)) = (
+            &mut metadata,
+            self.volumes.alone(),
+            self.get_model_id(model_dir),
+        ) {
+            // The file may come from another computer, or from anyone.
+            for path in [&mut metadata.source_path, &mut metadata.entry_path] {
+                *path = path
+                    .take()
+                    .and_then(|path| crate::index::located_path(&id, &path, &self.library_root));
+            }
         }
         if let Some(metadata) = &mut metadata {
             self.observe_import_readiness(model_dir, metadata)?;
@@ -3315,6 +3383,20 @@ impl ModelLibrary {
         cascade: bool,
         execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
     ) -> Result<()> {
+        self.delete_model_forgetting(model_id, cascade, execution, None)
+            .await
+    }
+
+    /// As [`Self::delete_model_with_execution`]. `forgotten` is the volume a
+    /// person forgets: nothing of the model there is changed, and its details
+    /// here are saved first.
+    pub(crate) async fn delete_model_forgetting(
+        &self,
+        model_id: &str,
+        cascade: bool,
+        execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
+        forgotten: Option<super::volumes::ForgottenVolume>,
+    ) -> Result<()> {
         let authority = self.mutation_authority()?;
         let tasks = authority.tasks();
         let library = self.clone();
@@ -3323,7 +3405,9 @@ impl ModelLibrary {
             .run_owned("delete model", move |context| async move {
                 owned_mutation_outcome(
                     library
-                        .delete_model_owned(&model_id, cascade, authority, context, execution)
+                        .delete_model_owned(
+                            &model_id, cascade, authority, context, execution, forgotten,
+                        )
                         .await,
                 )
             })
@@ -3337,7 +3421,19 @@ impl ModelLibrary {
         authority: LibraryMutationAuthority,
         context: crate::api::RuntimeTaskContext,
         execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
+        forgotten: Option<super::volumes::ForgottenVolume>,
     ) -> Result<()> {
+        let delete_records = {
+            let index = self.index.clone();
+            let model_id = model_id.to_string();
+            let forgotten = forgotten.clone();
+            move || match &forgotten {
+                Some(forgotten) => {
+                    index.delete_with_forgotten_home(&model_id, &forgotten.volume_id)
+                }
+                None => index.delete_with_records(&model_id),
+            }
+        };
         let execution = execution.map(Arc::new);
         let retained_execution = execution.clone();
         let model_dir = self.library_root.join(model_id);
@@ -3371,9 +3467,11 @@ impl ModelLibrary {
                     .unwrap_or(StorageKind::LibraryOwned);
                 // Refuse while the placed payload's volume is offline or a
                 // move holds the model; otherwise journal its removal.
-                let placed_payloads = match volume_library
-                    .prepare_placed_payload_delete(&targets[0].0, &targets[0].1)
-                {
+                let placed_payloads = match volume_library.prepare_placed_payload_delete(
+                    &targets[0].0,
+                    &targets[0].1,
+                    forgotten.as_ref(),
+                ) {
                     Ok(journals) => journals,
                     Err(error) => {
                         mutation.finish_unstarted()?;
@@ -3421,17 +3519,34 @@ impl ModelLibrary {
         // Remove from index first
         let deletion_index = self.index.clone();
         let deletion_model_id = model_id.to_string();
-        mutation = context
+        let volume_library = self.clone();
+        let delete_first = delete_records.clone();
+        let aside;
+        (mutation, aside) = context
             .run_blocking("remove model index entry", move || {
-                match deletion_index.delete_with_records(&deletion_model_id) {
+                let aside = match has_folder
+                    .then(|| volume_library.set_deleted_model_aside(&deletion_model_id))
+                    .transpose()
+                {
+                    Ok(aside) => aside.flatten(),
+                    Err(error) => {
+                        mutation.finish_unstarted()?;
+                        return Err(error);
+                    }
+                };
+                match delete_first() {
                     Ok(_) => {
                         mutation.mark_started();
-                        Ok(mutation)
+                        Ok((mutation, aside))
                     }
                     // Its volume could not take the change, for example. The
                     // model is as it was, and can be deleted later.
                     Err(error) => {
-                        if deletion_index.get(&deletion_model_id)?.is_some() {
+                        // A database that does not answer has not deleted it.
+                        if !matches!(deletion_index.get(&deletion_model_id), Ok(None)) {
+                            if let Some(aside) = &aside {
+                                volume_library.put_deleted_model_back(&deletion_model_id, aside)?;
+                            }
                             mutation.finish_unstarted()?;
                         }
                         Err(error)
@@ -3464,18 +3579,17 @@ impl ModelLibrary {
         // Delete the library-owned registry artifact directory only. A model
         // whose files are missing has none.
         if has_folder {
+            let volume_library = self.clone();
+            let deleted = model_id.to_string();
             context
-                .run_blocking("remove model directory", move || {
-                    destination.remove_model_directory_all()
+                .run_blocking("remove model directory", move || match aside {
+                    Some(aside) => volume_library.remove_deleted_model(&deleted, &aside),
+                    None => destination.remove_model_directory_all(),
                 })
                 .await??;
             // A scan may have found the folder before it was gone.
-            let deletion_index = self.index.clone();
-            let deletion_model_id = model_id.to_string();
             context
-                .run_blocking("remove a rescanned model index entry", move || {
-                    deletion_index.delete_with_records(&deletion_model_id)
-                })
+                .run_blocking("remove a rescanned model index entry", delete_records)
                 .await??;
         }
         {
@@ -7424,6 +7538,8 @@ fn is_metadata_artifact_filename(name: &str) -> bool {
         || (name.starts_with("metadata.json.") && name.ends_with(".tmp"))
         || name == "overrides.json"
         || name == ".pumas_download"
+        // In the folder of a model on a volume.
+        || name == crate::model_library::volumes::journal::PAYLOAD_RECORD
 }
 
 fn count_payload_files_in_model_dir(model_dir: &Path) -> usize {
@@ -9328,9 +9444,9 @@ fn download_projection_status(
             .iter()
             // A placed file whose volume is away is not missing.
             .filter(|relative_path| {
-                !crate::model_library::volumes::placement::exists_or_placed(
-                    &model_dir.join(relative_path),
-                )
+                !recorded_file(model_dir, relative_path).is_some_and(|path| {
+                    crate::model_library::volumes::placement::exists_or_placed(&path)
+                })
             })
             .count()
     };
@@ -9367,7 +9483,7 @@ fn downloaded_artifact_size_bytes(model_dir: &Path, expected_files: &[String]) -
     expected_files
         .iter()
         .filter_map(|relative_path| {
-            let complete_path = model_dir.join(relative_path);
+            let complete_path = recorded_file(model_dir, relative_path)?;
             if complete_path.is_file() {
                 return complete_path.metadata().ok().map(|metadata| metadata.len());
             }

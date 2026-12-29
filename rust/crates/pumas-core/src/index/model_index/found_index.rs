@@ -32,7 +32,7 @@ const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 const PAGES_PER_CHECK: i32 = 1000;
 /// The longest text or row read. Model metadata is far below it, and is not
 /// read here.
-const MAX_VALUE_BYTES: i32 = 16 * 1024 * 1024;
+pub(super) const MAX_VALUE_BYTES: i32 = 16 * 1024 * 1024;
 const MAX_ID_BYTES: i64 = 4096;
 const MAX_NAME_BYTES: i64 = 16 * 1024;
 /// The bound `strict_catalog_snapshot` uses.

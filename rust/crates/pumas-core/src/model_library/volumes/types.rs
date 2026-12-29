@@ -272,6 +272,11 @@ pub enum VolumeRefusalCode {
     /// There is nothing to choose: the volume continues from the records
     /// this library knows.
     RecordsNotDiverged,
+    /// A volume is open by itself, without the library it belongs to. What
+    /// needs that library waits until it is open again.
+    OpenAlone,
+    /// Only a volume that is away can be forgotten, and this one is there.
+    VolumeConnected,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -282,6 +287,13 @@ pub struct VolumeRefusal {
 }
 
 impl VolumeRefusal {
+    pub(crate) fn into_error(self) -> crate::PumasError {
+        crate::PumasError::VolumeRefused {
+            code: self.code,
+            reason: self.reason,
+        }
+    }
+
     pub fn new(code: VolumeRefusalCode, reason: impl Into<String>) -> Self {
         Self {
             code,
@@ -333,6 +345,10 @@ pub struct LibraryVolumesReport {
     /// computer finds the library on it. Absent until it was looked at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_drive_marker: Option<MainDriveMarker>,
+    /// The ID of the volume that is open by itself, without the library it
+    /// belongs to (ADR 0019 §4). It is the only entry in `volumes` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_alone: Option<String>,
 }
 
 /// What a found folder holds.
@@ -427,6 +443,12 @@ pub struct FoundVolume {
     pub payload_bytes: Option<u64>,
     /// Whether `open_found_library_volume` can show what is inside.
     pub can_open: bool,
+    /// It is one volume of a library, with its own records in `root`.
+    /// `register_library_volume` can add it to this library, and Pumas can
+    /// open it by itself. Both look through the whole drive first and may
+    /// still refuse it with a reason.
+    #[serde(default)]
+    pub is_volume: bool,
     pub code: FoundVolumeCode,
     /// What was found and, when it cannot be opened, why.
     pub reason: String,
@@ -646,6 +668,24 @@ pub enum RegisterVolumeOutcome {
     },
 }
 
+/// Whether a volume can be opened by itself, without the library it belongs
+/// to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum CheckVolumeOutcome {
+    Ready {
+        volume_id: String,
+        label: String,
+        /// The folder holding `.pumas-volume`, to start Pumas with.
+        root: String,
+    },
+    Refused {
+        code: VolumeRefusalCode,
+        reason: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
@@ -657,6 +697,67 @@ pub enum UnregisterVolumeOutcome {
         code: VolumeRefusalCode,
         reason: String,
     },
+}
+
+/// A model that keeps files elsewhere when its volume is forgotten.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct KeptModel {
+    pub model_id: String,
+    /// What it keeps, for people.
+    pub reason: String,
+}
+
+/// The volume that is being forgotten, while a model that was only there is
+/// deleted.
+#[derive(Debug, Clone)]
+pub(crate) struct ForgottenVolume {
+    pub(crate) volume_id: String,
+    /// The details of the model are saved here before it goes.
+    pub(crate) saved: std::path::PathBuf,
+}
+
+/// Forgetting a volume that is not coming back (ADR 0019 §3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum ForgetVolumeOutcome {
+    /// Nothing was changed. Ask the person, and call again with
+    /// `confirmation` when they agree. It is good for what is listed here
+    /// only: when that has changed since, the answer is this one again.
+    NeedsConfirmation {
+        volume_id: String,
+        confirmation: String,
+        /// What will happen, for people.
+        warning: String,
+        /// Models that are removed from the library: all their files are on
+        /// the volume.
+        removed: Vec<String>,
+        /// Models that stay, with the files they have elsewhere.
+        kept: Vec<KeptModel>,
+    },
+    Forgotten {
+        volume_id: String,
+        removed: Vec<String>,
+        kept: Vec<KeptModel>,
+        /// Where the records and small files of the removed models are kept.
+        /// Absent when nothing was saved, now or by an earlier attempt.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        saved_to: Option<String>,
+    },
+    Refused {
+        code: VolumeRefusalCode,
+        reason: String,
+    },
+}
+
+impl From<VolumeRefusal> for ForgetVolumeOutcome {
+    fn from(refusal: VolumeRefusal) -> Self {
+        Self::Refused {
+            code: refusal.code,
+            reason: refusal.reason,
+        }
+    }
 }
 
 /// Whose records stay when a volume went another way than this library knows.

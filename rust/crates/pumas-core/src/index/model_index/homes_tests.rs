@@ -89,9 +89,10 @@ impl Fixture {
     /// Give the volume the records of `id` and make it the home.
     fn settle_in(&self, id: &str) {
         let library = &self.volume.library;
-        self.main.copy_records_to(id, VOLUME, library).unwrap();
+        let copied = self.main.copy_records_to(id, VOLUME, library).unwrap();
+        let place = Self::place(id);
         self.main
-            .enter_home(&Self::place(id), library, |_, _| Ok(()))
+            .enter_home(&place, library, Some(&copied), |_| Ok(()), |_, _| Ok(()))
             .unwrap();
     }
 
@@ -255,14 +256,73 @@ fn a_home_changed_elsewhere_is_read_before_it_is_written() {
 fn an_edit_between_copying_and_entering_the_home_goes_along() {
     let fixture = Fixture::new();
     let (id, library) = ("llm/a/local", &fixture.volume.library);
-    fixture.main.copy_records_to(id, VOLUME, library).unwrap();
+    let copied = fixture.main.copy_records_to(id, VOLUME, library).unwrap();
     fixture.main.set_link_exclusion(id, "late", true).unwrap();
     fixture
         .main
-        .enter_home(&Fixture::place(id), library, |_, _| Ok(()))
+        .enter_home(
+            &Fixture::place(id),
+            library,
+            Some(&copied),
+            |_| panic!("the home did not change"),
+            |_, _| Ok(()),
+        )
         .unwrap();
     assert!(fixture.main.is_link_excluded(id, "late").unwrap());
     fixture.agree(id);
+}
+
+/// The drive was elsewhere between copying and entering. What was changed
+/// there stays, also when this library has read, or forgotten, that change.
+#[test]
+fn an_edit_elsewhere_between_copying_and_entering_the_home_stays() {
+    let id = "llm/a/local";
+    for own_edit in [false, true] {
+        for knows in ["the change", "nothing", "an older change"] {
+            let fixture = Fixture::new();
+            let library = &fixture.volume.library;
+            let main = &fixture.main;
+            let copied = main.copy_records_to(id, VOLUME, library).unwrap();
+            if own_edit {
+                main.set_link_exclusion(id, "own", true).unwrap();
+            }
+            let elsewhere =
+                ModelIndex::new(fixture.temp.path().join("b").join(INDEX_FILENAME)).unwrap();
+            elsewhere.raise_to_homes_schema().unwrap();
+            elsewhere.install_home_volumes(fixture.volume.clone());
+            elsewhere
+                .take_home_records(VOLUME, library, &[Fixture::place(id)], |_, _| Ok(()))
+                .unwrap();
+            elsewhere.set_link_exclusion(id, "other", true).unwrap();
+            match knows {
+                "the change" => {
+                    main.take_home_records(VOLUME, library, &[], |_, _| Ok(()))
+                        .unwrap();
+                }
+                "nothing" => main.forget_volume_changes(VOLUME).unwrap(),
+                _ => {}
+            }
+            let mut kept = None;
+            main.enter_home(
+                &Fixture::place(id),
+                library,
+                Some(&copied),
+                |mine| {
+                    kept = Some(mine.to_string());
+                    Ok(())
+                },
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            assert!(main.is_link_excluded(id, "other").unwrap(), "{knows}");
+            assert_eq!(
+                kept.is_some_and(|kept| kept.contains("\"own\"")),
+                own_edit,
+                "{knows}"
+            );
+            fixture.agree(id);
+        }
+    }
 }
 
 #[test]

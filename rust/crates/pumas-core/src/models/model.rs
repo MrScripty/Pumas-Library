@@ -922,6 +922,13 @@ pub struct ModelDownloadProgress {
     /// restart.
     #[serde(default)]
     pub notices: Vec<String>,
+    /// The library volume its files go to. `None` for the main drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_id: Option<String>,
+    /// Why the download waits for that volume. It goes on by itself when the
+    /// volume is back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_volume: Option<String>,
 }
 
 impl ModelDownloadProgress {
@@ -1290,6 +1297,8 @@ mod tests {
                     next_retry_delay_seconds: None,
                     error: None,
                     notices: Vec::new(),
+                    volume_id: None,
+                    waiting_for_volume: None,
                 }],
             },
             stale_cursor: false,

@@ -186,6 +186,7 @@ async fn load_model_count(
 /// This is the full set of subsystems that were previously fields on `PumasApi`.
 /// Wrapped in `Arc` so it can be shared with the IPC server dispatch.
 pub(crate) struct PrimaryState {
+    pub(crate) launcher_root: PathBuf,
     pub(crate) _state: Arc<RwLock<ApiState>>,
     pub(crate) network_manager: Arc<network::NetworkManager>,
     pub(crate) process_manager: Arc<RwLock<Option<process::ProcessManager>>>,
@@ -1584,6 +1585,7 @@ impl PrimaryState {
         )));
         let provider_registry = crate::providers::ProviderRegistry::builtin();
         Arc::new(Self {
+            launcher_root: root.to_path_buf(),
             _state: Arc::new(RwLock::new(ApiState {
                 background_fetch_completed: false,
             })),
@@ -1675,13 +1677,7 @@ impl PrimaryState {
 }
 
 pub(super) fn launcher_root_from_primary(primary: &PrimaryState) -> PathBuf {
-    primary
-        .model_library
-        .library_root()
-        .parent()
-        .and_then(Path::parent)
-        .unwrap_or_else(|| primary.model_library.library_root())
-        .to_path_buf()
+    primary.launcher_root.clone()
 }
 
 fn validate_local_client_connection_token(

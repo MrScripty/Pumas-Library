@@ -536,7 +536,11 @@ at startup or when its volume returns. A placed payload is removed only
 when no link in the library points into it. A volume belongs to one library;
 `register_library_volume(path, label, take_over)` adopts a volume of a library
 that cannot be checked only with `take_over`, and never one its owner still
-uses. See [ADR 0013](../../../docs/adr/0013-library-volumes.md).
+uses. A volume that this library never had is looked through first
+(`check_library_volume(folder)` does only that), and its records come with it.
+`PumasApi::builder(root).with_library_volume(folder)` opens one volume without
+the library it belongs to. See
+[ADR 0013](../../../docs/adr/0013-library-volumes.md).
 
 A change of a model's records is stored in the database of its home first
 (`ModelIndex::commit_records`), then in the primary volume's. While the home is
@@ -547,6 +551,18 @@ here. If it holds other records than the ones this library knows, as after
 restoring an older copy of the drive, nothing on it changes until a person
 calls `choose_library_volume_records(volume_id, keep)`. See
 [ADR 0019](../../../docs/adr/0019-self-contained-library-volumes.md).
+
+`forget_library_volume(volume_id, confirmation)` is for a drive that is not
+coming back. Without the confirmation it changes nothing and says which models
+go and which stay with files they have elsewhere. It is refused while the drive
+is connected, settles moves that wait for it, and writes nothing on it.
+
+`start_hf_download_to(request, volume_id)` downloads straight to a volume, through
+the same pipeline. It is refused before anything is downloaded when the volume
+cannot take the model, or when the library has it already, with
+`PumasError::VolumeRefused` and its code. The download waits
+while its drive is away (`waiting_for_volume` in its progress) and goes on by
+itself. The model is listed when all of its files are verified.
 
 `start_library_volume_search(source)` looks for library drives this library
 does not use, now and whenever a drive is connected, and writes the marker at

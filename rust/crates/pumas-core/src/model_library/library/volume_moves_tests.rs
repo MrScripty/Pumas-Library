@@ -189,7 +189,7 @@ async fn moves_refuse_with_codes_and_reasons() {
     // Free space is checked against the bytes to copy, with both numbers.
     let refusal = insufficient_space(&fixture.drive, u64::MAX, "Second drive").unwrap();
     assert_eq!(refusal.code, VolumeRefusalCode::InsufficientSpace);
-    assert!(refusal.reason.contains("free") && refusal.reason.contains("needs"));
+    assert!(refusal.reason.contains("free") && refusal.reason.contains("needed"));
     assert!(insufficient_space(&fixture.drive, 1, "Second drive").is_none());
 
     // An offline volume is refused with its reason.
@@ -873,7 +873,11 @@ async fn a_volume_cannot_be_unregistered_during_a_move() {
     let outcome = Arc::new(StdMutex::new(None));
     let (seen, volume_id) = (outcome.clone(), volume.clone());
     fixture.library.set_before_switch(Box::new(move |library| {
-        *seen.lock().unwrap() = Some(library.unregister_library_volume_sync(&volume_id).unwrap());
+        *seen.lock().unwrap() = Some(
+            library
+                .unregister_library_volume_sync(&volume_id, false)
+                .unwrap(),
+        );
     }));
     let status = move_and_wait(&fixture.library, MODEL, &volume).await;
     assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
@@ -1073,6 +1077,35 @@ async fn a_move_back_never_loses_a_file_that_only_the_copy_has() {
     assert_eq!(payload_count(&fixture.drive), 0);
 }
 
+/// While the files of a v0.9.0 copy are compared, which can take long, a
+/// person puts another version in place of one that was read already, edits a
+/// note, or adds one.
+#[tokio::test]
+async fn a_file_put_into_the_copy_while_a_move_back_ends_is_kept() {
+    for name in ["b.gguf", "notes.txt", "todo.txt"] {
+        let fixture = fixture().await;
+        let volume = register(&fixture).await;
+        let dir = add_model(&fixture.library, MODEL, &["a.gguf", "b.gguf"]).await;
+        place_as_v0_9(&fixture, MODEL, &volume);
+        let copy = std::fs::canonicalize(dir.join("b.gguf")).unwrap();
+        let file = copy.with_file_name(name);
+        std::fs::write(dir.join("notes.txt"), "both").unwrap();
+        std::fs::write(copy.with_file_name("notes.txt"), "both").unwrap();
+        let content = vec![7; weights("b.gguf").len()];
+        let (place, other) = (file.clone(), content.clone());
+        *lock(&fixture.library.volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "copy: files compared" {
+                let _ = std::fs::remove_file(&place);
+                std::fs::write(&place, &other).unwrap();
+            }
+        }));
+        move_and_wait(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
+        *lock(&fixture.library.volumes.at_step) = None;
+        assert_eq!(std::fs::read(&file).unwrap(), content, "{name}");
+        assert_complete(&dir, &["a.gguf", "b.gguf"]);
+    }
+}
+
 /// A file that appears in the copy during the move stays too, and the model
 /// goes to no other volume before that is settled.
 #[tokio::test]
@@ -1123,6 +1156,19 @@ async fn an_undone_move_of_v0_9_keeps_the_copy_of_a_missing_original() {
     restart(&mut fixture).await;
     assert_eq!(std::fs::read(&copy).unwrap(), weights("b.gguf"));
     std::fs::copy(&copy, dir.join("b.gguf")).unwrap();
+    // A note is put there while the files are compared.
+    let note = copy.with_file_name("todo.txt");
+    let place = note.clone();
+    *lock(&fixture.library.volumes.at_step) = Some(Arc::new(move |step: &str| {
+        if step == "copy: files compared" {
+            std::fs::write(&place, "mine").unwrap();
+        }
+    }));
+    fixture.library.find_library_volumes().await.unwrap();
+    fixture.library.recover_volume_moves().await.unwrap();
+    *lock(&fixture.library.volumes.at_step) = None;
+    assert_eq!(std::fs::read(&note).unwrap(), b"mine");
+    std::fs::remove_file(&note).unwrap();
     restart(&mut fixture).await;
     assert_eq!(payload_count(&fixture.drive), 0);
     assert_complete(&dir, &["a.gguf", "b.gguf"]);
@@ -1139,9 +1185,17 @@ async fn a_move_back_keeps_the_last_copy_of_a_small_file() {
     let payload = place_as_v0_9(&fixture, MODEL, &volume);
     let folder = payloads_root(&fixture.drive.canonicalize().unwrap()).join(&payload);
     let mut settled = Settled::default();
-    complete(&dir, &folder, &mut settled).unwrap();
+    complete(&dir, &folder, &mut settled, None).unwrap();
     settled.write(&fixture.library_root, &payload).unwrap();
     let config = std::fs::read(dir.join("config.json")).unwrap();
+    // One that was edited there since is set aside.
+    std::fs::write(folder.join("config.json"), "edited there").unwrap();
+    let aside = fixture.library_root.join("aside");
+    complete(&dir, &folder, &mut settled, Some(&aside)).unwrap();
+    assert_eq!(std::fs::read(folder.join("config.json")).unwrap(), config);
+    let edited = std::fs::read(aside.join("config.json")).unwrap();
+    assert_eq!(edited, b"edited there");
+    settled.write(&fixture.library_root, &payload).unwrap();
     std::fs::remove_file(dir.join("config.json")).unwrap();
     let (_, reason) = refused(&fixture.library, MODEL, PRIMARY_VOLUME_ID).await;
     assert!(reason.contains("config.json"), "{reason}");

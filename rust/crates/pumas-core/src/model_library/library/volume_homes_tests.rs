@@ -161,7 +161,7 @@ pub(super) fn both_agree(library: &ModelLibrary, root: &Path, model_id: &str) {
     let mut details: Value = crate::metadata::atomic_read_json(&main.join(METADATA))
         .unwrap()
         .unwrap();
-    crate::index::portable_metadata(model_id, &main, &mut details);
+    crate::index::portable_metadata(model_id, &mut details);
     let there: Value = crate::metadata::atomic_read_json(&home.join(METADATA))
         .unwrap()
         .unwrap();
@@ -403,12 +403,14 @@ async fn nothing_is_written_while_a_move_back_waits_in_the_middle_of_its_switch(
         .set_volume_crash_point(Some((JournalPhase::Switching, 1)));
     let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
     assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
-    edit_elsewhere(&homed.root(), MODEL, "edited elsewhere");
-    homed.library().read_volumes(true).unwrap();
     let mut record = homed.library().index().get(MODEL).unwrap().unwrap();
     record.metadata["notes"] = "by background work".into();
     let refused = homed.library().index().upsert(&record).unwrap_err();
     assert!(refused.to_string().contains("being switched"), "{refused}");
+    edit_elsewhere(&homed.root(), MODEL, "edited elsewhere");
+    homed.library().read_volumes(true).unwrap();
+    let refused = homed.library().index().upsert(&record).unwrap_err();
+    assert!(refused.to_string().contains("not finished"), "{refused}");
     homed.note("by a person").await.unwrap_err();
     assert!(kept_there(&homed).contains("edited elsewhere"));
 
@@ -989,6 +991,233 @@ async fn a_deletion_stopped_at_every_step_is_finished() {
     }
 }
 
+/// The drive is pulled out while a model is deleted, and another library lists
+/// that model again. It stays, whatever this library has read since.
+#[tokio::test]
+async fn a_deleted_model_that_is_used_elsewhere_since_is_kept() {
+    for reads_first in [false, true] {
+        let mut homed = Homed::new().await;
+        let database = |root: &Path| {
+            crate::index::ModelIndex::new(volume_library(root).join(INDEX_FILENAME)).unwrap()
+        };
+        let mut record = database(&homed.root()).get(MODEL).unwrap().unwrap();
+        let (drive, away) = (homed.fixture.drive.clone(), homed.away());
+        *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "edit: home committed" {
+                std::fs::rename(&drive, &away).unwrap();
+            }
+        }));
+        homed.library().delete_model(MODEL, false).await.unwrap();
+        *lock(&homed.library().volumes.at_step) = None;
+        assert!(homed.library().index().get(MODEL).unwrap().is_none());
+        assert_eq!(homed.library().volumes.journals.list().unwrap().len(), 1);
+
+        record.metadata["notes"] = "used elsewhere".into();
+        database(&homed.away())
+            .change_as_another_library(&record)
+            .unwrap();
+        homed.plug_in();
+        if reads_first {
+            homed
+                .library()
+                .index()
+                .take_home_records(
+                    &homed.volume,
+                    &volume_library(&homed.root()),
+                    &[],
+                    |_, _| Ok(()),
+                )
+                .unwrap();
+        }
+        restart(&mut homed.fixture).await;
+        homed.library().read_volumes(true).unwrap();
+        assert!(homed.library().volumes.journals.list().unwrap().is_empty());
+        reads_whole(&homed.home(), "at home");
+        reads_whole(&homed.dir, "in the library");
+        assert_eq!(homed.details().notes.as_deref(), Some("used elsewhere"));
+        homed.agree();
+    }
+}
+
+/// A move out stopped when the folder was at home, and the drive went to
+/// another computer. What was edited there is not replaced by older records.
+#[tokio::test]
+async fn an_edit_elsewhere_of_a_model_half_moved_out_is_kept() {
+    for forgets in [false, true] {
+        let mut fixture = fixture().await;
+        let volume = register(&fixture).await;
+        let dir = add_model(&fixture.library, MODEL, &FILES).await;
+        *lock(&fixture.library.volumes.stop_at) = Some("move out: folder renamed".into());
+        let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+        assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+        let root = fixture.drive.canonicalize().unwrap();
+        edit_elsewhere(&root, MODEL, "edited elsewhere");
+        let index = fixture.library.index();
+        if forgets {
+            index.forget_volume_changes(&volume).unwrap();
+        } else {
+            index
+                .take_home_records(&volume, &volume_library(&root), &[], |_, _| Ok(()))
+                .unwrap();
+        }
+        restart(&mut fixture).await;
+        fixture.library.read_volumes(true).unwrap();
+        let row = fixture.library.index().get(MODEL).unwrap().unwrap();
+        assert_eq!(row.metadata["notes"], "edited elsewhere");
+        reads_whole(&dir, "after the restart");
+        both_agree(&fixture.library, &root, MODEL);
+    }
+}
+
+/// After a move back stopped before its home was removed, a person put another
+/// version, with an older time, in place of the file on the main drive, or of
+/// the whole folder.
+#[tokio::test]
+async fn a_home_stays_when_the_file_on_the_main_drive_is_another_version() {
+    for whole_folder in [false, true] {
+        let mut homed = Homed::new().await;
+        // Made before the move, as the times of a restored backup are.
+        let other = homed.fixture.library_root.with_file_name("other");
+        let content = vec![7; weights(FILES[0]).len()];
+        std::fs::create_dir_all(other.join("sub")).unwrap();
+        std::fs::write(other.join(FILES[0]), &content).unwrap();
+        std::fs::write(other.join(FILES[1]), weights(FILES[1])).unwrap();
+        homed
+            .library()
+            .set_volume_crash_point(Some((JournalPhase::Cleaning, 0)));
+        let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+        let file = homed.dir.join(FILES[0]);
+        if whole_folder {
+            std::fs::copy(homed.dir.join(METADATA), other.join(METADATA)).unwrap();
+            std::fs::remove_dir_all(&homed.dir).unwrap();
+            std::fs::rename(&other, &homed.dir).unwrap();
+        } else {
+            std::fs::rename(other.join(FILES[0]), &file).unwrap();
+        }
+        restart(&mut homed.fixture).await;
+        assert_eq!(std::fs::read(&file).unwrap(), content);
+        let there = std::fs::read(homed.home().join(FILES[0])).unwrap();
+        assert_eq!(there, weights(FILES[0]), "{whole_folder}");
+    }
+}
+
+/// While a move back is finished, which can take long, a person puts another
+/// weight into the home. It is not removed with it.
+#[tokio::test]
+async fn a_weight_put_into_the_home_while_a_move_back_ends_is_kept() {
+    let mut homed = Homed::new().await;
+    let added = homed.home().join("added.gguf");
+    let place = added.clone();
+    *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+        if step == "move back: home listed" {
+            std::fs::write(&place, "added").unwrap();
+        }
+    }));
+    move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    *lock(&homed.library().volumes.at_step) = None;
+    assert_eq!(std::fs::read(&added).unwrap(), b"added");
+    reads_whole(&homed.dir, "moved back");
+    // It goes along the next time.
+    restart(&mut homed.fixture).await;
+    let main = homed.dir.join("added.gguf");
+    assert!(is_regular(&main));
+    assert_eq!(std::fs::read(&main).unwrap(), b"added");
+    assert!(!homed.home().exists());
+}
+
+/// While a move back is finished, which can take long, a person puts another
+/// version in place of a weight that was read already, on either side. Both
+/// versions are kept.
+#[tokio::test]
+async fn a_weight_replaced_on_either_side_while_a_move_back_ends_is_kept() {
+    for at_home in [true, false] {
+        let mut homed = Homed::new().await;
+        let file = if at_home {
+            homed.home().join(FILES[0])
+        } else {
+            homed.dir.join(FILES[0])
+        };
+        let content = vec![7; weights(FILES[0]).len()];
+        let (place, other) = (file.clone(), content.clone());
+        *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "move back: home listed" {
+                std::fs::remove_file(&place).unwrap();
+                std::fs::write(&place, &other).unwrap();
+            }
+        }));
+        move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        *lock(&homed.library().volumes.at_step) = None;
+        let kept = |homed: &Homed, when: &str| {
+            let mut both = [
+                std::fs::read(homed.home().join(FILES[0])).unwrap(),
+                std::fs::read(homed.dir.join(FILES[0])).unwrap(),
+            ];
+            if !at_home {
+                both.reverse();
+            }
+            assert_eq!(both[0], content, "{when}, at home: {at_home}");
+            assert_eq!(both[1], weights(FILES[0]), "{when}, at home: {at_home}");
+        };
+        kept(&homed, "after the move");
+        restart(&mut homed.fixture).await;
+        kept(&homed, "after a restart");
+    }
+}
+
+/// A note in the home is edited after it was compared. The edit is kept.
+#[tokio::test]
+async fn a_note_edited_in_the_home_while_a_move_back_ends_is_kept() {
+    let mut homed = Homed::new().await;
+    let note = homed.home().join("notes.txt");
+    std::fs::write(&note, "both").unwrap();
+    std::fs::write(homed.dir.join("notes.txt"), "both").unwrap();
+    let place = note.clone();
+    *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+        if step == "move back: files settled" {
+            std::fs::write(&place, "edited").unwrap();
+        }
+    }));
+    move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    *lock(&homed.library().volumes.at_step) = None;
+    assert_eq!(std::fs::read(&note).unwrap(), b"edited");
+    // The next time the main drive's stays in use, and this one is set aside.
+    restart(&mut homed.fixture).await;
+    assert!(!homed.home().exists());
+    let aside =
+        crate::model_library::volumes::homes::replaced_dir(&homed.fixture.library_root, MODEL);
+    assert_eq!(std::fs::read(aside.join("notes.txt")).unwrap(), b"edited");
+}
+
+/// The drive's copy was changed, in the same size, before the originals were
+/// replaced by links to it. They are the only ones of their version.
+#[tokio::test]
+async fn an_original_whose_copy_was_changed_stays() {
+    let mut fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &FILES).await;
+    *lock(&fixture.library.volumes.stop_at) = Some("move out: home entered".into());
+    let status = move_and_wait(&fixture.library, MODEL, &volume).await;
+    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+    let copy = home_dir(&fixture.drive.canonicalize().unwrap(), MODEL).join(FILES[0]);
+    let retrained = vec![7; weights(FILES[0]).len()];
+    std::fs::write(&copy, &retrained).unwrap();
+    restart(&mut fixture).await;
+    assert_eq!(std::fs::read(&copy).unwrap(), retrained);
+    let original = std::fs::read(dir.join(FILES[0])).unwrap();
+    assert_eq!(original, weights(FILES[0]));
+    assert!(is_link(&dir.join(FILES[1])));
+    let report = fixture.library.list_library_volumes().await.unwrap();
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.code == LibraryVolumeIssueCode::FilesDiffer),
+        "{:?}",
+        report.issues
+    );
+}
+
 #[tokio::test]
 async fn an_unused_volume_can_be_removed_and_leaves_nothing_behind() {
     let homed = Homed::new().await;
@@ -1376,6 +1605,128 @@ async fn an_original_stays_when_its_copy_was_taken_away() {
     look_after(&homed);
     assert!(is_link(&added), "copied again");
     assert_eq!(std::fs::read(&added).unwrap(), b"all of it");
+}
+
+/// Another version, of the same size, takes the place of the copy on the drive
+/// after it was compared. The original is not replaced by a link to it.
+#[tokio::test]
+async fn an_original_stays_when_its_copy_was_replaced() {
+    let content = vec![7; weights(FILES[0]).len()];
+    let replace_at = |library: &ModelLibrary, step: &'static str, path: PathBuf| {
+        let content = content.clone();
+        *lock(&library.volumes.at_step) = Some(Arc::new(move |now: &str| {
+            if now == step {
+                std::fs::remove_file(&path).unwrap();
+                std::fs::write(&path, &content).unwrap();
+            }
+        }));
+    };
+    // While a model moves out.
+    let fixture = fixture().await;
+    let volume = register(&fixture).await;
+    let dir = add_model(&fixture.library, MODEL, &FILES).await;
+    let copy = home_dir(&fixture.drive.canonicalize().unwrap(), MODEL).join(FILES[0]);
+    replace_at(&fixture.library, "move out: home entered", copy.clone());
+    move_and_wait(&fixture.library, MODEL, &volume).await;
+    *lock(&fixture.library.volumes.at_step) = None;
+    fixture.library.recover_volume_moves().await.unwrap();
+    reads_whole(&dir, "after the move");
+    assert!(is_regular(&dir.join(FILES[0])));
+    assert_eq!(std::fs::read(&copy).unwrap(), content);
+
+    // While both sides are compared.
+    let homed = Homed::new().await;
+    let original = homed.dir.join(FILES[0]);
+    std::fs::remove_file(&original).unwrap();
+    put_weight(&original, &weights(FILES[0]));
+    let copy = homed.home().join(FILES[0]);
+    replace_at(homed.library(), "edit: files compared", copy.clone());
+    read_again(&homed);
+    look_after(&homed);
+    *lock(&homed.library().volumes.at_step) = None;
+    look_after(&homed);
+    assert!(is_regular(&original));
+    assert_eq!(std::fs::read(&original).unwrap(), weights(FILES[0]));
+    assert_eq!(std::fs::read(&copy).unwrap(), content);
+}
+
+/// A model is deleted while its drive is away, and a person puts a file into
+/// its folder there without Pumas, with the older time that copying keeps.
+/// The folder waits for a person.
+#[tokio::test]
+async fn a_file_put_into_the_folder_of_a_deleted_model_is_kept() {
+    let mut homed = Homed::new().await;
+    let (drive, away) = (homed.fixture.drive.clone(), homed.away());
+    *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+        if step == "edit: home committed" {
+            std::fs::rename(&drive, &away).unwrap();
+        }
+    }));
+    homed.library().delete_model(MODEL, false).await.unwrap();
+    *lock(&homed.library().volumes.at_step) = None;
+    let mine = home_dir(&homed.away(), MODEL).join("mine.txt");
+    put_weight(&mine, b"mine");
+    // As Windows sees it, or Linux on exFAT: only the older time of writing.
+    let journal = homed.library().volumes.journals.list().unwrap().remove(0);
+    assert!(!homed
+        .library()
+        .volumes
+        .journals
+        .written_since(&journal, &mine));
+    homed.plug_in();
+    restart(&mut homed.fixture).await;
+    let mine = homed.home().join("mine.txt");
+    assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+    let report = homed.library().list_library_volumes().await.unwrap();
+    assert!(format!("{report:?}").contains("mine.txt"), "{report:?}");
+    std::fs::remove_file(&mine).unwrap();
+    restart(&mut homed.fixture).await;
+    assert!(!homed.home().exists());
+    assert!(homed.codes().await.is_empty());
+}
+
+/// A deletion stopped before the folder on the drive was removed. What was in
+/// it then goes when it is finished. Another version of a weight, with an older
+/// time, stays, and so does a file that comes while the folder is looked at.
+#[tokio::test]
+async fn a_late_deletion_removes_only_what_was_there() {
+    for (replaced, added) in [(false, false), (true, false), (false, true)] {
+        let mut homed = Homed::new().await;
+        // Put there by hand, and in no record.
+        std::fs::write(homed.home().join("todo.txt"), "mine").unwrap();
+        let (drive, away) = (homed.fixture.drive.clone(), homed.away());
+        *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "edit: home committed" {
+                std::fs::rename(&drive, &away).unwrap();
+            }
+        }));
+        homed.library().delete_model(MODEL, false).await.unwrap();
+        *lock(&homed.library().volumes.at_step) = None;
+        let other = vec![7; weights(FILES[0]).len()];
+        if replaced {
+            put_weight(&home_dir(&homed.away(), MODEL).join(FILES[0]), &other);
+        }
+        homed.plug_in();
+        if added {
+            let place = homed.home().join("late.txt");
+            *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+                if step == "copy: files compared" {
+                    std::fs::write(&place, "late").unwrap();
+                }
+            }));
+            homed.library().recover_volume_moves().await.unwrap();
+            *lock(&homed.library().volumes.at_step) = None;
+            let late = homed.home().join("late.txt");
+            assert_eq!(std::fs::read(&late).unwrap(), b"late");
+            std::fs::remove_file(&late).unwrap();
+        }
+        restart(&mut homed.fixture).await;
+        assert_eq!(homed.home().exists(), replaced);
+        if replaced {
+            let kept = std::fs::read(homed.home().join(FILES[0])).unwrap();
+            assert_eq!(kept, other);
+        }
+    }
 }
 
 #[tokio::test]

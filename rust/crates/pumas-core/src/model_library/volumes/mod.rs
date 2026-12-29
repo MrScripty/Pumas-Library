@@ -15,11 +15,13 @@
 //! - [`look`] owns reading a drive that was found, not added (ADR 0019 §8).
 //! - [`finder`] owns the search for such drives and what it found.
 //! - [`drive_lock`] owns the lock on a marked folder.
+//! - [`alone`] owns opening a volume without the library it belongs to.
 //! - [`main_drive`] owns the marker at the top of the library's own drive.
 //!
 //! The library-facing orchestration (held mutation, recovery, projection)
 //! lives with `ModelLibrary` in `library/volumes.rs`.
 
+pub(crate) mod alone;
 pub(crate) mod drive_lock;
 pub(crate) mod filesystem;
 pub(crate) mod finder;
@@ -53,6 +55,9 @@ pub(crate) const VOLUME_LIBRARY_DIR: &str = "library";
 pub(crate) const INDEX_FILENAME: &str = "models.db";
 /// Move journals under [`LIBRARY_STATE_DIR`].
 pub(crate) const MOVES_DIR: &str = "moves";
+/// Under [`LIBRARY_STATE_DIR`]: the records and small files of the models that
+/// went with a forgotten volume.
+pub(crate) const FORGOTTEN_DIR: &str = "forgotten";
 /// The registration file under [`LIBRARY_STATE_DIR`].
 pub(crate) const REGISTRY_FILENAME: &str = "volumes.json";
 /// The marker naming a volume, under [`VOLUME_STATE_DIR`].

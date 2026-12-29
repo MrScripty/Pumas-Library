@@ -139,7 +139,7 @@ describe('mounted demand-only HF details', () => {
     expect(mocks.start).not.toHaveBeenCalled();
     await act(async () => { release(details('Second')); });
     fireEvent.click(await within(menu).findByRole('button', { name: /Q4_K_M/ }));
-    await waitFor(() => expect(mocks.admit).toHaveBeenCalledWith('acme/Second', 'acme', 'Second', 'llm', 'text-generation', null, 'https://huggingface.co/acme/Second', 'Q4_K_M', null));
+    await waitFor(() => expect(mocks.admit).toHaveBeenCalledWith('acme/Second', 'acme', 'Second', 'llm', 'text-generation', null, 'https://huggingface.co/acme/Second', 'Q4_K_M', null, null));
     expect(mocks.details).toHaveBeenCalledTimes(1);
   });
   it('shows a failed selected lookup, blocks download choices and retries only on explicit click', async () => {

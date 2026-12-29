@@ -29,7 +29,7 @@ pub(crate) const MANIFEST_VERSION: u32 = 1;
 /// additional volume can be mapped back to its models without the primary
 /// volume.
 pub(crate) const PAYLOAD_RECORD: &str = ".pumas-payload.json";
-const COPY_BUFFER: usize = 1 << 20;
+pub(super) const COPY_BUFFER: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -70,7 +70,9 @@ pub(crate) struct ManifestFile {
     pub size: u64,
     pub sha256: String,
     /// The identity of the file that was copied, so recovery replaces only
-    /// that very file (unix; absent elsewhere and in older records).
+    /// that very file (unix; absent elsewhere and in older records). In the
+    /// journal of a deletion, of the file in the folder that is removed; its
+    /// content is not read then, so `sha256` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<FileIdentity>,
     /// Its name in the copy, when the library has it under another one.
@@ -94,6 +96,17 @@ pub(crate) struct FileIdentity {
     pub ino: u64,
     pub ctime: i64,
     pub ctime_nsec: i64,
+}
+
+impl FileIdentity {
+    /// Whether both are the same file of one volume, which the caller knows
+    /// is the same. The device number is another one after each connection.
+    pub(crate) fn same_on_volume(&self, other: &Self) -> bool {
+        Self {
+            dev: other.dev,
+            ..*self
+        } == *other
+    }
 }
 
 /// The identity of the file `metadata` describes, where the platform has one.
@@ -135,12 +148,30 @@ pub(crate) struct MoveJournal {
     /// The model was deleted since, so what the move left goes with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_deleted: bool,
+    /// The fingerprint of the records that were copied to the volume. What is
+    /// there under another one was changed elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub records: Option<String>,
     pub phase: JournalPhase,
-    /// Files and their verified hashes; empty until the copy is verified.
+    /// Files and their verified hashes. A move back lists each one when its
+    /// copy is finished; others are empty until the whole copy is verified.
     #[serde(default)]
     pub files: Vec<ManifestFile>,
+    /// The file that a move back is copying now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copying: Option<Copying>,
     pub bytes_total: u64,
     pub started_at: String,
+}
+
+/// A file as it was when its copy began. While it still is, the copy holds
+/// nothing else, however far it came.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Copying {
+    pub relative: PathBuf,
+    /// Its name in the copy on the volume.
+    pub there: PathBuf,
+    pub before: super::homes::Seen,
 }
 
 impl MoveJournal {
@@ -246,6 +277,55 @@ impl JournalStore {
         }
     }
 
+    /// Whether the file at `path` was written, or put there, after `journal`
+    /// was written. A file that was copied there with its time of writing is
+    /// told by its time of change, which only Unix has.
+    pub(crate) fn changed_since(&self, journal: &MoveJournal, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (Ok(journal), Ok(now)) = (
+                std::fs::metadata(self.journal_path(&journal.move_id)),
+                std::fs::symlink_metadata(path),
+            ) else {
+                return true;
+            };
+            let written = (journal.mtime(), journal.mtime_nsec());
+            (now.mtime(), now.mtime_nsec()) > written || (now.ctime(), now.ctime_nsec()) > written
+        }
+        #[cfg(not(unix))]
+        self.written_since(journal, path)
+    }
+
+    /// Whether nobody can have put another file at `path`, on the drive of
+    /// the journals, since `journal` was written. A file that was moved there
+    /// keeps an older time of writing; only Unix tells when that happened. A
+    /// folder that was moved there says so itself, and its files do not.
+    pub(crate) fn untouched_since(&self, journal: &MoveJournal, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(journal) = std::fs::metadata(self.journal_path(&journal.move_id)) else {
+                return false;
+            };
+            let written = (journal.mtime(), journal.mtime_nsec());
+            let library = self.state_dir.parent();
+            path.ancestors()
+                .take_while(|step| Some(*step) != library)
+                .all(|step| {
+                    std::fs::symlink_metadata(step).is_ok_and(|now| {
+                        (now.ctime(), now.ctime_nsec()) <= written
+                            && (now.mtime(), now.mtime_nsec()) <= written
+                    })
+                })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (journal, path);
+            false
+        }
+    }
+
     pub(crate) fn remove(&self, move_id: &str) -> Result<()> {
         remove_file_if_present(&self.journal_path(move_id))?;
         sync_dir(&self.moves_dir())
@@ -343,8 +423,10 @@ pub(crate) fn new_journal(
         payload_id: payload_id.to_string(),
         home: false,
         model_deleted: false,
+        records: None,
         phase: JournalPhase::Copying,
         files: Vec::new(),
+        copying: None,
         bytes_total,
         started_at: chrono::Utc::now().to_rfc3339(),
     }

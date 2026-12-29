@@ -109,6 +109,10 @@ pub(super) async fn status_response(
 
 /// Reasons for degraded subsystems that the user should see in status.
 pub(super) fn degraded_notices(primary: &PrimaryState) -> Vec<String> {
+    // Asked for by whoever opened the volume, and in the volumes report.
+    if primary.model_library.open_alone_reason().is_some() {
+        return Vec::new();
+    }
     primary
         .hf_client
         .as_ref()

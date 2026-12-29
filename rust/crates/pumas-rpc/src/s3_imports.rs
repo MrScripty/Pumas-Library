@@ -90,6 +90,8 @@ struct Current {
 }
 struct Inner {
     sender: Option<mpsc::Sender<Job>>,
+    /// Why this library takes no imports, when it does not.
+    refused: Option<String>,
     current: Option<Current>,
     discovery: Option<discovery::CurrentDiscovery>,
 }
@@ -110,6 +112,7 @@ impl S3Imports {
         (
             Self(Arc::new(Mutex::new(Inner {
                 sender: Some(sender),
+                refused: None,
                 current: None,
                 discovery: None,
             }))),
@@ -120,9 +123,16 @@ impl S3Imports {
     pub(crate) fn unavailable() -> Self {
         Self(Arc::new(Mutex::new(Inner {
             sender: None,
+            refused: None,
             current: None,
             discovery: None,
         })))
+    }
+    /// Refuse every import for `reason`.
+    pub(crate) fn refuse(&self, reason: String) {
+        if let Ok(mut state) = self.0.lock() {
+            state.refused = Some(reason);
+        }
     }
     pub(crate) fn admit(&self, request: S3ImportParams) -> Result<S3ImportOutcome> {
         if let Err(error) = request.validate().and_then(|()| {
@@ -342,6 +352,14 @@ impl S3Imports {
             });
         }
         let mut state = self.0.lock().map_err(|_| unavailable())?;
+        if let Some(reason) = &state.refused {
+            return Ok(S3ImportOutcome::Rejected {
+                error: PublicError {
+                    message: std::borrow::Cow::Owned(crate::public_text::public_reason(reason)),
+                    ..s3_conflict()
+                },
+            });
+        }
         let Some(sender) = state.sender.as_ref() else {
             return Ok(S3ImportOutcome::Unavailable);
         };

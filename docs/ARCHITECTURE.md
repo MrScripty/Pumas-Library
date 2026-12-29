@@ -97,6 +97,7 @@ Important launcher-root paths are:
 | `shared-resources/models/models.db` | SQLite model index and durable update feed |
 | `shared-resources/models/.pumas-volumes/` | Library volume registrations, move journals and placed-payload manifests |
 | `<volume>/.pumas-volume/` | A registered volume's marker, placed payloads and copies in progress |
+| `launcher-data/library-volumes/<volume id>/` | App links made while that volume was open by itself |
 | `<top of the library's drive>/.pumas-volume/volume.json` | Where the library is on that drive, so another computer finds it |
 | `shared-resources/cache/search.sqlite` | Hugging Face search cache |
 | `launcher-data/cache/` | Download and runtime cache state |
@@ -157,6 +158,10 @@ each weight file, so the model's ID, links and runtime routes do not change.
 A change is stored in the home first, and refused with the reason while the
 home is away; the model stays listed. `ModelIndex::commit_records` is the one
 place that writes records. Moves are journaled and recovered at startup.
+A download can go straight to a volume: the download pipeline writes into a
+folder there, and the finished model gets its home by a rename.
+A drive that is gone for good is forgotten on request: its models leave the list
+and their details are saved on the primary volume.
 v0.9.0 kept only the weights on a volume; Pumas completes those models by
 itself, in the background. See [ADR 0013](adr/0013-library-volumes.md) and
 [ADR 0019](adr/0019-self-contained-library-volumes.md).

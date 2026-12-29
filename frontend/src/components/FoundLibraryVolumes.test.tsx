@@ -21,12 +21,12 @@ const OWNER = '/home/other/pumas/shared-resources/models';
 const placed: FoundVolume = {
   found_id: 'placed', label: 'Old drive', root: '/media/old-drive', kind: 'placed_files',
   volume_id: '2f0d9a55-7c1b-4f0e-8a83-5f6b1c2d3e4f', owner: { library_root: OWNER, this_library: false },
-  model_count: 1, payload_bytes: 3 * 1024 ** 3, can_open: true, code: 'ready',
+  model_count: 1, payload_bytes: 3 * 1024 ** 3, can_open: true, is_volume: false, code: 'ready',
   reason: `Files of 1 model that belong to the Pumas library in ${OWNER}`, dismissed: false,
 };
 
 const damaged: FoundVolume = {
-  found_id: 'damaged', label: 'Stick', root: '/media/stick', can_open: false, code: 'marker_damaged',
+  found_id: 'damaged', label: 'Stick', root: '/media/stick', can_open: false, is_volume: false, code: 'marker_damaged',
   reason: '/media/stick/.pumas-volume/volume.json is not a marker Pumas writes', dismissed: false,
 };
 

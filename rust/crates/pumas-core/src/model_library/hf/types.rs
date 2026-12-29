@@ -4,7 +4,10 @@
 //! and helper functions shared between search, download, and metadata operations.
 
 use crate::model_library::artifact_identity::DownloadRevision;
-use crate::model_library::download_store::PersistedDownload;
+use crate::model_library::download_recovery::DestinationIdentity;
+use crate::model_library::download_store::{
+    DownloadVolume, PersistedDestinationIdentity, PersistedDownload,
+};
 use crate::model_library::types::{DownloadRequest, DownloadStatus};
 use crate::model_library::DownloadRecoveryDestination;
 use crate::models::HuggingFaceEvidence;
@@ -19,32 +22,106 @@ use std::sync::Arc;
 pub(super) enum DownloadDestination {
     Managed(DownloadRecoveryDestination),
     Recovery(DownloadRecoveryDestination),
+    /// On a library volume. Only a running download holds its folder open, so
+    /// that the drive can be removed and come back in another place.
+    Volume(VolumeDestination),
+}
+
+/// Where a download on a library volume goes, without access to it.
+#[derive(Clone, Debug)]
+pub(super) struct VolumeDestination {
+    pub(super) volume: DownloadVolume,
+    pub(super) recorded: PersistedDestinationIdentity,
+    identity: DestinationIdentity,
+    /// Where its folder was last.
+    path: PathBuf,
+}
+
+impl VolumeDestination {
+    pub(super) fn new(
+        volume: DownloadVolume,
+        recorded: PersistedDestinationIdentity,
+        path: PathBuf,
+    ) -> crate::Result<Self> {
+        Ok(Self {
+            identity: DestinationIdentity::of_recorded(&recorded)?,
+            volume,
+            recorded,
+            path,
+        })
+    }
+
+    /// Its folder is opened by the operation that uses it, and this one did
+    /// not.
+    pub(super) fn not_open(&self) -> crate::PumasError {
+        crate::PumasError::Config {
+            message: format!(
+                "The download folder {} on a library volume is not open",
+                self.path.display()
+            ),
+        }
+    }
 }
 
 impl DownloadDestination {
-    pub(super) fn capability(&self) -> &DownloadRecoveryDestination {
+    /// What a download keeps of its open folder while it does not run.
+    pub(super) fn resting(opened: &DownloadRecoveryDestination) -> crate::Result<Self> {
+        Ok(match opened.volume() {
+            Some(volume) => Self::Volume(VolumeDestination::new(
+                volume.clone(),
+                opened.persisted_identity()?,
+                opened.display_path().to_path_buf(),
+            )?),
+            None => Self::Managed(opened.clone()),
+        })
+    }
+
+    /// The held folder. A volume's is opened by the operation that uses it.
+    pub(super) fn capability(&self) -> crate::Result<&DownloadRecoveryDestination> {
         match self {
-            Self::Managed(value) | Self::Recovery(value) => value,
+            Self::Managed(value) | Self::Recovery(value) => Ok(value),
+            Self::Volume(value) => Err(value.not_open()),
         }
     }
 
-    pub(super) fn identity(&self) -> crate::model_library::download_recovery::DestinationIdentity {
-        self.capability().identity()
+    pub(super) fn identity(&self) -> DestinationIdentity {
+        match self {
+            Self::Managed(value) | Self::Recovery(value) => value.identity(),
+            Self::Volume(value) => value.identity.clone(),
+        }
     }
 
-    pub(super) fn persisted_identity(
-        &self,
-    ) -> crate::Result<super::super::download_store::PersistedDestinationIdentity> {
-        self.capability().persisted_identity()
+    pub(super) fn persisted_identity(&self) -> crate::Result<PersistedDestinationIdentity> {
+        match self {
+            Self::Managed(value) | Self::Recovery(value) => value.persisted_identity(),
+            Self::Volume(value) => Ok(value.recorded.clone()),
+        }
     }
 
     pub(super) fn display_path(&self) -> &std::path::Path {
-        self.capability().display_path()
+        match self {
+            Self::Managed(value) | Self::Recovery(value) => value.display_path(),
+            Self::Volume(value) => &value.path,
+        }
+    }
+
+    pub(super) fn library_model_id(&self) -> String {
+        match self {
+            Self::Managed(value) | Self::Recovery(value) => value.library_model_id(),
+            Self::Volume(value) => value.volume.model_id.clone(),
+        }
+    }
+
+    pub(super) fn on_volume(&self) -> Option<&VolumeDestination> {
+        match self {
+            Self::Volume(value) => Some(value),
+            _ => None,
+        }
     }
 
     pub(super) fn domain(&self) -> super::lifecycle::DestinationDomain {
         match self {
-            Self::Managed(_) => super::lifecycle::DestinationDomain::Ambient,
+            Self::Managed(_) | Self::Volume(_) => super::lifecycle::DestinationDomain::Ambient,
             Self::Recovery(_) => super::lifecycle::DestinationDomain::Recovery,
         }
     }
@@ -153,6 +230,12 @@ pub(crate) struct DownloadState {
     /// they are kept with the saved download across pause, resume and
     /// restart.
     pub notices: Vec<String>,
+    /// The library volume it goes to, when that is not the main drive.
+    pub volume: Option<DownloadVolume>,
+    /// Why its volume could not be reached, when that stopped it. Also tells
+    /// that its file work failed for that reason.
+    /// [`DownloadState::goes_on_with_volume`] says whether it still waits.
+    pub waits_for_volume: Option<String>,
     /// Current retry attempt for the active file (1-based while retrying).
     pub retry_attempt: u32,
     /// Retry limit for the active file (`None` means unlimited).
@@ -215,10 +298,15 @@ impl std::fmt::Debug for DownloadState {
 }
 
 impl DownloadState {
-    pub(super) fn matches_destination(
-        &self,
-        identity: &crate::model_library::download_recovery::DestinationIdentity,
-    ) -> bool {
+    /// What a download waits for that goes on by itself when its volume is
+    /// back. One that a person paused waits for that person.
+    pub(super) fn goes_on_with_volume(&self) -> Option<&String> {
+        self.waits_for_volume
+            .as_ref()
+            .filter(|_| !self.pause_flag.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    pub(super) fn matches_destination(&self, identity: &DestinationIdentity) -> bool {
         self.destination
             .as_ref()
             .is_some_and(|destination| destination.identity() == *identity)
@@ -234,7 +322,10 @@ impl DownloadState {
     pub(super) fn make_managed_for_test(&mut self) {
         if let Some(destination) = self.destination.take() {
             self.destination = Some(DownloadDestination::Managed(
-                destination.capability().clone(),
+                destination
+                    .capability()
+                    .expect("a test holds its folder open")
+                    .clone(),
             ));
         }
     }
@@ -378,6 +469,8 @@ impl DownloadState {
             known_sha256: entry.known_sha256.clone(),
             huggingface_evidence: entry.huggingface_evidence.clone(),
             notices: entry.notices.clone(),
+            volume: entry.volume.clone(),
+            waits_for_volume: None,
         }
     }
 }

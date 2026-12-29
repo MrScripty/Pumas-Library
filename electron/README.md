@@ -264,7 +264,10 @@ vouch for. The presentation deadline is the backend's readiness deadline
 (`BACKEND_READINESS_TIMEOUT_MS`, 30 seconds, which also bounds the startup
 health check) plus 15 seconds, so a slow or hung backend ends startup with
 its own reason ("did not finish starting within 30 seconds") before the
-watchdog can replace it with the reasonless bridge-unavailable screen.
+watchdog can replace it with the reasonless bridge-unavailable screen. A start
+that opens a library volume by itself has `LIBRARY_VOLUME_READINESS_TIMEOUT_MS`
+(120 seconds), and may then stop and start the selected library. `startupLimitMs`
+adds these up, and the presentation deadline is that sum plus the 15 seconds.
 
 ## Sidecar and Events
 

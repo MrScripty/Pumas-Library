@@ -174,6 +174,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
   `remove_access_grant`, `check_access`, `set_access_settings`,
   `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
+- **Download to** another library drive (Find models). The files go straight to
+  that drive, with nothing on the main drive first. Pumas checks the space, the
+  drive and whether the library already has the model before it downloads. When
+  the drive is pulled out, the download waits, and goes on by itself when the
+  drive is back, also at another place. It also waits while another Pumas has the
+  drive open by itself, and that is not possible while the download runs.
+  `download_model_from_hf` and
+  `start_model_download_from_hf` take an optional `volume_id`. The progress of a
+  download has `volumeId`, and `waitingForVolume` with the reason. A start that a
+  volume refuses has the code in `volume_refusal`, as in the volume methods.
+- **Forget this drive** (Library maintenance → Library volumes) for a library
+  drive that is not coming back. It says first which models leave the library
+  and which stay with files they have elsewhere. It also settles moves that
+  waited for the drive and held their model, and keeps files that a move back had
+  already copied. The details of the models that go are saved in the library's
+  folder, and the app says where. Nothing on the drive is changed, and a
+  connected drive is refused. The new RPC method is `forget_library_volume`.
 - Pumas looks for library drives it does not use yet: at startup, on request and
   when a drive is connected. It offers them and never adds one by itself; a
   dismissed offer stays dismissed. A found library or v0.9.0 volume can be
@@ -237,6 +254,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Library volumes** shows how far the models of a drive are completed, why
   some wait, why a drive's models cannot be changed, and lets you choose
   between two sets of records of a returned drive.
+- A library volume can be used without the library it belongs to:
+  `pumas-rpc --library-volume <folder>`, or
+  `PumasApi::builder(root).with_library_volume(folder)`. Its models can be run,
+  edited, added and deleted, and its own library shows that when the drive is
+  back. The drive is looked through first and refused with a reason when
+  something in it leads elsewhere or is no file; `check_library_volume` does only that. While
+  it is open, no other Pumas on the computer writes to it. Settings, runtimes,
+  secrets and downloads stay with this computer.
+- `register_library_volume` adds a volume of another library with the details of
+  its models, once a person confirms it when that library cannot be checked
+  (`take_over`). `is_volume` says which found drives can be added or opened by
+  themselves.
+- **Found drives** has **Add to this library** and **Open by itself** for a drive
+  of another library. The second restarts Pumas with only that drive; a line at
+  the top says so and has **Open my library**. When the drive cannot be opened,
+  your own library opens and the line says why.
 
 ### Changed
 
@@ -275,6 +308,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- In a narrow window the page no longer gets wider than the window, which hid the
+  close button and the ends of lines.
+- Cancelling many downloads at the same time no longer fails when Pumas is busy.
+  Such a failure kept the library from changing anything else. The cancels wait
+  for their turn now, and one whose drive is pulled out meanwhile ends without
+  the drive.
 - The Sharing page asks for the models and request types to share before the
   enrolment form, and says there what is still missing before a code is sent.
   Enrolling with no request type allowed used to fail with "enrolment needs at

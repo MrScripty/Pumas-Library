@@ -1305,13 +1305,13 @@ async fn dispatch_admitted_command(
         RpcCommand::OpenUrl { url } => boxed(|| process::open_url(state, url))
             .await
             .map(RpcOutcome::OperationStatus),
-        RpcCommand::DownloadModelFromHf { request } => {
-            boxed(|| models::download_model_from_hf(state, request))
+        RpcCommand::DownloadModelFromHf { request, volume_id } => {
+            boxed(|| models::download_model_from_hf(state, request, volume_id))
                 .await
                 .map(RpcOutcome::DownloadStarted)
         }
-        RpcCommand::StartModelDownloadFromHf { request } => {
-            boxed(|| models::start_model_download_from_hf(state, request))
+        RpcCommand::StartModelDownloadFromHf { request, volume_id } => {
+            boxed(|| models::start_model_download_from_hf(state, request, volume_id))
                 .await
                 .map(RpcOutcome::DownloadStarted)
         }
@@ -1395,6 +1395,27 @@ async fn dispatch_admitted_command(
         .map(crate::contract::RegisterLibraryVolumeOutcome::new)
         .map(Box::new)
         .map(RpcOutcome::RegisterLibraryVolume),
+        RpcCommand::CheckLibraryVolume { path } => {
+            // It only reads, for as long as the drive takes; closing Pumas
+            // does not wait for it.
+            let shutdown = state.shutdown_request.clone();
+            let checked = async {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.requested() => {
+                        Ok(pumas_library::model_library::CheckVolumeOutcome::Refused {
+                            code: pumas_library::model_library::VolumeRefusalCode::VolumeOffline,
+                            reason: "Pumas is closing".into(),
+                        })
+                    }
+                    checked = state.api.check_library_volume(std::path::Path::new(&path)) => checked,
+                }
+            };
+            boxed(|| checked)
+                .await
+                .map(crate::contract::CheckLibraryVolumeOutcome::new)
+                .map(RpcOutcome::CheckLibraryVolume)
+        }
         RpcCommand::UnregisterLibraryVolume { volume_id } => {
             boxed(|| state.api.unregister_library_volume(&volume_id))
                 .await
@@ -1443,6 +1464,13 @@ async fn dispatch_admitted_command(
                 .map(Box::new)
                 .map(RpcOutcome::OpenFoundLibraryVolume)
         }
+        RpcCommand::ForgetLibraryVolume {
+            volume_id,
+            confirmation,
+        } => boxed(|| state.api.forget_library_volume(&volume_id, confirmation))
+            .await
+            .map(crate::contract::ForgetLibraryVolumeOutcome::new)
+            .map(RpcOutcome::ForgetLibraryVolume),
         RpcCommand::ChooseLibraryVolumeRecords { volume_id, keep } => {
             boxed(|| state.api.choose_library_volume_records(&volume_id, keep))
                 .await

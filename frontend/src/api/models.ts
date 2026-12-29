@@ -180,6 +180,10 @@ class ModelsAPI {
     return await this.getAPI().register_library_volume(path, label, takeOver);
   }
 
+  async checkLibraryVolume(path: string) {
+    return await this.getAPI().check_library_volume(path);
+  }
+
   async unregisterLibraryVolume(volumeId: string) {
     return await this.getAPI().unregister_library_volume(volumeId);
   }
@@ -191,6 +195,11 @@ class ModelsAPI {
 
   async cancelModelMove(modelId: string) {
     return await this.getAPI().cancel_model_move(modelId);
+  }
+
+  /** Asks first: only the `confirmation` of its reply makes it forget. */
+  async forgetLibraryVolume(volumeId: string, confirmation?: string) {
+    return await this.getAPI().forget_library_volume(volumeId, confirmation);
   }
 
   /** Settle whose records stay when a volume and the library went different ways. */

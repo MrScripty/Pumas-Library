@@ -219,7 +219,8 @@ pub(super) async fn start_hf_download(
         .hf_client
         .clone()
         .ok_or_else(hf_client_unavailable)?;
-    crate::PumasApi::start_hf_download_owned(primary.model_library.clone(), client, request).await
+    crate::PumasApi::start_hf_download_owned(primary.model_library.clone(), client, request, None)
+        .await
 }
 
 pub(super) async fn get_hf_download_progress(

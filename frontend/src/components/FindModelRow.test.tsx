@@ -326,6 +326,18 @@ describe('FindModelRow', () => {
     expect(props.onResumeDownload).toHaveBeenCalledTimes(2);
   });
 
+  it('says why a download waits for its drive', () => {
+    render(
+      <Row
+        props={callbacks()}
+        downloadStatus={status({ status: 'paused', waitingForVolume: 'Second drive is not connected' })}
+      />,
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Waiting for its drive: Second drive is not connected',
+    );
+  });
+
   it('names the artifacts downloading, the retry and the backend refusal with its way out', () => {
     const props = callbacks();
     render(

@@ -682,8 +682,13 @@ fn calculate_directory_size(path: &Path) -> u64 {
                     !crate::model_library::companion_files::is_reserved_model_path(&relative)
                 })
         })
-        .filter_map(|entry| entry.metadata().ok())
-        .filter(|metadata| metadata.is_file())
+        .filter(|entry| {
+            crate::model_library::volumes::placement::is_payload_file(
+                entry.path(),
+                entry.file_type(),
+            )
+        })
+        .filter_map(|entry| std::fs::metadata(entry.path()).ok())
         .map(|metadata| metadata.len())
         .sum()
 }

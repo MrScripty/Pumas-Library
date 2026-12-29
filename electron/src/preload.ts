@@ -25,7 +25,7 @@ import type {
 } from './launcher-root-recovery';
 import type { LauncherRootCommittedPresentation } from './window-presentation';
 import type { LibraryUpgradeConfirmation, LibraryUpgradeResult } from './library-upgrade-contract';
-import type { StaleInstanceReleaseConfirmation, StaleInstanceReleaseResult } from './desktop-contract';
+import type { LibraryVolumeOpenResult, StaleInstanceReleaseConfirmation, StaleInstanceReleaseResult } from './desktop-contract';
 import {
   decodeS3TransferRetryParams, type S3TransferRetryParams,
   decodeS3DiscoveryParams, decodeS3AuthenticatedDiscoveryParams,
@@ -78,6 +78,7 @@ import {
   decodeLauncherRootSelectionResult as decodeGeneratedLauncherRootSelectionResult,
   decodeLauncherRootStartupState as decodeGeneratedLauncherRootStartupState,
   decodeLibraryUpgradeResult as decodeGeneratedLibraryUpgradeResult,
+  decodeLibraryVolumeOpenResult,
   decodeStaleInstanceReleaseConfirmation,
   decodeStaleInstanceReleaseResult as decodeGeneratedStaleInstanceReleaseResult,
   type DecodeOutcome,
@@ -464,7 +465,8 @@ const electronAPI = {
     releaseDate?: string | null,
     downloadUrl?: string | null,
     quant?: string | null,
-    filenames?: string[] | null
+    filenames?: string[] | null,
+    volumeId?: string | null
   ) =>
     apiCall('start_model_download_from_hf', {
       repo_id: repoId,
@@ -476,6 +478,7 @@ const electronAPI = {
       download_url: downloadUrl,
       quant,
       filenames,
+      volume_id: volumeId,
     }),
   cancel_model_download: (downloadId: string) =>
     apiCall('cancel_model_download', { download_id: downloadId }),
@@ -689,6 +692,7 @@ const electronAPI = {
       label: label ?? undefined,
       take_over: takeOver === true ? true : undefined,
     }),
+  check_library_volume: (path: string) => apiCall('check_library_volume', { path }),
   unregister_library_volume: (volumeId: string) =>
     apiCall('unregister_library_volume', { volume_id: volumeId }),
   move_model_to_volume: async (modelId: string, volumeId: string) => {
@@ -700,6 +704,8 @@ const electronAPI = {
   },
   cancel_model_move: (modelId: string) =>
     apiCall('cancel_model_move', { model_id: modelId }),
+  forget_library_volume: (volumeId: string, confirmation?: string | null) =>
+    apiCall('forget_library_volume', { volume_id: volumeId, confirmation: confirmation ?? undefined }),
   choose_library_volume_records: (volumeId: string, keep: 'volume' | 'library') =>
     apiCall('choose_library_volume_records', { volume_id: volumeId, keep }),
   find_library_volumes: () => apiCall('find_library_volumes'),
@@ -827,6 +833,12 @@ const electronAPI = {
       await invokeMain('launcher:chooseLibraryRoot')
     );
   },
+
+  open_library_volume: async (folder: string | null): Promise<LibraryVolumeOpenResult> =>
+    decodeOrThrow(
+      decodeLibraryVolumeOpenResult(await invokeMain('launcher:openLibraryVolume', folder)),
+      'Invalid library volume result.'
+    ),
 
   open_active_install: (appId: string) => apiCall('open_active_install', { app_id: appId }),
 

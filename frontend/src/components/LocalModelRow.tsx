@@ -577,6 +577,9 @@ export function LocalModelRow({
       {!isReadOnly && rowState.partialError && !rowState.isDownloading && (
         <div className="row-extra note">{rowState.partialError}</div>
       )}
+      {!isReadOnly && rowState.isDownloading && model.downloadWaitingForVolume && (
+        <div className="row-extra note" role="status">Waiting for its drive: {model.downloadWaitingForVolume}</div>
+      )}
       {!isReadOnly && rowState.isDownloading && (model.downloadNotices?.length ?? 0) > 0 && (
         // Non-fatal events of the download, such as a file fetched whole.
         <ul className="row-extra note" aria-label={`${model.name} download notices`}>

@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { OpenedVolumeBanner } from './OpenedVolumeBanner';
 import { StatusNoticesBanner } from './StatusNoticesBanner';
 import { ModelImportDialog } from './ModelImportDialog';
 import { ModelImportDropZone } from './ModelImportDropZone';
@@ -98,6 +99,7 @@ export default function LibraryOnlyApp() {
         onClose={closeWindow}
       />
       <div className="notices">
+        <OpenedVolumeBanner />
         <StatusNoticesBanner notices={status?.notices ?? []} />
       </div>
       <Rail view={view} engines={[]} showEngines={false} ramTotalBytes={null} vramTotalBytes={null} onNavigate={setView} />

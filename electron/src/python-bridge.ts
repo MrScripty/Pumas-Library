@@ -39,6 +39,8 @@ export interface PythonBridgeOptions {
   rustBinaryPath: string;
   /** Launcher root directory */
   launcherRoot: string;
+  /** Library volume to open by itself, in place of the launcher root's library. */
+  libraryVolume?: string;
   /** Startup cancellation, shutdown RPC and natural-exit grace, including HTTP/core drain (default: 30 seconds). */
   shutdownGraceMs?: number;
   /** Time to observe exit after forced termination (default: 5 seconds). */
@@ -67,6 +69,23 @@ interface RPCResponse {
  * within this long, or startup fails with a typed reason.
  */
 export const BACKEND_READINESS_TIMEOUT_MS = 30_000;
+/**
+ * The same for a backend that opens a library volume by itself: it looks the
+ * whole drive through first, for up to 60 seconds, and waits up to 15 for
+ * another Pumas (`OPEN_LIMIT` and `PATIENCE` in the backend's `alone.rs`).
+ */
+export const LIBRARY_VOLUME_READINESS_TIMEOUT_MS = BACKEND_READINESS_TIMEOUT_MS + 90_000;
+export const SHUTDOWN_GRACE_MS = 30_000;
+export const SHUTDOWN_FORCE_WAIT_MS = 5_000;
+/**
+ * How long a start takes at most until it is ready or has failed. One with a
+ * library volume may stop, and start again with the selected library.
+ */
+export function startupLimitMs(libraryVolume: string | null): number {
+  return libraryVolume === null ? BACKEND_READINESS_TIMEOUT_MS
+    : LIBRARY_VOLUME_READINESS_TIMEOUT_MS + SHUTDOWN_GRACE_MS + SHUTDOWN_FORCE_WAIT_MS
+      + BACKEND_READINESS_TIMEOUT_MS;
+}
 /** Health checks run this long after the previous one settles. */
 export const HEALTH_CHECK_INTERVAL_MS = 30_000;
 /**
@@ -113,7 +132,13 @@ export function rpcRequestTimeoutMs(method: string): number {
   if (method === 'get_model_parts') return 900_000;
   // A slow drive, and a database that must be copied before it is read: the
   // backend gives up after five minutes and says why.
-  if (method === 'open_found_library_volume') return 330_000;
+  if (method === 'open_found_library_volume' || method === 'check_library_volume') return 330_000;
+  // The same look first, and then every model of the drive is added.
+  if (method === 'register_library_volume') return 900_000;
+  // It may wait for other work on the library, then read what a stopped move
+  // copied back, and save and delete one model after the other. The reply says
+  // where everything is; this deadline only bounds an abandoned call.
+  if (method === 'forget_library_volume') return 900_000;
   return 60_000;
 }
 
@@ -447,7 +472,8 @@ export class BackendReadyReader {
 }
 
 export class PythonBridge {
-  private options: Required<Omit<PythonBridgeOptions, 'timerController' | 'onReady' | 'onExit'>>;
+  private options: Required<Omit<PythonBridgeOptions, 'timerController' | 'onReady' | 'onExit' | 'libraryVolume'>>
+    & Pick<PythonBridgeOptions, 'libraryVolume'>;
   private timerController: PythonBridgeTimerController;
   private readonly lifecycleObserver: Pick<PythonBridgeOptions, 'onReady' | 'onExit'>;
   private process: ChildProcess | null = null;
@@ -486,8 +512,8 @@ export class PythonBridge {
     this.options = {
       autoRestart: true,
       maxRestarts: 3,
-      shutdownGraceMs: 30_000,
-      shutdownForceWaitMs: 5_000,
+      shutdownGraceMs: SHUTDOWN_GRACE_MS,
+      shutdownForceWaitMs: SHUTDOWN_FORCE_WAIT_MS,
       ...runtimeOptions,
     };
     for (const duration of [this.options.shutdownGraceMs, this.options.shutdownForceWaitMs]) {
@@ -568,6 +594,7 @@ export class PythonBridge {
         // process can take a port Electron chose and released (ELE-06).
         '--port', String(this.options.port || 0),
         '--launcher-root', this.options.launcherRoot,
+        ...(this.options.libraryVolume ? ['--library-volume', this.options.libraryVolume] : []),
         // stdin stays piped and is never written: when Electron dies the pipe
         // closes and the backend drains instead of orphaning (ELE-08).
         '--exit-on-stdin-eof',
@@ -581,6 +608,22 @@ export class PythonBridge {
         [LAUNCH_NONCE_ENV]: launchNonce,
       },
     };
+  }
+
+  /** The library volume a start opens by itself, or null. */
+  getLibraryVolume(): string | null {
+    return this.options.libraryVolume ?? null;
+  }
+
+  /** From the next start on, open the launcher root's own library. */
+  openOwnLibrary(): void {
+    this.options.libraryVolume = undefined;
+    // A backend stuck on a drive that hangs was told to end, and does so once
+    // the drive answers. It never came to the launcher root's library.
+    if (this.stopOperation?.settled && this.process && this.process === this.stopOperation.child) {
+      log.warn('The backend that opened a library volume has not ended yet');
+      this.process = null;
+    }
   }
 
   /**
@@ -750,14 +793,17 @@ export class PythonBridge {
   private async waitForReady(
     closedBeforeReady: Promise<never>,
     announced: Promise<number>,
-    timeout: number = BACKEND_READINESS_TIMEOUT_MS,
   ): Promise<void> {
+    const volume = this.options.libraryVolume !== undefined;
+    const timeout = volume ? LIBRARY_VOLUME_READINESS_TIMEOUT_MS : BACKEND_READINESS_TIMEOUT_MS;
     const startTime = Date.now();
     // The user sees this reason on the recovery screen, so it says what
     // happened rather than guessing at a cause.
     const notReady = () => new BackendStartupError(
       'backend-unavailable',
-      `The library backend did not finish starting within ${Math.round(timeout / 1000)} seconds.`
+      volume
+        ? `The drive did not answer within ${Math.round(timeout / 1000)} seconds.`
+        : `The library backend did not finish starting within ${Math.round(timeout / 1000)} seconds.`
     );
     // One deadline bounds the whole startup, a hung health request included,
     // so main can order its presentation watchdog after it.

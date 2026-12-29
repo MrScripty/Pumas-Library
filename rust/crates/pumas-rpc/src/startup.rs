@@ -156,9 +156,11 @@ pub(crate) async fn start(
             }
         }
     } else {
-        let api = with_plugin_providers(PumasApi::builder(&root).auto_create_dirs(true))
-            .build()
-            .await?;
+        let mut builder = PumasApi::builder(&root).auto_create_dirs(true);
+        if let Some(volume) = &args.library_volume {
+            builder = builder.with_library_volume(volume);
+        }
+        let api = with_plugin_providers(builder).build().await?;
         root = api.instance_description()?.library_root;
         api
     };

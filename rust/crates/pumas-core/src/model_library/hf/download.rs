@@ -1840,15 +1840,9 @@ impl PreparedDownloadTask {
             .await;
             return Err(error);
         }
-        let stage = match &self.volume {
+        let stage = match self.volume.clone() {
             Some(volume) if acquired == Some(true) => {
-                volume
-                    .stage(
-                        &task_context,
-                        &self.cancel_flag,
-                        &self.download_publications,
-                    )
-                    .await
+                self.look_how_far_it_is(&task_context, &volume).await
             }
             _ => Ok(VolumeDownloadStage::Transferring),
         };
@@ -1901,7 +1895,8 @@ impl PreparedDownloadTask {
                 Err(panic) => Err(panic),
             }
         } else if acquired == Some(true) {
-            AssertUnwindSafe(HuggingFaceClient::run_download(
+            let mut verified = None;
+            let transferred = AssertUnwindSafe(HuggingFaceClient::run_download(
                 self.client.clone(),
                 self.acquisition.clone(),
                 self.downloads.clone(),
@@ -1922,12 +1917,20 @@ impl PreparedDownloadTask {
                 self.destination_lock.clone(),
                 self.start_setup.take(),
                 self.persist_queued_status,
-                self.volume.clone(),
+                self.volume.as_ref().map(|_| &mut verified),
                 #[cfg(any(test, feature = "test-support"))]
                 self.download_base_url.clone(),
             ))
             .catch_unwind()
-            .await
+            .await;
+            match (transferred, verified) {
+                (Ok(Ok(())), Some(verified)) => {
+                    AssertUnwindSafe(self.finish_on_volume(&task_context, verified))
+                        .catch_unwind()
+                        .await
+                }
+                (transferred, _) => transferred,
+            }
         } else {
             Ok(Err(if acquired.is_none() {
                 PumasError::DownloadPaused
@@ -2218,6 +2221,46 @@ impl PreparedDownloadTask {
             &mut None,
         )
         .await
+    }
+
+    /// Close the folder of a download on a volume. Windows does not rename or
+    /// remove a folder while something in it is open.
+    fn close_folder(&mut self) -> Result<()> {
+        if let DownloadDestination::Managed(opened) = &self.destination {
+            self.destination = DownloadDestination::resting(opened)?;
+        }
+        Ok(())
+    }
+
+    async fn look_how_far_it_is(
+        &mut self,
+        context: &TaskContext,
+        volume: &VolumeTarget,
+    ) -> Result<VolumeDownloadStage> {
+        self.close_folder()?;
+        let stage = volume
+            .stage(context, &self.cancel_flag, &self.download_publications)
+            .await?;
+        if !matches!(stage, VolumeDownloadStage::Finished) {
+            self.destination = DownloadDestination::Managed(volume.open(context).await?);
+        }
+        Ok(stage)
+    }
+
+    async fn finish_on_volume(&mut self, context: &TaskContext, verified: Verified) -> Result<()> {
+        self.close_folder()?;
+        let volume = self.volume.as_ref().ok_or_else(|| PumasError::Config {
+            message: "Only a download to a volume is finished there".into(),
+        })?;
+        volume
+            .finish(
+                context,
+                &self.cancel_flag,
+                &self.download_publications,
+                verified,
+            )
+            .await?;
+        volume.settle(context, &self.download_id).await
     }
 
     /// A download that stopped while it was finishing can be cancelled again.
@@ -5261,7 +5304,7 @@ impl HuggingFaceClient {
         destination_lock: Arc<TokioMutex<()>>,
         start_setup: Option<DownloadStartSetup>,
         persist_queued_status: bool,
-        volume: Option<VolumeTarget>,
+        verified: Option<&mut Option<Verified>>,
         #[cfg(any(test, feature = "test-support"))] download_base_url: Option<String>,
     ) -> Result<()> {
         use crate::config::NetworkConfig;
@@ -5550,7 +5593,7 @@ impl HuggingFaceClient {
             if !aux_callback_fired && file_info.size.is_some() {
                 aux_callback_fired = true;
                 // A model on a volume gets its records when it is finished.
-                if volume.is_none()
+                if verified.is_none()
                     && (aux_complete_callback.is_some() || download_importer.is_some())
                 {
                     let info = {
@@ -5855,7 +5898,7 @@ impl HuggingFaceClient {
             info.download_request.bundle_format
                 == Some(crate::models::BundleFormat::DiffusersDirectory)
         });
-        if let Some(volume) = volume {
+        if let Some(verified) = verified {
             // Its files are not handed over before the model is at home, so
             // that a drive that goes meanwhile finds a download to resume.
             drop(operation);
@@ -5902,20 +5945,13 @@ impl HuggingFaceClient {
                 .unwrap_or_else(|never| match never {})?;
             destination.remove_marker(&task_context).await?;
             drop(destination_guard.take());
-            let revision = revision.clone();
-            volume
-                .finish(
-                    &task_context,
-                    &cancel_flag,
-                    &download_publications,
-                    Verified {
-                        fresh,
-                        info,
-                        revision,
-                    },
-                )
-                .await?;
-            return volume.settle(&task_context, download_id).await;
+            // The caller finishes it, after closing the folder.
+            *verified = Some(Verified {
+                fresh,
+                info,
+                revision: revision.clone(),
+            });
+            return Ok(());
         }
         let package_workspace = workspace.clone();
         let use_lease = acquisition
@@ -6352,7 +6388,7 @@ impl HuggingFaceClient {
                         }
                     }
                     let out_of_reach = volume_target.is_some() && opened.is_none();
-                    let cleanup_destination = opened.unwrap_or(cleanup_destination);
+                    let mut cleanup_destination = opened.unwrap_or(cleanup_destination);
                     let protected = async {
                         if out_of_reach {
                             return Ok(task_context.without_root_grant());
@@ -6436,6 +6472,13 @@ impl HuggingFaceClient {
                             filesystem_cleanup_failed = true;
                         }
                         if volume_target.is_some() {
+                            // Windows removes no folder that is open.
+                            if let Ok(closed) = cleanup_destination
+                                .capability()
+                                .and_then(DownloadDestination::resting)
+                            {
+                                cleanup_destination = closed;
+                            }
                             remove_empty_folders(&task_context, cleanup_destination.display_path()).await;
                         }
                         }

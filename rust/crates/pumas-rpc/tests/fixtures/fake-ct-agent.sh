@@ -11,6 +11,8 @@
 #   hold-configure   configure waits until a "configure-go" file appears
 #   enroll-fail      enroll fails with confirm_timeout
 #   enroll-refused   enroll fails with gateway_refused, before any confirmation
+#   enroll-complains enroll writes an error line, and then succeeds all the same
+#   enroll-stays     enroll creates "enrolled" once it has succeeded, and does not exit
 #   quiet            run writes no line that does not decode
 #   noise-first      run writes a line that does not decode before it connects
 #   already-serving  run stops at once with reason already_serving
@@ -64,7 +66,12 @@ case "$command" in
       while [ ! -e confirm ]; do sleep 0.05; done
     fi
     [ -n "$key" ] || { line error ',"error":"usage","message":"no engine key"'; exit 2; }
+    [ -e enroll-complains ] && line error ',"error":"slow","message":"nobody pressed Confirm yet"'
     line enrolled ",\"box\":\"testbox\",\"server\":\"$server\",\"api\":\"x\",\"config\":\"config.json\",\"box_token\":\"ctt_secret_token\""
+    if [ -e enroll-stays ]; then
+      : > enrolled
+      while :; do sleep 0.05; done
+    fi
     ;;
   configure)
     if [ -e hold-configure ]; then

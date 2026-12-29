@@ -1314,6 +1314,10 @@ impl Actor {
                 server,
             } => self.start_enrolment(invite_code, server).await,
             Command::CancelEnrollment => match self.enrol.as_mut() {
+                Some(enrol) if enrol.kept => Err(
+                    "this box is enrolled already; remove the enrolment once the connector has ended"
+                        .into(),
+                ),
                 Some(enrol) => {
                     enrol.cancelled = true;
                     enrol.child.kill();
@@ -1885,6 +1889,8 @@ impl Actor {
             missing: Vec::new(),
         };
         if enrol.kept {
+            // Its end may have noted once more what is past.
+            self.errors.over(About::Enrolment);
             return;
         }
         if enrol.cancelled {
@@ -2687,23 +2693,27 @@ impl Actor {
             cancel.store(true, Ordering::SeqCst);
         }
         if let Some(enrol) = self.enrol.as_mut() {
-            // One that has its token succeeded, and the code is used up.
-            enrol.cancelled = enrol.token.is_none();
             enrol.child.kill();
         }
         while let Some(enrol) = self.enrol.as_mut() {
-            let message = enrol.messages.recv().await;
-            if let Some(ChildMessage::NotEnded { reason }) = &message {
-                tracing::warn!(connector = %self.id, "{reason}");
+            match enrol.messages.recv().await {
+                // What cannot be ended does not hold up the quit.
+                Some(ChildMessage::NotEnded { reason }) => {
+                    tracing::warn!(connector = %self.id, "{reason}");
+                }
+                Some(ChildMessage::Exited { .. }) | None => {}
+                // The token may be among its last lines.
+                other => {
+                    self.on_enrol_message(other).await;
+                    continue;
+                }
             }
-            // What cannot be ended does not hold up the quit.
-            let done = matches!(
-                message,
-                Some(ChildMessage::Exited { .. } | ChildMessage::NotEnded { .. }) | None
-            );
-            if done {
-                self.finish_enrolment(None, None).await;
+            // The quit ends an attempt. One that has its token succeeded, and
+            // its code is used up.
+            if let Some(enrol) = self.enrol.as_mut() {
+                enrol.cancelled |= enrol.token.is_none();
             }
+            self.finish_enrolment(None, None).await;
         }
         self.stop(StopMode::Drain { signalled: false });
         while let Some(run) = self.run.as_mut() {

@@ -1275,6 +1275,7 @@ async fn an_enrolment_that_does_not_end_keeps_its_token_and_shows_no_code() {
 
     // Confirmed: it is enrolled whatever becomes of the process.
     std::fs::remove_file(harness.instance().join("enroll.pid")).unwrap();
+    std::fs::write(harness.instance().join("enroll-complains"), "").unwrap();
     enrol_with(&harness, "EXAMPLE2").await;
     let pid = cannot_end(&harness, "enroll").await;
     std::fs::write(harness.instance().join("confirm"), "").unwrap();
@@ -1282,7 +1283,10 @@ async fn an_enrolment_that_does_not_end_keeps_its_token_and_shows_no_code() {
     harness
         .wait("the token kept", |_| !harness.memory.services().is_empty())
         .await;
-    harness.command(Command::CancelEnrollment).await;
+    let outcome = harness.command(Command::CancelEnrollment).await;
+    assert_eq!(outcome["success"], false, "{outcome}");
+    let reason = outcome["reason"].as_str().unwrap();
+    assert!(reason.contains("enrolled already"), "{reason}");
     CANNOT_END.lock().unwrap().retain(|held| *held != pid);
     let enrolled = harness
         .wait("enrolment", |status| {
@@ -1291,6 +1295,29 @@ async fn an_enrolment_that_does_not_end_keeps_its_token_and_shows_no_code() {
         .await;
     assert_eq!(enrolled["enrolment"]["token"], "keychain", "{enrolled:#}");
     assert!(enrolled.get("last_error").is_none(), "{enrolled:#}");
+}
+
+/// Pumas quits when the box is enrolled and the program has not exited yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_keeps_an_enrolment_that_has_its_token() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    std::fs::create_dir_all(harness.instance()).unwrap();
+    std::fs::write(harness.instance().join("enroll-stays"), "").unwrap();
+    enrol_with(&harness, "EXAMPLE1").await;
+    harness
+        .wait("the token written", |_| {
+            harness.instance().join("enrolled").exists()
+        })
+        .await;
+    harness.restart().await;
+    let status = harness.status();
+    assert_eq!(status["enrolment"]["state"], "enrolled", "{status:#}");
+    assert_eq!(status["enrolment"]["token"], "keychain", "{status:#}");
 }
 
 /// The same for the one that configures: sharing goes on once it has ended,

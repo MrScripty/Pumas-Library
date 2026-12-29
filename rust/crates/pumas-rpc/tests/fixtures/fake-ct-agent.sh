@@ -12,6 +12,7 @@
 #   enroll-fail      enroll fails with confirm_timeout
 #   enroll-refused   enroll fails with gateway_refused, before any confirmation
 #   quiet            run writes no line that does not decode
+#   noise-first      run writes a line that does not decode before it connects
 #   already-serving  run stops at once with reason already_serving
 #   ignore-drain     run ignores every SIGTERM (drain.ignored), so only SIGKILL ends it
 #   crash            run exits 1 after connecting
@@ -92,6 +93,7 @@ case "$command" in
     fi
     trap 'line shutting_down ",\"mode\":\"abort\",\"in_flight\":0"; line stopped ",\"box\":\"testbox\",\"reason\":\"stopped\""; exit 0' INT
     line engine_detected ',"engine":{"name":"Pumas","url":"x"},"models":[],"capabilities":["chat"]'
+    [ -e noise-first ] && echo "not json"
     line connected ',"box":"testbox","api":"x","models":[]'
     if [ -e update-notice ]; then
       line update_notice ",\"level\":\"advisory\",\"code\":\"update_available\",\"latest_version\":\"2\",\"message\":\"$(cat update-notice)\",\"update_command\":\"ct-agent update\""

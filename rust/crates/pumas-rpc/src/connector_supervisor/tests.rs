@@ -1007,24 +1007,125 @@ async fn links_lead_to_the_server_this_box_is_enrolled_with() {
     assert_eq!(harness.status()["links"], before);
 }
 
-/// Issue #502: a code was refused, and the next one enrolled.
+/// Issue #502, as it happened: the gateway refuses a wrong code, a good one
+/// enrols, and sharing goes online. The refusal is over from the second
+/// attempt on, also after a restart of Pumas.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_code_is_not_shown_once_another_attempt_starts() {
+async fn a_refused_code_is_gone_for_good_once_a_good_one_enrols() {
     if !on_this_host() {
         return;
     }
+    let mut harness = refused_a_wrong_code().await;
+    let mut updates = harness.supervisor.subscribe();
+    let seen = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Ok(status) = updates.recv().await {
+            seen.push(serde_json::to_value(status).unwrap());
+        }
+        seen
+    });
+    std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();
+    enrol_with(&harness, "EXAMPLE2").await;
+    harness
+        .wait("awaiting", |status| {
+            status["state"]["state"] == "awaiting_confirmation"
+        })
+        .await;
+    std::fs::write(harness.instance().join("confirm"), "").unwrap();
+    share_until_online(&harness).await;
+    assert!(harness.status().get("last_error").is_none());
+
+    harness.restart().await;
+    let seen = tokio::time::timeout(Duration::from_secs(30), seen)
+        .await
+        .expect("the first supervisor is gone")
+        .unwrap();
+    let first = seen
+        .iter()
+        .position(|status| status["state"]["state"] == "awaiting_confirmation")
+        .expect("the second attempt was seen");
+    assert!(
+        seen.iter()
+            .any(|status| status["state"]["state"] == "online"),
+        "{seen:#?}"
+    );
+    for status in &seen[first..] {
+        assert!(status.get("last_error").is_none(), "{status:#}");
+    }
+    assert!(harness.status().get("last_error").is_none());
+    share_until_online(&harness).await;
+    let online = harness.status();
+    assert!(online.get("last_error").is_none(), "{online:#}");
+}
+
+/// The same, but between the two codes the settings can no longer be saved.
+/// That is still wrong while the box is online, so it stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_good_code_after_a_refused_one_leaves_an_error_about_something_still_wrong() {
+    use std::os::unix::fs::PermissionsExt;
+    if !on_this_host() {
+        return;
+    }
+    let harness = refused_a_wrong_code().await;
+    let writable = std::fs::metadata(&harness.dir).unwrap().permissions();
+    std::fs::set_permissions(&harness.dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    enrol_with(&harness, "EXAMPLE2").await;
+    harness
+        .wait("enrolment", |status| {
+            status["enrolment"]["state"] == "enrolled"
+        })
+        .await;
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: true,
+            abort: false,
+        })
+        .await;
+    assert_eq!(outcome["success"], false, "{outcome}");
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    let error = &online["last_error"];
+    assert_eq!(error["message"], outcome["reason"], "{online:#}");
+    assert!(error.get("code").is_none(), "{online:#}");
+
+    // Saving works again, so nothing is left, the refused code included.
+    std::fs::set_permissions(&harness.dir, writable).unwrap();
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness
+        .wait("the settings saved", |status| {
+            status.get("last_error").is_none()
+        })
+        .await;
+
+    // Nor does getting online end what was wrong just before it, such as a
+    // line Pumas cannot read.
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: false,
+            abort: true,
+        })
+        .await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    harness
+        .wait("stopped", |status| status["state"]["state"] == "stopped")
+        .await;
+    std::fs::write(harness.instance().join("noise-first"), "").unwrap();
+    share_until_online(&harness).await;
+    let online = harness.status();
+    assert!(online["last_error"]["message"].is_string(), "{online:#}");
+}
+
+/// A box whose first code the gateway refused, and which takes the next one.
+async fn refused_a_wrong_code() -> Harness {
     let harness = start(true);
     harness.accept_notice().await;
     harness.pick(&["llm/qwen/qwen3-8b"]).await;
     std::fs::create_dir_all(harness.instance()).unwrap();
     std::fs::write(harness.instance().join("quiet"), "").unwrap();
-    std::fs::write(harness.instance().join("enroll-refused"), "").unwrap();
-    harness
-        .command(Command::StartEnrollment {
-            invite_code: "EXAMPLE1".into(),
-            server: None,
-        })
-        .await;
+    let refuse = harness.instance().join("enroll-refused");
+    std::fs::write(&refuse, "").unwrap();
+    enrol_with(&harness, "EXAMPLE1").await;
     let refused = harness
         .wait("the refusal", |status| {
             status["last_error"]["code"] == "gateway_refused"
@@ -1035,32 +1136,30 @@ async fn a_refused_code_is_not_shown_once_another_attempt_starts() {
         reason.starts_with("unknown enrollment code. A code works only on the gateway"),
         "{reason}"
     );
-
-    std::fs::remove_file(harness.instance().join("enroll-refused")).unwrap();
-    std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();
+    std::fs::remove_file(refuse).unwrap();
     harness
+}
+
+async fn enrol_with(harness: &Harness, code: &str) {
+    let outcome = harness
         .command(Command::StartEnrollment {
-            invite_code: "EXAMPLE2".into(),
+            invite_code: code.into(),
             server: None,
         })
         .await;
-    let waiting = harness
-        .wait("awaiting", |status| {
-            status["state"]["state"] == "awaiting_confirmation"
-        })
-        .await;
-    assert!(waiting.get("last_error").is_none(), "{waiting:#}");
-    std::fs::write(harness.instance().join("confirm"), "").unwrap();
+    assert_eq!(outcome["success"], true, "{outcome}");
+}
+
+async fn share_until_online(harness: &Harness) {
     harness
         .wait("enrolment", |status| {
             status["enrolment"]["state"] == "enrolled"
         })
         .await;
     harness.share().await;
-    let online = harness
+    harness
         .wait("online", |status| status["state"]["state"] == "online")
         .await;
-    assert!(online.get("last_error").is_none(), "{online:#}");
 }
 
 /// Being online ends the error of getting there, and says nothing about

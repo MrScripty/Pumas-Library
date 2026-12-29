@@ -663,7 +663,9 @@ class Gateway:
         self.log_path = self.dir / "gateway.log"
         source = self.dir / "src"
         source.mkdir(parents=True, exist_ok=True)
-        git = ["git", "-c", "core.hooksPath=", "-C", str(source)]
+        # The gateway looks for "</title>\n" in its pages, so Git for Windows
+        # must not write them with CRLF.
+        git = ["git", "-c", "core.hooksPath=", "-c", "core.autocrlf=false", "-C", str(source)]
         for args in (
             ["init", "-q"],
             ["fetch", "-q", "--depth", "1", f"https://github.com/{repo}.git", commit],

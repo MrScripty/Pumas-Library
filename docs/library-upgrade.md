@@ -38,8 +38,8 @@ Connect the drive and open **Library maintenance → Library volumes**. Under
   and delete its models. When the drive is back at its own library, that library
   shows the changes. A model you deleted is reported there as gone, until you
   remove its entry. Downloads, S3 imports and moves are off meanwhile. If
-  other programs may use your models over the network, they reach those of the
-  drive now. **Open my library**, or the next start of Pumas, goes back.
+  other programs may use your models over the network, they can reach those of
+  the drive now. **Open my library**, or the next start of Pumas, goes back.
 - **Add to this library** makes it a drive of the library that is open. A drive
   belongs to one library at a time: where it came from, its models are listed but
   unavailable, until you add it there again.

@@ -10,7 +10,7 @@ use super::*;
 use crate::index::{ModelHome, ModelRecords, VolumeIndex};
 use crate::model_library::volumes::homes::{
     self, complete, copy_file, keep_records, make_parents, rename_folder, replaced_dir,
-    same_content, seen, settle, InPlaceOf, Seen, Use,
+    same_content, seen, settle, InPlaceOf, Stamp, Use,
 };
 
 impl ModelLibrary {
@@ -399,7 +399,15 @@ pub(super) fn two_versions(relative: &Path, model_id: &str) -> String {
 /// The weights of a move back on both sides, as they were before they were
 /// read. Reading takes long, and a person may put another version in place of
 /// one that was read already.
-pub(super) struct AsRead(BTreeMap<PathBuf, Option<Seen>>);
+pub(super) struct AsRead(BTreeMap<PathBuf, Option<Look>>);
+
+/// Size, time of writing and, on Unix, time of change. Without the number of
+/// the file: on FAT and exFAT, Linux may give it another one while it is read.
+type Look = (Stamp, Option<(i64, i64)>);
+
+fn look(path: &Path) -> Option<Look> {
+    seen(path).map(|(stamp, file)| (stamp, file.map(|file| (file.ctime, file.ctime_nsec))))
+}
 
 impl AsRead {
     /// Those of `journal`, and the ones `there` that the copy in `folder` has
@@ -430,7 +438,7 @@ impl AsRead {
 
     /// Pumas has just written the file at `path`.
     fn written(&mut self, path: PathBuf) {
-        let now = seen(&path);
+        let now = look(&path);
         self.0.insert(path, now);
     }
 
@@ -440,7 +448,7 @@ impl AsRead {
         let changed = self
             .0
             .iter()
-            .find(|(path, before)| seen(path) != **before)
+            .find(|(path, before)| look(path) != **before)
             .map(|(path, _)| path.clone())
             .or_else(|| {
                 weights(there)

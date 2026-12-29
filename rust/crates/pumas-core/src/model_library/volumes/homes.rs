@@ -145,6 +145,16 @@ pub(crate) struct ModelFiles {
     pub unfinished: bool,
 }
 
+impl ModelFiles {
+    /// Whether both list the same files, whatever these hold.
+    pub(crate) fn same_names(&self, other: &Self) -> bool {
+        self.regular == other.regular
+            && self.placed.keys().eq(other.placed.keys())
+            && self.foreign == other.foreign
+            && self.unfinished == other.unfinished
+    }
+}
+
 /// Names Pumas keeps for itself in a model folder. Its records are at the
 /// `top` only; a model may have files of those names further down.
 fn own_name(name: &str, top: bool) -> bool {

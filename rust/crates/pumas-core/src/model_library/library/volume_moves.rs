@@ -3116,13 +3116,22 @@ impl ModelLibrary {
                     ModelFiles::read(&folder)
                         .map_err(|error| PumasError::io_with_path(error, &folder))
                 };
-                let as_read = AsRead::of(journal, &folder, &list()?);
+                let before = list()?;
+                let as_read = AsRead::of(journal, &folder, &before);
                 self.require_moved_back(journal, &folder)?;
-                self.volumes.stop("move back: copy compared")?;
                 self.require_nothing_only_in_copy(journal, &folder, |file| {
                     journal.files.iter().any(|moved| moved.there() == file)
                 })?;
-                as_read.require_unchanged(&folder, &list()?)?;
+                self.volumes.stop("move back: files compared")?;
+                let now = list()?;
+                as_read.require_unchanged(&folder, &now)?;
+                if !now.same_names(&before) {
+                    return Err(PumasError::Other(format!(
+                        "a file was added to {0} or taken from it while Pumas compared the \
+                         files, so {0} is kept until they are compared again",
+                        folder.display()
+                    )));
+                }
             }
             remove_dir_if_present(&folder)?;
             sync_dir(&payloads_root(&root))?;

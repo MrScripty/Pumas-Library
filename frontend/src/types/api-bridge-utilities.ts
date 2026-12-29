@@ -9,6 +9,7 @@ import type {
   SetRemoteProviderParams,
   StaleInstanceReleaseConfirmation,
   StaleInstanceReleaseResult,
+  ConnectorEnrollmentCodeOutcome,
 } from '@pumas/desktop-contract';
 import type {
   AccessGrantResponse,
@@ -106,13 +107,21 @@ export interface DesktopBridgeUtilityAPI {
   get_connectors(): Promise<GetConnectorsResponse>;
   /** Each connector's status, or one connector's */
   get_connector_status(connectorId?: string): Promise<GetConnectorStatusResponse>;
-  /** Install the host variant's build: a published release (`version`, or the newest), or a build from its development source */
-  install_connector(connectorId: string, version?: string): Promise<ConnectorCommandResponse>;
-  /** Every published release of the connector, with why one cannot install here */
+  /** Install from one of the descriptor's `install_options` (`source`), or the default one; `version` picks a published release */
+  install_connector(connectorId: string, version?: string, source?: string): Promise<ConnectorCommandResponse>;
+  /** Go back to the install the current one replaced (`previous_install`) */
+  restore_connector_install(connectorId: string): Promise<ConnectorCommandResponse>;
+  /** What the default source offers now: its releases, or a download site's newest version (`offered`) */
   list_connector_versions(connectorId: string, forceRefresh?: boolean): Promise<ConnectorVersionsResponse>;
   /** The cloud models that can be shared through the connector, and what each provider needs first (ADR 0018) */
   list_connector_cloud_models(connectorId: string): Promise<ConnectorCloudModelsResponse>;
-  /** Enrol this box with the one-time code its network issues (and a server where allowed) */
+  /** What `start_connector_enrollment` would make of this text: the code, a whole command, or why neither */
+  read_connector_enrollment_code(
+    connectorId: string,
+    inviteCode: string,
+    server?: string,
+  ): Promise<ConnectorEnrollmentCodeOutcome>;
+  /** Enrol this box with the one-time code its network issues, or the whole command with it (and a server where allowed) */
   start_connector_enrollment(
     connectorId: string,
     inviteCode: string,

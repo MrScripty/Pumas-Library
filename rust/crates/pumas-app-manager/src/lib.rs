@@ -10,6 +10,7 @@
 //! - `version_manager` - Install, manage, and launch application versions
 
 pub mod api_proxy;
+mod executable_installs;
 pub mod release_binary;
 pub mod source_build;
 pub mod torch_client;

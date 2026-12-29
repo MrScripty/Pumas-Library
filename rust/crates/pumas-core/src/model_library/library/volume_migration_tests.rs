@@ -581,3 +581,35 @@ async fn a_weight_added_after_the_move_goes_along() {
     );
     old.done(&[MODEL, OTHER]);
 }
+
+/// A scan of v0.9.0 failed to move a model whose drive is away now. What is on
+/// the drive cannot be seen, so its claims stay until the drive is back.
+#[tokio::test]
+async fn a_drive_that_is_away_keeps_the_claims_of_a_failed_move() {
+    let old = Old::new().await;
+    let library = old.library();
+    let dir = old.fixture.library_root.join(MODEL);
+    library
+        .update_metadata(&dir, |metadata| metadata.family = Some("other".into()))
+        .await
+        .unwrap();
+    let wanted = "llm/other/tiny";
+    let claimed = || -> Vec<String> {
+        let claims = library.index().list_intent_model_deletion_claims().unwrap();
+        claims.into_iter().map(|claim| claim.model_id).collect()
+    };
+    for model_id in [MODEL, wanted] {
+        library
+            .index()
+            .claim_intent_model_deletion(model_id, uuid::Uuid::new_v4())
+            .unwrap();
+    }
+    let away = old.fixture.drive.with_file_name("drive-away");
+    std::fs::rename(&old.fixture.drive, &away).unwrap();
+    assert_eq!(library.reclassify_model(MODEL).await.unwrap(), None);
+    assert_eq!(claimed(), [MODEL, wanted]);
+    std::fs::rename(&away, &old.fixture.drive).unwrap();
+    let moved = library.reclassify_model(MODEL).await.unwrap();
+    assert_eq!(moved.as_deref(), Some(wanted));
+    assert!(claimed().is_empty());
+}

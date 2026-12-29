@@ -491,16 +491,29 @@ idle state, capacity or eligibility.
   repository and the exact commit, so the corresponding source of the
   running binary can always be found. Pumas's notices cover bundled code
   only, and no connector is bundled.
-- **Managed download.** Once upstream publishes checksummed releases, they
-  become a `github_release` source installed by `native_archive`, extended
-  for an asset that is the executable itself. Each asset is verified by its
-  digest, as ADR 0014 requires. The variants are Linux x86_64 and aarch64
-  and macOS on Apple Silicon. Windows is `out_of_scope`, with the reason
-  that Community Tokens publishes no Windows `ct-agent`. The gateway's
-  `/dl/` with its `SHA256SUMS` from the same server is not used, because the
-  digest and the binary come from one origin.
-- **Development source (until then).** A `git_source` on the owner's fork,
-  installed by `source_build`. ADR 0014 allows that because upstream
+- **Managed download** (amended 2026-12-28, owner decision 6). Pumas
+  installs the publisher's ready-made program, a `direct_download` source,
+  from one https directory that the manifest names. For Community Tokens
+  that is `https://communitytokens.org/dl/`. Pumas reads the directory's
+  checksum file, downloads the asset with bounded sizes and times and no
+  redirect to another host, and refuses it unless its SHA-256 matches.
+  - The checksum and the program come from one origin. The check catches a
+    broken or half-replaced download. It does not protect against a site
+    that was taken over, which is why this ADR first ruled the path out. It
+    is used now because the site is the network the user joins, and its own
+    `install.sh` relies on the same check. A `github_release` source
+    with checksummed releases is preferred once upstream publishes one.
+  - The version is what the program answers to `ct-agent version`. A new
+    program replaces the current one only once it has answered. The one
+    before it stays, and the user can go back to it. Pumas asks the site
+    only when an installed connector's page opens or the user asks, and
+    never updates by itself.
+  - The variants are Linux x86_64, macOS on Apple Silicon and Windows
+    x86_64. A platform where the program has not been run with Pumas is
+    `untested`: it is offered, with that reason shown.
+- **Development source.** Building from source stays a choice beside the
+  download. It began as a `git_source` on the owner's fork, installed by
+  `source_build`. ADR 0014 allows that because upstream
   publishes no binary with the needed flags.
   - The declared ref is listed at its head and fetched by commit. It is an
     integration branch of the six feature branches that the fork pushes for
@@ -642,6 +655,10 @@ real desktop and keychain is the owner's.
    revisited once a result path leaves nothing on disk.
 5. **Vouched-only.** `--vouched-only` is on by default, and the owner can
    turn it off.
+6. **Ready-made downloads (2026-12-28).** Pumas installs `ct-agent` from the
+   network's own `/dl/` path, on Linux, macOS and Windows, instead of
+   building it with git and Go
+   ([#501](https://github.com/MrScripty/Pumas-Library/issues/501)).
 
 ## Appendix A: Community Tokens manifest
 

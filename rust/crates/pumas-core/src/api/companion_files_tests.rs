@@ -49,7 +49,7 @@ impl Hub {
         );
         let task = tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
+                let Ok((mut socket, _)) = crate::test_http::accept(&listener).await else {
                     return;
                 };
                 let mut header = Vec::new();

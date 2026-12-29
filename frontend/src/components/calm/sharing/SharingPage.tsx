@@ -433,9 +433,10 @@ function provenanceText(install: Extract<ConnectorInstall, { state: 'installed' 
 }
 
 /** A newer or a ready-made program on the connector's site, installed only when asked. */
-function OfferedProgram({ descriptor, installed, busy, run }: {
+function OfferedProgram({ descriptor, installed, enrolled, busy, run }: {
   descriptor: ConnectorDescriptor;
   installed: ConnectorBuild;
+  enrolled: boolean;
   busy: boolean;
   run: Run;
 }) {
@@ -459,7 +460,7 @@ function OfferedProgram({ descriptor, installed, busy, run }: {
       <span>
         {downloaded
           ? `${name} is available. This one stays until the new one works, and you can go back to it.`
-          : `${name} is available ready-made. Your enrolment stays, and you can go back to this build.`}
+          : `${name} is available ready-made. ${enrolled ? 'Your enrolment stays, and you' : 'You'} can go back to this build.`}
       </span>
       <span className="msg-actions">
         <button
@@ -504,7 +505,7 @@ function LiveFacts({ descriptor, status, busy, run }: {
       )}
       {installed && install.state !== 'installing' && (
         <div className="page-notes">
-          <OfferedProgram descriptor={descriptor} installed={installed} busy={busy} run={run} />
+          <OfferedProgram descriptor={descriptor} installed={installed} enrolled={status.enrolment.state === 'enrolled'} busy={busy} run={run} />
         </div>
       )}
       <dl className="facts" data-testid="connector-status">

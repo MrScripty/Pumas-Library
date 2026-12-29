@@ -270,10 +270,12 @@ describe('SharingPage: install', () => {
   });
 
   it('offers the ready-made program to who has a build', async () => {
-    const { api } = installApi(status());
+    const { api, push } = installApi(status());
     api.list_connector_versions.mockResolvedValue({ success: true, versions: [], reason: null, offered: OFFER });
     render(<SharingPage libraryModels={models} />);
     const offer = await screen.findByTestId('connector-offer');
+    expect(offer).toHaveTextContent('available ready-made. You can go back to this build.');
+    push(status({ enrolment: { state: 'enrolled', server: 'https://communitytokens.org', box_name: 'testbox', enrolled_at: '2026-12-17T10:00:00Z', token: 'keychain' } }));
     expect(offer).toHaveTextContent('Your enrolment stays, and you can go back to this build.');
     fireEvent.click(within(offer).getByRole('button', { name: 'Use the ready-made one' }));
     expect(api.install_connector).toHaveBeenCalledWith('community-tokens');

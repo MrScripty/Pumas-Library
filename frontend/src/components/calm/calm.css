@@ -515,6 +515,8 @@
 .calm .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .calm .chips li { padding: 3px 10px; border-radius: 999px; background: var(--shelf); color: var(--text-2); font-size: 12.5px; }
 .calm .notice-points { list-style: disc; margin: 10px 0 0; padding-left: 20px; display: grid; gap: 4px; color: var(--text-2); font-size: 13px; }
+.calm form > .blockers { margin-bottom: 8px; }
+.calm form > .blockers + .note, .calm form > .note:first-child { margin-bottom: 12px; }
 .calm .steps { list-style: decimal; margin: 0 0 12px; padding-left: 22px; display: grid; gap: 3px; color: var(--text-2); font-size: 13px; }
 .calm .steps li::marker { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .calm .enrol-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
@@ -536,6 +538,7 @@
 .calm .field-value { justify-self: end; color: var(--text); font-variant-numeric: tabular-nums; }
 /* A connector's update builds in its version cell: the bar takes its own line. */
 .calm .fact dd:has(> .prog), .calm .fact dd:has(> .fact-actions) { flex-wrap: wrap; }
+.calm .fact dd:has(> .fact-actions) > .mono { max-width: calc(100% - 30px); white-space: normal; overflow-wrap: anywhere; }
 .calm .fact-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-left: -6px; }
 .calm .fact-actions:empty { display: none; }
 .calm .btn.slim { height: 24px; padding: 0 6px; }

@@ -185,6 +185,9 @@ export interface DesktopBridgeUtilityAPI {
   /** Whether requests with an endpoint key may have models loaded. */
   set_key_may_load(keyId: string, mayLoad: boolean): Promise<RequestSchedulerResponse>;
   cancel_waiting_request(id: number): Promise<RequestSchedulerResponse>;
+  /** Whether a model is never unloaded. */
+  set_model_pinned(modelId: string, pinned: boolean): Promise<RequestSchedulerResponse>;
+  end_model_lease(id: number): Promise<RequestSchedulerResponse>;
   /** Forget the settings a model was last started with on a profile. */
   forget_model_run(modelId: string, profileId: string): Promise<RequestSchedulerResponse>;
 

@@ -1126,6 +1126,45 @@ async fn a_weight_put_into_the_home_while_a_move_back_ends_is_kept() {
     assert!(!homed.home().exists());
 }
 
+/// While a move back is finished, which can take long, a person puts another
+/// version in place of a weight that was read already, on either side. Both
+/// versions are kept.
+#[tokio::test]
+async fn a_weight_replaced_on_either_side_while_a_move_back_ends_is_kept() {
+    for at_home in [true, false] {
+        let mut homed = Homed::new().await;
+        let file = if at_home {
+            homed.home().join(FILES[0])
+        } else {
+            homed.dir.join(FILES[0])
+        };
+        let content = vec![7; weights(FILES[0]).len()];
+        let (place, other) = (file.clone(), content.clone());
+        *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "move back: home listed" {
+                std::fs::remove_file(&place).unwrap();
+                std::fs::write(&place, &other).unwrap();
+            }
+        }));
+        move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        *lock(&homed.library().volumes.at_step) = None;
+        let kept = |homed: &Homed, when: &str| {
+            let mut both = [
+                std::fs::read(homed.home().join(FILES[0])).unwrap(),
+                std::fs::read(homed.dir.join(FILES[0])).unwrap(),
+            ];
+            if !at_home {
+                both.reverse();
+            }
+            assert_eq!(both[0], content, "{when}, at home: {at_home}");
+            assert_eq!(both[1], weights(FILES[0]), "{when}, at home: {at_home}");
+        };
+        kept(&homed, "after the move");
+        restart(&mut homed.fixture).await;
+        kept(&homed, "after a restart");
+    }
+}
+
 /// The drive's copy was changed, in the same size, before the originals were
 /// replaced by links to it. They are the only ones of their version.
 #[tokio::test]

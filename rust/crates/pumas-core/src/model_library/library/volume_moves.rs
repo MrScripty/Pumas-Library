@@ -42,6 +42,7 @@ use crate::model_library::volumes::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
+use volume_home_moves::AsRead;
 
 /// How long a switch waits between attempts to take the library lock.
 const SWITCH_RETRY: Duration = Duration::from_millis(250);
@@ -945,19 +946,14 @@ impl ModelLibrary {
     /// fail. Reports take the library lock only then, so polling during a
     /// long copy never contends with downloads.
     fn has_actionable_journal(&self, journals: &[MoveJournal]) -> Result<bool> {
-        let registry = self.volumes.registry();
-        let registered = registry.load()?;
+        self.volumes.registry().load()?;
         Ok(journals.iter().any(|journal| {
             if self.volumes.running_move(&journal.model_id).is_some()
                 || self.volumes.recently_failed(&journal.move_id)
             {
                 return false;
             }
-            !needs_volume(journal)
-                || registered
-                    .iter()
-                    .find(|volume| volume.volume_id == journal.volume_id)
-                    .is_some_and(|volume| registry.resolve(volume).online_root().is_some())
+            !needs_volume(journal) || self.volume_is_online(journal)
         }))
     }
 
@@ -2613,6 +2609,17 @@ impl ModelLibrary {
         }
     }
 
+    /// Whether the journal's volume is here, also at another place than when
+    /// the move began.
+    fn volume_is_online(&self, journal: &MoveJournal) -> bool {
+        let registry = self.volumes.registry();
+        registry
+            .find(&journal.volume_id)
+            .ok()
+            .flatten()
+            .is_some_and(|volume| registry.resolve(&volume).online_root().is_some())
+    }
+
     /// The registered volume's root now, when it is online at the root the
     /// move planned with.
     fn volume_still_online(&self, journal: &MoveJournal) -> std::result::Result<PathBuf, String> {
@@ -3105,10 +3112,17 @@ impl ModelLibrary {
             let folder = journal.copy().dir(&root);
             // Without the folder, a person has finished this.
             if folder.is_dir() && !journal.model_deleted {
+                let list = || {
+                    ModelFiles::read(&folder)
+                        .map_err(|error| PumasError::io_with_path(error, &folder))
+                };
+                let as_read = AsRead::of(journal, &folder, &list()?);
                 self.require_moved_back(journal, &folder)?;
+                self.volumes.stop("move back: copy compared")?;
                 self.require_nothing_only_in_copy(journal, &folder, |file| {
                     journal.files.iter().any(|moved| moved.there() == file)
                 })?;
+                as_read.require_unchanged(&folder, &list()?)?;
             }
             remove_dir_if_present(&folder)?;
             sync_dir(&payloads_root(&root))?;
@@ -3158,8 +3172,7 @@ impl ModelLibrary {
                     journal.move_id.clone(),
                     RecoveryFailure {
                         again_at: Instant::now() + RECOVERY_BACKOFF.max(wait),
-                        took_long: wait > RECOVERY_BACKOFF
-                            && self.volume_still_online(&journal).is_ok(),
+                        took_long: wait > RECOVERY_BACKOFF && self.volume_is_online(&journal),
                         reason: error.to_string(),
                     },
                 );

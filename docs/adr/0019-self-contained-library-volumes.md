@@ -211,6 +211,8 @@ they are what this section describes.
 - Downloads, S3 imports, moves and adding drives wait until the own library is
   open again, and say so. App links are recorded on this computer
   (`launcher-data/library-volumes/<volume id>/`).
+- Network access and endpoint keys stay as they are on this computer, so a key
+  that covers all local models then covers those of the drive.
 - It lasts until the next start.
 
 ### 5. The same model on two volumes

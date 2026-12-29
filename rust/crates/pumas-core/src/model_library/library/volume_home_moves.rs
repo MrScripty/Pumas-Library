@@ -10,7 +10,7 @@ use super::*;
 use crate::index::{ModelHome, ModelRecords, VolumeIndex};
 use crate::model_library::volumes::homes::{
     self, complete, copy_file, keep_records, make_parents, rename_folder, replaced_dir,
-    same_content, settle, InPlaceOf, Use,
+    same_content, seen, settle, InPlaceOf, Seen, Use,
 };
 
 impl ModelLibrary {
@@ -329,23 +329,21 @@ impl ModelLibrary {
                     journal.model_id
                 )));
             }
-            only_known_files(&folder)?;
+            let mut as_read = AsRead::of(journal, &folder, &only_known_files(&folder)?);
             // This may read the weights, so it comes after what a person has
             // to settle first.
             self.require_moved_back(journal, &folder)?;
             // A person may have put a file there meanwhile.
             let there = only_known_files(&folder)?;
+            as_read.add(main, &folder, &there);
             self.volumes.stop("move back: home listed")?;
-            for relative in there
-                .regular
-                .iter()
-                .filter_map(|(file, weight)| weight.then_some(file))
-            {
+            for relative in weights(&there) {
                 let here = main.join(relative);
                 let regular =
                     std::fs::symlink_metadata(&here).is_ok_and(|metadata| metadata.is_file());
                 if !regular {
                     copy_file(&folder, main, relative, InPlaceOf::Link)?;
+                    as_read.written(here);
                 } else if !journal
                     .files
                     .iter()
@@ -383,6 +381,7 @@ impl ModelLibrary {
                     missing.display()
                 )));
             }
+            as_read.require_unchanged(&folder, &there)?;
         }
         self.volumes.stop("move back: files complete")?;
         self.remove_home(journal, root)
@@ -395,6 +394,76 @@ pub(super) fn two_versions(relative: &Path, model_id: &str) -> String {
          rename the one you do not want, so that no version is lost",
         relative.display()
     )
+}
+
+/// The weights of a move back on both sides, as they were before they were
+/// read. Reading takes long, and a person may put another version in place of
+/// one that was read already.
+pub(super) struct AsRead(BTreeMap<PathBuf, Option<Seen>>);
+
+impl AsRead {
+    /// Those of `journal`, and the ones `there` that the copy in `folder` has
+    /// beside them.
+    pub(super) fn of(journal: &MoveJournal, folder: &Path, there: &ModelFiles) -> Self {
+        let mut read = Self(BTreeMap::new());
+        for file in &journal.files {
+            read.look_at(journal.model_dir.join(&file.relative));
+            read.look_at(folder.join(file.there()));
+        }
+        read.add(&journal.model_dir, folder, there);
+        read
+    }
+
+    /// Add those that were not there before.
+    fn add(&mut self, main: &Path, folder: &Path, there: &ModelFiles) {
+        for relative in weights(there) {
+            self.look_at(main.join(relative));
+            self.look_at(folder.join(relative));
+        }
+    }
+
+    fn look_at(&mut self, path: PathBuf) {
+        if !self.0.contains_key(&path) {
+            self.written(path);
+        }
+    }
+
+    /// Pumas has just written the file at `path`.
+    fn written(&mut self, path: PathBuf) {
+        let now = seen(&path);
+        self.0.insert(path, now);
+    }
+
+    /// Fail when a weight is another one than before, or `there`, which the
+    /// copy in `folder` has now, holds one that was not looked at.
+    pub(super) fn require_unchanged(&self, folder: &Path, there: &ModelFiles) -> Result<()> {
+        let changed = self
+            .0
+            .iter()
+            .find(|(path, before)| seen(path) != **before)
+            .map(|(path, _)| path.clone())
+            .or_else(|| {
+                weights(there)
+                    .map(|relative| folder.join(relative))
+                    .find(|path| !self.0.contains_key(path))
+            });
+        match changed {
+            Some(path) => Err(PumasError::Other(format!(
+                "{} was changed while Pumas compared the files, so {} is kept until they are \
+                 compared again",
+                path.display(),
+                folder.display()
+            ))),
+            None => Ok(()),
+        }
+    }
+}
+
+fn weights(files: &ModelFiles) -> impl Iterator<Item = &PathBuf> {
+    files
+        .regular
+        .iter()
+        .filter_map(|(file, weight)| weight.then_some(file))
 }
 
 /// The files of the home in `folder`. Fail when Pumas cannot copy one.

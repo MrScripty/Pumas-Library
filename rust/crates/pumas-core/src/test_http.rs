@@ -34,11 +34,7 @@ pub async fn nobody_connected(listener: &TcpListener) -> bool {
             Poll::Pending => return true,
             Poll::Ready(Err(_)) => return false,
             Poll::Ready(Ok((mut socket, _))) => {
-                let foreign = is_foreign(&mut socket);
-                if !matches!(
-                    tokio::time::timeout(Duration::from_secs(2), foreign).await,
-                    Ok(true)
-                ) {
+                if !is_foreign(&mut socket).await {
                     return false;
                 }
             }
@@ -56,7 +52,12 @@ pub async fn without_connecting<T>(listener: &TcpListener, work: impl Future<Out
 
 /// Answer the request with a 404 if its sender looks for Pumas.
 async fn is_foreign(socket: &mut TcpStream) -> bool {
-    if !looks_for_pumas(socket).await {
+    // A connection that sends nothing, or stops in between, is for the test.
+    let limit = Duration::from_secs(1);
+    if !matches!(
+        tokio::time::timeout(limit, looks_for_pumas(socket)).await,
+        Ok(true)
+    ) {
         return false;
     }
     eprintln!("test server: ignored a request of another program that looks for Pumas");
@@ -67,15 +68,12 @@ async fn is_foreign(socket: &mut TcpStream) -> bool {
 async fn looks_for_pumas(socket: &TcpStream) -> bool {
     let looked_for = format!("GET {HTTP_DISCOVERY_PATH} ").into_bytes();
     let mut start = vec![0; looked_for.len()];
-    let asked = tokio::time::Instant::now();
     loop {
         match socket.peek(&mut start).await {
             // An error or an early end is for the test to see.
             Err(_) | Ok(0) => return false,
             Ok(count) if start[..count] != looked_for[..count] => return false,
             Ok(count) if count == start.len() => return true,
-            // Cut off here. The end cannot be seen without reading the start.
-            Ok(_) if asked.elapsed() > Duration::from_secs(1) => return false,
             // The rest is still on its way.
             Ok(_) => tokio::time::sleep(Duration::from_millis(1)).await,
         }
@@ -160,6 +158,21 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         without_connecting(&listener, async { drop(send(address, &[]).await) }).await;
+    }
+
+    #[tokio::test]
+    async fn a_connection_without_a_request_does_not_hold_up_the_next_one() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let _empty = send(address, &[]).await;
+        let _own = send(address, &["GET /own HTTP/1.1\r\n\r\n"]).await;
+        let both = async {
+            accept(&listener).await.unwrap();
+            accept(&listener).await.unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(10), both)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

@@ -332,6 +332,12 @@
             "already_serving"
           ]
         },
+        "update_notice": {
+          "to": "notice",
+          "code": "/code",
+          "message": "/message",
+          "updateCommand": "/update_command"
+        },
         "error": {
           "to": "error",
           "code": "/error",

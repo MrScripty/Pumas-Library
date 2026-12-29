@@ -631,6 +631,17 @@ describe('SharingPage: sharing and live status', () => {
     expect(screen.getByTestId('connector-last-error-code')).toHaveTextContent('box_disabled');
   });
 
+  it('shows what the network says, and where to update', async () => {
+    const said = { message: 'ct-agent 3 is available', code: 'update_available', about_update: true, time: '2026-12-17T10:00:00Z' };
+    const { push } = installApi(status({ network_notice: said }));
+    render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-notice')).toHaveTextContent(/ct-agent 3 is available.*update it on this page/);
+    push(status({ network_notice: { ...said, code: undefined, message: 'Maintenance tonight', about_update: false } }));
+    expect(screen.getByTestId('connector-notice')).toHaveTextContent(/Maintenance tonight$/);
+    push(status());
+    expect(screen.queryByTestId('connector-notice')).not.toBeInTheDocument();
+  });
+
   it('shows status reasons live: owner active, no served models and reconnecting', async () => {
     const { push } = installApi(status());
     render(<SharingPage libraryModels={models} />);

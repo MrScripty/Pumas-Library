@@ -95,6 +95,8 @@ pub struct EventRecord {
     pub terminal_reason: bool,
     pub code: Option<String>,
     pub message: Option<String>,
+    /// Whether a `notice` is about an update of the connector.
+    pub about_update: bool,
 }
 
 /// What one line decoded to.
@@ -215,6 +217,7 @@ fn map_event(mapping: &EventMapping, source_type: String, value: &Value) -> Even
         terminal_reason: false,
         code: None,
         message: None,
+        about_update: false,
     };
     let EventMapping::Detailed(detailed) = mapping else {
         return record;
@@ -264,6 +267,8 @@ fn map_event(mapping: &EventMapping, source_type: String, value: &Value) -> Even
         .is_some_and(|reason| detailed.terminal_reasons.contains(reason));
     record.code = string_at(value, detailed.code.as_deref());
     record.message = string_at(value, detailed.message.as_deref());
+    record.about_update = string_at(value, detailed.update_command.as_deref())
+        .is_some_and(|command| !command.is_empty());
     record
 }
 

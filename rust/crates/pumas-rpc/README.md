@@ -226,6 +226,8 @@ read the status it publishes.
   exited. A refused box token sets `token_refused` on `reconnecting` or
   `failed`, whose reason tells the owner to remove the enrolment and enrol
   again; `last_error` keeps the connector's own code and words.
+  `network_notice` is what the network last said to this box, such as that an
+  update is available or required. It ends with the next start or install.
 - **Stop** closes listener admission, waits for shared calls, then sends the
   drain signal; quitting Pumas drains. The stale-instance scan stops a
   connector a crashed Pumas left running.

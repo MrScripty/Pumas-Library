@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   that Pumas 0.9 built keeps working and can switch to the ready-made program
   without enrolling again. Building from source stays possible on Linux. On macOS
   and Windows the ready-made program has not been run with Pumas yet, and the page
-  says so.
+  says so. When the network says that an update is available or required, the page
+  shows it; nothing updates by itself.
   ([#501](https://github.com/MrScripty/Pumas-Library/issues/501))
 - For API clients: `install_connector` takes a `source` from the descriptor's new
   `install_options`, `restore_connector_install` goes back to the previous

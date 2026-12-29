@@ -17,7 +17,7 @@ const VECTORS: &str = "embedding/acme/vectors";
 
 pub(crate) struct Pumas {
     pub(crate) root: tempfile::TempDir,
-    server: ServerHandle,
+    pub(crate) server: ServerHandle,
     pub(crate) policy: AccessPolicy,
     pub(crate) usage: UsageLedger,
     pub(crate) memory: Arc<MemorySecrets>,

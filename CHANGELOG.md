@@ -14,11 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   you turn it on, on the new Requests page. A request for a library model that is
   not loaded then waits while Pumas loads it, with the settings it last ran with.
   All requests for a model share one load, and a load that takes longer than a
-  request may wait goes on for the next one. A model that does not fit in the
-  memory that is free, or whose drive is away, is refused with the reason. Nothing
-  is unloaded to make room, a failed load is not repeated by itself, and no request
-  is moved to another model. An endpoint key may cause loads only when you allow
-  it. The page shows what loads, runs and waits, and cancels a wait.
+  request may wait goes on for the next one. When memory is short, or a model would
+  otherwise lie partly in RAM, Pumas unloads what it loaded for a request and nobody
+  uses, least recently used first. It never
+  unloads a model you started yourself (unless you allow that), one that is in use,
+  or one you keep loaded with its pin. A model that still does not fit, or whose
+  drive is away, is refused with the reason. A failed load is not repeated by
+  itself, and no request is moved to another model. You can have idle models
+  unloaded after a time. An endpoint key may cause loads only when you allow
+  it. The page shows what loads, runs and waits, why a
+  model is kept, and what was unloaded for what; it can cancel a wait.
 - Community Tokens installs from the ready-made program on communitytokens.org,
   on Linux, macOS and Windows, and no longer needs git or Go. Pumas checks it
   against the SHA-256 in the site's checksum file, which guards against a broken

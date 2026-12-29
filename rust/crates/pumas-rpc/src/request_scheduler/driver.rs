@@ -1,7 +1,7 @@
 //! The one task that carries out what the rules decide. While nobody waits it
 //! does nothing but sleep.
 
-use super::plan::{self, takes_whole_profile, without_leave};
+use super::plan::{self, needs, request_of, takes_whole_profile, without_leave};
 use super::{key_of, outcome_unknown, Answer, Core, RequestScheduler, QUITTING};
 use crate::access::Caller;
 use crate::handlers::RouterWord;
@@ -11,8 +11,12 @@ use pumas_library::access::{AccessPolicy, Principal};
 use pumas_library::models::{
     ModelServeErrorCode, RouterCatalogState, RuntimeLifecycleState, RuntimeProfileStatus,
     ServeModelRequest, ServeModelResponse, ServedModelLoadState, ServedModelStatus,
+    UnserveModelRequest, UnserveModelResponse,
 };
-use pumas_scheduler::{Decision, LoadOutcome, LoadedModel, Memory, Observation, Who};
+use pumas_scheduler::{
+    Decision, LoadOutcome, LoadedModel, Memory, Millis, Needs, Observation, ServingKey,
+    UnloadOutcome, UnloadReason, Who,
+};
 use serde_json::json;
 use std::future::Future;
 use std::sync::Arc;
@@ -22,6 +26,18 @@ use tokio::task::JoinSet;
 /// How long to wait for what is served, or the free memory. Both are read in a
 /// moment.
 const READ_LIMIT: Duration = Duration::from_secs(10);
+
+/// What the driver does beside deciding, one at a time.
+pub(super) enum Task {
+    Load(Box<ServeModelRequest>),
+    /// With the start of the model that it makes room for.
+    Unload(ServingKey, Option<Box<ServeModelRequest>>),
+}
+
+enum Ended {
+    Load(LoadOutcome),
+    Unload(UnloadOutcome),
+}
 
 /// Run the scheduler until Pumas quits. Then nobody waits, and the load that
 /// ran is given up; what it started belongs to its runtime profile, which is
@@ -36,7 +52,7 @@ pub(crate) async fn drive(state: Arc<AppState>) {
         .access_policy()
         .ok()
         .map(|policy| policy.subscribe());
-    let mut loads = JoinSet::new();
+    let mut work = JoinSet::new();
     loop {
         let busy = scheduler.is_busy();
         let wake = match busy {
@@ -48,13 +64,16 @@ pub(crate) async fn drive(state: Arc<AppState>) {
                 }
                 let seen = tokio::select! {
                     () = &mut shutdown => break,
-                    seen = decide(&scheduler, &state, &mut loads) => seen,
+                    seen = decide(&scheduler, &state, &mut work) => seen,
                 };
                 let wake = scheduler.core().rules.wake_at();
                 match seen {
                     true => wake,
-                    // Look again soon.
-                    false => wake.map(|at| at.min(scheduler.now() + 1000)),
+                    // Look again soon, not at once: what else is due stays due.
+                    false => wake.map(|at| {
+                        let now = scheduler.now();
+                        at.clamp(now + 100, now + 1000)
+                    }),
                 }
             }
             false => None,
@@ -81,38 +100,58 @@ pub(crate) async fn drive(state: Arc<AppState>) {
             // Lagging behind also says that something changed. It cannot close
             // while the state is held.
             _ = served.recv(), if busy => {}
-            Some(ended) = loads.join_next() => {
-                let outcome = ended.unwrap_or_else(|error| {
-                    LoadOutcome::Unknown(format!("the load broke off: {error}"))
-                });
-                // The rules hear what is served before how the load ended.
-                tokio::select! {
-                    () = &mut shutdown => break,
-                    _ = observe(&scheduler, &state) => {}
-                }
-                {
-                    let mut core = scheduler.core();
-                    let loaded = core.loading.take();
-                    if let (LoadOutcome::Unknown(_), Some(key)) = (&outcome, loaded) {
-                        let process = core.processes.get(&key.profile).copied();
-                        process.map(|process| core.left_unknown.insert(key.profile, process));
+            Some(ended) = work.join_next() => {
+                let ended = ended.unwrap_or_else(|error| {
+                    let reason = format!("it broke off: {error}");
+                    match scheduler.core().loading {
+                        Some(_) => Ended::Load(LoadOutcome::Unknown(reason)),
+                        None => Ended::Unload(UnloadOutcome::Failed(reason)),
                     }
-                    let decisions = core.rules.load_ended(outcome);
-                    core.carry_out(decisions);
-                }
+                });
+                // The rules hear what is served before how it ended.
+                let look = async {
+                    observe(&scheduler, &state).await;
+                    free_memory(&state).await
+                };
+                let free = tokio::select! {
+                    () = &mut shutdown => break,
+                    free = look => free,
+                };
+                let now = scheduler.now();
+                let mut core = scheduler.core();
+                let decisions = {
+                    match ended {
+                        Ended::Load(outcome) => {
+                            if let (LoadOutcome::Unknown(_), Some(key)) = (&outcome, core.loading.clone()) {
+                                let process = core.processes.get(&key.profile).copied();
+                                process.map(|process| core.left_unknown.insert(key.profile, process));
+                            }
+                            core.load_ended(&outcome);
+                            core.rules.load_ended(now, outcome, free)
+                        }
+                        Ended::Unload(outcome) => {
+                            core.unload_ended(&outcome);
+                            core.rules.unload_ended(now, outcome)
+                        }
+                    }
+                };
+                core.carry_out(decisions);
+                drop(core);
+                scheduler.0.unload_ended.notify_waiters();
             }
             () = deadline => {}
         }
     }
     scheduler.cancel_all(QUITTING, true);
-    loads.shutdown().await;
+    scheduler.0.unload_ended.notify_waiters();
+    work.shutdown().await;
 }
 
 /// Decide, and do it. Whether what is served could be read.
 async fn decide(
     scheduler: &RequestScheduler,
     state: &Arc<AppState>,
-    loads: &mut JoinSet<LoadOutcome>,
+    work: &mut JoinSet<Ended>,
 ) -> bool {
     let policy = state.api.access_policy().ok();
     loop {
@@ -120,14 +159,14 @@ async fn decide(
         // have started a model.
         let seen = observe(scheduler, state).await;
         plan_again(scheduler, state).await;
-        let (sample, start) = {
+        let (sample, task) = {
             // Decided and done at once. A request that leaves in between would
             // take along how to start the model that was decided on.
             let mut core = scheduler.core();
-            if let Some(policy) = &policy {
-                core.refuse_who_lost_it(policy);
-            }
             let now = scheduler.now();
+            if let Some(policy) = &policy {
+                core.refuse_who_lost_it(now, policy);
+            }
             let decisions = match seen {
                 true => core.rules.decide(now),
                 false => core.rules.expire(now),
@@ -135,19 +174,21 @@ async fn decide(
             let sample = decisions.contains(&Decision::SampleMemory);
             (sample, core.carry_out(decisions))
         };
-        if let Some(start) = start {
+        if let Some(task) = task {
             let state = state.clone();
-            loads.spawn(async move { load(&state, start).await });
+            work.spawn(async move {
+                match task {
+                    Task::Load(start) => Ended::Load(load(&state, *start).await),
+                    Task::Unload(key, next) => {
+                        Ended::Unload(unload(&state, &key, next.as_deref()).await)
+                    }
+                }
+            });
         }
         if !sample {
             return seen;
         }
-        let free = in_time("the free memory", state.api.sample_free_memory()).await;
-        // Not known, so the runtime decides whether the model fits.
-        let free = free.map_or_else(Memory::default, |free| Memory {
-            gpu: free.vram_free_bytes,
-            system: free.ram_free_bytes,
-        });
+        let free = free_memory(state).await;
         scheduler.core().rules.memory_sampled(free);
     }
 }
@@ -196,8 +237,22 @@ async fn plan_again(scheduler: &RequestScheduler, state: &AppState) {
     }
 }
 
+/// The memory that is free at this moment.
+pub(super) async fn free_memory(state: &AppState) -> Memory {
+    #[cfg(test)]
+    if let Some(memory) = super::lock(&state.request_scheduler.0.memory).as_ref() {
+        return memory();
+    }
+    let free = in_time("the free memory", state.api.sample_free_memory()).await;
+    // Not known, so the runtime decides whether a model fits.
+    free.map_or_else(Memory::default, |free| Memory {
+        gpu: free.vram_free_bytes,
+        system: free.ram_free_bytes,
+    })
+}
+
 /// Tell the rules what is served now. Whether that could be read.
-async fn observe(scheduler: &RequestScheduler, state: &AppState) -> bool {
+pub(crate) async fn observe(scheduler: &RequestScheduler, state: &AppState) -> bool {
     let served = async {
         let served = state.api.get_serving_status().await?.snapshot;
         let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
@@ -230,6 +285,11 @@ async fn observe(scheduler: &RequestScheduler, state: &AppState) -> bool {
                     model.provider,
                     &model.profile_id,
                 ),
+                // Of interest only for one that may be unloaded.
+                holds: match scheduler.may_unload(&key) {
+                    true => needs(state, &request_of(model, None)).await,
+                    false => Needs::default(),
+                },
                 key,
             }),
             ServedModelLoadState::Requested | ServedModelLoadState::Loading => {
@@ -243,8 +303,75 @@ async fn observe(scheduler: &RequestScheduler, state: &AppState) -> bool {
             ServedModelLoadState::Unloaded => {}
         }
     }
-    scheduler.core().rules.observe(observed);
+    let now = scheduler.now();
+    scheduler.core().rules.observe(now, observed);
     true
+}
+
+/// Unload the model the way the Run panel does, unless its runtime works for
+/// somebody who did not come through Pumas.
+async fn unload(
+    state: &AppState,
+    key: &ServingKey,
+    next: Option<&ServeModelRequest>,
+) -> UnloadOutcome {
+    // Its drive may have gone, or its files, while it waited.
+    if let Some(next) = next {
+        let reason = plan::not_loadable(state, next).await;
+        if let Some(reason) = reason.unwrap_or_else(|error| Some(error.to_string())) {
+            return UnloadOutcome::InVain(reason);
+        }
+    }
+    let served = async || {
+        let served = state.api.get_serving_status().await?.snapshot.served_models;
+        pumas_library::Result::Ok(served.into_iter().find(|model| {
+            key_of(model) == *key && model.load_state == ServedModelLoadState::Loaded
+        }))
+    };
+    let model = match served().await {
+        Ok(Some(model)) => model,
+        Ok(None) => return UnloadOutcome::Unloaded,
+        Err(error) => return UnloadOutcome::Failed(error.to_string()),
+    };
+    // Only some runtimes say. Of the others, Pumas knows its own requests.
+    let capacity = state
+        .api
+        .served_request_capacity(std::slice::from_ref(&model))
+        .await;
+    let capacity = match capacity {
+        Ok(capacity) => capacity,
+        Err(error) => {
+            return UnloadOutcome::Failed(format!("whether it is in use is not known: {error}"))
+        }
+    };
+    let works = |busy: Option<u32>| busy.is_some_and(|busy| busy > 0);
+    if capacity.iter().any(|capacity| works(capacity.busy)) {
+        return UnloadOutcome::InUse;
+    }
+    let free = free_memory(state).await;
+    let scheduler = &state.request_scheduler;
+    // Under the lock that every change takes, and the last thing before it.
+    if !scheduler.core().rules.confirm_unload(scheduler.now(), free) {
+        return UnloadOutcome::Withdrawn;
+    }
+    let request = UnserveModelRequest {
+        model_id: model.model_id,
+        provider: Some(model.provider),
+        profile_id: Some(model.profile_id),
+        model_alias: model.model_alias,
+    };
+    let answer = crate::handlers::unserve_model(state, &json!({"request": request}))
+        .await
+        .and_then(|value| Ok(serde_json::from_value::<UnserveModelResponse>(value)?));
+    if matches!(served().await, Ok(None)) {
+        return UnloadOutcome::Unloaded;
+    }
+    UnloadOutcome::Failed(match answer {
+        Ok(answer) => answer
+            .error
+            .unwrap_or_else(|| "the runtime gave no reason".to_owned()),
+        Err(error) => error.to_string(),
+    })
 }
 
 /// Start the model the way the Run panel does. Its errors are read, not
@@ -263,8 +390,7 @@ async fn load(state: &AppState, request: ServeModelRequest) -> LoadOutcome {
             return LoadOutcome::Failed("the llama.cpp router ended the load".into());
         }
     }
-    let params = json!({"request": &request});
-    let response = crate::handlers::serve_model(state, &params)
+    let response = crate::handlers::serve(state, request.clone())
         .await
         .and_then(|value| Ok(serde_json::from_value::<ServeModelResponse>(value)?));
     // What is served is asked last: somebody else may have started the model
@@ -338,14 +464,23 @@ impl Core {
 impl RequestScheduler {
     /// Whether there is anything to decide.
     fn is_busy(&self) -> bool {
-        !self.core().waiters.is_empty()
+        let core = self.core();
+        !core.waiters.is_empty() || core.rules.settings().unload_idle_after.is_some()
+    }
+
+    /// Whether the owner lets the scheduler unload this model, which somebody
+    /// else may have started.
+    fn may_unload(&self, key: &ServingKey) -> bool {
+        let core = self.core();
+        let settings = core.rules.settings();
+        settings.unload_all && !settings.pinned.contains(&key.model)
     }
 }
 
 impl Core {
     /// End the wait of those whose key may no longer use the model, or may no
     /// longer have models loaded, before anything is decided for them.
-    fn refuse_who_lost_it(&mut self, policy: &AccessPolicy) {
+    fn refuse_who_lost_it(&mut self, now: Millis, policy: &AccessPolicy) {
         let may_load = &self.may_load;
         let lost = self.waiters.iter().filter_map(|(id, waiter)| {
             let Who::Key(key) = &waiter.who else {
@@ -362,17 +497,17 @@ impl Core {
             Some((*id, reason))
         });
         for (id, reason) in lost.collect::<Vec<_>>() {
-            self.rules.leave(id);
+            self.rules.leave(now, id);
             if let Some(waiter) = self.waiters.remove(&id) {
                 let _ = waiter.answer.send(Answer::Denied(reason));
             }
         }
     }
 
-    /// Answer the requests that are decided. How to start the model that is to
-    /// be loaded, when one is.
-    pub(super) fn carry_out(&mut self, decisions: Vec<Decision>) -> Option<ServeModelRequest> {
-        let mut start = None;
+    /// Answer the requests that are decided. What is to be loaded or unloaded,
+    /// when something is.
+    pub(super) fn carry_out(&mut self, decisions: Vec<Decision>) -> Option<Task> {
+        let mut task = None;
         for decision in decisions {
             match decision {
                 // An answer nobody takes is of a request that ends now.
@@ -392,18 +527,30 @@ impl Core {
                     for waiter in self.waiters.values_mut() {
                         if waiter.key == plan.key {
                             waiter.loaded = true;
-                            start = Some(waiter.start.clone());
+                            task = Some(Task::Load(Box::new(waiter.start.clone())));
                         }
                     }
-                    match start {
+                    match task {
                         Some(_) => self.loading = Some(plan.key),
                         // Nothing would ever end it.
                         None => self.rules.load_not_begun(),
                     }
                 }
+                Decision::Unload(key, reason) => {
+                    let next = match &reason {
+                        UnloadReason::MakesRoomFor(next) => {
+                            let mut waiters = self.waiters.values();
+                            waiters.find(|waiter| waiter.key == *next)
+                        }
+                        UnloadReason::Idle => None,
+                    };
+                    let next = next.map(|waiter| Box::new(waiter.start.clone()));
+                    self.unloading = Some((key.clone(), reason));
+                    task = Some(Task::Unload(key, next));
+                }
                 Decision::SampleMemory => {}
             }
         }
-        start
+        task
     }
 }

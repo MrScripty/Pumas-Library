@@ -65,13 +65,25 @@ pub async fn validate_model_serving_config(
 
 pub async fn serve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: ServeModelParams = parse_params("serve_model", params)?;
+    state
+        .request_scheduler
+        .started_by_owner(&command.request)
+        .await;
+    serve(state, command.request).await
+}
+
+/// Start the model, for whomever.
+pub(crate) async fn serve(
+    state: &AppState,
+    request: ServeModelRequest,
+) -> pumas_library::Result<Value> {
     // Ordered with an automatic trellis.cpp restart of the same profile; the
     // restart itself serves through `serve_validated` while holding it.
     let _lifecycle = state
         .trellis_runtimes
-        .lifecycle(&command.request.config.profile_id)
+        .lifecycle(&request.config.profile_id)
         .await;
-    serve_validated(state, command.request).await
+    serve_validated(state, request).await
 }
 
 pub(super) async fn serve_validated(

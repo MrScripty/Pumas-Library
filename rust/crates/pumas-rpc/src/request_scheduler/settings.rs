@@ -10,6 +10,8 @@ use std::collections::BTreeSet;
 
 /// The default read timeout of the OpenAI clients.
 const MAX_WAIT_SECONDS: u32 = 10 * 60;
+/// An app that crashed holds its model no longer than this.
+const LONGEST_LEASE_SECONDS: u32 = 15 * 60;
 /// Half of the requests the gateway admits: the other half always finds room
 /// for model lists and for models that are loaded.
 pub(super) const MOST_PLACES: u32 = (INFERENCE_IN_FLIGHT / 2) as u32;
@@ -33,6 +35,18 @@ pub(super) struct Settings {
     /// The endpoint keys that may have models loaded.
     #[serde(default)]
     pub(super) keys_that_load: BTreeSet<String>,
+    /// Models that are never unloaded, by library id.
+    #[serde(default)]
+    pub(super) pinned_models: BTreeSet<String>,
+    /// Models that the scheduler did not load may be unloaded too.
+    #[serde(default)]
+    unload_all: bool,
+    /// Absent: idle models stay loaded until their memory is needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unload_idle_seconds: Option<u32>,
+    /// Absent: the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    longest_lease_seconds: Option<u32>,
 }
 
 /// Half of what the network listener admits, in all and of one key: a request
@@ -50,6 +64,10 @@ impl Default for Settings {
             keep_free_gpu_bytes: 0,
             keep_free_system_bytes: 0,
             keys_that_load: BTreeSet::new(),
+            pinned_models: BTreeSet::new(),
+            unload_all: false,
+            unload_idle_seconds: None,
+            longest_lease_seconds: None,
         }
     }
 }
@@ -72,6 +90,9 @@ impl Settings {
             places: self.places.unwrap_or(MOST_PLACES).min(MOST_PLACES),
             keep_free_gpu_bytes: self.keep_free_gpu_bytes,
             keep_free_system_bytes: self.keep_free_system_bytes,
+            unload_all: self.unload_all,
+            unload_idle_seconds: self.unload_idle_seconds,
+            longest_lease_seconds: self.longest_lease_seconds.unwrap_or(LONGEST_LEASE_SECONDS),
         }
     }
 
@@ -84,6 +105,13 @@ impl Settings {
                 "from 1 to {MOST_PLACES} requests can be allowed to wait; the gateway keeps the rest of its connections for requests that do not"
             ));
         }
+        if chosen.unload_idle_seconds == Some(0) || chosen.longest_lease_seconds == 0 {
+            return Err("these times must be at least one second".into());
+        }
+        self.unload_all = chosen.unload_all;
+        self.unload_idle_seconds = chosen.unload_idle_seconds;
+        self.longest_lease_seconds = (chosen.longest_lease_seconds != LONGEST_LEASE_SECONDS)
+            .then_some(chosen.longest_lease_seconds);
         self.max_wait_seconds =
             (chosen.max_wait_seconds != MAX_WAIT_SECONDS).then_some(chosen.max_wait_seconds);
         self.places = (chosen.places != MOST_PLACES).then_some(chosen.places);
@@ -115,6 +143,13 @@ impl Settings {
                 gpu: Some(chosen.keep_free_gpu_bytes),
                 system: Some(chosen.keep_free_system_bytes),
             },
+            pinned: self.pinned_models.clone(),
+            unload_all: chosen.unload_all,
+            unload_idle_after: chosen
+                .unload_idle_seconds
+                .filter(|_| self.enabled)
+                .map(|seconds| u64::from(seconds) * 1000),
+            longest_lease: u64::from(chosen.longest_lease_seconds) * 1000,
         }
     }
 }

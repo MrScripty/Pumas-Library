@@ -3,11 +3,11 @@
 use super::shared::parse_params;
 use crate::access::Caller;
 use crate::contract::{
-    CancelWaitingRequestParams, ForgetModelRunParams, RequestSchedulerOutcome, SetKeyMayLoadParams,
-    SetRequestSchedulerParams,
+    CancelWaitingRequestParams, EndModelLeaseParams, ForgetModelRunParams, RequestSchedulerOutcome,
+    SetKeyMayLoadParams, SetModelPinnedParams, SetRequestSchedulerParams,
 };
 use crate::server::AppState;
-use pumas_scheduler::RequestId;
+use pumas_scheduler::{LeaseId, RequestId};
 use serde_json::Value;
 
 /// The state after a change, and why it was refused.
@@ -35,6 +35,7 @@ pub(crate) async fn get_request_scheduler(
     state: &AppState,
     _params: &Value,
 ) -> pumas_library::Result<Value> {
+    crate::request_scheduler::observe(&state.request_scheduler, state).await;
     outcome(state, Ok(())).await
 }
 
@@ -88,4 +89,39 @@ pub(crate) async fn forget_model_run(
         state.request_scheduler.forget_run(&model_id, &profile_id),
     )
     .await
+}
+
+pub(crate) async fn set_model_pinned(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let SetModelPinnedParams { model_id, pinned } = parse_params("set_model_pinned", params)?;
+    // One that was deleted since can still be taken off the list.
+    let known = !pinned
+        || state
+            .api
+            .model_library()
+            .get_model(&model_id)
+            .await?
+            .is_some();
+    let changed = match known {
+        true => state.request_scheduler.set_model_pinned(model_id, pinned),
+        false => Err("there is no such model in the library".to_owned()),
+    };
+    outcome(state, changed).await
+}
+
+pub(crate) async fn end_model_lease(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let EndModelLeaseParams { id } = parse_params("end_model_lease", params)?;
+    let ended = state
+        .request_scheduler
+        .release(LeaseId(id), &Caller::owner());
+    let changed = match ended {
+        true => Ok(()),
+        false => Err("the lease has ended already".to_owned()),
+    };
+    outcome(state, changed).await
 }

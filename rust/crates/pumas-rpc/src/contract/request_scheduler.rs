@@ -4,9 +4,24 @@
 //! Every JSON-RPC answer has `success`, the `reason` of a refused change, and
 //! the state after it. Nothing here holds a prompt or an answer.
 
+use crate::contract::model_operations::ErrorCode;
 use pumas_library::access::Principal;
 use pumas_library::models::{RuntimeDeviceMode, RuntimeProviderId};
 use serde::{Deserialize, Serialize};
+
+/// Why a loaded model is not unloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Protection {
+    /// The owner said it stays.
+    Pinned,
+    /// The scheduler did not load it, and the owner does not let it unload
+    /// such models.
+    StartedByOwner,
+    InUse,
+    Leased,
+}
 
 /// `GET /scheduler/status`, as its caller may see it.
 #[derive(Debug, Clone, Serialize)]
@@ -25,8 +40,13 @@ pub(crate) struct SchedulerQueue {
     pub(crate) waiting: Vec<WaitingRequest>,
     /// The model the scheduler loads now.
     pub(crate) loading: Option<LoadingModel>,
-    /// The models requests run on now.
-    pub(crate) running: Vec<RunningModel>,
+    /// The model the scheduler unloads now.
+    pub(crate) unloading: Option<UnloadingModel>,
+    pub(crate) loaded: Vec<LoadedModel>,
+    /// The apps that asked to keep a model loaded.
+    pub(crate) leases: Vec<ModelLease>,
+    /// The last loads and unloads of the scheduler, latest first.
+    pub(crate) changes: Vec<ModelChange>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,10 +84,100 @@ pub(crate) struct LoadingModel {
 
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-pub(crate) struct RunningModel {
+pub(crate) struct UnloadingModel {
     pub(crate) model_id: String,
     pub(crate) profile_id: String,
+    pub(crate) elapsed_ms: u64,
+    /// Why, in words.
+    pub(crate) reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct LoadedModel {
+    pub(crate) model_id: String,
+    pub(crate) profile_id: String,
+    /// The scheduler loaded it, not the owner.
+    pub(crate) by_scheduler: bool,
+    /// Requests that run on it now.
     pub(crate) requests: u32,
+    /// How long no request used it.
+    pub(crate) idle_ms: u64,
+    /// Why it is not unloaded when its memory is needed.
+    pub(crate) kept: Option<Protection>,
+}
+
+/// An app's wish to keep a model loaded, until its time is over.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ModelLease {
+    /// Names it for `/scheduler/leases/{id}`.
+    pub(crate) id: u64,
+    pub(crate) caller: Principal,
+    pub(crate) app: Option<String>,
+    pub(crate) model_id: String,
+    pub(crate) profile_id: String,
+    pub(crate) left_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ModelChangeKind {
+    Loaded,
+    LoadFailed,
+    Unloaded,
+    UnloadFailed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ModelChange {
+    /// RFC 3339.
+    pub(crate) at: String,
+    pub(crate) change: ModelChangeKind,
+    pub(crate) model_id: String,
+    pub(crate) profile_id: String,
+    /// Why, in words.
+    pub(crate) reason: String,
+}
+
+/// What `POST /scheduler/preview` and `POST /scheduler/leases` name.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamedModel {
+    pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) profile: Option<String>,
+    /// For a lease: how long. Absent: as long as the owner allows.
+    #[serde(default)]
+    pub(crate) seconds: Option<u32>,
+}
+
+/// `POST /scheduler/preview`: what a request would take now. Nothing is held
+/// for it.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SchedulePreview {
+    pub(crate) model_id: String,
+    pub(crate) profile_id: String,
+    pub(crate) loaded: bool,
+    /// The models that would be unloaded for it. `null` is one that this
+    /// caller may not know of.
+    pub(crate) unloads: Vec<Option<String>>,
+    /// The models in use or leased that it would have to wait for.
+    pub(crate) waits_for: Vec<Option<String>>,
+    /// How long loading it took the last time.
+    pub(crate) usual_load_ms: Option<u64>,
+    /// Requests that wait already.
+    pub(crate) waiting: u32,
+    /// Why it would be refused.
+    pub(crate) refusal: Option<PreviewRefusal>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PreviewRefusal {
+    pub(crate) code: ErrorCode,
+    pub(crate) message: String,
 }
 
 /// The answer of each request scheduler method.
@@ -93,6 +203,8 @@ pub(crate) struct RequestSchedulerState {
     pub(crate) most_places: u32,
     /// The endpoint keys that may have models loaded, by id.
     pub(crate) keys_that_load: Vec<String>,
+    /// The models that are never unloaded, by library id.
+    pub(crate) pinned_models: Vec<String>,
     pub(crate) queue: SchedulerQueue,
     /// The settings each model was last started with, latest first.
     pub(crate) model_runs: Vec<ModelRun>,
@@ -110,6 +222,14 @@ pub(crate) struct RequestSchedulerSettings {
     pub(crate) keep_free_gpu_bytes: u64,
     /// System memory that is left to other programs.
     pub(crate) keep_free_system_bytes: u64,
+    /// The scheduler may unload every model, not only those it loaded.
+    pub(crate) unload_all: bool,
+    /// Unload a model the scheduler loaded that no request used for so long.
+    /// Absent: it stays until its memory is needed.
+    #[serde(default)]
+    pub(crate) unload_idle_seconds: Option<u32>,
+    /// How long an app can keep a model loaded without asking again.
+    pub(crate) longest_lease_seconds: u32,
 }
 
 /// The settings a model was started with successfully.
@@ -165,4 +285,21 @@ pub(crate) struct CancelWaitingRequestParams {
 pub(crate) struct ForgetModelRunParams {
     pub(crate) model_id: String,
     pub(crate) profile_id: String,
+}
+
+/// `set_model_pinned`: whether a model is never unloaded.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetModelPinnedParams {
+    pub(crate) model_id: String,
+    pub(crate) pinned: bool,
+}
+
+/// `end_model_lease`.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EndModelLeaseParams {
+    pub(crate) id: u64,
 }

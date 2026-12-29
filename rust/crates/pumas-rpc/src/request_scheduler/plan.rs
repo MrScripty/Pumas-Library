@@ -74,7 +74,7 @@ pub(super) struct Load {
 
 /// The start a serving came from. Its row does not hold all of it; `run` is the
 /// last good start there, which has the rest.
-fn request_of(model: &ServedModelStatus, run: Option<&Run>) -> ServeModelRequest {
+pub(super) fn request_of(model: &ServedModelStatus, run: Option<&Run>) -> ServeModelRequest {
     let run = run.map(|run| &run.config);
     ServeModelRequest {
         model_id: model.model_id.clone(),
@@ -133,6 +133,8 @@ async fn named(
             && profile.is_none_or(|profile| row.profile_id.as_str() == profile)
     }) {
         match row.load_state {
+            // It is loaded again the way it was before.
+            ServedModelLoadState::Loaded if scheduler.unloads(&super::key_of(&row)) => {}
             ServedModelLoadState::Loaded => return Ok(Named::Served),
             ServedModelLoadState::Failed if !super::outcome_unknown(&row) => {}
             // It is on its way out, so its next start is a new one.
@@ -260,7 +262,7 @@ fn cannot_do(tasks: &[ServingTask], operations: &[OperationName]) -> bool {
     only_text && !operations.is_empty() && operations.iter().all(|name| names.contains(name))
 }
 
-fn may_load(settings: &Settings, caller: &Caller) -> bool {
+pub(super) fn may_load(settings: &Settings, caller: &Caller) -> bool {
     match caller.principal() {
         Principal::Owner => true,
         Principal::EndpointKey(id) => settings.keys_that_load.contains(id),
@@ -366,8 +368,8 @@ async fn computed(
     profile: Option<&RuntimeProfileId>,
 ) -> pumas_library::Result<Result<ServeModelRequest, String>> {
     let served = state.api.get_serving_status().await?.snapshot.served_models;
-    // The scheduler unloads nothing to make room, so a profile that another
-    // model fills is the last choice.
+    // Unloading costs the next request for that model a load, so a profile that
+    // another model fills is the last choice.
     let full = |id: &RuntimeProfileId| {
         served.iter().any(|row| {
             row.profile_id == *id
@@ -441,14 +443,22 @@ async fn start_refusal(
         .map(|error| error.message))
 }
 
-async fn load_plan(
-    scheduler: &RequestScheduler,
+/// Why the model cannot be loaded like this now, memory aside.
+pub(super) async fn not_loadable(
     state: &AppState,
-    profiles: &RuntimeProfilesSnapshot,
     request: &ServeModelRequest,
-) -> LoadPlan {
-    let config = &request.config;
-    let needs = match state.api.estimate_load(request).await {
+) -> pumas_library::Result<Option<String>> {
+    Ok(
+        match state.api.model_files_unavailable(&request.model_id).await? {
+            Some(reason) => Some(reason),
+            None => start_refusal(state, request).await?,
+        },
+    )
+}
+
+/// What the model is expected to take, started like this.
+pub(super) async fn needs(state: &AppState, request: &ServeModelRequest) -> Needs {
+    match state.api.estimate_load(request).await {
         Ok(needs) => Needs {
             gpu: needs.gpu_bytes,
             system: needs.system_bytes,
@@ -458,7 +468,16 @@ async fn load_plan(
             tracing::warn!(%error, model = %request.model_id, "What a load needs is not known");
             Needs::default()
         }
-    };
+    }
+}
+
+async fn load_plan(
+    scheduler: &RequestScheduler,
+    state: &AppState,
+    profiles: &RuntimeProfilesSnapshot,
+    request: &ServeModelRequest,
+) -> LoadPlan {
+    let config = &request.config;
     let usual_time = scheduler.runs().current().ok().and_then(|runs| {
         runs.all()
             .iter()
@@ -469,7 +488,7 @@ async fn load_plan(
     });
     LoadPlan {
         key: ServingKey::new(&request.model_id, config.profile_id.as_str()),
-        needs,
+        needs: needs(state, request).await,
         takes_whole_profile: takes_whole_profile(
             &state.provider_registry,
             profiles,
@@ -544,10 +563,7 @@ pub(crate) async fn unloaded_models(
             model_id: model_id.clone(),
             config: run.config.clone(),
         };
-        let unavailable = match state.api.model_files_unavailable(model_id).await? {
-            Some(reason) => Some(reason),
-            None => start_refusal(state, &request).await?,
-        };
+        let unavailable = not_loadable(state, &request).await?;
         models.push(UnloadedModel {
             name: alias.unwrap_or(model_id).clone(),
             profile_id: run.config.profile_id.as_str().to_owned(),

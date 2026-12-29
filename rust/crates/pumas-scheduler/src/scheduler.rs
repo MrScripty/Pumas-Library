@@ -1,7 +1,8 @@
 use crate::request::{
-    LoadPlan, Memory, Millis, Refusal, RefusalCode, Request, RequestId, ServingKey, Who, Why,
+    LoadPlan, Memory, Millis, Needs, Refusal, RefusalCode, Request, RequestId, ServingKey, Who, Why,
 };
-use std::collections::BTreeMap;
+use crate::unload::{in_the_way, Lease, LeaseId, Room, UnloadReason, Unloading};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the owner set. The limits are checked when a request arrives, so a
 /// change never throws out one that waits.
@@ -18,6 +19,14 @@ pub struct Settings {
     pub network_places_per_caller: usize,
     /// Memory that is left to other programs.
     pub keep_free: Memory,
+    /// Models that are never unloaded.
+    pub pinned: BTreeSet<String>,
+    /// Models that somebody else started may be unloaded too.
+    pub unload_all: bool,
+    /// Unload a model the scheduler loaded that nobody used for so long.
+    pub unload_idle_after: Option<Millis>,
+    /// The longest a lease lasts unless it is renewed.
+    pub longest_lease: Millis,
 }
 
 /// A model that runs now.
@@ -26,6 +35,9 @@ pub struct LoadedModel {
     pub key: ServingKey,
     /// Its runtime profile runs one model at a time.
     pub takes_whole_profile: bool,
+    /// The memory it is expected to give back, for one that somebody else
+    /// started. The scheduler knows what it loaded itself.
+    pub holds: Needs,
 }
 
 /// What the serving manager shows now.
@@ -63,6 +75,8 @@ pub enum Decision {
     Refuse(RequestId, Refusal),
     /// Load the model, once, and report with [`Scheduler::load_ended`].
     Load(LoadPlan),
+    /// Unload the model, once, and report with [`Scheduler::unload_ended`].
+    Unload(ServingKey, UnloadReason),
     /// Read the free memory now, report it and decide again.
     SampleMemory,
 }
@@ -79,6 +93,8 @@ pub(crate) struct Waiting {
 pub(crate) struct Loading {
     pub(crate) plan: LoadPlan,
     pub(crate) since: Millis,
+    /// Free memory before it began.
+    free: Memory,
 }
 
 impl Loading {
@@ -92,12 +108,16 @@ impl Loading {
     }
 }
 
+/// How soon to look again at what nobody tells of: memory, and requests that
+/// did not come through Pumas.
+pub(crate) const LOOK_AGAIN: Millis = 500;
+
 /// The least a client is told to wait before it asks again.
 const SOON: Millis = 1000;
 
 #[derive(Debug)]
 pub struct Scheduler {
-    settings: Settings,
+    pub(crate) settings: Settings,
     last_id: u64,
     /// In the order they arrived.
     pub(crate) waiting: Vec<Waiting>,
@@ -110,6 +130,24 @@ pub struct Scheduler {
     unsettled: Vec<ServingKey>,
     /// Free memory, for the next decision.
     free: Option<Memory>,
+    /// What the scheduler loaded that still runs, and the memory it holds.
+    pub(crate) ours: BTreeMap<ServingKey, Needs>,
+    /// Servings that somebody else asked to start since the scheduler began to
+    /// load them last. They are not its own, whatever it did before or after.
+    pub(crate) theirs: BTreeSet<ServingKey>,
+    /// When a request last used each loaded model, or it was first seen.
+    pub(crate) last_used: BTreeMap<ServingKey, Millis>,
+    pub(crate) leases: BTreeMap<LeaseId, Lease>,
+    pub(crate) unloading: Option<Unloading>,
+    /// A model that the runtime was seen working on for somebody else, until
+    /// then.
+    pub(crate) in_use_until: Option<(ServingKey, Millis)>,
+    /// The models in use that each model waited for at the last decision.
+    pub(crate) held_up: BTreeMap<ServingKey, Vec<ServingKey>>,
+    /// Memory that was just given back may not show yet, until then.
+    pub(crate) settles_at: Option<Millis>,
+    /// When to look again although nothing happened.
+    pub(crate) look_again: Option<Millis>,
 }
 
 impl Scheduler {
@@ -123,6 +161,15 @@ impl Scheduler {
             loading: None,
             unsettled: Vec::new(),
             free: None,
+            ours: BTreeMap::new(),
+            theirs: BTreeSet::new(),
+            last_used: BTreeMap::new(),
+            leases: BTreeMap::new(),
+            unloading: None,
+            in_use_until: None,
+            held_up: BTreeMap::new(),
+            settles_at: None,
+            look_again: None,
         }
     }
 
@@ -134,16 +181,24 @@ impl Scheduler {
         self.settings = settings;
     }
 
-    fn next_id(&mut self) -> RequestId {
+    pub(crate) fn next_number(&mut self) -> u64 {
         self.last_id += 1;
-        RequestId(self.last_id)
+        self.last_id
     }
 
-    /// A request that runs on a loaded model without having waited.
-    pub fn run(&mut self, key: ServingKey, who: Option<Who>) -> RequestId {
+    fn next_id(&mut self) -> RequestId {
+        RequestId(self.next_number())
+    }
+
+    /// A request that runs on a loaded model without having waited. None when
+    /// that model is being unloaded: the request has to wait for it.
+    pub fn run(&mut self, key: ServingKey, who: Option<Who>) -> Option<RequestId> {
+        if self.unloading.as_ref().is_some_and(|gone| gone.key == key) {
+            return None;
+        }
         let id = self.next_id();
         self.running.insert(id, (key, who));
-        id
+        Some(id)
     }
 
     /// A request for a model that is not loaded. It waits, unless there is no
@@ -202,12 +257,22 @@ impl Scheduler {
     }
 
     /// The request ended, or its caller left. A load that runs for it goes on.
-    pub fn leave(&mut self, id: RequestId) {
-        self.running.remove(&id);
+    pub fn leave(&mut self, now: Millis, id: RequestId) {
+        if let Some((key, _)) = self.running.remove(&id) {
+            self.last_used.insert(key, now);
+        }
         self.waiting.retain(|waiting| waiting.id != id);
     }
 
-    pub fn observe(&mut self, observed: Observation) {
+    pub fn observe(&mut self, now: Millis, observed: Observation) {
+        let runs = |key: &ServingKey| observed.loaded.iter().any(|model| model.key == *key);
+        self.ours.retain(|key, _| runs(key));
+        self.last_used.retain(|key, _| runs(key));
+        self.leases
+            .retain(|_, lease| runs(&lease.key) || observed.loading.contains(&lease.key));
+        for model in &observed.loaded {
+            self.last_used.entry(model.key.clone()).or_insert(now);
+        }
         self.unsettled.retain(|key| {
             !observed.stopped.contains(&key.profile)
                 && !observed.loaded.iter().any(|model| model.key == *key)
@@ -232,25 +297,50 @@ impl Scheduler {
         self.unsettled.retain(|unsettled| unsettled != key);
     }
 
+    /// Somebody else asks to have the model started here, so it is theirs, also
+    /// if the scheduler loaded it before or loads it now.
+    pub fn started_by_owner(&mut self, key: ServingKey) {
+        self.theirs.insert(key);
+    }
+
+    /// Whose the model is that is loaded now: the scheduler's own, unless this
+    /// goes on with a load of somebody else.
+    fn claim(&mut self, key: &ServingKey) {
+        if self.unsettled.contains(key) {
+            // Its own load, or theirs since.
+        } else if self.observed.uncertain.contains(key) {
+            self.theirs.insert(key.clone());
+        } else {
+            self.theirs.remove(key);
+        }
+    }
+
     /// The free memory now. It holds for the next [`Scheduler::decide`] only,
     /// because other programs change it without telling.
     pub fn memory_sampled(&mut self, free: Memory) {
         self.free = Some(free);
     }
 
-    /// The load ended. Everyone who waited for a load that failed is refused;
-    /// only a new request tries again.
-    pub fn load_ended(&mut self, outcome: LoadOutcome) -> Vec<Decision> {
-        let Some(Loading { plan, .. }) = self.loading.take() else {
+    /// The load ended, and this memory is free now. Everyone who waited for a
+    /// load that failed is refused; only a new request tries again.
+    pub fn load_ended(&mut self, now: Millis, outcome: LoadOutcome, free: Memory) -> Vec<Decision> {
+        let Some(Loading {
+            plan, free: before, ..
+        }) = self.loading.take()
+        else {
             return Vec::new();
         };
         self.observed.loading.retain(|key| *key != plan.key);
         let refusal = match outcome {
             LoadOutcome::Loaded => {
+                let holds = plan.needs.placed(before, free);
+                self.ours.insert(plan.key.clone(), holds);
+                self.last_used.insert(plan.key.clone(), now);
                 self.observed.loaded.retain(|model| model.key != plan.key);
                 self.observed.loaded.push(LoadedModel {
                     key: plan.key,
                     takes_whole_profile: plan.takes_whole_profile,
+                    holds,
                 });
                 return Vec::new();
             }
@@ -275,7 +365,11 @@ impl Scheduler {
         self.loading = None;
     }
 
-    fn refuse_all(&mut self, refusal: &Refusal, which: impl Fn(&Waiting) -> bool) -> Vec<Decision> {
+    pub(crate) fn refuse_all(
+        &mut self,
+        refusal: &Refusal,
+        which: impl Fn(&Waiting) -> bool,
+    ) -> Vec<Decision> {
         self.waiting
             .extract_if(.., |waiting| which(waiting))
             .map(|waiting| Decision::Refuse(waiting.id, refusal.clone()))
@@ -289,41 +383,94 @@ impl Scheduler {
         self.admit_loaded(&mut decisions);
         self.refuse_uncertain(&mut decisions);
         self.refuse_joined(&mut decisions);
+        self.leases.retain(|_, lease| lease.until > now);
+        self.in_use_until.take_if(|(_, until)| *until <= now);
+        self.look_again = None;
+        self.held_up.clear();
         // One at a time, whoever began it: memory is known only while nothing
         // else changes it.
-        while self.loading.is_none()
-            && self.observed.loading.is_empty()
-            && self.observed.unloading.is_empty()
-        {
-            let Some(next) = self.waiting.first() else {
-                break;
-            };
-            let plan = next.request.plan.clone();
-            if let Some(why) = self.profile_in_use(&plan) {
-                decisions.extend(self.does_not_fit(&plan.key, why));
-                continue;
-            }
-            let Some(free) = self.free else {
-                decisions.push(Decision::SampleMemory);
-                break;
-            };
-            if let Some(why) = self.shortage(&plan, free) {
-                decisions.extend(self.does_not_fit(&plan.key, why));
-                continue;
-            }
-            self.loading = Some(Loading {
-                plan: plan.clone(),
-                since: now,
-            });
-            decisions.push(Decision::Load(plan));
+        if self.is_idle() {
+            self.make_room_and_load(now, &mut decisions);
+        }
+        if self.may_unload_idle() {
+            decisions.extend(self.unload_idle(now));
         }
         self.free = None;
         decisions
     }
 
+    /// Nothing is being loaded or unloaded.
+    fn is_idle(&self) -> bool {
+        self.loading.is_none()
+            && self.unloading.is_none()
+            && self.observed.loading.is_empty()
+            && self.observed.unloading.is_empty()
+    }
+
+    fn may_unload_idle(&self) -> bool {
+        self.is_idle() && self.waiting.is_empty()
+    }
+
+    fn make_room_and_load(&mut self, now: Millis, decisions: &mut Vec<Decision>) {
+        let mut plans: Vec<LoadPlan> = Vec::new();
+        for waiting in &self.waiting {
+            let plan = &waiting.request.plan;
+            if !plans.iter().any(|other| other.key == plan.key) {
+                plans.push(plan.clone());
+            }
+        }
+        // One that waits until a model is no longer in use keeps nobody from
+        // loading a model for which there is room.
+        let mut one_waits = false;
+        for plan in plans {
+            let Some(free) = self.free else {
+                decisions.push(Decision::SampleMemory);
+                return;
+            };
+            match self.room(now, &plan, free) {
+                // What an unload gave back can show late.
+                room if room != Room::Enough && self.settles_at.is_some_and(|at| now < at) => {
+                    self.look_again = Some(now + LOOK_AGAIN);
+                    return;
+                }
+                Room::Enough | Room::Spills => {
+                    self.settles_at = None;
+                    self.claim(&plan.key);
+                    self.loading = Some(Loading {
+                        plan: plan.clone(),
+                        since: now,
+                        free,
+                    });
+                    decisions.push(Decision::Load(plan));
+                    return;
+                }
+                Room::After(unload) if !one_waits => {
+                    decisions.extend(unload.first().map(|key| {
+                        self.unload(now, key.clone(), UnloadReason::MakesRoomFor(plan.key))
+                    }));
+                    return;
+                }
+                Room::After(_) => {}
+                Room::WhenFree(used) => {
+                    one_waits = true;
+                    self.held_up.insert(plan.key, used);
+                }
+                Room::Never(why) => decisions.extend(self.does_not_fit(&plan.key, why)),
+            }
+        }
+    }
+
     /// When to decide again if nothing happens before.
     pub fn wake_at(&self) -> Option<Millis> {
-        self.waiting.iter().map(|waiting| waiting.deadline).min()
+        let deadlines = self.waiting.iter().map(|waiting| waiting.deadline);
+        let leases = self.leases.values().map(|lease| lease.until);
+        deadlines
+            .chain(leases)
+            .chain(self.look_again)
+            .chain(self.in_use_until.as_ref().map(|(_, until)| *until))
+            // Something else is told of when it ends.
+            .chain(self.next_idle().filter(|_| self.may_unload_idle()))
+            .min()
     }
 
     /// Refuse the requests whose time is over, and decide nothing else: for when
@@ -354,9 +501,13 @@ impl Scheduler {
     }
 
     fn admit_loaded(&mut self, decisions: &mut Vec<Decision>) {
+        let unloading = self.unloading.as_ref().map(|unloading| &unloading.key);
         let mut place = 0;
         while let Some(Waiting { id, request, .. }) = self.waiting.get(place) {
-            let loaded = || self.observed.loaded.iter().map(|model| &model.key);
+            let loaded = || {
+                let keys = self.observed.loaded.iter().map(|model| &model.key);
+                keys.filter(|key| unloading != Some(key))
+            };
             let serving = loaded()
                 .find(|key| **key == request.plan.key)
                 .or_else(|| loaded().find(|key| request.is_for(key)));
@@ -401,7 +552,8 @@ impl Scheduler {
             // What is seen now counts, also for a load that was begun here.
             let key = &request.plan.key;
             let failed = observed.failed.iter().any(|(failed, _)| failed == key);
-            let unknown = self.unsettled.contains(key) && !failed;
+            let failed_since = failed && !request.failed_before;
+            let unknown = self.unsettled.contains(key) && !failed_since;
             let goes_on = request.takes_over && (unknown || observed.uncertain.contains(key));
             (request.joins || request.takes_over)
                 && !goes_on
@@ -419,14 +571,20 @@ impl Scheduler {
         }
     }
 
-    fn does_not_fit(&mut self, key: &ServingKey, why: Why) -> Vec<Decision> {
+    pub(crate) fn does_not_fit(&mut self, key: &ServingKey, why: Why) -> Vec<Decision> {
         let refusal = Refusal::new(RefusalCode::ModelDoesNotFit, why);
         self.refuse_all(&refusal, |waiting| waiting.request.plan.key == *key)
     }
 
     /// The requests whose runtime profile is taken by another model.
     pub fn crowded_out(&self) -> Vec<RequestId> {
-        let taken = |waiting: &&Waiting| self.profile_in_use(&waiting.request.plan).is_some();
+        let taken = |waiting: &&Waiting| {
+            let plan = &waiting.request.plan;
+            self.observed
+                .loaded
+                .iter()
+                .any(|model| in_the_way(model, plan))
+        };
         let waiting = self.waiting.iter().filter(taken);
         waiting.map(|waiting| waiting.id).collect()
     }
@@ -436,54 +594,6 @@ impl Scheduler {
         if let Some(waiting) = self.waiting.iter_mut().find(|waiting| waiting.id == id) {
             waiting.request.plan = plan;
         }
-    }
-
-    /// Why the profile cannot take the model, when it runs one at a time and
-    /// runs another.
-    fn profile_in_use(&self, plan: &LoadPlan) -> Option<Why> {
-        let other = self.observed.loaded.iter().find(|model| {
-            model.key.profile == plan.key.profile
-                && (model.takes_whole_profile || plan.takes_whole_profile)
-        })?;
-        Some(Why::ProfileInUse {
-            key: plan.key.clone(),
-            by: other.key.model.clone(),
-        })
-    }
-
-    /// Why the model does not fit in the memory that is free. What is not
-    /// known does not stand in the way: the runtime decides then.
-    fn shortage(&self, plan: &LoadPlan, free: Memory) -> Option<Why> {
-        let LoadPlan { key, needs, .. } = plan;
-        let keep = self.settings.keep_free;
-        // Each kind is kept free of its own memory: none is held back in the RAM
-        // because the GPU has less left than is to stay free there.
-        let of = |free: Option<u64>, keep: Option<u64>| {
-            free.map(|free| (free, keep.unwrap_or(0).min(free)))
-        };
-        let (gpu, system) = (of(free.gpu, keep.gpu), of(free.system, keep.system));
-        let kinds = if needs.spills {
-            let both = gpu.zip(system).map(|(gpu, system)| {
-                (
-                    gpu.0.saturating_add(system.0),
-                    gpu.1.saturating_add(system.1),
-                )
-            });
-            let needs = (needs.gpu).map(|gpu| gpu.saturating_add(needs.system.unwrap_or(0)));
-            vec![("GPU and system", needs, both)]
-        } else {
-            vec![("GPU", needs.gpu, gpu), ("system", needs.system, system)]
-        };
-        kinds.into_iter().find_map(|(name, needs, memory)| {
-            let (needs, (free, keep)) = (needs?, memory?);
-            (needs > free.saturating_sub(keep)).then(|| Why::TooLittleMemory {
-                model: key.model.clone(),
-                kind: name,
-                needs,
-                free,
-                keep_free: keep,
-            })
-        })
     }
 
     /// When a client that finds no place, or waited in vain, can ask again.

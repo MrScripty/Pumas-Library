@@ -1,0 +1,467 @@
+//! Which model makes room for another, and what keeps one loaded.
+
+use crate::request::{
+    Caller, LoadPlan, Memory, Millis, Needs, Refusal, RefusalCode, ServingKey, Why,
+};
+use crate::scheduler::{Decision, LoadedModel, Scheduler, LOOK_AGAIN};
+use serde::Serialize;
+
+/// The longest that memory a model gave back can take to show as free.
+const SETTLING: Millis = 5000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct LeaseId(pub u64);
+
+/// An app's wish to keep a model loaded. It ends by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub caller: Caller,
+    pub key: ServingKey,
+    pub until: Millis,
+}
+
+/// Why a loaded model is not unloaded now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protection {
+    /// The owner said it stays.
+    Pinned,
+    /// The scheduler did not load it.
+    StartedByOwner,
+    InUse,
+    Leased,
+}
+
+impl Protection {
+    /// It ends without the owner changing anything.
+    fn passes(self) -> bool {
+        matches!(self, Self::InUse | Self::Leased)
+    }
+
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::Pinned => "it is to stay loaded",
+            Self::StartedByOwner => "the owner of this Pumas started it",
+            Self::InUse => "it is in use",
+            Self::Leased => "an app asked to keep it loaded",
+        }
+    }
+}
+
+/// Why a model is unloaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnloadReason {
+    MakesRoomFor(ServingKey),
+    /// Nobody used it for as long as the owner set.
+    Idle,
+}
+
+/// How an unload ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnloadOutcome {
+    Unloaded,
+    /// The runtime was working for somebody who did not come through Pumas, so
+    /// it was left alone.
+    InUse,
+    /// It was not begun: [`Scheduler::confirm_unload`] no longer agreed.
+    Withdrawn,
+    /// It was not begun: the model it was to make room for cannot be loaded any
+    /// more, for this reason.
+    InVain(String),
+    Failed(String),
+}
+
+/// The unload that runs.
+#[derive(Debug)]
+pub(crate) struct Unloading {
+    pub(crate) key: ServingKey,
+    pub(crate) reason: UnloadReason,
+    pub(crate) since: Millis,
+}
+
+/// Whether a model can be loaded.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    Enough,
+    /// Only with a part of the model in system memory.
+    Spills,
+    /// Once these are unloaded, in this order.
+    After(Vec<ServingKey>),
+    /// Once these are no longer in use or leased.
+    WhenFree(Vec<ServingKey>),
+    Never(Why),
+}
+
+/// What loading a model would take now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Preview {
+    /// It is loaded already.
+    pub loaded: bool,
+    /// Models that would be unloaded for it.
+    pub unloads: Vec<ServingKey>,
+    /// Models it would have to wait for, until they are not in use or leased.
+    pub waits_for: Vec<ServingKey>,
+    /// Why it would be refused.
+    pub refusal: Option<Refusal>,
+}
+
+/// Whether the model fills the runtime profile that the plan needs.
+pub(crate) fn in_the_way(model: &LoadedModel, plan: &LoadPlan) -> bool {
+    model.key.profile == plan.key.profile && (model.takes_whole_profile || plan.takes_whole_profile)
+}
+
+impl Scheduler {
+    /// Whether the scheduler loaded it, and nobody else asked for it since.
+    pub(crate) fn is_ours(&self, key: &ServingKey) -> bool {
+        self.ours.contains_key(key) && !self.theirs.contains(key)
+    }
+
+    pub(crate) fn protection(&self, now: Millis, key: &ServingKey) -> Option<Protection> {
+        let settings = &self.settings;
+        let seen_in_use = self
+            .in_use_until
+            .as_ref()
+            .is_some_and(|(used, until)| used == key && now < *until);
+        if settings.pinned.contains(&key.model) {
+            Some(Protection::Pinned)
+        } else if !settings.unload_all && !self.is_ours(key) {
+            Some(Protection::StartedByOwner)
+        } else if seen_in_use || self.running.values().any(|(used, _)| used == key) {
+            Some(Protection::InUse)
+        } else if self
+            .leases
+            .values()
+            .any(|lease| lease.key == *key && lease.until > now)
+        {
+            Some(Protection::Leased)
+        } else {
+            None
+        }
+    }
+
+    /// Whether there is room for the model, or which others have to go. Nothing
+    /// has to go unless the model fits then.
+    ///
+    /// One that can lie partly in system memory runs many times slower there, so
+    /// unused models make room for all of it on the GPU. When they cannot, it
+    /// takes what there is of both, and waits for nobody.
+    pub(crate) fn room(&self, now: Millis, plan: &LoadPlan, free: Memory) -> Room {
+        if plan.needs.spills {
+            let mut on_gpu = plan.clone();
+            on_gpu.needs.spills = false;
+            let room = self.room_as_planned(now, &on_gpu, free);
+            if matches!(room, Room::Enough | Room::After(_)) {
+                return room;
+            }
+        }
+        match self.room_as_planned(now, plan, free) {
+            Room::Enough if plan.needs.spills => Room::Spills,
+            room => room,
+        }
+    }
+
+    fn room_as_planned(&self, now: Millis, plan: &LoadPlan, free: Memory) -> Room {
+        // Those on the same profile, when it runs one model at a time.
+        let loaded = self.observed.loaded.iter();
+        let (mut going, mut others): (Vec<_>, Vec<_>) =
+            loaded.partition(|model| in_the_way(model, plan));
+        let protection = |model: &&LoadedModel| self.protection(now, &model.key);
+        let keys = |models: &[&LoadedModel]| -> Vec<_> {
+            models.iter().map(|model| model.key.clone()).collect()
+        };
+        if let Some((by, because)) = going.iter().find_map(|model| {
+            let because = protection(model).filter(|because| !because.passes())?;
+            Some((model.key.model.clone(), because))
+        }) {
+            return Room::Never(Why::ProfileInUse {
+                key: plan.key.clone(),
+                by,
+                because,
+            });
+        }
+        let must_go = going.len();
+        let mut shortage = self.shortage(plan, free, &going);
+        // Least recently used first; those that are in use now come last.
+        others.sort_by_key(|model| {
+            let used = self.last_used.get(&model.key).copied();
+            (protection(model).is_some(), used)
+        });
+        for model in &others {
+            if shortage.is_none() {
+                break;
+            }
+            if protection(model).is_none_or(Protection::passes) {
+                going.push(model);
+                shortage = self.shortage(plan, free, &going);
+            }
+        }
+        if let Some(mut why) = shortage {
+            if let Why::TooLittleMemory { kept, .. } = &mut why {
+                *kept = others
+                    .iter()
+                    .filter_map(|model| {
+                        let because = protection(model).filter(|because| !because.passes())?;
+                        Some((model.key.model.clone(), because))
+                    })
+                    .collect();
+            }
+            return Room::Never(why);
+        }
+        // One that turned out not to be needed stays, the latest used first.
+        let mut place = going.len();
+        while place > must_go {
+            place -= 1;
+            let without: Vec<_> = (going.iter().enumerate())
+                .filter(|(other, _)| *other != place)
+                .map(|(_, model)| *model)
+                .collect();
+            if self.shortage(plan, free, &without).is_none() {
+                going = without;
+            }
+        }
+        let (busy, idle): (Vec<_>, Vec<_>) = going
+            .into_iter()
+            .partition(|model| protection(model).is_some());
+        match (busy.is_empty(), idle.is_empty()) {
+            (false, _) => Room::WhenFree(keys(&busy)),
+            (true, false) => Room::After(keys(&idle)),
+            (true, true) => Room::Enough,
+        }
+    }
+
+    /// Why the model does not fit in the memory that is free, once these models
+    /// have gone. What is not known does not stand in the way: the runtime
+    /// decides then.
+    fn shortage(&self, plan: &LoadPlan, free: Memory, gone: &[&LoadedModel]) -> Option<Why> {
+        let LoadPlan { key, needs, .. } = plan;
+        let keep = self.settings.keep_free;
+        let given_back = |of: fn(&Needs) -> Option<u64>| {
+            gone.iter()
+                .map(|model| self.ours.get(&model.key).unwrap_or(&model.holds))
+                // Of a model that could lie in either memory, it is not known
+                // how much of one it gives back.
+                .filter(|holds| needs.spills || !holds.spills)
+                .fold(0, |sum: u64, holds| {
+                    sum.saturating_add(of(holds).unwrap_or(0))
+                })
+        };
+        // What is free, what comes free, and what is to stay free. That is kept
+        // of its own memory: none is held back in the RAM because the GPU has
+        // less than is to stay free there.
+        let of = |free: Option<u64>, back: u64, keep: Option<u64>| {
+            let free = free?;
+            let keep = keep.unwrap_or(0).min(free.saturating_add(back));
+            Some((free, back, keep))
+        };
+        let gpu = of(free.gpu, given_back(|holds| holds.gpu), keep.gpu);
+        let system = of(free.system, given_back(|holds| holds.system), keep.system);
+        let kinds = if needs.spills {
+            let both = gpu.zip(system).map(|(gpu, system)| {
+                (
+                    gpu.0.saturating_add(system.0),
+                    gpu.1.saturating_add(system.1),
+                    gpu.2.saturating_add(system.2),
+                )
+            });
+            let needs = (needs.gpu).map(|gpu| gpu.saturating_add(needs.system.unwrap_or(0)));
+            vec![("GPU and system", needs, both)]
+        } else {
+            vec![("GPU", needs.gpu, gpu), ("system", needs.system, system)]
+        };
+        kinds.into_iter().find_map(|(kind, needs, memory)| {
+            let (needs, (free, back, keep_free)) = (needs?, memory?);
+            let room = free.saturating_add(back).saturating_sub(keep_free);
+            (needs > room).then(|| Why::TooLittleMemory {
+                model: key.model.clone(),
+                kind,
+                needs,
+                free,
+                keep_free,
+                kept: Vec::new(),
+            })
+        })
+    }
+
+    pub(crate) fn unload(
+        &mut self,
+        now: Millis,
+        key: ServingKey,
+        reason: UnloadReason,
+    ) -> Decision {
+        self.unloading = Some(Unloading {
+            key: key.clone(),
+            reason: reason.clone(),
+            since: now,
+        });
+        Decision::Unload(key, reason)
+    }
+
+    /// Whether the unload that was decided on is still right, with this memory
+    /// free now. To be asked immediately before the runtime is told: since the
+    /// decision the owner can have started or pinned the model or changed the
+    /// settings, those who needed the memory can have left, and other programs
+    /// can have taken or freed some. From here on nothing new runs on it.
+    pub fn confirm_unload(&self, now: Millis, free: Memory) -> bool {
+        let Some(Unloading { key, reason, .. }) = &self.unloading else {
+            return false;
+        };
+        match reason {
+            UnloadReason::MakesRoomFor(next) => {
+                let mut plans = self.waiting.iter().map(|waiting| &waiting.request.plan);
+                plans.find(|plan| plan.key == *next).is_some_and(|plan| {
+                    matches!(self.room(now, plan, free), Room::After(keys) if keys.contains(key))
+                })
+            }
+            UnloadReason::Idle => self.idle().any(|(at, idle)| at <= now && idle == key),
+        }
+    }
+
+    /// The unload ended. When it failed, those who needed the memory are
+    /// refused; only a new request tries again.
+    pub fn unload_ended(&mut self, now: Millis, outcome: UnloadOutcome) -> Vec<Decision> {
+        let Some(Unloading { key, reason, .. }) = self.unloading.take() else {
+            return Vec::new();
+        };
+        match outcome {
+            UnloadOutcome::Unloaded => {
+                self.observed.loaded.retain(|model| model.key != key);
+                self.ours.remove(&key);
+                self.last_used.remove(&key);
+                self.settles_at = Some(now + SETTLING);
+                Vec::new()
+            }
+            UnloadOutcome::InUse => {
+                self.last_used.insert(key.clone(), now);
+                self.in_use_until = Some((key, now + 2 * LOOK_AGAIN));
+                Vec::new()
+            }
+            UnloadOutcome::Withdrawn => Vec::new(),
+            UnloadOutcome::InVain(why) => {
+                let UnloadReason::MakesRoomFor(waiting) = reason else {
+                    return Vec::new();
+                };
+                let model = waiting.model.clone();
+                let why = Why::NotLoadable { model, reason: why };
+                let refusal = Refusal::new(RefusalCode::NotLoadable, why);
+                self.refuse_all(&refusal, |other| other.request.plan.key == waiting)
+            }
+            UnloadOutcome::Failed(why) => {
+                // An idle model is tried again after it was idle as long again.
+                self.last_used.insert(key.clone(), now);
+                let UnloadReason::MakesRoomFor(waiting) = reason else {
+                    return Vec::new();
+                };
+                self.does_not_fit(
+                    &waiting,
+                    Why::UnloadFailed {
+                        model: waiting.model.clone(),
+                        unloading: key.model,
+                        reason: why,
+                    },
+                )
+            }
+        }
+    }
+
+    /// When the first model has been idle for as long as the owner set.
+    pub(crate) fn next_idle(&self) -> Option<Millis> {
+        self.idle().map(|(at, _)| at).min()
+    }
+
+    /// The models the scheduler loaded that nothing keeps loaded, and when each
+    /// has been idle for as long as the owner set.
+    fn idle(&self) -> impl Iterator<Item = (Millis, &ServingKey)> {
+        let after = self.settings.unload_idle_after;
+        let ours = self.ours.keys().filter(|key| self.is_ours(key));
+        ours.filter_map(move |key| {
+            let at = self.last_used.get(key)?.saturating_add(after?);
+            // Asked for that moment: a lease may have ended by then.
+            self.protection(at, key).is_none().then_some((at, key))
+        })
+    }
+
+    pub(crate) fn unload_idle(&mut self, now: Millis) -> Option<Decision> {
+        let (_, key) = self.idle().filter(|(at, _)| *at <= now).min()?;
+        let key = key.clone();
+        Some(self.unload(now, key, UnloadReason::Idle))
+    }
+
+    /// Keep a loaded model for so long, at most as long as the owner allows.
+    /// The same app asking again for the same model renews its lease.
+    pub fn lease(
+        &mut self,
+        now: Millis,
+        caller: Caller,
+        key: ServingKey,
+        time: Option<Millis>,
+    ) -> Result<(LeaseId, Lease), Refusal> {
+        let going = self.unloading.as_ref().is_some_and(|gone| gone.key == key);
+        let there = self.observed.loaded.iter().any(|model| model.key == key)
+            || self
+                .loading
+                .as_ref()
+                .is_some_and(|load| load.plan.key == key);
+        if going || !there {
+            let model = key.model;
+            return Err(Refusal::new(
+                RefusalCode::NotLoaded,
+                Why::NotLoaded { model },
+            ));
+        }
+        let longest = self.settings.longest_lease;
+        let until = now.saturating_add(time.map_or(longest, |time| time.min(longest)));
+        let lease = Lease { caller, key, until };
+        let same = self
+            .leases
+            .iter()
+            .find(|(_, other)| other.caller == lease.caller && other.key == lease.key)
+            .map(|(id, _)| *id);
+        let own = |other: &&Lease| other.caller.who == lease.caller.who;
+        let held = self.leases.values().filter(own).count();
+        // The app names itself, so its name is no bound.
+        if same.is_none() && held >= self.settings.places {
+            return Err(Refusal::new(
+                RefusalCode::QueueFull,
+                Why::TooManyLeases { held },
+            ));
+        }
+        let id = same.unwrap_or_else(|| LeaseId(self.next_number()));
+        self.leases.insert(id, lease.clone());
+        Ok((id, lease))
+    }
+
+    /// End a lease. Whether there was one, for a caller `may_end` allows.
+    pub fn release(&mut self, id: LeaseId, may_end: impl Fn(&Caller) -> bool) -> bool {
+        let found = self.leases.get(&id);
+        if !found.is_some_and(|lease| may_end(&lease.caller)) {
+            return false;
+        }
+        self.leases.remove(&id).is_some()
+    }
+
+    /// What a request for this model would take now, with this memory free.
+    pub fn preview(&self, now: Millis, plan: &LoadPlan, free: Memory) -> Preview {
+        if self.observed.loaded.iter().any(|m| m.key == plan.key) {
+            return Preview {
+                loaded: true,
+                ..Preview::default()
+            };
+        }
+        match self.room(now, plan, free) {
+            Room::Enough | Room::Spills => Preview::default(),
+            Room::After(unloads) => Preview {
+                unloads,
+                ..Preview::default()
+            },
+            Room::WhenFree(waits_for) => Preview {
+                waits_for,
+                ..Preview::default()
+            },
+            Room::Never(why) => Preview {
+                refusal: Some(Refusal::new(RefusalCode::ModelDoesNotFit, why)),
+                ..Preview::default()
+            },
+        }
+    }
+}

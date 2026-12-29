@@ -193,6 +193,8 @@ pub struct ServerHandle {
     shutdown_signal: watch::Sender<bool>,
     #[cfg(feature = "inference-plugins")]
     network: crate::network_listener::NetworkSlot,
+    #[cfg(all(test, feature = "inference-plugins"))]
+    pub(crate) request_scheduler: Option<crate::request_scheduler::RequestScheduler>,
     #[cfg(test)]
     catalog_projection: Option<CatalogProjection>,
     #[cfg(test)]
@@ -221,6 +223,8 @@ impl ServerHandle {
             shutdown_signal,
             #[cfg(feature = "inference-plugins")]
             network: Default::default(),
+            #[cfg(all(test, feature = "inference-plugins"))]
+            request_scheduler: None,
             #[cfg(test)]
             catalog_projection: None,
             #[cfg(test)]
@@ -705,6 +709,18 @@ pub(crate) async fn start_server_with_startup(
                 "/scheduler/requests/{id}",
                 axum::routing::delete(crate::request_scheduler::handle_cancel),
             )
+            .route(
+                "/scheduler/preview",
+                post(crate::request_scheduler::handle_preview),
+            )
+            .route(
+                "/scheduler/leases",
+                post(crate::request_scheduler::handle_lease),
+            )
+            .route(
+                "/scheduler/leases/{id}",
+                axum::routing::delete(crate::request_scheduler::handle_release),
+            )
             .layer(ConcurrencyLimitLayer::new(SCHEDULER_REQUESTS))
             .route_layer(middleware::from_fn_with_state(
                 state.clone(),
@@ -737,6 +753,8 @@ pub(crate) async fn start_server_with_startup(
     // Spawn the server in the background and retain ownership of the task.
     #[cfg(test)]
     let catalog_for_test = state.catalog_projection.clone();
+    #[cfg(all(test, feature = "inference-plugins"))]
+    let scheduler_for_test = state.request_scheduler.clone();
     #[cfg(test)]
     let catalog_drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(test)]
@@ -975,6 +993,10 @@ pub(crate) async fn start_server_with_startup(
     let handle = {
         let mut handle = handle;
         handle.catalog_projection = Some(catalog_for_test);
+        #[cfg(feature = "inference-plugins")]
+        {
+            handle.request_scheduler = Some(scheduler_for_test);
+        }
         handle.catalog_drained = Some(catalog_drained);
         handle.downloads_drained = Some(downloads_drained);
         handle

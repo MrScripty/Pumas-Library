@@ -138,9 +138,31 @@ runtimes report no progress and keep their limits.
 
 **D9. What may be unloaded.** Only a model the scheduler loaded. A setting extends
 this to models the owner started. After a restart of Pumas, a running model counts
-as the owner's. Never one with a request in flight, a pin or a lease. The least
-recently used goes first, and nothing is unloaded unless the new model then fits.
-*To change:* the default of one switch.
+as the owner's. So does one that the owner started by hand after the scheduler had
+loaded it, and one whose load the owner began and a request went on with. Never
+one with a request in flight, a pin or a lease. The least recently used goes
+first, and nothing is unloaded unless the new model then fits and can still be
+loaded: its drive may have gone while its request waited. A runtime that works for
+somebody who did not come through Pumas is left alone.
+
+A model that can lie partly in RAM, as those of llama.cpp do with automatic
+settings, runs many times slower there. So unused models make room for all of it
+on the GPU, also when RAM would have room. If they cannot, it takes what there is
+of both and waits for nobody. What such a model gives back is measured by the free
+memory before and after its load, because llama.cpp makes the context as long as
+fits and so often fills the GPU. If another program took memory in that time, too
+much is expected back. After an unload the memory is therefore looked at again
+before anything else happens. *To change:* prefer RAM to a switch, in one place.
+
+All of this is asked again, with a new look at the memory, immediately before the
+runtime is told to unload. From the decision on, no new request runs on the model:
+it waits, and has the model loaded again. If the owner starts a model during its
+unload, the start waits for the unload to end, so that it is not undone.
+
+When only requests in flight or leases are in the way, the new request waits for
+them. When a pin or the owner's own model is, it is refused, and the refusal names
+the model. The status keeps the last loads and unloads with their reasons, in
+memory only. *To change:* the default of one switch.
 
 **D10. A pin is its own setting**, a list of models. `keep_loaded` does not count,
 because the Run panel turns it on for every start.
@@ -150,7 +172,14 @@ after which an idle model the scheduler loaded is unloaded, which gives the GPU
 back to other programs. *To change:* a default for that time.
 
 **D12. Leases** last 15 minutes unless renewed, or less if asked. The owner sets
-the longest. Only a caller that may cause loads gets one.
+the longest. Only a caller that may cause loads gets one. Asking again for the same
+model renews it. An app that can no longer be reached so keeps a model loaded for
+that time at most, and the owner can end any lease.
+
+**D12a. There is no event stream.** The brief had `/scheduler/events`. The status
+says the same, with the last changes and their reasons, and is cheap to read once a
+second, as the Requests page does. A stream would hold a connection for each app
+that watches. *To change:* it can be added later without changing anything else.
 
 ### Waiting and ordering
 

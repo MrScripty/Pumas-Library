@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::request::Why;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SECOND: Millis = 1000;
 const MINUTE: Millis = 60 * SECOND;
@@ -17,6 +17,10 @@ fn settings() -> Settings {
         network_places: 2,
         network_places_per_caller: 1,
         keep_free: Memory::default(),
+        pinned: BTreeSet::new(),
+        unload_all: false,
+        unload_idle_after: None,
+        longest_lease: 15 * MINUTE,
     }
 }
 
@@ -96,6 +100,14 @@ struct Computer {
     ends_at: Option<(Millis, Model)>,
     /// Every load that began, in order.
     loads: Vec<String>,
+    /// Every unload that began, in order.
+    unloads: Vec<String>,
+    unload_ends_at: Option<(Millis, ServingKey, UnloadOutcome)>,
+    /// How the next unloads end, if not well.
+    unload_outcomes: Vec<UnloadOutcome>,
+    /// How long after an unload its memory shows as free.
+    frees_after: Millis,
+    lingers: Vec<(Millis, u64)>,
     ended: BTreeMap<RequestId, Result<Millis, Refusal>>,
 }
 
@@ -117,6 +129,11 @@ impl Computer {
             failed: Vec::new(),
             ends_at: None,
             loads: Vec::new(),
+            unloads: Vec::new(),
+            unload_ends_at: None,
+            unload_outcomes: Vec::new(),
+            frees_after: 0,
+            lingers: Vec::new(),
             ended: BTreeMap::new(),
         }
     }
@@ -150,6 +167,7 @@ impl Computer {
             from_network: false,
             joins: false,
             takes_over: false,
+            failed_before: false,
             any_profile: true,
         };
         let id = self.scheduler.arrive(self.now, request)?;
@@ -158,7 +176,10 @@ impl Computer {
     }
 
     fn free(&self) -> u64 {
-        let taken = self.others + self.loaded.values().sum::<u64>();
+        let lingers = self.lingers.iter().filter(|(until, _)| *until > self.now);
+        let taken = self.others
+            + self.loaded.values().sum::<u64>()
+            + lingers.map(|(_, bytes)| bytes).sum::<u64>();
         self.gpu.saturating_sub(taken)
     }
 
@@ -167,6 +188,7 @@ impl Computer {
             let loaded = self.loaded.keys().map(|key| LoadedModel {
                 key: key.clone(),
                 takes_whole_profile: self.model(&key.model).plan.takes_whole_profile,
+                holds: self.model(&key.model).plan.needs,
             });
             let observed = Observation {
                 loaded: loaded.collect(),
@@ -177,7 +199,7 @@ impl Computer {
                 failed: self.failed.clone(),
                 ..Observation::default()
             };
-            self.scheduler.observe(observed);
+            self.scheduler.observe(self.now, observed);
             let mut again = false;
             for decision in self.scheduler.decide(self.now) {
                 match decision {
@@ -194,6 +216,16 @@ impl Computer {
                         let model = self.model(&plan.key.model).clone();
                         self.loads.push(plan.key.model);
                         self.ends_at = Some((self.now + model.load_time, model));
+                    }
+                    Decision::Unload(key, _) => {
+                        assert!(self.ends_at.is_none() && self.unload_ends_at.is_none());
+                        assert!(self.loaded.contains_key(&key), "unloads what runs");
+                        self.unloads.push(key.model.clone());
+                        let outcome = match self.unload_outcomes.is_empty() {
+                            true => UnloadOutcome::Unloaded,
+                            false => self.unload_outcomes.remove(0),
+                        };
+                        self.unload_ends_at = Some((self.now + SECOND, key, outcome));
                     }
                     other => self.answer(other),
                 }
@@ -221,7 +253,11 @@ impl Computer {
         let until = self.now + time;
         loop {
             let load = self.ends_at.as_ref().map(|(at, _)| *at);
-            let due = [load, self.scheduler.wake_at()].into_iter().flatten().min();
+            let unload = self.unload_ends_at.as_ref().map(|(at, ..)| *at);
+            let due = [load, unload, self.scheduler.wake_at()]
+                .into_iter()
+                .flatten()
+                .min();
             let Some(due) = due.filter(|due| *due <= until) else {
                 break;
             };
@@ -231,7 +267,21 @@ impl Computer {
                 if model.outcome == LoadOutcome::Loaded {
                     self.loaded.insert(model.plan.key.clone(), model.takes);
                 }
-                for decision in self.scheduler.load_ended(model.outcome) {
+                let free = Memory {
+                    gpu: Some(self.free()),
+                    system: self.system,
+                };
+                for decision in self.scheduler.load_ended(self.now, model.outcome, free) {
+                    self.answer(decision);
+                }
+            }
+            if unload.is_some_and(|at| at <= self.now) {
+                let (_, key, outcome) = self.unload_ends_at.take().unwrap();
+                if outcome == UnloadOutcome::Unloaded {
+                    let held = self.loaded.remove(&key).unwrap();
+                    self.lingers.push((self.now + self.frees_after, held));
+                }
+                for decision in self.scheduler.unload_ended(self.now, outcome) {
                     self.answer(decision);
                 }
             }
@@ -347,6 +397,68 @@ fn a_model_that_can_spill_counts_both_memories() {
     pc.system = Some(8 * GIB);
     pc.ask(owner(), "a");
     assert_eq!(pc.loads, ["a"]);
+}
+
+/// The system memory would hold all of them, at a fraction of the speed.
+#[test]
+fn an_unused_model_leaves_the_gpu_to_one_that_could_spill() {
+    let spilling = |name: &str, gib: u64| {
+        let mut model = model(name, gib);
+        model.plan.needs.spills = true;
+        model
+    };
+    let models = [spilling("a", 16), spilling("b", 16), spilling("huge", 40)];
+    let ready = |settings: Settings| {
+        let mut pc = Computer::with(settings, 24, &models);
+        pc.system = Some(60 * GIB);
+        let a = pc.ask(owner(), "a");
+        pc.pass(MINUTE);
+        pc.ran_at(a);
+        (pc, a)
+    };
+    let (mut pc, a) = ready(settings());
+    pc.scheduler.leave(pc.now, a);
+    // The driver takes a while to show it as free.
+    pc.frees_after = 3 * SECOND;
+    let (asked, b) = (pc.now, pc.ask(owner(), "b"));
+    pc.pass(3 * SECOND);
+    assert_eq!((pc.unloads.len(), pc.loads.len()), (1, 1));
+    pc.pass(MINUTE);
+    assert!(pc.ran_at(b) >= asked + 4 * SECOND);
+    assert_eq!(pc.unloads, ["a"]);
+    // It would not fit on the GPU without b either, so b stays.
+    pc.scheduler.leave(pc.now, b);
+    pc.ask(owner(), "huge");
+    assert_eq!((pc.unloads.len(), pc.loads.len()), (1, 3));
+
+    // A model that filled the GPU, whatever was expected of it, gives that back.
+    let mut greedy = spilling("a", 10);
+    greedy.takes = 23 * GIB;
+    let models = [greedy, spilling("b", 16), spilling("huge", 40)];
+    let ready = |settings: Settings| {
+        let mut pc = Computer::with(settings, 24, &models);
+        pc.system = Some(60 * GIB);
+        let a = pc.ask(owner(), "a");
+        pc.pass(MINUTE);
+        pc.ran_at(a);
+        (pc, a)
+    };
+    let (mut pc, a) = ready(settings());
+    pc.scheduler.leave(pc.now, a);
+    pc.ask(owner(), "b");
+    pc.pass(MINUTE);
+    assert_eq!((pc.unloads.len(), pc.loads.len()), (1, 2));
+
+    // Nobody waits for one that is in use, and nothing is taken from the owner.
+    let (mut pc, _) = ready(settings());
+    pc.ask(owner(), "b");
+    assert_eq!((pc.unloads.len(), pc.loads.len()), (0, 2));
+    let mut pinned = settings();
+    pinned.pinned.insert("a".into());
+    let (mut pc, a) = ready(pinned);
+    pc.scheduler.leave(pc.now, a);
+    pc.ask(owner(), "b");
+    assert_eq!((pc.unloads.len(), pc.loads.len()), (0, 2));
 }
 
 #[test]
@@ -469,7 +581,7 @@ fn a_refusal_during_a_load_says_when_to_ask_again() {
 fn a_load_goes_on_when_everyone_who_asked_has_left() {
     let mut pc = Computer::new(24, &[model("a", 10)]);
     let id = pc.ask(owner(), "a");
-    pc.scheduler.leave(id);
+    pc.scheduler.leave(pc.now, id);
     pc.pass(10 * SECOND);
     let next = pc.ask(owner(), "a");
     pc.pass(MINUTE);
@@ -483,7 +595,7 @@ fn a_request_that_leaves_before_its_turn_causes_no_load() {
     let mut pc = Computer::new(24, &[model("a", 10), model("b", 10)]);
     pc.ask(owner(), "a");
     let b = pc.ask(owner(), "b");
-    pc.scheduler.leave(b);
+    pc.scheduler.leave(pc.now, b);
     pc.pass(MINUTE);
     assert_eq!(pc.loads, ["a"]);
 }
@@ -547,12 +659,20 @@ fn running_requests_are_counted_until_they_leave() {
     let key = pc.model("a").plan.key.clone();
     let theirs = Who::Key("laptop".into());
     let direct = pc.scheduler.run(key.clone(), Some(theirs.clone()));
-    let both = [(key.clone(), Some(Who::Owner)), (key.clone(), Some(theirs))];
-    assert_eq!(pc.scheduler.status(0).running, both);
-    pc.scheduler.leave(direct);
-    assert_eq!(pc.scheduler.status(0).running, both[..1]);
-    pc.scheduler.leave(waited);
-    assert!(pc.scheduler.status(0).running.is_empty());
+    let running = |pc: &Computer| -> Vec<_> {
+        let loaded = pc.scheduler.status(pc.now).loaded;
+        loaded
+            .into_iter()
+            .map(|model| (model.key, model.requests))
+            .collect()
+    };
+    let owner = Some(Who::Owner);
+    let both = vec![owner.clone(), Some(theirs)];
+    assert_eq!(running(&pc), [(key.clone(), both)]);
+    pc.scheduler.leave(pc.now, direct.unwrap());
+    assert_eq!(running(&pc), [(key.clone(), vec![owner])]);
+    pc.scheduler.leave(pc.now, waited);
+    assert_eq!(running(&pc), [(key, Vec::new())]);
 }
 
 #[test]
@@ -573,6 +693,7 @@ fn a_load_somebody_else_began_is_waited_for() {
             from_network: false,
             joins: false,
             takes_over: false,
+            failed_before: false,
             any_profile: true,
         };
         scheduler.arrive(0, request).unwrap()
@@ -583,7 +704,7 @@ fn a_load_somebody_else_began_is_waited_for() {
         loading: vec![key("theirs")],
         ..Observation::default()
     };
-    scheduler.observe(theirs_loads);
+    scheduler.observe(0, theirs_loads);
     // Free memory changes while it loads, so nothing is planned from it.
     assert_eq!(scheduler.decide(0), []);
     let status = scheduler.status(0);
@@ -594,11 +715,15 @@ fn a_load_somebody_else_began_is_waited_for() {
     let loaded = LoadedModel {
         key: key("theirs"),
         takes_whole_profile: false,
+        holds: Needs::default(),
     };
-    scheduler.observe(Observation {
-        loaded: vec![loaded],
-        ..Observation::default()
-    });
+    scheduler.observe(
+        0,
+        Observation {
+            loaded: vec![loaded],
+            ..Observation::default()
+        },
+    );
     assert_eq!(
         scheduler.decide(1),
         [Decision::Admit(its, key("theirs")), Decision::SampleMemory]
@@ -608,7 +733,501 @@ fn a_load_somebody_else_began_is_waited_for() {
         panic!("the other one is loaded next");
     };
     assert_eq!(plan.key, key("other"));
-    scheduler.leave(other);
+    scheduler.leave(0, other);
+}
+
+/// The computer after the scheduler loaded these, one after the other, and
+/// their requests ended.
+fn after_using(settings: Settings, gpu: u64, models: &[Model], used: &[&str]) -> Computer {
+    let mut pc = Computer::with(settings, gpu, models);
+    for name in used {
+        let id = pc.ask(owner(), name);
+        pc.pass(MINUTE);
+        pc.ran_at(id);
+        pc.scheduler.leave(pc.now, id);
+    }
+    pc
+}
+
+#[test]
+fn the_least_recently_used_model_makes_room() {
+    let models = [model("a", 10), model("b", 10), model("c", 10)];
+    let mut pc = after_using(settings(), 24, &models, &["a", "b"]);
+    // Used again, so b is the one that was not used for longest.
+    let again = pc
+        .scheduler
+        .run(pc.model("a").plan.key.clone(), Some(Who::Owner))
+        .unwrap();
+    pc.scheduler.leave(pc.now + 1, again);
+    let c = pc.ask(owner(), "c");
+    let status = pc.scheduler.status(pc.now);
+    let b = pc.model("b").plan.key.clone();
+    assert_eq!(status.waiting[0].waiting_for, WaitingFor::Unload(b.clone()));
+    let (unloading, reason) = status.unloading.unwrap();
+    assert_eq!(unloading.key, b);
+    assert_eq!(
+        reason,
+        UnloadReason::MakesRoomFor(pc.model("c").plan.key.clone())
+    );
+    pc.pass(MINUTE);
+    pc.ran_at(c);
+    assert_eq!(pc.unloads, ["b"]);
+}
+
+#[test]
+fn a_small_model_is_not_unloaded_when_a_later_one_has_to_go_anyway() {
+    let models = [model("small", 2), model("large", 18), model("c", 20)];
+    let mut pc = after_using(settings(), 24, &models, &["small", "large"]);
+    let c = pc.ask(owner(), "c");
+    pc.pass(MINUTE);
+    pc.ran_at(c);
+    assert_eq!(pc.unloads, ["large"]);
+}
+
+#[test]
+fn nothing_is_unloaded_unless_the_model_fits_then() {
+    let models = [model("a", 10), model("big", 20)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    // Another program holds what is missing.
+    pc.others = 8 * GIB;
+    let big = pc.ask(owner(), "big");
+    assert_eq!(pc.refusal(big).code, RefusalCode::ModelDoesNotFit);
+    assert!(pc.unloads.is_empty());
+}
+
+#[test]
+fn what_the_owner_started_or_pinned_stays_and_the_reason_says_so() {
+    let models = [model("a", 10), model("b", 20)];
+    let mut pc = Computer::new(24, &models);
+    pc.already_runs("a");
+    let b = pc.ask(owner(), "b");
+    let reason = pc.reason(b);
+    assert!(
+        reason.contains("Not unloaded for it: a (the owner of this Pumas started it)"),
+        "{reason}"
+    );
+    // A caller who may not know of it is told of no other model.
+    let told = pc.refusal(b).why.text(|model| model == "b", str::to_owned);
+    assert!(!told.contains("Not unloaded"), "{told}");
+
+    let mut allowed = settings();
+    allowed.unload_all = true;
+    let mut pc = Computer::with(allowed.clone(), 24, &models);
+    pc.already_runs("a");
+    let b = pc.ask(owner(), "b");
+    pc.pass(MINUTE);
+    pc.ran_at(b);
+    assert_eq!(pc.unloads, ["a"]);
+
+    allowed.pinned.insert("a".into());
+    let mut pc = after_using(allowed, 24, &models, &["a"]);
+    let b = pc.ask(owner(), "b");
+    assert!(pc.reason(b).contains("a (it is to stay loaded)"));
+    assert!(pc.unloads.is_empty());
+}
+
+#[test]
+fn a_model_that_somebody_starts_again_is_no_longer_the_schedulers() {
+    let models = [model("a", 20), model("b", 20)];
+    let mut idle = settings();
+    idle.unload_idle_after = Some(5 * MINUTE);
+    let mut pc = after_using(idle, 24, &models, &["a"]);
+    let a = pc.model("a").plan.key.clone();
+    assert!(pc.scheduler.status(pc.now).loaded[0].ours);
+    // It was away in between, which nobody looked at.
+    pc.scheduler.started_by_owner(a.clone());
+    pc.pass(10 * MINUTE);
+    assert!(!pc.scheduler.status(pc.now).loaded[0].ours);
+    let b = pc.ask(owner(), "b");
+    assert!(pc
+        .reason(b)
+        .contains("a (the owner of this Pumas started it)"));
+    assert!(pc.unloads.is_empty());
+
+    // Once it is gone and a request has it loaded, it is the scheduler's.
+    pc.loaded.clear();
+    let again = pc.ask(owner(), "a");
+    pc.pass(MINUTE);
+    pc.ran_at(again);
+    pc.scheduler.leave(pc.now, again);
+    let b = pc.ask(owner(), "b");
+    pc.pass(MINUTE);
+    pc.ran_at(b);
+    assert_eq!(pc.unloads, ["a"]);
+}
+
+#[test]
+fn a_load_of_somebody_else_stays_theirs_when_a_request_goes_on_with_it() {
+    let load = |begun_here: bool, asked_meanwhile: bool| {
+        let mut scheduler = Scheduler::new(settings());
+        let ask = |scheduler: &mut Scheduler, takes_over: bool| {
+            let request = Request {
+                takes_over,
+                ..request_for("a")
+            };
+            scheduler.arrive(0, request).unwrap();
+            scheduler.decide(0);
+            scheduler.memory_sampled(Memory::default());
+            let decided = scheduler.decide(0);
+            assert!(matches!(&decided[..], [Decision::Load(_)]), "{decided:?}");
+        };
+        let key = request_for("a").plan.key;
+        if begun_here {
+            ask(&mut scheduler, false);
+            let unknown = LoadOutcome::Unknown("silence".into());
+            scheduler.load_ended(0, unknown, Memory::default());
+        }
+        let uncertain = Observation {
+            uncertain: vec![key.clone()],
+            ..Observation::default()
+        };
+        scheduler.observe(0, uncertain);
+        ask(&mut scheduler, true);
+        if asked_meanwhile {
+            scheduler.started_by_owner(key);
+        }
+        scheduler.load_ended(0, LoadOutcome::Loaded, Memory::default());
+        scheduler.status(0).loaded[0].ours
+    };
+    assert!(load(true, false));
+    assert!(!load(false, false));
+    assert!(!load(true, true));
+}
+
+#[test]
+fn nothing_is_unloaded_for_a_model_that_cannot_be_loaded_any_more() {
+    let models = [model("a", 20), model("b", 20)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    pc.unload_outcomes = vec![UnloadOutcome::InVain("its drive is away".into())];
+    let b = pc.ask(owner(), "b");
+    pc.pass(MINUTE);
+    assert_eq!(pc.refusal(b).code, RefusalCode::NotLoadable);
+    assert_eq!(pc.reason(b), "b cannot be loaded: its drive is away");
+    assert_eq!((pc.loaded.len(), pc.loads.len()), (1, 1));
+}
+
+/// What was decided on is asked again before the runtime is told.
+#[test]
+fn an_unload_is_withdrawn_when_something_speaks_against_it_meanwhile() {
+    type Change = fn(&mut Computer, RequestId);
+    let nothing: Change = |_, _| ();
+    let changes: [(Change, bool); 8] = [
+        (nothing, true),
+        (
+            |pc, _| {
+                pc.scheduler
+                    .started_by_owner(pc.model("a").plan.key.clone())
+            },
+            false,
+        ),
+        (
+            |pc, _| {
+                let mut settings = settings();
+                settings.pinned.insert("a".into());
+                pc.scheduler.set_settings(settings);
+            },
+            false,
+        ),
+        // Everyone who needed the memory has left.
+        (|pc, b| pc.scheduler.leave(pc.now, b), false),
+        // It would not fit any more, also without a.
+        (|pc, _| pc.others = 3 * GIB, false),
+        // It fits beside it now.
+        (|pc, _| pc.gpu = 48 * GIB, false),
+        // Others may change without a difference.
+        (|pc, _| pc.others = GIB, true),
+        (
+            |pc, _| {
+                pc.ask(owner(), "a");
+            },
+            true,
+        ),
+    ];
+    for (number, (change, goes)) in changes.into_iter().enumerate() {
+        let models = [model("a", 20), model("b", 22)];
+        let mut pc = after_using(settings(), 24, &models, &["a"]);
+        let b = pc.ask(owner(), "b");
+        assert_eq!(pc.unloads, ["a"]);
+        change(&mut pc, b);
+        let free = Memory {
+            gpu: Some(pc.free()),
+            system: pc.system,
+        };
+        assert_eq!(pc.scheduler.confirm_unload(pc.now, free), goes, "{number}");
+    }
+
+    // One the owner started goes only while the setting says so.
+    let models = [model("a", 20), model("b", 20)];
+    let all = Settings {
+        unload_all: true,
+        ..settings()
+    };
+    let mut pc = Computer::with(all, 24, &models);
+    pc.already_runs("a");
+    pc.ask(owner(), "b");
+    assert_eq!(pc.unloads, ["a"]);
+    let free = Memory {
+        gpu: Some(pc.free()),
+        system: pc.system,
+    };
+    assert!(pc.scheduler.confirm_unload(pc.now, free));
+    pc.scheduler.set_settings(settings());
+    assert!(!pc.scheduler.confirm_unload(pc.now, free));
+}
+
+/// An unload that was withdrawn is as good as never decided on.
+#[test]
+fn a_withdrawn_unload_is_decided_anew() {
+    let models = [model("a", 20), model("b", 20)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    pc.unload_outcomes = vec![UnloadOutcome::Withdrawn];
+    let b = pc.ask(owner(), "b");
+    pc.pass(MINUTE);
+    pc.ran_at(b);
+    assert_eq!(pc.unloads, ["a", "a"]);
+
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    pc.unload_outcomes = vec![UnloadOutcome::Withdrawn];
+    let b = pc.ask(owner(), "b");
+    let a = pc.model("a").plan.key.clone();
+    pc.scheduler.started_by_owner(a.clone());
+    pc.pass(MINUTE);
+    assert_eq!(pc.refusal(b).code, RefusalCode::ModelDoesNotFit);
+    assert_eq!(pc.unloads, ["a"], "not asked for again");
+    assert!(pc.scheduler.run(a, Some(Who::Owner)).is_some());
+}
+
+#[test]
+fn a_model_in_use_or_leased_is_waited_for() {
+    let models = [model("a", 20), model("b", 20)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    let a = pc.model("a").plan.key.clone();
+    let running = pc.scheduler.run(a.clone(), Some(Who::Owner)).unwrap();
+    let b = pc.ask(owner(), "b");
+    pc.pass(MINUTE);
+    assert_eq!(
+        pc.scheduler.status(pc.now).waiting[0].waiting_for,
+        WaitingFor::InUse(vec![a.clone()])
+    );
+    let (_, lease) = pc
+        .scheduler
+        .lease(pc.now, key("k"), a.clone(), Some(2 * MINUTE))
+        .unwrap();
+    pc.scheduler.leave(pc.now, running);
+    pc.drive();
+    assert!(pc.unloads.is_empty(), "it is leased");
+    pc.pass(3 * MINUTE);
+    // One second to unload, twenty to load.
+    assert_eq!(pc.ran_at(b), lease.until + 21 * SECOND);
+    assert_eq!(pc.unloads, ["a"]);
+}
+
+#[test]
+fn a_model_that_fits_does_not_wait_behind_one_that_waits() {
+    let models = [model("a", 14), model("b", 20), model("small", 5)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    let running = pc
+        .scheduler
+        .run(pc.model("a").plan.key.clone(), Some(Who::Owner))
+        .unwrap();
+    let b = pc.ask(owner(), "b");
+    let small = pc.ask(owner(), "small");
+    pc.pass(MINUTE);
+    pc.ran_at(small);
+    assert!(!pc.ended.contains_key(&b));
+    pc.scheduler.leave(pc.now, small);
+    pc.scheduler.leave(pc.now, running);
+    pc.drive();
+    pc.pass(MINUTE);
+    pc.ran_at(b);
+}
+
+#[test]
+fn a_request_for_a_model_that_is_being_unloaded_waits() {
+    let models = [model("a", 20), model("b", 20)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    let b = pc.ask(owner(), "b");
+    assert_eq!(pc.unloads, ["a"]);
+    let a = pc.model("a").plan.key.clone();
+    assert!(pc.scheduler.run(a.clone(), Some(Who::Owner)).is_none());
+    assert!(pc.scheduler.lease(pc.now, owner(), a, None).is_err());
+    let again = pc.ask(owner(), "a");
+    pc.pass(MINUTE);
+    pc.ran_at(b);
+    assert!(!pc.ended.contains_key(&again), "b is in use");
+    pc.scheduler.leave(pc.now, b);
+    pc.drive();
+    pc.pass(MINUTE);
+    pc.ran_at(again);
+    assert_eq!(pc.loads, ["a", "b", "a"]);
+}
+
+#[test]
+fn memory_that_shows_late_is_waited_for_and_a_thief_unloads_nothing_more() {
+    let models = [model("a", 10), model("b", 10), model("c", 14)];
+    let mut pc = after_using(settings(), 24, &models, &["a", "b"]);
+    pc.frees_after = 2 * SECOND;
+    let c = pc.ask(owner(), "c");
+    pc.pass(MINUTE);
+    pc.ran_at(c);
+    assert_eq!(pc.unloads, ["a"]);
+
+    // Another program takes the memory that a gave back, and more.
+    let mut pc = after_using(settings(), 24, &models, &["a", "b"]);
+    let c = pc.ask(owner(), "c");
+    assert_eq!(pc.unloads, ["a"]);
+    pc.others = 12 * GIB;
+    pc.pass(MINUTE);
+    assert_eq!(pc.refusal(c).code, RefusalCode::ModelDoesNotFit);
+    assert_eq!(pc.unloads, ["a"]);
+}
+
+#[test]
+fn a_load_that_fails_for_memory_unloads_nothing_more() {
+    let failed = LoadOutcome::Failed("out of memory".into());
+    let models = [model("a", 10), model("b", 10), model("c", 14).ends(failed)];
+    let mut pc = after_using(settings(), 24, &models, &["a", "b"]);
+    let c = pc.ask(owner(), "c");
+    pc.pass(10 * MINUTE);
+    assert_eq!(pc.refusal(c).code, RefusalCode::LoadFailed);
+    assert_eq!((pc.unloads.len(), pc.loads.len()), (1, 3));
+}
+
+#[test]
+fn a_runtime_that_works_for_somebody_else_is_left_alone() {
+    let models = [model("a", 20), model("b", 20)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    pc.unload_outcomes = vec![UnloadOutcome::InUse; 3];
+    let b = pc.ask(owner(), "b");
+    pc.pass(MINUTE);
+    pc.ran_at(b);
+    assert_eq!(pc.unloads, ["a"; 4]);
+}
+
+#[test]
+fn an_unload_that_fails_is_told_and_not_repeated() {
+    let models = [model("a", 20), model("b", 20)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    pc.unload_outcomes = vec![UnloadOutcome::Failed("it does not stop".into())];
+    let b = pc.ask(owner(), "b");
+    pc.pass(MINUTE);
+    let reason = pc.reason(b);
+    assert!(reason.contains("a, which could not be unloaded: it does not stop"));
+    assert_eq!(pc.unloads, ["a"]);
+}
+
+#[test]
+fn a_profile_for_one_model_is_emptied_for_the_next() {
+    let models = [
+        model("a", 4).on_profile("one"),
+        model("b", 4).on_profile("one"),
+        model("c", 4),
+    ];
+    let mut pc = after_using(settings(), 24, &models, &["a", "c"]);
+    let b = pc.ask(owner(), "b");
+    pc.pass(MINUTE);
+    pc.ran_at(b);
+    assert_eq!(pc.unloads, ["a"]);
+}
+
+#[test]
+fn an_idle_model_is_unloaded_after_the_time_the_owner_set() {
+    let mut settings = settings();
+    settings.unload_idle_after = Some(10 * MINUTE);
+    settings.pinned.insert("pinned".into());
+    let models = [model("a", 4), model("pinned", 4), model("owners", 4)];
+    let mut pc = after_using(settings, 24, &models, &["a", "pinned"]);
+    pc.already_runs("owners");
+    pc.drive();
+    let a = pc.model("a").plan.key.clone();
+    let (id, _) = pc.scheduler.lease(pc.now, owner(), a, None).unwrap();
+    pc.pass(14 * MINUTE);
+    assert!(pc.unloads.is_empty(), "it is leased");
+    assert!(!pc.scheduler.release(id, |caller| *caller == key("k")));
+    assert!(pc.scheduler.release(id, |caller| *caller == owner()));
+    pc.drive();
+    pc.pass(60 * MINUTE);
+    assert_eq!(pc.unloads, ["a"]);
+}
+
+#[test]
+fn a_lease_lasts_no_longer_than_allowed_and_is_renewed_by_asking_again() {
+    let mut pc = after_using(settings(), 24, &[model("a", 4)], &["a"]);
+    let a = pc.model("a").plan.key.clone();
+    let now = pc.now;
+    let rules = &mut pc.scheduler;
+    let (id, lease) = rules
+        .lease(now, key("k"), a.clone(), Some(60 * MINUTE))
+        .unwrap();
+    assert_eq!(lease.until, now + 15 * MINUTE);
+    let (same, renewed) = rules
+        .lease(now + MINUTE, key("k"), a.clone(), None)
+        .unwrap();
+    assert_eq!((same, renewed.until), (id, now + 16 * MINUTE));
+    // The names an app gives itself get it no more than its share.
+    let mut named = |name: String| {
+        let mut caller = key("k");
+        caller.app = Some(name);
+        rules.lease(now, caller, a.clone(), None)
+    };
+    for number in 1..6 {
+        named(format!("app {number}")).unwrap();
+    }
+    assert_eq!(
+        named("more".into()).unwrap_err().code,
+        RefusalCode::QueueFull
+    );
+    let missing = ServingKey::new("gone", "nowhere");
+    let refused = rules.lease(now, owner(), missing, None).unwrap_err();
+    assert_eq!(refused.code, RefusalCode::NotLoaded);
+}
+
+#[test]
+fn a_preview_says_what_a_request_would_take_and_changes_nothing() {
+    let models = [
+        model("a", 14),
+        model("b", 20),
+        model("c", 5),
+        model("d", 30),
+    ];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    let free = Memory {
+        gpu: Some(pc.free()),
+        system: None,
+    };
+    let a = pc.model("a").plan.key.clone();
+    let preview = |pc: &Computer, name: &str| {
+        let plan = pc.model(name).plan.clone();
+        pc.scheduler.preview(pc.now, &plan, free)
+    };
+    assert!(preview(&pc, "a").loaded);
+    assert_eq!(preview(&pc, "b").unloads, std::slice::from_ref(&a));
+    assert_eq!(preview(&pc, "c"), Preview::default());
+    assert!(preview(&pc, "d").refusal.is_some());
+    pc.scheduler.run(a.clone(), Some(Who::Owner)).unwrap();
+    assert_eq!(preview(&pc, "b").waits_for, [a]);
+    pc.drive();
+    assert!(pc.unloads.is_empty());
+}
+
+#[test]
+fn how_a_model_was_split_between_the_memories_is_remembered() {
+    let spills = Needs {
+        gpu: Some(20 * GIB),
+        system: None,
+        spills: true,
+    };
+    let memory = |gpu: u64, system: u64| Memory {
+        gpu: Some(gpu * GIB),
+        system: Some(system * GIB),
+    };
+    let placed = spills.placed(memory(12, 60), memory(0, 52));
+    assert_eq!(placed.gpu, Some(12 * GIB));
+    assert_eq!(placed.system, Some(8 * GIB));
+    // It took more than expected, so it gives back more.
+    let placed = spills.placed(memory(40, 60), memory(10, 60));
+    assert_eq!((placed.gpu, placed.system), (Some(30 * GIB), Some(0)));
+    assert_eq!(spills.placed(Memory::default(), memory(1, 1)), spills);
 }
 
 #[test]
@@ -647,6 +1266,7 @@ fn requests_from_the_network_have_fewer_places() {
             from_network,
             joins: false,
             takes_over: false,
+            failed_before: false,
             any_profile: true,
         };
         scheduler.arrive(0, request).map_err(|refusal| refusal.why)
@@ -687,16 +1307,20 @@ fn nothing_is_loaded_while_a_model_is_on_its_way_out() {
         from_network: false,
         joins: false,
         takes_over: false,
+        failed_before: false,
         any_profile: true,
     };
     scheduler.arrive(0, request).unwrap();
-    scheduler.observe(Observation {
-        unloading: vec![ServingKey::new("a", "profile of a")],
-        ..Observation::default()
-    });
+    scheduler.observe(
+        0,
+        Observation {
+            unloading: vec![ServingKey::new("a", "profile of a")],
+            ..Observation::default()
+        },
+    );
     assert_eq!(scheduler.decide(0), []);
     // It is not taken for a load that failed.
-    scheduler.observe(Observation::default());
+    scheduler.observe(0, Observation::default());
     assert_eq!(scheduler.decide(0), [Decision::SampleMemory]);
 }
 
@@ -752,6 +1376,7 @@ fn request_for(name: &str) -> Request {
         from_network: false,
         joins: false,
         takes_over: false,
+        failed_before: false,
         any_profile: true,
     }
 }
@@ -761,6 +1386,7 @@ fn seen(loaded: &[ServingKey], loading: &[ServingKey]) -> Observation {
     let loaded = loaded.iter().map(|key| LoadedModel {
         key: key.clone(),
         takes_whole_profile: true,
+        holds: Needs::default(),
     });
     Observation {
         loaded: loaded.collect(),
@@ -780,13 +1406,13 @@ fn a_model_that_was_started_elsewhere_meanwhile_is_used_there() {
     };
     let named = scheduler.arrive(0, named).unwrap();
     // It is waited for there, and not loaded a second time.
-    scheduler.observe(seen(&[], std::slice::from_ref(&elsewhere)));
+    scheduler.observe(0, seen(&[], std::slice::from_ref(&elsewhere)));
     assert_eq!(scheduler.decide(0), []);
     assert_eq!(
         scheduler.status(0).waiting[0].waiting_for,
         WaitingFor::ItsModel
     );
-    scheduler.observe(seen(std::slice::from_ref(&elsewhere), &[]));
+    scheduler.observe(0, seen(std::slice::from_ref(&elsewhere), &[]));
     // One that names a profile gets its model there and nowhere else.
     assert_eq!(
         scheduler.decide(0),
@@ -795,8 +1421,12 @@ fn a_model_that_was_started_elsewhere_meanwhile_is_used_there() {
             Decision::SampleMemory
         ]
     );
-    assert_eq!(scheduler.status(0).running, [(elsewhere, Some(Who::Owner))]);
-    scheduler.leave(named);
+    let loaded = scheduler.status(0).loaded.remove(0);
+    assert_eq!(
+        (loaded.key, loaded.requests),
+        (elsewhere, vec![Some(Who::Owner)])
+    );
+    scheduler.leave(0, named);
 }
 
 #[test]
@@ -805,7 +1435,7 @@ fn a_request_whose_profile_was_taken_can_be_planned_again() {
     let id = scheduler.arrive(0, request_for("a")).unwrap();
     assert_eq!(scheduler.crowded_out(), []);
     let other = ServingKey::new("b", "profile of a");
-    scheduler.observe(seen(&[other], &[]));
+    scheduler.observe(0, seen(&[other], &[]));
     assert_eq!(scheduler.crowded_out(), [id]);
     let mut plan = model("a", 1).plan;
     plan.key.profile = "a free one".into();
@@ -819,7 +1449,7 @@ fn a_request_whose_profile_was_taken_can_be_planned_again() {
 fn a_memory_sample_is_not_kept_while_nothing_can_be_observed() {
     let mut scheduler = Scheduler::new(settings());
     scheduler.arrive(0, request_for("a")).unwrap();
-    scheduler.observe(Observation::default());
+    scheduler.observe(0, Observation::default());
     scheduler.memory_sampled(Memory::default());
     assert_eq!(scheduler.expire(SECOND), []);
     assert_eq!(scheduler.decide(MINUTE), [Decision::SampleMemory]);
@@ -845,7 +1475,7 @@ fn an_uncertain_load_is_taken_over_only_by_who_asked_the_runtime() {
     };
     let blind = scheduler.arrive(0, request_for("a")).unwrap();
     let takes_over = scheduler.arrive(0, plan.clone()).unwrap();
-    scheduler.observe(unknown);
+    scheduler.observe(0, unknown);
     let decided = scheduler.decide(0);
     assert!(matches!(&decided[0], Decision::Refuse(id, refusal)
         if *id == blind && refusal.code == RefusalCode::LoadOutcomeUnknown));
@@ -855,14 +1485,27 @@ fn an_uncertain_load_is_taken_over_only_by_who_asked_the_runtime() {
 
     // When it is known by then that the load failed, it is not begun again, also
     // if it was one of the scheduler's own.
-    scheduler.load_ended(LoadOutcome::Unknown("silence".into()));
+    scheduler.load_ended(0, LoadOutcome::Unknown("silence".into()), Memory::default());
     assert!(scheduler.is_unsettled(&plan.plan.key));
     let late = scheduler.arrive(0, plan.clone()).unwrap();
-    scheduler.observe(Observation {
-        failed: vec![(plan.plan.key.clone(), "no memory".into())],
-        ..Observation::default()
-    });
+    scheduler.observe(
+        0,
+        Observation {
+            failed: vec![(plan.plan.key.clone(), "no memory".into())],
+            ..Observation::default()
+        },
+    );
     let decided = scheduler.decide(0);
     assert!(matches!(&decided[..], [Decision::Refuse(id, refusal)]
         if *id == late && refusal.code == RefusalCode::LoadFailed));
+
+    // Unless that was known already when the runtime told that it has the model.
+    let again = Request {
+        failed_before: true,
+        ..plan.clone()
+    };
+    scheduler.arrive(0, again).unwrap();
+    assert_eq!(scheduler.decide(0), [Decision::SampleMemory]);
+    scheduler.memory_sampled(Memory::default());
+    assert_eq!(scheduler.decide(0), [Decision::Load(plan.plan)]);
 }

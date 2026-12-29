@@ -162,6 +162,17 @@ anything.
 runs and which requests wait. The owner sees all requests, an endpoint key its
 own. `DELETE /scheduler/requests/{id}` cancels one that waits.
 
+When memory is needed, Pumas unloads a model that it loaded for a request and that
+nobody uses, least recently used first. The status says of each loaded model why it
+is kept (`kept`): it is `pinned`, `started_by_owner`, `in_use` or `leased`. A key
+sees the count of its own requests only, but `in_use` also when someone else uses
+the model. Two more local routes help an app to plan:
+
+| Route | Meaning |
+| --- | --- |
+| `POST /scheduler/preview` with `{"model", "profile"?}` | what a request for the model would take now: whether it is `loaded`, which models it `unloads`, which it `waits_for`, or its `refusal`. Nothing is held for the caller. A model the caller may not use is `null` |
+| `POST /scheduler/leases` with `{"model", "profile"?, "seconds"?}` | keep a loaded model loaded, at most as long as the owner allows. Asking again renews the lease; `DELETE /scheduler/leases/{id}` ends it. A key needs the owner's leave to have models loaded |
+
 ## Request grammar
 
 `POST /v1/model-operations` has one request shape:

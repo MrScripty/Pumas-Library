@@ -391,6 +391,21 @@ pub(crate) struct ConnectorLastError {
     time: String,
 }
 
+/// Something the network said to this box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorNetworkNotice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) code: Option<String>,
+    /// The network's words, redacted. They may name a command that updates
+    /// an install Pumas does not manage.
+    pub(crate) message: String,
+    /// Whether it is about an update. `install_connector` does that; nothing
+    /// updates by itself.
+    pub(crate) about_update: bool,
+    pub(crate) time: String,
+}
+
 /// The engine the connector reported detecting (its listener) and the
 /// capabilities it saw there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -432,6 +447,9 @@ pub(crate) struct ConnectorStatus {
     totals: ConnectorUsage,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<ConnectorLastError>,
+    /// What the network said to this box since the connector last started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network_notice: Option<ConnectorNetworkNotice>,
     /// Lines from the connector that did not decode.
     malformed_lines: u64,
     /// Event lines of a type the connector manifest does not map (a newer
@@ -466,6 +484,7 @@ pub(crate) struct ConnectorStatusParts {
     pub(crate) session: ConnectorUsageParts,
     pub(crate) totals: ConnectorUsageParts,
     pub(crate) last_error: Option<(Option<String>, String, String)>,
+    pub(crate) network_notice: Option<ConnectorNetworkNotice>,
     pub(crate) malformed_lines: u64,
     pub(crate) unknown_events: u64,
     pub(crate) reconciled: Option<String>,
@@ -621,6 +640,7 @@ impl ConnectorStatus {
                     message,
                     time,
                 }),
+            network_notice: parts.network_notice,
             malformed_lines: parts.malformed_lines,
             unknown_events: parts.unknown_events,
             reconciled: parts.reconciled,

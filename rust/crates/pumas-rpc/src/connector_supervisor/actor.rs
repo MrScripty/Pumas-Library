@@ -15,9 +15,10 @@ use crate::connector_listener::{
 };
 use crate::contract::{
     CloudSharingRefusal, ConnectorBlocker, ConnectorBlockerCode, ConnectorCommandOutcome,
-    ConnectorEngine, ConnectorEnrolment, ConnectorInstall, ConnectorLink, ConnectorPauseReason,
-    ConnectorPickedCloudModel, ConnectorPolicyParts, ConnectorState, ConnectorStatus,
-    ConnectorStatusParts, ConnectorTokenPlace, ConnectorUsageParts, SetConnectorPolicyParams,
+    ConnectorEngine, ConnectorEnrolment, ConnectorInstall, ConnectorLink, ConnectorNetworkNotice,
+    ConnectorPauseReason, ConnectorPickedCloudModel, ConnectorPolicyParts, ConnectorState,
+    ConnectorStatus, ConnectorStatusParts, ConnectorTokenPlace, ConnectorUsageParts,
+    SetConnectorPolicyParams,
 };
 use pumas_app_manager::release_binary::{self, direct};
 use pumas_app_manager::source_build::{self, BuildStage, HostTools, SourceBuildReceipt};
@@ -216,6 +217,7 @@ pub(super) struct Actor {
     restart_at: Option<Instant>,
     engine: Option<ConnectorEngine>,
     errors: Errors,
+    notice: Option<ConnectorNetworkNotice>,
     malformed: u64,
     reconciled: Option<String>,
     /// The one count of calls and tokens; `usage` is what it last said.
@@ -306,6 +308,7 @@ pub(super) fn spawn(
         restart_at: None,
         engine: None,
         errors: Errors::default(),
+        notice: None,
         malformed: 0,
         reconciled: None,
         ledger: config.usage.clone(),
@@ -417,6 +420,7 @@ fn placeholder_status() -> ConnectorStatus {
         session: Default::default(),
         totals: Default::default(),
         last_error: None,
+        network_notice: None,
         malformed_lines: 0,
         unknown_events: 0,
         reconciled: None,
@@ -540,6 +544,7 @@ impl Actor {
 
     fn installed(&mut self, receipt: SourceBuildReceipt) {
         self.executable = Some(receipt.executable.clone());
+        self.notice = None;
         self.previous = source_build::previous(&self.install_dir());
         self.install = ConnectorInstall::Installed {
             label: installs::label(&receipt),
@@ -1028,6 +1033,7 @@ impl Actor {
             session: usage_parts(&self.usage.session),
             totals: usage_parts(&self.usage.totals),
             last_error: self.errors.shown(),
+            network_notice: self.notice.clone(),
             malformed_lines: self.malformed,
             unknown_events: self.unknown_events,
             reconciled: self.reconciled.clone(),
@@ -1943,6 +1949,7 @@ impl Actor {
         let _ = std::fs::remove_dir_all(self.instance_dir());
         self.session_token = None;
         self.settings.enrolment = None;
+        self.notice = None;
         register(&self.access, &self.manifest, &self.settings)?;
         self.settings.usage = Default::default();
         self.session = new_session(&self.id);
@@ -2103,6 +2110,7 @@ impl Actor {
             }
         };
         self.state = ConnectorState::Starting;
+        self.notice = None;
         let effective_slots = effective.slots;
         self.run = Some(Run {
             phase: Phase::Configuring { token },
@@ -2460,6 +2468,16 @@ impl Actor {
                     About::Output
                 };
                 self.errors.note(about, reported);
+            }
+            ConnectorEvent::Notice => {
+                if let Some(message) = record.message.filter(|text| !text.trim().is_empty()) {
+                    self.notice = Some(ConnectorNetworkNotice {
+                        code: record.code.map(|code| redact(&code)),
+                        message: redact(&message),
+                        about_update: record.about_update,
+                        time: now(),
+                    });
+                }
             }
             _ => {}
         }

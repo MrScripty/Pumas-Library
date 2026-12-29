@@ -17,6 +17,7 @@
 #   crash            run exits 1 after connecting
 #   run-error        run logs a call on stderr, writes an error line with the code
 #                    the file holds, and exits 1
+#   update-notice    run says that an update is available, in the words the file holds
 #   bad-version      run writes a line of protocol version 2
 #   disconnect       run reports a disconnect with the reason the file holds
 #                    (token_refused when disconnect-token exists too), then waits
@@ -92,6 +93,9 @@ case "$command" in
     trap 'line shutting_down ",\"mode\":\"abort\",\"in_flight\":0"; line stopped ",\"box\":\"testbox\",\"reason\":\"stopped\""; exit 0' INT
     line engine_detected ',"engine":{"name":"Pumas","url":"x"},"models":[],"capabilities":["chat"]'
     line connected ',"box":"testbox","api":"x","models":[]'
+    if [ -e update-notice ]; then
+      line update_notice ",\"level\":\"advisory\",\"code\":\"update_available\",\"latest_version\":\"2\",\"message\":\"$(cat update-notice)\",\"update_command\":\"ct-agent update\""
+    fi
     line call ',"endpoint":"/v1/chat/completions","outcome":"refused","status":403,"duration_ms":1,"surprise":true'
     [ -e quiet ] || echo "not json"
     if [ -e disconnect ]; then

@@ -297,6 +297,14 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
             <span className="note">{formatTime(status.last_error.time)}</span>
           </p>
         )}
+        {status?.network_notice && (
+          <p className="message" role="status" data-testid="connector-notice">
+            <span>From {descriptor.network.display_name}: {status.network_notice.message}</span>
+            {status.network_notice.about_update && (
+              <span className="note">Stop sharing and update it on this page. A command in this message is for a program that Pumas does not manage.</span>
+            )}
+          </p>
+        )}
         {/* Before enrolment it shows at the enrolment form. */}
         {status?.shared_models_reason && status.state.state !== 'off' && (
           <p className="message warn" role="status" data-testid="connector-shared-models-reason">{status.shared_models_reason}</p>

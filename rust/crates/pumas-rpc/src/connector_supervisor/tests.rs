@@ -1554,8 +1554,18 @@ async fn a_0_9_build_switches_to_the_ready_made_program_with_its_enrolment() {
     assert_eq!(status["previous_install"]["source"], "development");
 
     // The new program shares with the token the keychain has, and is not
-    // replaced while it runs.
+    // replaced while it runs, whatever the network says about an update.
+    let said = "ct-agent 3 is available (this box runs 2)";
+    std::fs::create_dir_all(harness.instance()).unwrap();
+    std::fs::write(harness.instance().join("update-notice"), said).unwrap();
     harness.share().await;
+    let told = harness
+        .wait("the notice", |status| !status["network_notice"].is_null())
+        .await;
+    assert_eq!(told["network_notice"]["message"], said);
+    assert_eq!(told["network_notice"]["code"], "update_available");
+    assert_eq!(told["network_notice"]["about_update"], true);
+    assert_eq!(told["install"], status["install"]);
     harness
         .wait("online", |status| status["state"]["state"] == "online")
         .await;
@@ -1565,6 +1575,20 @@ async fn a_0_9_build_switches_to_the_ready_made_program_with_its_enrolment() {
         assert_eq!(refused["success"], false);
         assert!(refused["reason"].as_str().unwrap().contains("stop sharing"));
     }
+
+    // Stopping keeps it, and another program ends it.
+    let sharing = |enabled| Command::SetSharing {
+        enabled,
+        abort: false,
+    };
+    harness.command(sharing(false)).await;
+    harness
+        .wait("the stop", |status| status["state"]["state"] == "stopped")
+        .await;
+    assert_eq!(harness.status()["network_notice"]["message"], said);
+    harness.command(Command::RestoreInstall).await;
+    let status = harness.install_ends().await;
+    assert!(status.get("network_notice").is_none(), "{status:#}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

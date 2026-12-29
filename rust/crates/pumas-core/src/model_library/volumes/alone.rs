@@ -228,11 +228,12 @@ pub(crate) fn look_through(
 
 /// Files of a model that are read as a whole and are never large: Pumas's
 /// records, and the settings that are read for each model at a start.
-const SMALL: [&str; 11] = [
+const SMALL: [&str; 12] = [
     METADATA,
     "metadata.json.bak",
     "overrides.json",
     PAYLOAD_RECORD,
+    ".pumas_download",
     "config.json",
     "model_index.json",
     "generation_config.json",
@@ -243,13 +244,14 @@ const SMALL: [&str; 11] = [
 ];
 
 /// How the names of other files end that are read as a whole.
-const LARGER: [&str; 7] = [
+const LARGER: [&str; 8] = [
     "config.json",
     "tokenizer.json",
     "vocab.json",
     "special_tokens_map.json",
     "added_tokens.json",
     ".index.json",
+    "chat_template.json",
     ".jinja",
 ];
 
@@ -328,6 +330,8 @@ mod tests {
             ("metadata.json", Some(MAX_RECORD_BYTES)),
             ("Metadata.JSON", Some(MAX_RECORD_BYTES)),
             ("config.json", Some(MAX_RECORD_BYTES)),
+            (".pumas_download", Some(MAX_RECORD_BYTES)),
+            ("chat_template.json", Some(MAX_READ_WHOLE_BYTES)),
             ("tokenizer.json", Some(MAX_READ_WHOLE_BYTES)),
             ("model.safetensors.index.json", Some(MAX_READ_WHOLE_BYTES)),
             ("chat_template.jinja", Some(MAX_READ_WHOLE_BYTES)),

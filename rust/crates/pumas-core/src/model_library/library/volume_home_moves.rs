@@ -329,28 +329,13 @@ impl ModelLibrary {
                     journal.model_id
                 )));
             }
-            let there = ModelFiles::read(&folder)
-                .map_err(|error| PumasError::io_with_path(error, &folder))?;
-            let unknown = there
-                .foreign
-                .iter()
-                .chain(there.placed.keys())
-                .next()
-                .map(|file| file.display().to_string())
-                .or_else(|| {
-                    there
-                        .unfinished
-                        .then(|| "an unfinished download".to_string())
-                });
-            if let Some(unknown) = unknown {
-                return Err(PumasError::Other(format!(
-                    "{} holds {unknown}, which Pumas cannot copy, so the folder is kept",
-                    folder.display()
-                )));
-            }
+            only_known_files(&folder)?;
             // This may read the weights, so it comes after what a person has
             // to settle first.
             self.require_moved_back(journal, &folder)?;
+            // A person may have put a file there meanwhile.
+            let there = only_known_files(&folder)?;
+            self.volumes.stop("move back: home listed")?;
             for relative in there
                 .regular
                 .iter()
@@ -384,6 +369,8 @@ impl ModelLibrary {
             if let Some(relative) = settling.conflicting.first() {
                 return Err(PumasError::Other(two_versions(relative, &journal.model_id)));
             }
+            // Copying and comparing took time too.
+            let there = only_known_files(&folder)?;
             let mine =
                 ModelFiles::read(main).map_err(|error| PumasError::io_with_path(error, main))?;
             if let Some(missing) = there
@@ -408,4 +395,28 @@ pub(super) fn two_versions(relative: &Path, model_id: &str) -> String {
          rename the one you do not want, so that no version is lost",
         relative.display()
     )
+}
+
+/// The files of the home in `folder`. Fail when Pumas cannot copy one.
+fn only_known_files(folder: &Path) -> Result<ModelFiles> {
+    let files =
+        ModelFiles::read(folder).map_err(|error| PumasError::io_with_path(error, folder))?;
+    let unknown = files
+        .foreign
+        .iter()
+        .chain(files.placed.keys())
+        .next()
+        .map(|file| file.display().to_string())
+        .or_else(|| {
+            files
+                .unfinished
+                .then(|| "an unfinished download".to_string())
+        });
+    match unknown {
+        Some(unknown) => Err(PumasError::Other(format!(
+            "{} holds {unknown}, which Pumas cannot copy, so the folder is kept",
+            folder.display()
+        ))),
+        None => Ok(files),
+    }
 }

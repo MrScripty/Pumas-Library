@@ -68,8 +68,8 @@ pub(crate) struct VolumeService {
     journals: JournalStore,
     allow_same_filesystem: AtomicBool,
     moves: StdMutex<HashMap<String, MoveEntry>>,
-    /// Journals whose last recovery failed, and when to try again.
-    recovery_failures: StdMutex<HashMap<String, (Instant, String)>>,
+    /// Journals whose last recovery failed.
+    recovery_failures: StdMutex<HashMap<String, RecoveryFailure>>,
     /// The library root's identity, kept once known.
     library_identity: StdMutex<Option<LibraryIdentity>>,
     /// How volume checks read filesystem facts and make links; tests stand
@@ -107,6 +107,16 @@ pub(crate) struct VolumeService {
     /// Runs once under the switch's lock, before the switch is checked.
     #[cfg(test)]
     before_switch: StdMutex<Option<SwitchHook>>,
+}
+
+/// Why finishing a stopped move failed, and when reports ask for it again.
+#[derive(Debug)]
+struct RecoveryFailure {
+    again_at: Instant,
+    /// It read large files. Nothing repeats that before `again_at`, unless a
+    /// person looks for drives.
+    took_long: bool,
+    reason: String,
 }
 
 #[derive(Clone)]
@@ -238,14 +248,14 @@ impl VolumeService {
     fn recently_failed(&self, move_id: &str) -> bool {
         lock(&self.recovery_failures)
             .get(move_id)
-            .is_some_and(|(again_at, _)| Instant::now() < *again_at)
+            .is_some_and(|failure| Instant::now() < failure.again_at)
     }
 
     /// Why the last attempt to finish this move failed.
     pub(super) fn recovery_failure(&self, move_id: &str) -> Option<String> {
         lock(&self.recovery_failures)
             .get(move_id)
-            .map(|(_, reason)| reason.clone())
+            .map(|failure| failure.reason.clone())
     }
 
     fn running_move(&self, model_id: &str) -> Option<MoveEntry> {
@@ -624,6 +634,9 @@ impl ModelLibrary {
         self.volumes.finder.search_again();
         // What was in the way of a volume may be solved.
         lock(&self.volumes.readings).retain(|_, reading| reading.refused.is_none());
+        for failure in lock(&self.volumes.recovery_failures).values_mut() {
+            failure.again_at = Instant::now();
+        }
         self.volumes.changed.notify_one();
         self.list_library_volumes().await
     }
@@ -3130,17 +3143,25 @@ impl ModelLibrary {
         let _homes = lock(&self.volumes.homes_lock);
         self.follow_moved_volumes();
         for journal in self.volumes.journals.list()? {
-            if self.volumes.running_move(&journal.model_id).is_some() {
+            let too_early = lock(&self.volumes.recovery_failures)
+                .get(&journal.move_id)
+                .is_some_and(|failure| failure.took_long && Instant::now() < failure.again_at);
+            if too_early || self.volumes.running_move(&journal.model_id).is_some() {
                 continue;
             }
             let started = Instant::now();
             let recovered = self.recover_journal(&journal);
             if let Err(error) = &recovered {
-                // It may have read large weights, and would do that again.
-                let wait = RECOVERY_BACKOFF.max(started.elapsed().saturating_mul(20));
+                // Reading takes a fifth of the time at most.
+                let wait = started.elapsed().saturating_mul(5);
                 lock(&self.volumes.recovery_failures).insert(
                     journal.move_id.clone(),
-                    (Instant::now() + wait, error.to_string()),
+                    RecoveryFailure {
+                        again_at: Instant::now() + RECOVERY_BACKOFF.max(wait),
+                        took_long: wait > RECOVERY_BACKOFF
+                            && self.volume_still_online(&journal).is_ok(),
+                        reason: error.to_string(),
+                    },
                 );
             } else {
                 lock(&self.volumes.recovery_failures).remove(&journal.move_id);

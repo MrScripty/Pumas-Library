@@ -1102,6 +1102,30 @@ async fn a_home_stays_when_the_file_on_the_main_drive_is_another_version() {
     }
 }
 
+/// While a move back is finished, which can take long, a person puts another
+/// weight into the home. It is not removed with it.
+#[tokio::test]
+async fn a_weight_put_into_the_home_while_a_move_back_ends_is_kept() {
+    let mut homed = Homed::new().await;
+    let added = homed.home().join("added.gguf");
+    let place = added.clone();
+    *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+        if step == "move back: home listed" {
+            std::fs::write(&place, "added").unwrap();
+        }
+    }));
+    move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    *lock(&homed.library().volumes.at_step) = None;
+    assert_eq!(std::fs::read(&added).unwrap(), b"added");
+    reads_whole(&homed.dir, "moved back");
+    // It goes along the next time.
+    restart(&mut homed.fixture).await;
+    let main = homed.dir.join("added.gguf");
+    assert!(is_regular(&main));
+    assert_eq!(std::fs::read(&main).unwrap(), b"added");
+    assert!(!homed.home().exists());
+}
+
 /// The drive's copy was changed, in the same size, before the originals were
 /// replaced by links to it. They are the only ones of their version.
 #[tokio::test]

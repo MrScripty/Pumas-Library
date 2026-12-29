@@ -247,7 +247,10 @@ impl ModelLibrary {
     /// by itself.
     pub(crate) fn volume_is_open_elsewhere(&self, volume_id: &str) -> Option<String> {
         let root = self.volume_root_now(volume_id).ok()?;
-        match self.volumes.hold_drive_for_download(&root, Duration::ZERO) {
+        match self
+            .volumes
+            .hold_drive_for_download(&root, Duration::from_millis(200))
+        {
             Err(PumasError::VolumeRefused { reason, .. }) => Some(reason),
             _ => None,
         }
@@ -551,6 +554,10 @@ impl ModelLibrary {
         let (model_id, volume_id) = (&volume.model_id, &volume.volume_id);
         self.with_held_model(model_id, grant, || {
             let root = self.volume_root_now(volume_id)?;
+            // The one the download holds may be of a connection that ended.
+            let _drive = self
+                .volumes
+                .hold_drive_for_download(&root, DRIVE_PATIENCE)?;
             let copy = PlacedCopy::Payload(folder.to_string());
             let mut journal = self.download_journal(volume, folder, &root);
             for left in self.volumes.journals.list()? {
@@ -893,7 +900,8 @@ impl ModelLibrary {
             Ok(root) => self
                 .volumes
                 .hold_drive_for_download(&root, DRIVE_PATIENCE)?,
-            Err(_) => None,
+            // It has gone, or another one is in its place.
+            Err(_) => return Ok(()),
         };
         for file in expected {
             let below = file.relative.parent().unwrap_or(Path::new(""));
@@ -1016,6 +1024,10 @@ impl ModelLibrary {
         );
         self.volumes.stop("download: at home")?;
         self.with_held_model(&volume.model_id, grant, || {
+            // As in every step.
+            let _drive = self
+                .volumes
+                .hold_drive_for_download(&root, DRIVE_PATIENCE)?;
             if self.rename_lost_folder(&journal)? {
                 return self
                     .forget_lost_download(&journal)

@@ -1099,6 +1099,10 @@ impl VolumeRegistry {
             };
             match DriveLock::alone(&state, MARKER_PATIENCE) {
                 Ok(lock) => match read_marker(&marker_path(&root)) {
+                    // Whoever had it open by itself meanwhile added a model.
+                    Ok(Some(_)) if state.join(super::VOLUME_LIBRARY_DIR).exists() => {
+                        kept(&"it holds a library");
+                    }
                     Ok(Some(marker)) if ours(&marker) => {
                         // Only Pumas's own, now empty, directories are removed.
                         if let Err(error) = std::fs::remove_file(marker_path(&root)) {

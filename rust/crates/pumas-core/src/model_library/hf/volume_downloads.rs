@@ -679,17 +679,18 @@ impl HuggingFaceClient {
                 if library.volume_is_away(&volume.volume_id).is_some() {
                     return Ok(false);
                 }
-                // Asked before the library is held for it.
-                if let Some(reason) = library.volume_is_open_elsewhere(&volume.volume_id) {
-                    return Err(reason);
-                }
-                Ok(waits
+                let goes_on = waits
                     || library
                         .volume_download_has_begun_to_finish(
                             volume,
                             &destination.recorded.relative_target,
                         )
-                        .unwrap_or(false))
+                        .unwrap_or(false);
+                // Asked before the library is held for it.
+                match library.volume_is_open_elsewhere(&volume.volume_id) {
+                    Some(reason) if goes_on => Err(reason),
+                    _ => Ok(goes_on),
+                }
             })
             .await
             .unwrap_or(Ok(false));
@@ -783,16 +784,18 @@ impl HuggingFaceClient {
             let Some(state) = downloads.get_mut(download_id) else {
                 return;
             };
-            let before = state.waits_for_volume.as_mut();
-            let Some(before) = before.filter(|before| **before != reason) else {
+            let rests = matches!(state.status, DownloadStatus::Paused | DownloadStatus::Error)
+                && !state.task_registered
+                && !state.pause_flag.load(Ordering::Acquire);
+            if !rests || state.waits_for_volume.as_ref() == Some(&reason) {
                 return;
-            };
+            }
             tracing::warn!(
                 download_id,
                 reason,
                 "A download could not go on with its volume"
             );
-            *before = reason;
+            state.waits_for_volume = Some(reason);
         }
         self.download_publications.publish().await;
     }

@@ -407,16 +407,19 @@ async fn an_empty_volume_that_is_open_alone_keeps_its_database() {
     }
     let away = tempfile::tempdir().unwrap();
     let alone = open_alone(&fixture.drive, away.path()).await;
-    let removed = fixture
-        .library
-        .unregister_library_volume(&volume)
-        .await
-        .unwrap();
+    // It is closed while the removal waits for the drive.
+    let use_it = async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        add_model(&alone, ADDED, &["added.gguf"]).await;
+        drop(alone);
+    };
+    let (removed, ()) = tokio::join!(fixture.library.unregister_library_volume(&volume), use_it);
     assert!(
-        matches!(removed, UnregisterVolumeOutcome::Unregistered { .. }),
+        matches!(removed, Ok(UnregisterVolumeOutcome::Unregistered { .. })),
         "{removed:?}"
     );
-    add_model(&alone, ADDED, &["added.gguf"]).await;
+    let marker = root(&fixture).join(".pumas-volume").join("volume.json");
+    assert!(marker.is_file());
     let theirs = VolumeIndex::open_to_read(&volume_library(&root(&fixture))).unwrap();
     assert!(theirs.records(ADDED).unwrap().present());
 }

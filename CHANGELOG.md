@@ -261,6 +261,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A large model on llama.cpp may take as long to load as it needs. Pumas gave up
+  after 60 or 180 seconds although the server was still loading it, and left a
+  router's model with an unknown outcome until its profile was stopped. Now the
+  load is followed while the server says that it goes on, and given up after
+  60 seconds without a sign. When a router that fell silent answers again, Pumas
+  sees by itself whether the model is loaded.
 - Several copies of Pumas that mark one drive at the same moment no longer
   replace each other's marker: one at a time reads and writes it.
 - When moving a model back to the main drive stopped half way, background work

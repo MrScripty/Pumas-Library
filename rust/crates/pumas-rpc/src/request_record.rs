@@ -10,7 +10,7 @@
 
 use crate::access::Caller;
 use crate::http_transport::RequestDisconnect;
-use crate::request_scheduler::{Hints, Slot};
+use crate::request_scheduler::{FromNetwork, Hints, Slot};
 use crate::server::{AppState, ShutdownRequest};
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -393,6 +393,7 @@ pub(crate) async fn record_request(
         start.app.clone(),
         start.group.clone(),
         disconnect.clone(),
+        request.extensions().get::<FromNetwork>().is_some(),
     );
     let caps = SpendCaps::read(|name| headers.get(name).map(HeaderValue::as_bytes));
     let record = RequestRecord::with_caps(&ledger, start, caps);

@@ -2,7 +2,8 @@
 //!
 //! The noncloneable guard and its pending-command flag prevent Idle while a
 //! command is queued/running or its completion is unobserved. Cancellation
-//! makes the generation Uncertain; only a fresh owned launch resets it. The
+//! makes the generation Uncertain. A fresh owned launch resets it, and after a
+//! load also the router's own word that the model is loaded or unloaded. The
 //! retained process worker performs disk IO without mutexes and drains before
 //! Stop joins, so writes cannot escape into a replacement generation.
 
@@ -35,9 +36,31 @@ pub(super) struct RouterModelState {
     #[cfg(test)]
     command_gate: Option<std::sync::mpsc::Receiver<()>>,
     operation: ModelOperationState,
+    /// While uncertain: the model whose load has no known outcome, when that is
+    /// all that is uncertain.
+    unsettled_load: Option<String>,
 }
 
 impl RouterModelState {
+    /// End an uncertainty that is only about the load of one model, now that
+    /// the router has told its state. Whether it is over.
+    pub(super) fn settle_load(
+        models: &Mutex<Self>,
+        router_told: impl FnOnce(&str) -> bool,
+    ) -> Result<bool> {
+        let mut state = models
+            .lock()
+            .map_err(|_| failure("Router model state poisoned"))?;
+        let settled = state.operation == ModelOperationState::Uncertain
+            && state.pending.is_none()
+            && state.unsettled_load.as_deref().is_some_and(router_told);
+        if settled {
+            state.operation = ModelOperationState::Idle;
+            state.unsettled_load = None;
+        }
+        Ok(settled)
+    }
+
     pub(super) fn observation(models: &Mutex<Self>) -> Result<(Vec<u8>, bool, bool)> {
         let state = models
             .lock()
@@ -66,6 +89,7 @@ impl RouterModelState {
             #[cfg(test)]
             command_gate: None,
             operation: ModelOperationState::Idle,
+            unsettled_load: None,
         })))
     }
 
@@ -261,7 +285,9 @@ fn same_contents_version(before: &std::fs::Metadata, after: &std::fs::Metadata) 
 ///
 /// Call `mark_mutating` before the first runtime HTTP mutation. Context edits
 /// arm automatically. Only confirmed completion may call `finish`; dropping an
-/// armed guard leaves the session uncertain until explicit stop/restart.
+/// armed guard leaves the session uncertain until explicit stop/restart, or,
+/// when only a load was left open (`mark_loading`), until the router tells what
+/// became of the model.
 #[must_use = "finish confirmed operations; dropping an armed operation leaves the session uncertain"]
 pub struct OwnedRouterModelOperation {
     owner: Arc<RuntimeProfileProcessOwner>,
@@ -269,6 +295,8 @@ pub struct OwnedRouterModelOperation {
     receipt: OwnedRuntimeProfileObservation,
     models: Arc<Mutex<RouterModelState>>,
     armed: bool,
+    /// The model whose load is asked for and not confirmed yet.
+    loading: Option<String>,
     command_pending: bool,
     finished: bool,
 }
@@ -300,6 +328,7 @@ impl OwnedRouterModelOperation {
             receipt,
             models,
             armed: false,
+            loading: None,
             command_pending: false,
             finished: false,
         })
@@ -310,7 +339,16 @@ impl OwnedRouterModelOperation {
         self.owner
             .with_running_session(&self.profile_id, &self.receipt, || {
                 self.armed = true;
+                self.loading = None;
             })
+    }
+
+    /// Like `mark_mutating`, before the load of a model: everything else is
+    /// confirmed, so the router's word about that model settles it.
+    pub fn mark_loading(&mut self, model_id: &str) -> Result<()> {
+        self.mark_mutating()?;
+        self.loading = Some(model_id.to_owned());
+        Ok(())
     }
 
     /// Replace only the selected model's context in the retained owned preset.
@@ -405,6 +443,10 @@ impl Drop for OwnedRouterModelOperation {
                 } else {
                     ModelOperationState::Idle
                 };
+                state.unsettled_load = self
+                    .loading
+                    .take()
+                    .filter(|_| self.armed && !self.command_pending);
             }
         }
     }

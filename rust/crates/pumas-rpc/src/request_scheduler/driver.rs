@@ -1,14 +1,18 @@
 //! The one task that carries out what the rules decide. While nobody waits it
 //! does nothing but sleep.
 
-use super::plan::takes_whole_profile;
+use super::plan::{takes_whole_profile, without_leave};
 use super::{key_of, outcome_unknown, Answer, Core, RequestScheduler, QUITTING};
+use crate::access::Caller;
+use crate::handlers::RouterWord;
+use crate::provider_clients::LlamaModelState;
 use crate::server::AppState;
+use pumas_library::access::{AccessPolicy, Principal};
 use pumas_library::models::{
     ModelServeErrorCode, RouterCatalogState, RuntimeLifecycleState, RuntimeProfileStatus,
     ServeModelRequest, ServeModelResponse, ServedModelLoadState,
 };
-use pumas_scheduler::{Decision, LoadOutcome, LoadedModel, Memory, Observation};
+use pumas_scheduler::{Decision, LoadOutcome, LoadedModel, Memory, Observation, Who};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +26,11 @@ pub(crate) async fn drive(state: Arc<AppState>) {
     let shutdown = state.shutdown_request.clone().requested();
     tokio::pin!(shutdown);
     let mut served = state.api.subscribe_serving_status_updates();
+    let mut permissions = state
+        .api
+        .access_policy()
+        .ok()
+        .map(|policy| policy.subscribe());
     let mut loads = JoinSet::new();
     loop {
         let busy = scheduler.is_busy();
@@ -29,8 +38,16 @@ pub(crate) async fn drive(state: Arc<AppState>) {
             true => {
                 // Only changes after what is read next are news.
                 served = served.resubscribe();
-                decide(&scheduler, &state, &mut loads).await;
-                scheduler.core().rules.wake_at()
+                if let Some(permissions) = &mut permissions {
+                    permissions.mark_unchanged();
+                }
+                let seen = decide(&scheduler, &state, &mut loads).await;
+                let wake = scheduler.core().rules.wake_at();
+                match seen {
+                    true => wake,
+                    // Look again soon.
+                    false => wake.map(|at| at.min(scheduler.now() + 1000)),
+                }
             }
             false => None,
         };
@@ -43,8 +60,15 @@ pub(crate) async fn drive(state: Arc<AppState>) {
                 None => std::future::pending().await,
             }
         };
+        let permission_changed = async {
+            match &mut permissions {
+                Some(permissions) => permissions.changed().await.is_ok(),
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             () = &mut shutdown => break,
+            true = permission_changed, if busy => {}
             () = scheduler.0.changed.notified() => {}
             // Lagging behind also says that something changed. It cannot close
             // while the state is held.
@@ -55,16 +79,16 @@ pub(crate) async fn drive(state: Arc<AppState>) {
                 });
                 // The rules hear what is served before how the load ended.
                 observe(&scheduler, &state).await;
-                let decisions = {
+                {
                     let mut core = scheduler.core();
                     let loaded = core.loading.take();
                     if let (LoadOutcome::Unknown(_), Some(key)) = (&outcome, loaded) {
                         let process = core.processes.get(&key.profile).copied();
                         process.map(|process| core.left_unknown.insert(key.profile, process));
                     }
-                    core.rules.load_ended(outcome)
-                };
-                scheduler.carry_out(decisions);
+                    let decisions = core.rules.load_ended(outcome);
+                    core.carry_out(decisions);
+                }
             }
             () = deadline => {}
         }
@@ -73,26 +97,38 @@ pub(crate) async fn drive(state: Arc<AppState>) {
     loads.shutdown().await;
 }
 
+/// Decide, and do it. Whether what is served could be read.
 async fn decide(
     scheduler: &RequestScheduler,
     state: &Arc<AppState>,
     loads: &mut JoinSet<LoadOutcome>,
-) {
-    if !observe(scheduler, state).await {
-        return;
-    }
+) -> bool {
+    let policy = state.api.access_policy().ok();
     loop {
-        let decisions = {
+        // Each time: reading the memory takes a moment, in which somebody may
+        // have started a model.
+        let seen = observe(scheduler, state).await;
+        let (sample, start) = {
+            // Decided and done at once. A request that leaves in between would
+            // take along how to start the model that was decided on.
+            let mut core = scheduler.core();
+            if let Some(policy) = &policy {
+                core.refuse_who_lost_it(policy);
+            }
             let now = scheduler.now();
-            scheduler.core().rules.decide(now)
+            let decisions = match seen {
+                true => core.rules.decide(now),
+                false => core.rules.expire(now),
+            };
+            let sample = decisions.contains(&Decision::SampleMemory);
+            (sample, core.carry_out(decisions))
         };
-        let sample = decisions.contains(&Decision::SampleMemory);
-        if let Some(start) = scheduler.carry_out(decisions) {
+        if let Some(start) = start {
             let state = state.clone();
             loads.spawn(async move { load(&state, start).await });
         }
         if !sample {
-            return;
+            return seen;
         }
         let free = match state.api.sample_free_memory().await {
             Ok(free) => Memory {
@@ -149,10 +185,15 @@ async fn observe(scheduler: &RequestScheduler, state: &AppState) -> bool {
                 ),
                 key,
             }),
-            ServedModelLoadState::Requested
-            | ServedModelLoadState::Loading
-            | ServedModelLoadState::Unloading => observed.loading.push(key),
-            ServedModelLoadState::Unloaded | ServedModelLoadState::Failed => {}
+            ServedModelLoadState::Requested | ServedModelLoadState::Loading => {
+                observed.loading.push(key)
+            }
+            ServedModelLoadState::Unloading => observed.unloading.push(key),
+            ServedModelLoadState::Failed => {
+                let error = model.last_error.as_ref();
+                (observed.failed).extend(error.map(|error| (key, error.message.clone())));
+            }
+            ServedModelLoadState::Unloaded => {}
         }
     }
     scheduler.core().rules.observe(observed);
@@ -197,9 +238,10 @@ async fn load(state: &AppState, request: ServeModelRequest) -> LoadOutcome {
         Some(row) if row.load_state == ServedModelLoadState::Loaded => LoadOutcome::Loaded,
         Some(row) if outcome_unknown(&row) => LoadOutcome::Unknown(reason),
         _ if known
-            && crate::handlers::failed_load_is_over(state, &request)
-                .await
-                .unwrap_or(false) =>
+            && matches!(
+                crate::handlers::ask_router(state, &request, false).await,
+                Ok(RouterWord::NoRouter | RouterWord::Model(LlamaModelState::Unloaded))
+            ) =>
         {
             LoadOutcome::Failed(reason)
         }
@@ -237,35 +279,66 @@ impl RequestScheduler {
     fn is_busy(&self) -> bool {
         !self.core().waiters.is_empty()
     }
+}
+
+impl Core {
+    /// End the wait of those whose key may no longer use the model, or may no
+    /// longer have models loaded, before anything is decided for them.
+    fn refuse_who_lost_it(&mut self, policy: &AccessPolicy) {
+        let may_load = &self.may_load;
+        let lost = self.waiters.iter().filter_map(|(id, waiter)| {
+            let Who::Key(key) = &waiter.who else {
+                return None;
+            };
+            let caller = Caller::from(Principal::EndpointKey(key.clone()));
+            let model = &waiter.key.model;
+            let denied = caller.decide(policy, model, &waiter.operation).denied();
+            let reason = match denied {
+                Some(denial) => caller.told(denial).reason,
+                None if may_load.as_ref().is_some_and(|keys| keys.contains(key)) => return None,
+                None => without_leave(model),
+            };
+            Some((*id, reason))
+        });
+        for (id, reason) in lost.collect::<Vec<_>>() {
+            self.rules.leave(id);
+            if let Some(waiter) = self.waiters.remove(&id) {
+                let _ = waiter.answer.send(Answer::Denied(reason));
+            }
+        }
+    }
 
     /// Answer the requests that are decided. How to start the model that is to
     /// be loaded, when one is.
-    fn carry_out(&self, decisions: Vec<Decision>) -> Option<ServeModelRequest> {
-        let mut core = self.core();
+    pub(super) fn carry_out(&mut self, decisions: Vec<Decision>) -> Option<ServeModelRequest> {
         let mut start = None;
         for decision in decisions {
             match decision {
                 // An answer nobody takes is of a request that ends now.
                 Decision::Admit(id) => {
-                    if let Some(waiter) = core.waiters.remove(&id) {
+                    if let Some(waiter) = self.waiters.remove(&id) {
                         let loaded = waiter.loaded;
                         let _ = waiter.answer.send(Answer::Admitted { loaded });
                     }
                 }
                 Decision::Refuse(id, refusal) => {
-                    if let Some(waiter) = core.waiters.remove(&id) {
+                    if let Some(waiter) = self.waiters.remove(&id) {
                         let _ = waiter.answer.send(Answer::Refused(refusal));
                     }
                 }
                 Decision::Load(plan) => {
                     // It is decided for a request that waits.
-                    for waiter in core.waiters.values_mut() {
+                    for waiter in self.waiters.values_mut() {
                         if waiter.key == plan.key {
                             waiter.loaded = true;
                             start = Some(waiter.start.clone());
                         }
                     }
-                    core.loading = Some(plan.key);
+                    match start {
+                        Some(_) => self.loading = Some(plan.key),
+                        // Nothing would ever end it.
+                        None => self.rules.load_not_begun(),
+                    }
                 }
                 Decision::SampleMemory => {}
             }

@@ -361,6 +361,47 @@ async fn an_unconfirmed_reload_survives_a_reconnect_inside_its_window_and_settle
     fixture.owner.stop(&id).await.unwrap();
 }
 
+/// What the router says about the model ends an uncertainty about its load, and
+/// no other.
+#[tokio::test]
+async fn a_load_with_an_unknown_outcome_settles_once_the_router_tells_it() {
+    use crate::models::RouterCatalogState;
+    let fixture = Fixture::new();
+    let (serving, _library, id, receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    let root = fixture.root.path();
+    let uncertain = |s: &crate::models::ServingStatusSnapshot| {
+        s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
+    };
+    let begin = || fixture.owner.begin_router_model_operation(&id, &receipt);
+    for (told, loaded) in [("loaded", 1), ("unloaded", 0)] {
+        publish(root, response("loading"));
+        wait_snapshot(&serving, |s| s.endpoint.model_count == 0).await;
+        let mut operation = begin().unwrap();
+        operation.mark_loading("model/a").unwrap();
+        drop(operation);
+        // Still on its way, so nothing is settled.
+        wait_snapshot(&serving, uncertain).await;
+        assert!(begin().is_err());
+        publish(root, response(told));
+        let settled = wait_snapshot(&serving, |s| {
+            s.router_profiles[0].observation_state == RouterObservationState::Current
+        })
+        .await;
+        assert_eq!(settled.endpoint.model_count, loaded, "{told}");
+        begin().unwrap().finish().unwrap();
+    }
+    // Another doubt than about a load is not for the router to end.
+    let mut operation = begin().unwrap();
+    operation.mark_loading("model/a").unwrap();
+    operation.mark_mutating().unwrap();
+    drop(operation);
+    wait_snapshot(&serving, uncertain).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(begin().is_err());
+    fixture.owner.stop(&id).await.unwrap();
+}
+
 #[tokio::test]
 async fn an_unconfirmed_reload_whose_window_passes_during_a_reconnect_is_uncertain() {
     use crate::models::RouterCatalogState;

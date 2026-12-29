@@ -1,6 +1,6 @@
 //! What the scheduler shows of itself.
 
-use crate::request::{Caller, Millis, RequestId, ServingKey};
+use crate::request::{Caller, Millis, RequestId, ServingKey, Who};
 use crate::scheduler::Scheduler;
 
 /// Why a request waits.
@@ -37,20 +37,13 @@ pub struct ActivityStatus {
 pub struct QueueStatus {
     pub waiting: Vec<WaitingStatus>,
     pub loading: Option<ActivityStatus>,
-    /// How many requests run on each model, those that never waited included.
-    pub running: Vec<(ServingKey, usize)>,
+    /// Each request that runs, those that never waited included: on which model
+    /// and whose.
+    pub running: Vec<(ServingKey, Who)>,
 }
 
 impl Scheduler {
     pub fn status(&self, now: Millis) -> QueueStatus {
-        let mut running: Vec<(ServingKey, usize)> = Vec::new();
-        for key in self.running.values() {
-            match running.iter_mut().find(|(other, _)| other == key) {
-                Some((_, count)) => *count += 1,
-                None => running.push((key.clone(), 1)),
-            }
-        }
-        running.sort();
         QueueStatus {
             waiting: self
                 .waiting
@@ -69,7 +62,7 @@ impl Scheduler {
                 ran: now.saturating_sub(loading.since),
                 usual_time: loading.plan.usual_time,
             }),
-            running,
+            running: self.running.values().cloned().collect(),
         }
     }
 

@@ -200,9 +200,11 @@ Loading a model on demand is off until the owner turns it on
 ([ADR 0021](adr/0021-request-scheduler.md)). An endpoint key may cause loads only
 if the owner allows it for that key, and only of models the key may use. For any
 other model it gets the same answer as for one that does not exist. The number of
-waiting requests is limited, in total and per caller. Requests through a shared
-connector never load or unload a model. The status shows a caller its own
-requests only.
+waiting requests is limited, in total and per caller, and those from the network
+to half of the network listener's places. A key that is revoked, or loses the
+model or the owner's leave while its request waits, has nothing loaded. Requests
+through a shared connector never load or unload a model. The status shows a
+caller its own requests only.
 
 ### Usage records
 

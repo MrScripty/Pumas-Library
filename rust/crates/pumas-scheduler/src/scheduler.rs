@@ -1,5 +1,5 @@
 use crate::request::{
-    LoadPlan, Memory, Millis, Refusal, RefusalCode, Request, RequestId, ServingKey, Why,
+    LoadPlan, Memory, Millis, Refusal, RefusalCode, Request, RequestId, ServingKey, Who, Why,
 };
 use std::collections::BTreeMap;
 
@@ -13,6 +13,9 @@ pub struct Settings {
     pub places: usize,
     /// How many of them one caller may have.
     pub places_per_caller: usize,
+    /// The same for requests from the network, which count in both.
+    pub network_places: usize,
+    pub network_places_per_caller: usize,
     /// Memory that is left to other programs.
     pub keep_free: Memory,
 }
@@ -31,8 +34,13 @@ pub struct Observation {
     pub loaded: Vec<LoadedModel>,
     /// Models that are being loaded, by whomever.
     pub loading: Vec<ServingKey>,
+    /// Models on their way out. Their memory comes free, so nothing is loaded
+    /// meanwhile.
+    pub unloading: Vec<ServingKey>,
     /// Models with a load whose outcome is not known.
     pub uncertain: Vec<ServingKey>,
+    /// Loads that failed, with the reason.
+    pub failed: Vec<(ServingKey, String)>,
     /// Runtime profiles that do not run, so nothing is loaded there.
     pub stopped: Vec<String>,
 }
@@ -92,7 +100,7 @@ pub struct Scheduler {
     last_id: u64,
     /// In the order they arrived.
     pub(crate) waiting: Vec<Waiting>,
-    pub(crate) running: BTreeMap<RequestId, ServingKey>,
+    pub(crate) running: BTreeMap<RequestId, (ServingKey, Who)>,
     pub(crate) observed: Observation,
     pub(crate) loading: Option<Loading>,
     /// Loads that ended without anyone knowing how, until the model is seen
@@ -130,9 +138,9 @@ impl Scheduler {
     }
 
     /// A request that runs on a loaded model without having waited.
-    pub fn run(&mut self, key: ServingKey) -> RequestId {
+    pub fn run(&mut self, key: ServingKey, who: Who) -> RequestId {
         let id = self.next_id();
-        self.running.insert(id, key);
+        self.running.insert(id, (key, who));
         id
     }
 
@@ -143,19 +151,35 @@ impl Scheduler {
             own.min(self.settings.max_wait)
         });
         let deadline = request.arrived.saturating_add(max_wait);
-        let own = self
-            .waiting
-            .iter()
-            .filter(|other| other.request.caller.who == request.caller.who)
-            .count();
-        let waiting = self.waiting.len();
-        let full = if waiting >= self.settings.places {
-            Some(Why::NoPlace { waiting })
-        } else if own >= self.settings.places_per_caller {
-            Some(Why::NoPlaceForCaller { waiting: own })
-        } else {
-            None
-        };
+        let its_own = |other: &&Waiting| other.request.caller.who == request.caller.who;
+        let from_network = |other: &&Waiting| other.request.from_network;
+        let waiting = self.waiting.iter();
+        let mut counts = vec![(
+            waiting.clone().count(),
+            self.settings.places,
+            waiting.clone().filter(its_own).count(),
+            self.settings.places_per_caller,
+        )];
+        if request.from_network {
+            let waiting = waiting.filter(from_network);
+            counts.push((
+                waiting.clone().count(),
+                self.settings.network_places,
+                waiting.filter(its_own).count(),
+                self.settings.network_places_per_caller,
+            ));
+        }
+        let full = counts
+            .into_iter()
+            .find_map(|(waiting, places, own, per_caller)| {
+                if waiting >= places {
+                    Some(Why::NoPlace { waiting })
+                } else if own >= per_caller {
+                    Some(Why::NoPlaceForCaller { waiting: own })
+                } else {
+                    None
+                }
+            });
         if let Some(why) = full {
             let again = self.soon(now);
             return Err(Refusal::new(RefusalCode::QueueFull, why).retry_after(again));
@@ -186,12 +210,22 @@ impl Scheduler {
             !observed.stopped.contains(&key.profile)
                 && !observed.loaded.iter().any(|model| model.key == *key)
         });
+        let own = self.loading.as_ref().map(|loading| &loading.plan.key);
+        for waiting in &mut self.waiting {
+            let key = &waiting.request.plan.key;
+            waiting.request.joins |= own != Some(key) && observed.loading.contains(key);
+        }
         self.observed = observed;
     }
 
-    /// Somebody started the model successfully, which settles what an earlier
-    /// load of it left unknown.
-    pub fn started(&mut self, key: &ServingKey) {
+    /// Whether nobody knows what became of the last load of the model.
+    pub fn is_unsettled(&self, key: &ServingKey) -> bool {
+        self.unsettled.contains(key)
+    }
+
+    /// What became of the last load of the model is known now: somebody started
+    /// it, or its runtime told.
+    pub fn settled(&mut self, key: &ServingKey) {
         self.unsettled.retain(|unsettled| unsettled != key);
     }
 
@@ -233,6 +267,11 @@ impl Scheduler {
         self.refuse_all(&refusal, |waiting| waiting.request.plan.key == plan.key)
     }
 
+    /// The load that was decided on was not begun after all.
+    pub fn load_not_begun(&mut self) {
+        self.loading = None;
+    }
+
     fn refuse_all(&mut self, refusal: &Refusal, which: impl Fn(&Waiting) -> bool) -> Vec<Decision> {
         self.waiting
             .extract_if(.., |waiting| which(waiting))
@@ -246,9 +285,13 @@ impl Scheduler {
         let mut decisions = self.expire(now);
         self.admit_loaded(&mut decisions);
         self.refuse_uncertain(&mut decisions);
+        self.refuse_joined(&mut decisions);
         // One at a time, whoever began it: memory is known only while nothing
         // else changes it.
-        while self.loading.is_none() && self.observed.loading.is_empty() {
+        while self.loading.is_none()
+            && self.observed.loading.is_empty()
+            && self.observed.unloading.is_empty()
+        {
             let Some(next) = self.waiting.first() else {
                 break;
             };
@@ -280,7 +323,9 @@ impl Scheduler {
         self.waiting.iter().map(|waiting| waiting.deadline).min()
     }
 
-    fn expire(&mut self, now: Millis) -> Vec<Decision> {
+    /// Refuse the requests whose time is over. A part of [`Scheduler::decide`],
+    /// for when what is served cannot be observed.
+    pub fn expire(&mut self, now: Millis) -> Vec<Decision> {
         let again = self.soon(now);
         let loading = self.loading.as_ref().map(|loading| {
             let ran = now.saturating_sub(loading.since);
@@ -307,7 +352,8 @@ impl Scheduler {
                 .iter()
                 .any(|model| model.key == waiting.request.plan.key)
         }) {
-            self.running.insert(waiting.id, waiting.request.plan.key);
+            let Request { plan, caller, .. } = waiting.request;
+            self.running.insert(waiting.id, (plan.key, caller.who));
             decisions.push(Decision::Admit(waiting.id));
         }
     }
@@ -326,6 +372,27 @@ impl Scheduler {
                 Why::StillUnknown { key: key.clone() },
             );
             decisions.extend(self.refuse_all(&refusal, |waiting| waiting.request.plan.key == key));
+        }
+    }
+
+    /// Refuse those who waited for a load of somebody else that is over, and did
+    /// not load the model.
+    fn refuse_joined(&mut self, decisions: &mut Vec<Decision>) {
+        let own = self.loading.as_ref().map(|loading| &loading.plan.key);
+        let observed = &self.observed;
+        let over = self.waiting.extract_if(.., |waiting| {
+            let key = &waiting.request.plan.key;
+            waiting.request.joins && own != Some(key) && !observed.loading.contains(key)
+        });
+        for waiting in over {
+            let key = waiting.request.plan.key;
+            let failed = observed.failed.iter().find(|(failed, _)| *failed == key);
+            let why = Why::OtherLoadFailed {
+                model: key.model,
+                reason: failed.map(|(_, reason)| reason.clone()),
+            };
+            let refusal = Refusal::new(RefusalCode::LoadFailed, why);
+            decisions.push(Decision::Refuse(waiting.id, refusal));
         }
     }
 
@@ -352,27 +419,26 @@ impl Scheduler {
     fn shortage(&self, plan: &LoadPlan, free: Memory) -> Option<Why> {
         let LoadPlan { key, needs, .. } = plan;
         let keep = self.settings.keep_free;
-        let both = |a: Option<u64>, b: Option<u64>| Some(a?.saturating_add(b?));
-        let kinds = if needs.spills {
-            vec![(
-                "GPU and system",
-                needs.gpu.map(|gpu| gpu + needs.system.unwrap_or(0)),
-                both(free.gpu, free.system),
-                keep.gpu.unwrap_or(0) + keep.system.unwrap_or(0),
-            )]
-        } else {
-            vec![
-                ("GPU", needs.gpu, free.gpu, keep.gpu.unwrap_or(0)),
-                (
-                    "system",
-                    needs.system,
-                    free.system,
-                    keep.system.unwrap_or(0),
-                ),
-            ]
+        // Each kind is kept free of its own memory: none is held back in the RAM
+        // because the GPU has less left than is to stay free there.
+        let of = |free: Option<u64>, keep: Option<u64>| {
+            free.map(|free| (free, keep.unwrap_or(0).min(free)))
         };
-        kinds.into_iter().find_map(|(name, needs, free, keep)| {
-            let (needs, free) = (needs?, free?);
+        let (gpu, system) = (of(free.gpu, keep.gpu), of(free.system, keep.system));
+        let kinds = if needs.spills {
+            let both = gpu.zip(system).map(|(gpu, system)| {
+                (
+                    gpu.0.saturating_add(system.0),
+                    gpu.1.saturating_add(system.1),
+                )
+            });
+            let needs = (needs.gpu).map(|gpu| gpu.saturating_add(needs.system.unwrap_or(0)));
+            vec![("GPU and system", needs, both)]
+        } else {
+            vec![("GPU", needs.gpu, gpu), ("system", needs.system, system)]
+        };
+        kinds.into_iter().find_map(|(name, needs, memory)| {
+            let (needs, (free, keep)) = (needs?, memory?);
             (needs > free.saturating_sub(keep)).then(|| Why::TooLittleMemory {
                 model: key.model.clone(),
                 kind: name,

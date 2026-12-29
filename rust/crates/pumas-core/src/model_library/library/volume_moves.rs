@@ -1108,8 +1108,6 @@ impl ModelLibrary {
         })
     }
 
-    /// What to say of a model whose files are all on the main drive, when a
-    /// move of it is not over.
     /// Why the files of `model_id` cannot be read now: it is being moved, its
     /// drive is away or open somewhere else, or some of its files are gone.
     pub(crate) fn files_unavailable(&self, model_id: &str) -> Result<Option<String>> {
@@ -1149,6 +1147,8 @@ impl ModelLibrary {
             .reason)
     }
 
+    /// What to say of a model whose files are all on the main drive, when a
+    /// move of it is not over.
     fn placement_without_links(
         &self,
         model_id: String,

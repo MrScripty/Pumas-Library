@@ -60,7 +60,7 @@ mod serving_llama_cpp;
 #[cfg(feature = "inference-plugins")]
 mod serving_llama_cpp_router;
 #[cfg(feature = "inference-plugins")]
-pub(crate) use serving_llama_cpp_router::failed_load_is_over;
+pub(crate) use serving_llama_cpp_router::{ask_router, RouterWord};
 #[cfg(feature = "inference-plugins")]
 mod serving_llama_cpp_shared;
 #[cfg(feature = "inference-plugins")]

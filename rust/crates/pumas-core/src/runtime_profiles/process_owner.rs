@@ -775,6 +775,25 @@ impl RuntimeProfileProcessOwner {
         .ok_or_else(|| failure("Runtime endpoint listener is not owned by the admitted child"))?
     }
 
+    /// See `RouterModelState::settle_load`.
+    pub(crate) fn settle_router_load(
+        &self,
+        id: &RuntimeProfileId,
+        expected: &OwnedRuntimeProfileObservation,
+        router_told: impl FnOnce(&str) -> bool,
+    ) -> Result<bool> {
+        self.with_listener(id, expected, |session| {
+            RouterModelState::settle_load(
+                session
+                    .router_models
+                    .as_ref()
+                    .ok_or_else(|| failure("Not an owned router"))?,
+                router_told,
+            )
+        })?
+        .ok_or_else(|| failure("Owned router listener unavailable"))?
+    }
+
     pub(crate) fn router_observation_preset(
         &self,
         id: &RuntimeProfileId,

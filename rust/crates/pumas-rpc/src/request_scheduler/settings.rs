@@ -35,6 +35,11 @@ pub(super) struct Settings {
     pub(super) keys_that_load: BTreeSet<String>,
 }
 
+/// Half of what the network listener admits, in all and of one key: a request
+/// that waits keeps its place there.
+const NETWORK_PLACES: usize = crate::network_listener::IN_FLIGHT / 2;
+const NETWORK_PLACES_PER_KEY: usize = crate::network_listener::IN_FLIGHT_PER_KEY / 2;
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -87,6 +92,11 @@ impl Settings {
         Ok(())
     }
 
+    /// The keys that may have models loaded, while scheduling is on.
+    pub(super) fn may_load(&self) -> Option<BTreeSet<String>> {
+        self.enabled.then(|| self.keys_that_load.clone())
+    }
+
     /// For the rules. When no key can have a model loaded, all who wait are the
     /// owner's, who then need not leave places to anyone.
     pub(super) fn rules(&self) -> pumas_scheduler::Settings {
@@ -99,6 +109,8 @@ impl Settings {
                 true => places,
                 false => places.div_ceil(2),
             },
+            network_places: NETWORK_PLACES,
+            network_places_per_caller: NETWORK_PLACES_PER_KEY,
             keep_free: pumas_scheduler::Memory {
                 gpu: Some(chosen.keep_free_gpu_bytes),
                 system: Some(chosen.keep_free_system_bytes),

@@ -93,7 +93,8 @@ impl PumasApi {
     /// Reserve one model operation for an exact owned router generation.
     ///
     /// Busy or uncertain sessions reject immediately. Dropping an armed operation
-    /// requires an explicit profile stop/restart before another model mutation.
+    /// requires an explicit profile stop/restart before another model mutation,
+    /// except for a load the router later tells the outcome of.
     pub fn begin_owned_router_model_operation(
         &self,
         profile_id: &RuntimeProfileId,
@@ -104,6 +105,22 @@ impl PumasApi {
             .runtime_profile_service
             .process_owner
             .begin_router_model_operation(profile_id, expected)
+    }
+
+    /// Take an owned router back into use after a load with an unknown outcome,
+    /// for one who just heard from this router what state `model_id` is in.
+    /// Whether that load was what made its state uncertain.
+    pub fn settle_owned_router_load(
+        &self,
+        profile_id: &RuntimeProfileId,
+        expected: &crate::runtime_profiles::OwnedRuntimeProfileObservation,
+        model_id: &str,
+    ) -> Result<bool> {
+        self.try_primary()?;
+        self.primary()
+            .runtime_profile_service
+            .process_owner
+            .settle_router_load(profile_id, expected, |unsettled| unsettled == model_id)
     }
 
     /// Observe the retained process identity of a managed binary profile.

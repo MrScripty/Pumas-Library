@@ -26,7 +26,7 @@ const busy = off({
     running: [{ model_id: 'llm/acme/beta', profile_id: 'router', requests: 2 }],
     waiting: [
       { id: 4, caller: 'owner', app: null, group: null, model_id: 'llm/acme/alpha', profile_id: 'router', waited_ms: 12_000, left_ms: 588_000, reason: 'its model is being loaded' },
-      { id: 5, caller: 'endpoint_key:k1', app: 'Notes', group: 'Night', model_id: 'llm/acme/gone', profile_id: 'router', waited_ms: 3_000, left_ms: 597_000, reason: 'Alpha is being loaded first' },
+      { id: 5, caller: 'endpoint_key:k1', app: 'Notes', group: 'Night', model_id: 'llm/acme/gone', profile_id: 'router', waited_ms: 3_000, left_ms: 597_000, reason: 'llm/acme/alpha is being loaded first' },
     ],
   },
 });

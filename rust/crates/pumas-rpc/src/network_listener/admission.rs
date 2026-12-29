@@ -25,9 +25,9 @@ pub(super) const KEY_HOLDERS_PER_KEY: usize = KEY_HOLDERS / 2;
 
 /// Requests of the network in flight at once: half of the generations Pumas
 /// runs, so the owner always has the other half.
-pub(super) const IN_FLIGHT: usize = crate::handlers::ACTIVE_GENERATIONS / 2;
+pub(crate) const IN_FLIGHT: usize = crate::handlers::ACTIVE_GENERATIONS / 2;
 /// One key's part of them.
-pub(super) const IN_FLIGHT_PER_KEY: usize = IN_FLIGHT / 2;
+pub(crate) const IN_FLIGHT_PER_KEY: usize = IN_FLIGHT / 2;
 
 /// Request bodies held in memory at once: four of the largest, and two of
 /// one key.

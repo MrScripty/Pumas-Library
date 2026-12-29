@@ -450,7 +450,12 @@ impl Observer {
             let owner = self.owner()?;
             let (preset, busy, uncertain) =
                 owner.router_observation_preset(&self.spec.profile_id, &receipt)?;
-            if uncertain {
+            // A load nobody knows the outcome of: this answer may tell it.
+            let settled = uncertain
+                && owner.settle_router_load(&self.spec.profile_id, &receipt, |model| {
+                    snapshot::load_is_over(&response, model)
+                })?;
+            if uncertain && !settled {
                 self.sync.catalog_state = RouterCatalogState::Uncertain;
                 return Err(error("Router model state is uncertain; restart required"));
             }

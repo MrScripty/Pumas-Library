@@ -9,6 +9,7 @@ use super::serving_llama_cpp_router::{
 };
 use super::serving_llama_cpp_shared::{
     llama_cpp_launch_overrides, llama_cpp_runtime_support_error, profile_llama_cpp_runtime,
+    LoadWatch, LOAD_SILENCE,
 };
 use crate::server::AppState;
 use pumas_library::models::{
@@ -169,7 +170,7 @@ pub(super) async fn serve_llama_cpp_model(
             &state.llama_cpp_router_client,
             owned.endpoint_url.as_str(),
             &[model_path, request.model_id.as_str()],
-            Duration::from_secs(60),
+            LOAD_SILENCE,
             || {
                 state
                     .api
@@ -193,6 +194,11 @@ pub(super) async fn serve_llama_cpp_model(
     let owned = match readiness {
         Ok(owned) => owned,
         Err(message) => {
+            // Not left behind: it could go on loading, for nobody.
+            if let Some(owned) = &owned {
+                let profile = &request.config.profile_id;
+                super::serving_owned_server::stop_unready(state, profile, owned, "llama.cpp").await;
+            }
             return non_critical_failure_response(
                 state,
                 serving_error(ModelServeErrorCode::ProviderLoadFailed, message, &request),
@@ -250,39 +256,40 @@ pub(super) async fn serve_llama_cpp_model(
     })?)
 }
 
+/// Wait until the server Pumas started has loaded its model, for as long as it
+/// says that it is loading. `silence` is how long it may say nothing.
 async fn wait_for_dedicated_readiness(
     client: &crate::provider_clients::LlamaCppRouterClient,
     endpoint: &str,
     identities: &[&str],
-    budget: Duration,
+    silence: Duration,
     mut ownership_matches: impl FnMut() -> Result<bool, String>,
     mut owns_listener: impl FnMut() -> Result<bool, String>,
 ) -> Result<(), String> {
-    let deadline = tokio::time::Instant::now() + budget;
-    tokio::time::timeout_at(deadline, async {
-        loop {
-            if !ownership_matches()? {
-                return Err("llama.cpp owned process exited or changed during startup".into());
-            }
-            if !owns_listener()? {
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                continue;
-            }
-            let ready = client
-                .dedicated_model_ready(endpoint, identities, deadline)
-                .await?;
-            // HTTP success is valid only while the same child generation remains owned.
-            if !ownership_matches()? {
-                return Err("llama.cpp owned process exited or changed during startup".into());
-            }
-            if ready {
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+    let mut watch = LoadWatch::new(silence, tokio::time::Instant::now());
+    watch.accepted(tokio::time::Instant::now());
+    loop {
+        if !ownership_matches()? {
+            return Err("llama.cpp owned process exited or changed during startup".into());
         }
-    })
-    .await
-    .unwrap_or_else(|_| Err("llama.cpp model readiness timed out".into()))
+        let heard = match owns_listener()? {
+            true => {
+                let answer_by = watch.gives_up_at();
+                let answer = client.dedicated_model_state(endpoint, identities, answer_by);
+                // HTTP success is valid only while the same child generation remains owned.
+                let answer = tokio::time::timeout_at(answer_by, answer).await;
+                if !ownership_matches()? {
+                    return Err("llama.cpp owned process exited or changed during startup".into());
+                }
+                answer.unwrap_or(Ok(None))
+            }
+            false => Ok(None),
+        };
+        if let Some(ended) = watch.ended(tokio::time::Instant::now(), heard) {
+            return ended;
+        }
+        tokio::time::sleep(Duration::from_millis(250).min(silence)).await;
+    }
 }
 
 pub(super) async fn unserve_llama_cpp_model(
@@ -444,17 +451,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dedicated_readiness_deadline_bounds_loading_and_http_reads() {
+    async fn a_dedicated_server_that_does_not_answer_is_given_up() {
         let health = r#"{"status":"ok"}"#;
-        let loading = r#"{"data":[{"id":"/test.gguf","meta":null}]}"#;
-        assert!(check_readiness_case(health, loading, false, false)
+        let models = r#"{"data":[{"id":"/test.gguf","meta":{}}]}"#;
+        assert!(check_readiness_case(health, models, false, true)
             .await
             .unwrap_err()
-            .contains("timed out"));
-        assert!(check_readiness_case(health, loading, false, true)
-            .await
-            .unwrap_err()
-            .contains("timed out"));
+            .contains("gave no sign"));
+    }
+
+    #[tokio::test]
+    async fn a_dedicated_server_that_goes_on_loading_is_followed_past_its_silence() {
+        const SILENCE: Duration = Duration::from_millis(800);
+        let began = std::time::Instant::now();
+        let app = axum::Router::new()
+            .route(
+                "/health",
+                axum::routing::get(|| async { r#"{"status":"ok"}"# }),
+            )
+            .route(
+                "/v1/models",
+                axum::routing::get(move || async move {
+                    match began.elapsed() < 2 * SILENCE {
+                        true => r#"{"data":[{"id":"/test.gguf","meta":null}]}"#,
+                        false => r#"{"data":[{"id":"/test.gguf","meta":{}}]}"#,
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let client = LlamaCppRouterClient::new(reqwest::Client::new());
+        let result = wait_for_dedicated_readiness(
+            &client,
+            &endpoint,
+            &["/test.gguf"],
+            SILENCE,
+            || Ok(true),
+            || Ok(true),
+        );
+        assert_eq!(result.await, Ok(()));
+        assert!(began.elapsed() >= 2 * SILENCE);
     }
 
     #[tokio::test]
@@ -490,7 +527,7 @@ mod tests {
                 _ = listener.accept() => panic!("readiness contacted an unattributed listener"),
                 result = check => {
                     let error = result.unwrap_err();
-                    assert!(error.contains("timed out") || error == "listener unavailable");
+                    assert!(error.contains("gave no sign") || error == "listener unavailable");
                 }
             }
         }

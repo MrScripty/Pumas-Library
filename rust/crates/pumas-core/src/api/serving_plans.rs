@@ -3,6 +3,7 @@
 //! need, and the memory that is free at this moment.
 
 use crate::models::{RuntimeProfileId, ServeModelRequest};
+use crate::providers::ServingTask;
 use crate::serving::{
     choose_profile, load_needs, FreeMemoryObservation, LoadNeeds, ProfileChoice, RunOptionsDraft,
 };
@@ -19,6 +20,13 @@ impl PumasApi {
         tokio::task::spawn_blocking(move || library.files_unavailable(&model_id))
             .await
             .map_err(|error| PumasError::Other(format!("checking a model's files: {error}")))?
+    }
+
+    /// What a library model does; empty when that is not known.
+    pub async fn model_serving_tasks(&self, model_id: &str) -> Result<Vec<ServingTask>> {
+        self.try_primary()?;
+        let model = self.primary().model_library.get_model(model_id).await?;
+        Ok(super::serving::model_serving_task(model.as_ref()).tasks)
     }
 
     /// The settings a model that never ran would be started with, on `profile`

@@ -15,6 +15,15 @@ type Name = (modelId: string) => string;
 const GIB = 1024 ** 3;
 const waited = (ms: number) => durationText(ms / 1000);
 
+/** A reason with the names the rows use. The backend knows the models by id. */
+function withNames(reason: string, { loading, running, waiting }: RequestSchedulerState['queue'], name: Name) {
+  const ids = new Set([loading, ...running, ...waiting].flatMap((entry) => (entry ? [entry.model_id] : [])));
+  // The longest first: one id can be the start of another.
+  return [...ids]
+    .sort((a, b) => b.length - a.length)
+    .reduce((text, id) => text.replaceAll(id, () => name(id)), reason);
+}
+
 /**
  * Loading models on demand (ADR 0021): the switch, the requests that wait, who
  * may cause a load, and the limits. A projection of the backend, which decides
@@ -133,7 +142,7 @@ function Queue({ queue, name, busy, change }: {
                 <Clock className="i sm" aria-hidden="true" />
                 <span className="name">
                   <span className="n1">{name(request.model_id)}</span>
-                  <span className="n2">{[caller, request.app, request.group, request.reason].filter(Boolean).join(' · ')}</span>
+                  <span className="n2">{[caller, request.app, request.group, withNames(request.reason, queue, name)].filter(Boolean).join(' · ')}</span>
                 </span>
                 <span className="meta">{waited(request.waited_ms)}</span>
                 <RowAct

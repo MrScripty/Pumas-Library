@@ -1,10 +1,12 @@
 //! The rules, with simulated time and a simulated computer.
 
 use super::*;
+use crate::request::Why;
 use std::collections::BTreeMap;
 
 const SECOND: Millis = 1000;
 const MINUTE: Millis = 60 * SECOND;
+const HOUR: Millis = 60 * MINUTE;
 const GIB: u64 = 1 << 30;
 
 fn settings() -> Settings {
@@ -12,6 +14,8 @@ fn settings() -> Settings {
         max_wait: 10 * MINUTE,
         places: 6,
         places_per_caller: 3,
+        network_places: 2,
+        network_places_per_caller: 1,
         keep_free: Memory::default(),
     }
 }
@@ -88,6 +92,7 @@ struct Computer {
     loaded: BTreeMap<ServingKey, u64>,
     /// Profiles that do not run.
     stopped: Vec<String>,
+    failed: Vec<(ServingKey, String)>,
     ends_at: Option<(Millis, Model)>,
     /// Every load that began, in order.
     loads: Vec<String>,
@@ -109,6 +114,7 @@ impl Computer {
             models: models.to_vec(),
             loaded: BTreeMap::new(),
             stopped: Vec::new(),
+            failed: Vec::new(),
             ends_at: None,
             loads: Vec::new(),
             ended: BTreeMap::new(),
@@ -141,6 +147,8 @@ impl Computer {
             plan: self.model(name).plan.clone(),
             max_wait,
             arrived: self.now,
+            from_network: false,
+            joins: false,
         };
         let id = self.scheduler.arrive(self.now, request)?;
         self.drive();
@@ -163,8 +171,9 @@ impl Computer {
                 loading: (self.ends_at.iter())
                     .map(|(_, model)| model.plan.key.clone())
                     .collect(),
-                uncertain: Vec::new(),
                 stopped: self.stopped.clone(),
+                failed: self.failed.clone(),
+                ..Observation::default()
             };
             self.scheduler.observe(observed);
             let mut again = false;
@@ -534,10 +543,12 @@ fn running_requests_are_counted_until_they_leave() {
     let waited = pc.ask(owner(), "a");
     pc.pass(MINUTE);
     let key = pc.model("a").plan.key.clone();
-    let direct = pc.scheduler.run(key.clone());
-    assert_eq!(pc.scheduler.status(0).running, [(key.clone(), 2)]);
+    let theirs = Who::Key("laptop".into());
+    let direct = pc.scheduler.run(key.clone(), theirs.clone());
+    let both = [(key.clone(), Who::Owner), (key.clone(), theirs)];
+    assert_eq!(pc.scheduler.status(0).running, both);
     pc.scheduler.leave(direct);
-    assert_eq!(pc.scheduler.status(0).running, [(key, 1)]);
+    assert_eq!(pc.scheduler.status(0).running, both[..1]);
     pc.scheduler.leave(waited);
     assert!(pc.scheduler.status(0).running.is_empty());
 }
@@ -557,6 +568,8 @@ fn a_load_somebody_else_began_is_waited_for() {
             },
             max_wait: None,
             arrived: 0,
+            from_network: false,
+            joins: false,
         };
         scheduler.arrive(0, request).unwrap()
     };
@@ -592,4 +605,131 @@ fn a_load_somebody_else_began_is_waited_for() {
     };
     assert_eq!(plan.key, key("other"));
     scheduler.leave(other);
+}
+
+#[test]
+fn a_load_of_somebody_else_that_fails_is_not_repeated_for_those_who_waited_for_it() {
+    let mut pc = Computer::new(24, &[model("a", 10), model("b", 4)]);
+    let mut theirs = pc.model("a").clone();
+    theirs.outcome = LoadOutcome::Failed("unused".into());
+    pc.ends_at = Some((30 * SECOND, theirs));
+    let (joined, other) = (pc.ask(owner(), "a"), pc.ask(key("laptop"), "b"));
+    let its_key = pc.model("a").plan.key.clone();
+    pc.failed = vec![(its_key, "out of memory".into())];
+    pc.pass(MINUTE);
+    assert_eq!(pc.refusal(joined).code, RefusalCode::LoadFailed);
+    assert_eq!(
+        pc.reason(joined),
+        "the load of a that this request waited for did not succeed: out of memory"
+    );
+    // The next in line goes on, and a new request tries again.
+    assert_eq!(pc.ran_at(other), 50 * SECOND);
+    assert_eq!(pc.loads, ["b"]);
+    let again = pc.ask(owner(), "a");
+    pc.pass(MINUTE);
+    pc.ran_at(again);
+    assert_eq!(pc.loads, ["b", "a"]);
+}
+
+#[test]
+fn requests_from_the_network_have_fewer_places() {
+    let mut scheduler = Scheduler::new(settings());
+    let mut arrive = |caller: Caller, from_network| {
+        let request = Request {
+            caller,
+            plan: model("a", 1).plan,
+            max_wait: None,
+            arrived: 0,
+            from_network,
+            joins: false,
+        };
+        scheduler.arrive(0, request).map_err(|refusal| refusal.why)
+    };
+    arrive(key("one"), true).unwrap();
+    let full = Why::NoPlaceForCaller { waiting: 1 };
+    assert_eq!(arrive(key("one"), true), Err(full));
+    arrive(key("two"), true).unwrap();
+    let full = Why::NoPlace { waiting: 2 };
+    assert_eq!(arrive(key("three"), true), Err(full));
+    // From this computer there are places left, also for the same key.
+    arrive(key("one"), false).unwrap();
+    arrive(owner(), false).unwrap();
+}
+
+#[test]
+fn a_wait_ends_in_time_also_when_nothing_can_be_observed() {
+    let mut pc = Computer::new(24, &[model("a", 10)]);
+    pc.ends_at = Some((HOUR, pc.model("a").clone()));
+    let id = pc.ask(owner(), "a");
+    let at = pc.scheduler.wake_at().unwrap();
+    assert_eq!(pc.scheduler.expire(at - 1), []);
+    let [Decision::Refuse(refused, _)] = &pc.scheduler.expire(at)[..] else {
+        panic!("its time is over");
+    };
+    assert_eq!(*refused, id);
+    assert_eq!(pc.scheduler.wake_at(), None);
+}
+
+#[test]
+fn nothing_is_loaded_while_a_model_is_on_its_way_out() {
+    let mut scheduler = Scheduler::new(settings());
+    let request = Request {
+        caller: owner(),
+        plan: model("a", 1).plan,
+        max_wait: None,
+        arrived: 0,
+        from_network: false,
+        joins: false,
+    };
+    scheduler.arrive(0, request).unwrap();
+    scheduler.observe(Observation {
+        unloading: vec![ServingKey::new("a", "profile of a")],
+        ..Observation::default()
+    });
+    assert_eq!(scheduler.decide(0), []);
+    // It is not taken for a load that failed.
+    scheduler.observe(Observation::default());
+    assert_eq!(scheduler.decide(0), [Decision::SampleMemory]);
+}
+
+#[test]
+fn memory_to_keep_free_can_be_any_number() {
+    let mut settings = settings();
+    let all = Some(u64::MAX);
+    settings.keep_free = Memory {
+        gpu: all,
+        system: all,
+    };
+    let mut spills = model("a", 10);
+    spills.plan.needs.system = all;
+    spills.plan.needs.spills = true;
+    let mut pc = Computer::with(settings, 24, &[spills]);
+    pc.system = Some(GIB);
+    let id = pc.ask(owner(), "a");
+    assert_eq!(pc.refusal(id).code, RefusalCode::ModelDoesNotFit);
+}
+
+#[test]
+fn what_stays_free_on_the_gpu_is_not_held_back_in_the_ram() {
+    let mut settings = settings();
+    settings.keep_free.gpu = Some(8 * GIB);
+    let mut spills = model("a", 30);
+    spills.plan.needs.spills = true;
+    let mut pc = Computer::with(settings.clone(), 2, &[spills.clone()]);
+    pc.system = Some(32 * GIB);
+    let id = pc.ask(owner(), "a");
+    pc.pass(MINUTE);
+    pc.ran_at(id);
+
+    settings.keep_free.system = Some(4 * GIB);
+    let mut pc = Computer::with(settings, 2, &[spills]);
+    pc.system = Some(32 * GIB);
+    let id = pc.ask(owner(), "a");
+    assert_eq!(pc.refusal(id).code, RefusalCode::ModelDoesNotFit);
+    // Only what is there can be kept free.
+    let reason = pc.reason(id);
+    assert!(
+        reason.contains("34.0 GiB are free, of which 6.0 GiB"),
+        "{reason}"
+    );
 }

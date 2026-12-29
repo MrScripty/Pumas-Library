@@ -19,7 +19,9 @@ mod tests;
 pub(crate) use driver::drive;
 pub(crate) use plan::{unloaded_models, Asked, UnloadedModel};
 pub(crate) use routes::{handle_cancel, handle_status};
-pub(crate) use slot::{Hints, Slot, LOADED_HEADER, LOAD_HEADER, MAX_WAIT_HEADER, WAITED_HEADER};
+pub(crate) use slot::{
+    FromNetwork, Hints, Slot, LOADED_HEADER, LOAD_HEADER, MAX_WAIT_HEADER, WAITED_HEADER,
+};
 
 use crate::access::Caller;
 use crate::contract::model_operations::ErrorCode;
@@ -27,18 +29,20 @@ use crate::contract::{
     LoadingModel, ModelRun, RequestSchedulerSettings, RequestSchedulerState, RunningModel,
     SchedulerQueue, WaitingRequest,
 };
+use crate::handlers::{ask_router, RouterWord};
+use crate::provider_clients::LlamaModelState;
 use crate::saved_file::SavedFile;
 use crate::server::AppState;
 use plan::Planned;
-use pumas_library::access::{AccessPolicy, ModelRef, Principal};
+use pumas_library::access::{AccessPolicy, ModelRef, OperationName, Principal};
 use pumas_library::models::{
     ModelServeErrorCode, ServeModelRequest, ServedModelLoadState, ServedModelStatus,
 };
 use pumas_scheduler::{
-    Millis, Refusal, RefusalCode, Request, RequestId, Scheduler, ServingKey, WaitingFor, Who,
+    Millis, Needs, Refusal, RefusalCode, Request, RequestId, Scheduler, ServingKey, WaitingFor, Who,
 };
 use settings::{Runs, Settings};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{oneshot, Notify};
@@ -80,12 +84,16 @@ enum Answer {
         loaded: bool,
     },
     Refused(Refusal),
+    /// It lost the permission it had when it began to wait.
+    Denied(String),
     Cancelled(&'static str),
 }
 
 /// What is kept of a waiting request beside the rules.
 struct Waiter {
     who: Who,
+    /// The names of what it wants the model for.
+    operation: Vec<OperationName>,
     group: Option<String>,
     /// How to start its model.
     key: ServingKey,
@@ -104,6 +112,8 @@ struct Core {
     processes: HashMap<String, u32>,
     /// The process that a load with an unknown outcome was left in.
     left_unknown: HashMap<String, u32>,
+    /// The keys that may have models loaded, while scheduling is on.
+    may_load: Option<BTreeSet<String>>,
     /// Pumas is quitting: nobody waits any more.
     closed: bool,
 }
@@ -197,7 +207,8 @@ impl RequestScheduler {
         {
             tracing::warn!("{problem}");
         }
-        let rules = Scheduler::new(settings.current().cloned().unwrap_or_default().rules());
+        let current = settings.current().cloned().unwrap_or_default();
+        let rules = Scheduler::new(current.rules());
         Self(Arc::new(Inner {
             core: Mutex::new(Core {
                 rules,
@@ -205,6 +216,7 @@ impl RequestScheduler {
                 loading: None,
                 processes: HashMap::new(),
                 left_unknown: HashMap::new(),
+                may_load: current.may_load(),
                 closed: false,
             }),
             settings: Mutex::new(settings),
@@ -238,12 +250,13 @@ impl RequestScheduler {
 
     /// The request runs on this served model. Counted whether or not scheduling
     /// is on, so that it is right when it is turned on.
-    pub(crate) fn runs_on(&self, slot: &Slot, model: &ServedModelStatus) {
+    pub(crate) fn runs_on(&self, slot: &Slot, caller: &Caller, model: &ServedModelStatus) {
         let key = key_of(model);
-        if slot.counts_for(&key) {
+        // A connector's call is nobody's here.
+        let Some(who) = who(caller).filter(|_| !slot.counts_for(&key)) else {
             return;
-        }
-        let id = self.core().rules.run(key.clone());
+        };
+        let id = self.core().rules.run(key.clone(), who);
         slot.set_turn(slot::Turn::new(self.clone(), id, key));
     }
 
@@ -295,12 +308,22 @@ impl RequestScheduler {
             return Ok(Waited::NotScheduled);
         }
         let arrived = self.now();
-        let (plan, start) = match plan::plan(self, state, &settings, asked).await? {
+        let (mut plan, start, joins) = match plan::plan(self, state, &settings, asked).await? {
             Planned::NotOurs => return Ok(Waited::NotScheduled),
             Planned::Refused(refusal) => return refuse(None, refusal),
             Planned::Load(load) => *load,
         };
         record.set_meant_model(ModelRef::Local(plan.key.model.clone()));
+        if self.core().rules.is_unsettled(&plan.key) {
+            // The router may be able to tell by now.
+            if let Ok(RouterWord::Model(now)) = ask_router(state, &start, true).await {
+                self.core().rules.settled(&plan.key);
+                if now != LlamaModelState::Unloaded {
+                    // It has its memory already, or is taking it.
+                    plan.needs = Needs::default();
+                }
+            }
+        }
         // Shared calls pause while the owner waits (ADR 0017 section 3).
         let _owner = asked
             .caller
@@ -316,17 +339,23 @@ impl RequestScheduler {
             plan,
             max_wait: hints.max_wait,
             arrived,
+            from_network: hints.from_network,
+            joins,
         };
         let (answer, answered) = oneshot::channel();
         let entered = {
             let mut core = self.core();
             if core.closed {
                 Err(quitting())
+            } else if core.may_load.is_none() {
+                // The owner turned it off since the request was planned.
+                return Ok(Waited::NotScheduled);
             } else {
                 match core.rules.arrive(self.now(), request) {
                     Ok(id) => {
                         let waiter = Waiter {
                             who,
+                            operation: asked.operation.to_vec(),
                             group: hints.group.as_ref().map(|group| group.as_str().to_owned()),
                             loaded: core.loading.as_ref() == Some(&key),
                             key: key.clone(),
@@ -369,6 +398,10 @@ impl RequestScheduler {
             Answer::Refused(refusal) => refuse(
                 Some(waited),
                 refusal_for(asked.caller, policy.as_ref(), refusal),
+            ),
+            Answer::Denied(reason) => refuse(
+                Some(waited),
+                ScheduleRefusal::new(ErrorCode::AccessDenied, reason),
             ),
             Answer::Cancelled(reason) => {
                 record.stopped();
@@ -455,16 +488,22 @@ impl RequestScheduler {
                     elapsed_ms: loading.ran,
                     usual_ms: loading.usual_time,
                 }),
-            running: status
-                .running
-                .into_iter()
-                .filter(|(key, _)| sees(key))
-                .map(|(key, requests)| RunningModel {
-                    model_id: key.model,
-                    profile_id: key.profile,
-                    requests: requests as u32,
-                })
-                .collect(),
+            running: {
+                let mut running: BTreeMap<ServingKey, u32> = BTreeMap::new();
+                for (key, whose) in status.running {
+                    if caller.is_owner() || who(caller).as_ref() == Some(&whose) {
+                        *running.entry(key).or_default() += 1;
+                    }
+                }
+                let running = running.into_iter();
+                running
+                    .map(|(key, requests)| RunningModel {
+                        model_id: key.model,
+                        profile_id: key.profile,
+                        requests,
+                    })
+                    .collect()
+            },
         }
     }
 
@@ -492,6 +531,17 @@ impl RequestScheduler {
         }
     }
 
+    /// A key that is gone holds nothing back for itself.
+    pub(crate) fn forget_key(&self, key: &str) {
+        let knows = |settings: &Settings| settings.keys_that_load.contains(key);
+        if !lock(&self.0.settings).current().is_ok_and(knows) {
+            return;
+        }
+        if let Err(reason) = self.set_key_may_load(key.to_owned(), false) {
+            tracing::warn!("A revoked key is still among those that may load: {reason}");
+        }
+    }
+
     /// Whether scheduling is on.
     pub(crate) fn is_on(&self) -> bool {
         self.settings_in_use().is_some()
@@ -508,7 +558,10 @@ impl RequestScheduler {
             change(&mut settings)?;
             saved.save(settings.clone())?;
             // Under the lock, so that the last one saved is the one in use.
-            self.core().rules.set_settings(settings.rules());
+            let mut core = self.core();
+            core.rules.set_settings(settings.rules());
+            core.may_load = settings.may_load();
+            drop(core);
             settings
         };
         if !changed.enabled {
@@ -552,7 +605,7 @@ impl RequestScheduler {
         load_time: std::time::Duration,
     ) {
         let key = ServingKey::new(&request.model_id, request.config.profile_id.as_str());
-        self.core().rules.started(&key);
+        self.core().rules.settled(&key);
         let this = self.clone();
         let saved = tokio::task::spawn_blocking(move || {
             let mut saved = this.runs();

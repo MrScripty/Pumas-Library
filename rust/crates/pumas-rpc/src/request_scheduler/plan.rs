@@ -3,8 +3,8 @@
 
 use super::settings::{Run, Settings};
 use super::{told, RequestScheduler, ScheduleRefusal};
-use crate::access::Caller;
-use crate::contract::model_operations::ErrorCode;
+use crate::access::{capability_names, Caller};
+use crate::contract::model_operations::{Capability, ErrorCode};
 use crate::server::AppState;
 use pumas_library::access::{AccessPolicy, OperationName, Principal};
 use pumas_library::models::{
@@ -13,7 +13,7 @@ use pumas_library::models::{
     ServedModelStatus,
 };
 use pumas_library::serving::ProfileChoice;
-use pumas_library::{OpenAiGatewayEndpoint, ProviderRegistry, ProviderUnloadBehavior};
+use pumas_library::{OpenAiGatewayEndpoint, ProviderRegistry, ProviderUnloadBehavior, ServingTask};
 use pumas_scheduler::{LoadPlan, Needs, ServingKey};
 
 /// What a request asks for.
@@ -33,7 +33,9 @@ pub(super) enum Planned {
     /// know that something has: the answer is the same as without it.
     NotOurs,
     Refused(ScheduleRefusal),
-    Load(Box<(LoadPlan, ServeModelRequest)>),
+    /// What it would take, how it would be started, and whether somebody else is
+    /// at it already.
+    Load(Box<(LoadPlan, ServeModelRequest, bool)>),
 }
 
 /// Whether a serving fills its runtime profile.
@@ -57,7 +59,8 @@ pub(super) fn takes_whole_profile(
     }
 }
 
-/// The start a serving came from, for one that somebody else began.
+/// About the start a serving came from, for one that somebody else began. It is
+/// joined, and never started again with this.
 fn request_of(model: &ServedModelStatus) -> ServeModelRequest {
     ServeModelRequest {
         model_id: model.model_id.clone(),
@@ -118,6 +121,8 @@ async fn named(
             // It keeps its name; why it was not found is another matter.
             ServedModelLoadState::Loaded => return Ok(Named::Nothing),
             ServedModelLoadState::Failed if !super::outcome_unknown(&row) => {}
+            // It is on its way out, so its next start is a new one.
+            ServedModelLoadState::Unloading | ServedModelLoadState::Unloaded => {}
             _ => unsettled = Some(row),
         }
     }
@@ -187,6 +192,7 @@ pub(super) async fn plan(
             None => Planned::Load(Box::new((
                 load_plan(scheduler, state, &profiles, &request).await,
                 request,
+                true,
             ))),
         }),
         Named::Library { model_id, run } => {
@@ -202,6 +208,30 @@ pub(super) async fn plan(
     }
 }
 
+/// Whether a model of these tasks is known not to do any of the operations, so
+/// that it is not loaded in vain. Only said of plain text models: what others do
+/// is known for sure when they run.
+fn cannot_do(tasks: &[ServingTask], operations: &[OperationName]) -> bool {
+    use ServingTask::{Chat, Completion, Decision, Embedding, Reranking};
+    let text = |task| {
+        matches!(
+            task,
+            &Chat | &Completion | &Decision | &Embedding | &Reranking
+        )
+    };
+    // One that chats and completes nothing can be an audio-language model.
+    let only_text = !tasks.is_empty() && tasks != [Chat] && tasks.iter().all(text);
+    let others = [
+        Capability::AudioTranscription,
+        Capability::ImageGeneration,
+        Capability::MeshGeneration,
+        Capability::SpeechGeneration,
+        Capability::VideoGeneration,
+    ];
+    let names: Vec<_> = others.into_iter().flat_map(capability_names).collect();
+    only_text && !operations.is_empty() && operations.iter().all(|name| names.contains(name))
+}
+
 fn may_load(settings: &Settings, caller: &Caller) -> bool {
     match caller.principal() {
         Principal::Owner => true,
@@ -210,14 +240,14 @@ fn may_load(settings: &Settings, caller: &Caller) -> bool {
     }
 }
 
+pub(super) fn without_leave(model: &str) -> String {
+    format!("{model} is not loaded, and this endpoint key may not have models loaded. The owner of this Pumas can allow it")
+}
+
 /// Why this caller may not have a model loaded that it may use.
 fn may_not_load(settings: &Settings, caller: &Caller, model: &str) -> Option<ScheduleRefusal> {
-    (!may_load(settings, caller)).then(|| {
-        ScheduleRefusal::new(
-            ErrorCode::AccessDenied,
-            format!("{model} is not loaded, and this endpoint key may not have models loaded. The owner of this Pumas can allow it"),
-        )
-    })
+    (!may_load(settings, caller))
+        .then(|| ScheduleRefusal::new(ErrorCode::AccessDenied, without_leave(model)))
 }
 
 async fn plan_library(
@@ -233,6 +263,23 @@ async fn plan_library(
     let refused = |refusal| Ok(Planned::Refused(refusal));
     if let Some(refusal) = may_not_load(settings, caller, model) {
         return refused(refusal);
+    }
+    if cannot_do(
+        &state.api.model_serving_tasks(&model_id).await?,
+        asked.operation,
+    ) {
+        return refused(ScheduleRefusal::new(
+            ErrorCode::InvalidRequest,
+            format!("{model} is a text model, which does not do this"),
+        ));
+    }
+    if let Err(problem) = scheduler.runs().current().map(drop) {
+        return refused(unavailable(match caller.is_owner() {
+            true => format!("{model} is not loaded on demand: {problem}"),
+            false => format!(
+                "{model} is not loaded on demand, because the settings models last ran with cannot be read. The owner of this Pumas can repair that"
+            ),
+        }));
     }
     if let Some(reason) = state.api.model_files_unavailable(&model_id).await? {
         return refused(unavailable(format!(
@@ -306,6 +353,7 @@ async fn plan_library(
     Ok(Planned::Load(Box::new((
         load_plan(scheduler, state, profiles, &request).await,
         request,
+        false,
     ))))
 }
 

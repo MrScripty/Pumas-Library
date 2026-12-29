@@ -92,8 +92,9 @@ samples are kept for each device.
 **D6. What fits.** The estimate of the Run panel is compared with the memory that
 is free in a new sample, less what the owner keeps free (nothing by default). So
 memory of other programs is never counted as available. Several GPUs count
-together, and a model that can lie partly in system memory may use both kinds. When the need or the
-free memory is unknown, the load is tried and the runtime decides.
+together, and a model that can lie partly in system memory may use both kinds;
+what is to stay free is taken from its own kind first. When the need or the free
+memory is unknown, the load is tried and the runtime decides.
 *To change:* the amount to keep free is a setting.
 
 **D7. Not loadable.** A model on a drive that is away or open alone elsewhere, one
@@ -103,8 +104,14 @@ that is being moved, or one with missing files is refused with that reason
 **D8. Failures.** A failed load is reported to every request that waited for it,
 and only a new request tries again. That includes a load that failed for memory
 although it seemed to fit, because another program took it: nothing more is
-unloaded for it. When the outcome is unknown, requests for that model are refused
-until the owner started it by hand or stopped its profile.
+unloaded for it. The same holds for a load that someone else began: those who
+waited for it are told that it failed, and it is not repeated for them.
+
+The outcome of a load is unknown only when the runtime falls silent or its answers
+say nothing. Then requests for that model are refused until the runtime tells what
+became of it, the owner starts it by hand, or its profile is stopped. A llama.cpp
+router is asked again at the next request, and one that Pumas started is asked all
+the time, so this mostly settles without a person.
 
 **D8a. A load outlives its requests.** A large model on a hard disk can take longer
 than a request may wait. The request is then refused with `wait_expired`, but the
@@ -112,6 +119,11 @@ load goes on, and the next request uses it. Requests for a model that is loading
 join its load, so a client that keeps retrying never causes a second one. The same
 holds when every waiting client leaves. The status shows the load, how long it has
 run, and how long it took the last time.
+
+A load on llama.cpp has no time limit, by hand or on demand. It is followed for as
+long as the server says that it is loading and its process lives, and given up
+after 60 seconds without such a sign. The other runtimes report no progress and
+keep their limits.
 
 ### Unloading
 
@@ -140,7 +152,9 @@ counts as waiting.
 **D14. Places.** At most half of the requests the gateway admits may wait, so
 model lists and requests for loaded models always find room. This follows from
 the gateway's own bound. One caller gets half of the places, unless nobody else
-can call. The owner can set fewer.
+can call. The owner can set fewer. A request from the network also holds one of the
+network listener's places while it waits, so at most half of those, in all and for
+each key, are for waiting.
 
 **D15. What a streaming client gets while it waits: nothing.** The status line is
 sent when the request starts, so that a refusal still has its status. The wait
@@ -206,6 +220,14 @@ withholds these routes in v0.10.0; its requests are still scheduled.
 
 **D26. Settings** are the owner's, through the window's JSON-RPC, in one file in
 the launcher data. A file that cannot be read turns scheduling off and is kept.
+The settings that models last ran with are in a file of their own. While that one
+cannot be read, nobody can tell which models have such settings, so every load on
+demand is refused with that reason instead of using others silently. Models that
+are loaded still answer, and the Requests page shows the problem.
+
+A permission counts when the load begins, not only when the request arrives. If a
+key is revoked, or loses the model or the leave to cause loads, its waiting
+requests are refused at once.
 
 **D27. Without the usage ledger there is no scheduling,** because requests in
 flight cannot be seen then. The status says so.

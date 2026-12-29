@@ -19,6 +19,10 @@ pub(crate) const LOAD_HEADER: &str = "x-pumas-load";
 pub(crate) const WAITED_HEADER: &str = "x-pumas-waited-ms";
 pub(crate) const LOADED_HEADER: &str = "x-pumas-loaded";
 
+/// A request that came through the network listener carries this.
+#[derive(Clone, Copy)]
+pub(crate) struct FromNetwork;
+
 /// What a request says about waiting.
 #[derive(Clone, Default)]
 pub(crate) struct Hints {
@@ -30,6 +34,7 @@ pub(crate) struct Hints {
     pub(super) app: Option<Label>,
     pub(super) group: Option<Label>,
     pub(super) disconnect: Option<RequestDisconnect>,
+    pub(super) from_network: bool,
 }
 
 impl Hints {
@@ -47,10 +52,12 @@ impl Hints {
         app: Option<Label>,
         group: Option<Label>,
         disconnect: Option<RequestDisconnect>,
+        from_network: bool,
     ) -> Self {
         let mut hints = Self {
             app,
             group,
+            from_network,
             ..Self::none(disconnect)
         };
         let text = |name| headers.get(name).map(|value| value.to_str().unwrap_or(""));
@@ -214,7 +221,7 @@ mod tests {
                 )
             })
             .collect();
-        Hints::read(&headers, None, None, None)
+        Hints::read(&headers, None, None, None, false)
     }
 
     #[test]

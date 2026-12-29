@@ -148,7 +148,7 @@ the wait is over, also for a stream.
 | `wait_expired` | 503 | the longest wait is over; see `Retry-After`. A load that began goes on, and a later request uses it |
 | `model_does_not_fit` | 503 | there is too little free memory, or its runtime profile holds another model |
 | `load_failed` | 502 | the runtime could not load it; the message says why |
-| `load_outcome_unknown` | 502 | nobody knows whether it was loaded; the owner has to start it by hand or stop its runtime profile first |
+| `load_outcome_unknown` | 502 | the runtime fell silent, so nobody knows whether it was loaded. It can be asked for again when the runtime tells, or when the owner started it by hand or stopped its runtime profile |
 | `cancelled` | 503 | the owner or the caller cancelled the request, or Pumas quits |
 
 All but the first two carry `x-should-retry: false`. Pumas never repeats a load by

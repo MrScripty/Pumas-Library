@@ -12,6 +12,7 @@ use pumas_library::models::{
     RuntimeProfileConfig, RuntimeProfileId, RuntimeProviderId, RuntimeProviderMode,
 };
 use pumas_library::PumasApi;
+use pumas_scheduler::Decision;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -75,6 +76,10 @@ impl Runtime {
                     async |State(runtime): State<Arc<Self>>, body: axum::Json<Value>| {
                         let model = body["model"].as_str().unwrap().to_owned();
                         lock(&runtime.loads).push(model.clone());
+                        if lock(&runtime.loaded).contains(&model) {
+                            let reason = "model is already running";
+                            return (StatusCode::BAD_REQUEST, reason).into_response();
+                        }
                         let mut gate = runtime.lets_load.subscribe();
                         gate.wait_for(|open| *open).await.unwrap();
                         if *runtime.hangs_up.borrow() {
@@ -117,6 +122,16 @@ impl Runtime {
 
     fn loads(&self) -> Vec<String> {
         lock(&self.loads).clone()
+    }
+
+    /// Until it was asked for a load.
+    async fn until_asked(&self) {
+        soon(async {
+            while self.loads().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
     }
 
     fn holds_loads(&self, holds: bool) {
@@ -178,9 +193,15 @@ impl Got {
 impl Setup {
     /// With scheduling still off.
     async fn off() -> Self {
+        Self::prepared(|_| ()).await
+    }
+
+    /// The same, after `prepare` changed something in the metadata folder.
+    async fn prepared(prepare: impl FnOnce(&std::path::Path)) -> Self {
         let (runtime, endpoint) = Runtime::start().await;
         let pumas = Pumas::start_prepared(&[], &[ALPHA, BETA], async |api| {
             library_of(api, &endpoint).await;
+            prepare(&api.metadata_dir());
         })
         .await;
         Self { pumas, runtime }
@@ -501,6 +522,29 @@ async fn a_load_whose_outcome_is_unknown_is_not_repeated_until_it_is_settled() {
     setup.pumas.shut_down().await;
 }
 
+/// The outcome becomes known without a person when the router can tell it again.
+#[tokio::test]
+async fn a_load_whose_outcome_was_unknown_settles_when_the_router_tells_it() {
+    let setup = Setup::on().await;
+    for loaded_meanwhile in [false, true] {
+        setup.runtime.hangs_up.send_replace(true);
+        for _ in 0..2 {
+            let got = send(setup.chat(ALPHA)).await;
+            assert_eq!(got.code(), "load_outcome_unknown", "{}", got.2);
+        }
+        let asked = setup.runtime.loads().len();
+        setup.runtime.hangs_up.send_replace(false);
+        if loaded_meanwhile {
+            lock(&setup.runtime.loaded).insert(ALPHA.into());
+        }
+        setup.runtime.away.send_replace(false);
+        ok(send(setup.chat(ALPHA)).await);
+        assert_eq!(setup.runtime.loads().len(), asked + 1);
+        setup.unload(ALPHA).await;
+    }
+    setup.pumas.shut_down().await;
+}
+
 #[tokio::test]
 async fn a_request_from_the_network_waits_like_one_from_here() {
     let Setup { pumas, runtime } = Setup::on().await;
@@ -524,6 +568,206 @@ async fn a_request_from_the_network_waits_like_one_from_here() {
     }
     assert_eq!(runtime.loads(), [ALPHA]);
     network.pumas.shut_down().await;
+}
+
+/// A request that waits keeps its place at the listener, so those that wait may
+/// not take all of them.
+#[tokio::test]
+async fn waiting_requests_leave_places_at_the_network_listener() {
+    let Setup { pumas, runtime } = Setup::on().await;
+    let network = Network::open(pumas, "none").await;
+    let params = json!({"key_id": network.key_id, "may_load": true});
+    network.pumas.rpc("set_key_may_load", params).await;
+    runtime.holds_loads(true);
+    let places = crate::network_listener::IN_FLIGHT_PER_KEY;
+    let mut asked = tokio::task::JoinSet::new();
+    for _ in 0..places {
+        let request = network.request(Method::POST, "/v1/chat/completions");
+        asked.spawn(send(request.bearer_auth(&network.key).json(&chat(ALPHA))));
+    }
+    // Half of them is told at once that there is no place to wait.
+    for _ in 0..places / 2 {
+        let got = soon(asked.join_next()).await.unwrap().unwrap();
+        assert_eq!(got.code(), "queue_full", "{}", got.2);
+    }
+    runtime.holds_loads(false);
+    while let Some(got) = soon(asked.join_next()).await {
+        ok(got.unwrap());
+    }
+    network.pumas.shut_down().await;
+}
+
+/// The owner starts a model by hand, and it fails. Those who waited for it do
+/// not have it started again.
+#[tokio::test]
+async fn a_start_by_hand_that_fails_is_not_repeated_for_those_who_wait_for_it() {
+    let setup = Setup::on().await;
+    setup.runtime.holds_loads(true);
+    *lock(&setup.runtime.fails) = Some("out of memory".into());
+    let config = json!({"provider": "llama_cpp", "profile_id": "router", "device_mode": "cpu",
+        "keep_loaded": true});
+    let request = json!({"request": {"model_id": ALPHA, "config": config}});
+    let by_hand = setup.pumas.rpc("serve_model", request);
+    let waits = async {
+        setup.runtime.until_asked().await;
+        let waits = tokio::spawn(send(setup.chat(ALPHA)));
+        setup.until_waiting(1).await;
+        setup.runtime.holds_loads(false);
+        waits.await.unwrap()
+    };
+    let (by_hand, waits) = tokio::join!(by_hand, waits);
+    assert_ne!(by_hand["loaded"], true, "{by_hand}");
+    assert_eq!(waits.code(), "load_failed", "{}", waits.2);
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
+    // A new request is a new attempt.
+    *lock(&setup.runtime.fails) = None;
+    ok(send(setup.chat(ALPHA)).await);
+    setup.pumas.shut_down().await;
+}
+
+#[tokio::test]
+async fn nothing_is_loaded_for_what_the_model_cannot_do() {
+    let setup = Setup::on().await;
+    let speech = json!({"model": ALPHA, "input": "hello", "voice": "a"});
+    let got = send(
+        setup
+            .request(Method::POST, "/v1/audio/speech")
+            .json(&speech),
+    )
+    .await;
+    assert_eq!(got.0, StatusCode::BAD_REQUEST, "{}", got.2);
+    assert!(got.reason().contains("text model"), "{}", got.reason());
+    assert!(setup.runtime.loads().is_empty());
+    setup.pumas.shut_down().await;
+}
+
+#[tokio::test]
+async fn nothing_is_loaded_while_the_settings_of_earlier_starts_cannot_be_read() {
+    let break_it = |metadata: &std::path::Path| {
+        std::fs::write(metadata.join("model_runs.json"), "{").unwrap();
+    };
+    let setup = Setup::prepared(break_it).await;
+    setup.set(json!({"enabled": true})).await;
+    let got = send(setup.chat(ALPHA)).await;
+    assert_eq!(got.code(), "capability_unavailable", "{}", got.2);
+    assert!(got.reason().contains("model_runs.json"), "{}", got.reason());
+    let key = setup.key(&[ALPHA], true).await;
+    let got = send(setup.chat(ALPHA).bearer_auth(&key)).await;
+    assert!(!got.reason().contains("model_runs"), "{}", got.reason());
+    assert!(got.reason().contains("The owner"), "{}", got.reason());
+    assert!(setup.runtime.loads().is_empty());
+    setup.pumas.shut_down().await;
+}
+
+/// The owner changes their mind while a key's request waits for its turn.
+#[tokio::test]
+async fn permission_that_is_taken_away_ends_the_wait_and_loads_nothing() {
+    let setup = Setup::on().await;
+    setup.runtime.holds_loads(true);
+    let first = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.until(|queue| !queue["loading"].is_null()).await;
+    for taken in ["leave", "grant", "key"] {
+        let (key, principal) = setup.pumas.key().await;
+        let grant = GrantRequest::new(principal.clone(), one(BETA));
+        let grant = setup.pumas.policy.set_grant(grant).unwrap();
+        let Principal::EndpointKey(id) = principal else {
+            unreachable!()
+        };
+        let leave = |may_load: bool| {
+            let params = json!({"key_id": id, "may_load": may_load});
+            setup.pumas.rpc("set_key_may_load", params)
+        };
+        leave(true).await;
+        let waits = tokio::spawn(send(setup.chat(BETA).bearer_auth(&key)));
+        setup.until_waiting(2).await;
+        match taken {
+            "leave" => drop(leave(false).await),
+            "grant" => drop(setup.pumas.policy.remove_grant(&grant.id).unwrap()),
+            _ => drop(setup.pumas.policy.revoke_endpoint_key(&id).await.unwrap()),
+        }
+        // At once, not when its turn comes.
+        let got = soon(waits).await.unwrap();
+        assert_eq!(got.code(), "access_denied", "{taken}: {}", got.2);
+        let says = got.reason().contains("may not have models loaded");
+        assert_eq!(says, taken == "leave", "{taken}: {}", got.reason());
+        setup.until_waiting(1).await;
+    }
+    setup.runtime.holds_loads(false);
+    ok(first.await.unwrap());
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+/// The runtime profiles become unreadable while a request waits.
+#[tokio::test]
+async fn a_wait_ends_in_time_while_what_is_served_cannot_be_read() {
+    let setup = Setup::on().await;
+    setup.runtime.holds_loads(true);
+    let request = setup.chat(ALPHA).header(MAX_WAIT_HEADER, "2");
+    let waits = tokio::spawn(send(request));
+    setup.runtime.until_asked().await;
+    let root = setup.pumas.root.path();
+    let file = root.join("launcher-data/metadata/runtime-profiles.json");
+    let saved = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "{").unwrap();
+    let got = soon(waits).await.unwrap();
+    assert_eq!(got.code(), "wait_expired", "{}", got.2);
+    // It goes on when they can be read again.
+    std::fs::write(&file, saved).unwrap();
+    setup.runtime.holds_loads(false);
+    ok(send(setup.chat(ALPHA)).await);
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+/// The last one who waits leaves after its load was decided on and before it
+/// began. The next request still has its model loaded.
+#[test]
+fn a_load_that_nobody_begins_holds_up_nobody() {
+    let root = tempfile::TempDir::new().unwrap();
+    let scheduler = RequestScheduler::open(root.path());
+    let mut core = scheduler.core();
+    let request = || Request {
+        caller: pumas_scheduler::Caller {
+            who: Who::Owner,
+            app: None,
+        },
+        plan: pumas_scheduler::LoadPlan {
+            key: ServingKey::new(ALPHA, "router"),
+            needs: Needs::default(),
+            takes_whole_profile: false,
+            usual_time: None,
+        },
+        max_wait: None,
+        arrived: 0,
+        from_network: false,
+        joins: false,
+    };
+    for _ in 0..2 {
+        let id = core.rules.arrive(0, request()).unwrap();
+        core.rules.memory_sampled(Default::default());
+        let decisions = core.rules.decide(0);
+        assert!(
+            matches!(decisions[..], [Decision::Load(_)]),
+            "{decisions:?}"
+        );
+        core.rules.leave(id);
+        assert!(core.carry_out(decisions).is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_key_that_is_revoked_is_no_longer_among_those_that_may_load() {
+    let setup = Setup::on().await;
+    setup.key(&[ALPHA], true).await;
+    let id = setup.state().await["keys_that_load"][0].clone();
+    let revoked = setup
+        .pumas
+        .rpc("revoke_endpoint_key", json!({"key_id": id}))
+        .await;
+    assert_eq!(revoked["success"], true, "{revoked}");
+    assert_eq!(setup.state().await["keys_that_load"], json!([]));
+    setup.pumas.shut_down().await;
 }
 
 #[tokio::test]
@@ -770,4 +1014,30 @@ fn a_profile_that_was_started_again_settles_what_was_unknown() {
     assert!(core.stopped(&[status("p", Some(8), running)]).is_empty());
     let off = status("q", None, RuntimeLifecycleState::Stopped);
     assert_eq!(core.stopped(&[off]), ["q"]);
+}
+
+/// How many requests run on a model tells others about each other, so a key is
+/// told of its own.
+#[test]
+fn a_key_is_told_only_of_its_own_running_requests() {
+    let root = tempfile::TempDir::new().unwrap();
+    let scheduler = RequestScheduler::open(root.path());
+    let key = ServingKey::new(ALPHA, "router");
+    let laptop: Caller = Principal::EndpointKey("laptop".into()).into();
+    let phone: Caller = Principal::EndpointKey("phone".into()).into();
+    let owner = Caller::owner();
+    for caller in [&owner, &laptop, &laptop] {
+        let who = who(caller).unwrap();
+        scheduler.core().rules.run(key.clone(), who);
+    }
+    let requests = |caller: &Caller| {
+        let running = scheduler.queue(caller, None).running;
+        running
+            .iter()
+            .map(|model| model.requests)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(requests(&owner), [3]);
+    assert_eq!(requests(&laptop), [2]);
+    assert!(requests(&phone).is_empty());
 }

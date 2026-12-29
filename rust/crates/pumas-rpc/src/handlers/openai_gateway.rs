@@ -2389,7 +2389,9 @@ pub(super) async fn find_selected_served_model(
             if let OpenAiServedModelLookup::Found(model) = &found {
                 access.caller.record(|record| {
                     record.started();
-                    state.request_scheduler.runs_on(record.slot(), model);
+                    state
+                        .request_scheduler
+                        .runs_on(record.slot(), access.caller, model);
                 });
             }
             found

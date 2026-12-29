@@ -78,6 +78,11 @@ pub struct Request {
     pub max_wait: Option<Millis>,
     /// When it first arrived, if it waited before.
     pub arrived: Millis,
+    /// It came through the network listener, which has fewer places.
+    pub from_network: bool,
+    /// Somebody else is loading the model already. If that fails, so does this:
+    /// a load that failed is not repeated for one who waited for it.
+    pub joins: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -132,6 +137,11 @@ pub enum Why {
     LoadFailed {
         model: String,
         reason: String,
+    },
+    /// A load that somebody else began, and the reason if it left one.
+    OtherLoadFailed {
+        model: String,
+        reason: Option<String>,
     },
     LoadUnknown {
         model: String,
@@ -201,6 +211,13 @@ impl Why {
             ),
             Self::LoadFailed { model, reason } => {
                 format!("{model} could not be loaded: {}", said(reason))
+            }
+            Self::OtherLoadFailed { model, reason } => {
+                let reason = reason.as_deref().map(|reason| format!(": {}", said(reason)));
+                format!(
+                    "the load of {model} that this request waited for did not succeed{}",
+                    reason.unwrap_or_default()
+                )
             }
             Self::LoadUnknown { model, reason } => format!(
                 "whether {model} was loaded is not known: {}. Pumas does not try again by itself",

@@ -17,6 +17,7 @@ use crate::http_rejection::{method_not_allowed, route_not_found, HttpRejection};
 use crate::http_transport::RequestDisconnect;
 use crate::request_record::{record_request, RequestRecord};
 use crate::request_rules::{self, BodyRules, Sender};
+use crate::request_scheduler::FromNetwork;
 use crate::server::{AppState, MAX_REQUEST_BODY_BYTES};
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State};
@@ -305,12 +306,13 @@ fn disconnected(request: &Request) -> impl std::future::Future<Output = ()> + Se
 async fn admit(
     State(shared): State<Arc<Shared>>,
     caller: Caller,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let Principal::EndpointKey(key) = caller.principal() else {
         return unauthenticated(request.uri().path(), NEEDS_KEY);
     };
+    request.extensions_mut().insert(FromNetwork);
     match shared.admission.begin(key) {
         Ok(place) => held_until_delivered(next.run(request).await, place),
         Err(limit) => at_capacity(limit, "requests from the network"),

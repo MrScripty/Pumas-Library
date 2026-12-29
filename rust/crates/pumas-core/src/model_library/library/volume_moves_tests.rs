@@ -1074,17 +1074,19 @@ async fn a_move_back_never_loses_a_file_that_only_the_copy_has() {
 }
 
 /// While the files of a v0.9.0 copy are compared, which can take long, a
-/// person puts another version in place of one that was read already, or adds
-/// a note.
+/// person puts another version in place of one that was read already, edits a
+/// note, or adds one.
 #[tokio::test]
 async fn a_file_put_into_the_copy_while_a_move_back_ends_is_kept() {
-    for name in ["b.gguf", "todo.txt"] {
+    for name in ["b.gguf", "notes.txt", "todo.txt"] {
         let fixture = fixture().await;
         let volume = register(&fixture).await;
         let dir = add_model(&fixture.library, MODEL, &["a.gguf", "b.gguf"]).await;
         place_as_v0_9(&fixture, MODEL, &volume);
         let copy = std::fs::canonicalize(dir.join("b.gguf")).unwrap();
         let file = copy.with_file_name(name);
+        std::fs::write(dir.join("notes.txt"), "both").unwrap();
+        std::fs::write(copy.with_file_name("notes.txt"), "both").unwrap();
         let content = vec![7; weights("b.gguf").len()];
         let (place, other) = (file.clone(), content.clone());
         *lock(&fixture.library.volumes.at_step) = Some(Arc::new(move |step: &str| {

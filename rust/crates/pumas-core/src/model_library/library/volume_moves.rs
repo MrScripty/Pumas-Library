@@ -3117,14 +3117,14 @@ impl ModelLibrary {
                         .map_err(|error| PumasError::io_with_path(error, &folder))
                 };
                 let before = list()?;
-                let as_read = AsRead::of(journal, &folder, &before);
+                let as_read = AsRead::of(journal, &folder, before.regular.keys());
                 self.require_moved_back(journal, &folder)?;
                 self.require_nothing_only_in_copy(journal, &folder, |file| {
                     journal.files.iter().any(|moved| moved.there() == file)
                 })?;
                 self.volumes.stop("move back: files compared")?;
                 let now = list()?;
-                as_read.require_unchanged(&folder, &now)?;
+                as_read.require_unchanged(&folder, now.regular.keys())?;
                 if !now.same_names(&before) {
                     return Err(PumasError::Other(format!(
                         "a file was added to {0} or taken from it while Pumas compared the \

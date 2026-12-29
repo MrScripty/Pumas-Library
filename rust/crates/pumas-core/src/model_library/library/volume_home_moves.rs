@@ -329,13 +329,13 @@ impl ModelLibrary {
                     journal.model_id
                 )));
             }
-            let mut as_read = AsRead::of(journal, &folder, &only_known_files(&folder)?);
+            let mut as_read = AsRead::of(journal, &folder, weights(&only_known_files(&folder)?));
             // This may read the weights, so it comes after what a person has
             // to settle first.
             self.require_moved_back(journal, &folder)?;
             // A person may have put a file there meanwhile.
             let there = only_known_files(&folder)?;
-            as_read.add(main, &folder, &there);
+            as_read.add(main, &folder, weights(&there));
             self.volumes.stop("move back: home listed")?;
             for relative in weights(&there) {
                 let here = main.join(relative);
@@ -381,7 +381,7 @@ impl ModelLibrary {
                     missing.display()
                 )));
             }
-            as_read.require_unchanged(&folder, &there)?;
+            as_read.require_unchanged(&folder, weights(&there))?;
         }
         self.volumes.stop("move back: files complete")?;
         self.remove_home(journal, root)
@@ -396,8 +396,8 @@ pub(super) fn two_versions(relative: &Path, model_id: &str) -> String {
     )
 }
 
-/// The weights of a move back on both sides, as they were before they were
-/// read. Reading takes long, and a person may put another version in place of
+/// Files of a move back on both sides, as they were before they were read.
+/// Reading weights takes long, and a person may put another version in place of
 /// one that was read already.
 pub(super) struct AsRead(BTreeMap<PathBuf, Option<Look>>);
 
@@ -410,9 +410,12 @@ fn look(path: &Path) -> Option<Look> {
 }
 
 impl AsRead {
-    /// Those of `journal`, and the ones `there` that the copy in `folder` has
-    /// beside them.
-    pub(super) fn of(journal: &MoveJournal, folder: &Path, there: &ModelFiles) -> Self {
+    /// Those of `journal`, and the ones `there`, in the copy in `folder`.
+    pub(super) fn of<'a>(
+        journal: &MoveJournal,
+        folder: &Path,
+        there: impl Iterator<Item = &'a PathBuf>,
+    ) -> Self {
         let mut read = Self(BTreeMap::new());
         for file in &journal.files {
             read.look_at(journal.model_dir.join(&file.relative));
@@ -423,8 +426,8 @@ impl AsRead {
     }
 
     /// Add those that were not there before.
-    fn add(&mut self, main: &Path, folder: &Path, there: &ModelFiles) {
-        for relative in weights(there) {
+    fn add<'a>(&mut self, main: &Path, folder: &Path, there: impl Iterator<Item = &'a PathBuf>) {
+        for relative in there {
             self.look_at(main.join(relative));
             self.look_at(folder.join(relative));
         }
@@ -442,18 +445,22 @@ impl AsRead {
         self.0.insert(path, now);
     }
 
-    /// Fail when a weight is another one than before, or `there`, which the
-    /// copy in `folder` has now, holds one that was not looked at.
-    pub(super) fn require_unchanged(&self, folder: &Path, there: &ModelFiles) -> Result<()> {
+    /// Fail when a file is another one than before, or one of `there`, which
+    /// the copy in `folder` has now, was not looked at.
+    pub(super) fn require_unchanged<'a>(
+        &self,
+        folder: &Path,
+        mut there: impl Iterator<Item = &'a PathBuf>,
+    ) -> Result<()> {
         let changed = self
             .0
             .iter()
             .find(|(path, before)| look(path) != **before)
             .map(|(path, _)| path.clone())
             .or_else(|| {
-                weights(there)
+                there
+                    .find(|relative| !self.0.contains_key(&folder.join(relative)))
                     .map(|relative| folder.join(relative))
-                    .find(|path| !self.0.contains_key(path))
             });
         match changed {
             Some(path) => Err(PumasError::Other(format!(

@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The install record of a connector's executable: a development build
@@ -84,15 +85,17 @@ pub fn previous(install_root: &Path) -> Option<SourceBuildReceipt> {
 
 /// Make the previous install the one that runs, once it has started and
 /// answered `version_args`. The install it replaces becomes the previous
-/// one, so this can be undone the same way.
+/// one, so this can be undone the same way. `cancel` ends the wait for the
+/// answer, and the program with it.
 pub fn restore_previous(
     install_root: &Path,
     version_args: &[String],
+    cancel: &AtomicBool,
 ) -> Result<SourceBuildReceipt, String> {
     let id =
         read_pointer(install_root, PREVIOUS)?.ok_or("there is no earlier install to go back to")?;
     let receipt = read_install(install_root, &id)?;
-    ask_version(&receipt.executable, version_args)
+    ask_version(&receipt.executable, version_args, cancel)
         .map_err(|reason| format!("the earlier install cannot run: {reason}"))?;
     switch_to(install_root, &id)?;
     Ok(receipt)
@@ -131,8 +134,10 @@ pub(crate) struct Staged {
 /// the checked SHA-256, and has started and answered its version request,
 /// nor before it is on the disk, so a power cut leaves one that runs.
 /// The install that ran before is kept to go back to; older ones go.
+/// `cancel` ends the wait for the answer, and the program with it.
 pub(crate) fn publish(
     new: &NewInstall,
+    cancel: &AtomicBool,
     receipt: impl FnOnce(Staged) -> SourceBuildReceipt,
 ) -> Result<SourceBuildReceipt, String> {
     let NewInstall {
@@ -143,7 +148,7 @@ pub(crate) fn publish(
     }
     let staging = install_root.join(format!(".{id}.staging"));
     let _ = std::fs::remove_dir_all(&staging);
-    let result = stage(new, &staging, receipt).and_then(|receipt| {
+    let result = stage(new, &staging, cancel, receipt).and_then(|receipt| {
         let dir = install_root.join(id);
         let _ = std::fs::remove_dir_all(&dir);
         rename(&staging, &dir).map_err(failed)?;
@@ -170,6 +175,7 @@ fn unsynced(error: pumas_library::PumasError) -> String {
 fn stage(
     new: &NewInstall,
     staging: &Path,
+    cancel: &AtomicBool,
     receipt: impl FnOnce(Staged) -> SourceBuildReceipt,
 ) -> Result<SourceBuildReceipt, String> {
     let entry = &new.entry;
@@ -199,7 +205,9 @@ fn stage(
         }
         std::fs::copy(from, staging.join(name)).map_err(failed)?;
     }
-    let version = ask_version(&staged, &new.version_args)
+    // Before it runs: a virus scanner can hold a program that just did.
+    sync_native_tree(staging).map_err(unsynced)?;
+    let version = ask_version(&staged, &new.version_args, cancel)
         .map_err(|reason| format!("the new {entry} was not installed: {reason}"))?;
     let receipt = receipt(Staged {
         sha256,
@@ -207,8 +215,10 @@ fn stage(
         executable: new.install_root.join(&new.id).join(entry),
     });
     let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
-    std::fs::write(staging.join(RECEIPT), bytes).map_err(failed)?;
-    sync_native_tree(staging).map_err(unsynced)?;
+    let record = staging.join(RECEIPT);
+    std::fs::write(&record, bytes).map_err(failed)?;
+    sync_native_file(&record).map_err(unsynced)?;
+    sync_native_directory(staging).map_err(unsynced)?;
     Ok(receipt)
 }
 
@@ -268,7 +278,11 @@ fn write_pointer(install_root: &Path, name: &str, id: &str) -> Result<(), String
     std::fs::write(&pointer, id).map_err(failed)?;
     sync_native_file(&pointer).map_err(unsynced)?;
     std::fs::rename(&pointer, install_root.join(name)).map_err(failed)?;
-    sync_native_directory(install_root).map_err(unsynced)
+    // The pointer is in use from here on, so this is no failed install.
+    if let Err(error) = sync_native_directory(install_root) {
+        tracing::warn!("the install record {name} may not survive a power cut: {error}");
+    }
+    Ok(())
 }
 
 fn read_install(install_root: &Path, id: &str) -> Result<SourceBuildReceipt, String> {
@@ -295,7 +309,8 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     for _ in 0..20 {
         match std::fs::rename(from, to) {
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            // Access denied, or in use by another program.
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
                 std::thread::sleep(Duration::from_millis(250));
             }
             result => return result,
@@ -307,7 +322,12 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Run `executable` with `args` and return the first line it prints, or why
 /// it did not start and answer. It gets no input, no environment of the
 /// user's, and an empty directory as its home. No `args`: nothing is run.
-pub(crate) fn ask_version(executable: &Path, args: &[String]) -> Result<Option<String>, String> {
+/// It does not outlive the wait, which `cancel` ends early.
+pub(crate) fn ask_version(
+    executable: &Path,
+    args: &[String],
+    cancel: &AtomicBool,
+) -> Result<Option<String>, String> {
     if args.is_empty() {
         return Ok(None);
     }
@@ -359,6 +379,9 @@ pub(crate) fn ask_version(executable: &Path, args: &[String]) -> Result<Option<S
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
+            Ok(None) if cancel.load(Ordering::SeqCst) => {
+                break Err("the install was cancelled".to_owned())
+            }
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }

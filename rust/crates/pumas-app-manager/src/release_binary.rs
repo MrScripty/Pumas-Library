@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// The stages a release install runs, in order.
 pub const STAGES: [BuildStage; 3] = [
@@ -352,7 +353,7 @@ pub async fn install(
                 notices: Vec::new(),
             };
             let (repo, asset) = (spec.repo.clone(), spec.asset.clone());
-            publish_blocking(new, move |staged| SourceBuildReceipt {
+            publish_blocking(new, cancel, move |staged| SourceBuildReceipt {
                 source: "release".into(),
                 repo,
                 git_ref: tag,
@@ -375,12 +376,32 @@ pub async fn install(
 }
 
 /// [`publish`] off the async runtime: it hashes the executable and runs it.
+/// `cancel`, or dropping this, ends the program it runs.
 async fn publish_blocking(
     new: NewInstall,
+    cancel: &AtomicBool,
     receipt: impl FnOnce(crate::executable_installs::Staged) -> SourceBuildReceipt + Send + 'static,
 ) -> Result<SourceBuildReceipt, SourceBuildError> {
-    tokio::task::spawn_blocking(move || publish(&new, receipt))
-        .await
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let stop = StopOnDrop(Arc::default());
+    let stopped = stop.0.clone();
+    let mut task = tokio::task::spawn_blocking(move || publish(&new, &stopped, receipt));
+    let result = loop {
+        tokio::select! {
+            result = &mut task => break result,
+            () = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
+                if cancel.load(Ordering::SeqCst) {
+                    stop.0.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    };
+    result
         .map_err(|error| format!("the install task ended: {error}"))
         .and_then(|result| result)
         .map_err(|reason| fail(BuildStage::Install, reason))

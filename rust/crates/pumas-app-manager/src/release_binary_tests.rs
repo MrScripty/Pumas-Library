@@ -539,6 +539,7 @@ fn a_staged_copy_that_is_not_the_checked_one_replaces_nothing() {
             version_args: Vec::new(),
             notices: Vec::new(),
         },
+        &AtomicBool::new(false),
         |_| unreachable!("no receipt is made for a refused copy"),
     )
     .unwrap_err();

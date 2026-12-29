@@ -286,7 +286,15 @@ pub fn build_and_install(
 
         check(BuildStage::Install)?;
         progress(BuildStage::Install);
-        install(spec, install_root, &built, &commit, &go_version, &go_mod_go)
+        install(
+            spec,
+            install_root,
+            &built,
+            &commit,
+            &go_version,
+            &go_mod_go,
+            cancel,
+        )
     })();
     remove_scratch(scratch);
     result
@@ -662,6 +670,7 @@ fn install(
     commit: &str,
     go_version: &str,
     go_mod_go: &str,
+    cancel: &AtomicBool,
 ) -> Result<SourceBuildReceipt, SourceBuildError> {
     let new = NewInstall {
         install_root: install_root.to_owned(),
@@ -672,7 +681,7 @@ fn install(
         version_args: spec.version_args.clone(),
         notices: Vec::new(),
     };
-    publish(&new, |staged| SourceBuildReceipt {
+    publish(&new, cancel, |staged| SourceBuildReceipt {
         source: "development".into(),
         repo: spec.repo.clone(),
         git_ref: spec.git_ref.clone(),

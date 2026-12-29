@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// A cancel flag nobody sets.
+static GO_ON: AtomicBool = AtomicBool::new(false);
+
 /// A program that prints a version, and the arguments that make it.
 pub(crate) fn stand_in(to: &Path, version: &str) -> Vec<String> {
     #[cfg(unix)]
@@ -72,6 +75,7 @@ impl Installs {
                 version_args,
                 notices: vec![("LICENSE".into(), notice)],
             },
+            &GO_ON,
             |staged| SourceBuildReceipt {
                 source: "download".into(),
                 repo: String::new(),
@@ -128,11 +132,11 @@ fn going_back_swaps_the_installs_and_older_ones_are_removed() {
     } else {
         vec!["version".into()]
     };
-    assert_eq!(restore_previous(&root, &args).unwrap(), second);
+    assert_eq!(restore_previous(&root, &args, &GO_ON).unwrap(), second);
     assert_eq!(installed(&root).unwrap(), Some(second.clone()));
     assert_eq!(previous(&root), Some(third.clone()));
     // And forward again.
-    assert_eq!(restore_previous(&root, &args).unwrap(), third);
+    assert_eq!(restore_previous(&root, &args, &GO_ON).unwrap(), third);
     assert_eq!(previous(&root), Some(second));
 }
 
@@ -155,6 +159,38 @@ fn a_program_that_does_not_answer_replaces_nothing() {
     assert_eq!(installs.directories(), ["a"]);
 }
 
+/// Quitting must not leave a program that hangs on its version behind.
+#[test]
+fn cancelling_ends_a_program_that_does_not_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("agent.exe");
+    let args: Vec<String> = if cfg!(windows) {
+        stand_in(&program, "");
+        // A loop without an end.
+        let command = "/d /c for /l %i in (0,0,1) do @rem";
+        command.split(' ').map(Into::into).collect()
+    } else {
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 60\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        vec!["version".into()]
+    };
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+    let error = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            cancel.store(true, Ordering::SeqCst);
+        });
+        ask_version(&program, &args, &cancel).unwrap_err()
+    });
+    assert_eq!(error, "the install was cancelled");
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
 #[test]
 fn a_changed_previous_install_is_not_gone_back_to() {
     let installs = Installs::new();
@@ -163,7 +199,7 @@ fn a_changed_previous_install_is_not_gone_back_to() {
     let second = installs.install('b', "agent 2.0").unwrap();
     std::fs::write(&first.executable, b"other").unwrap();
     assert_eq!(previous(&root), None);
-    let error = restore_previous(&root, &[]).unwrap_err();
+    let error = restore_previous(&root, &[], &GO_ON).unwrap_err();
     assert!(error.contains("its receipt records"), "{error}");
     assert_eq!(installed(&root).unwrap(), Some(second));
 }
@@ -173,7 +209,7 @@ fn nothing_to_go_back_to_is_said() {
     let installs = Installs::new();
     installs.install('a', "agent 1.0").unwrap();
     assert_eq!(
-        restore_previous(&installs.root(), &[]).unwrap_err(),
+        restore_previous(&installs.root(), &[], &GO_ON).unwrap_err(),
         "there is no earlier install to go back to"
     );
 }
@@ -211,7 +247,7 @@ fn an_install_of_an_earlier_pumas_is_read_and_kept_when_replaced() {
 
     installs.install('a', "agent 1.0").unwrap();
     assert_eq!(previous(&root), Some(old.clone()));
-    assert_eq!(restore_previous(&root, &args).unwrap(), old);
+    assert_eq!(restore_previous(&root, &args, &GO_ON).unwrap(), old);
 }
 
 #[test]

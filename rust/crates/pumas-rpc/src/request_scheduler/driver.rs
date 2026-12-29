@@ -10,7 +10,7 @@ use crate::server::AppState;
 use pumas_library::access::{AccessPolicy, Principal};
 use pumas_library::models::{
     ModelServeErrorCode, RouterCatalogState, RuntimeLifecycleState, RuntimeProfileStatus,
-    ServeModelRequest, ServeModelResponse, ServedModelLoadState,
+    ServeModelRequest, ServeModelResponse, ServedModelLoadState, ServedModelStatus,
 };
 use pumas_scheduler::{Decision, LoadOutcome, LoadedModel, Memory, Observation, Who};
 use serde_json::json;
@@ -251,6 +251,18 @@ async fn observe(scheduler: &RequestScheduler, state: &AppState) -> bool {
 /// retried.
 async fn load(state: &AppState, request: ServeModelRequest) -> LoadOutcome {
     let (model_id, profile_id) = (request.model_id.clone(), request.config.profile_id.clone());
+    let of_unknown_outcome = |row: &ServedModelStatus| {
+        row.model_id == model_id && row.profile_id == profile_id && outcome_unknown(row)
+    };
+    let status = state.api.get_serving_status().await.ok();
+    if status.is_some_and(|now| now.snapshot.served_models.iter().any(of_unknown_outcome)) {
+        // This goes on with a load that the router still had when it was asked.
+        // One that ended since is over for all who waited for it.
+        let word = crate::handlers::ask_router(state, &request, false).await;
+        if let Ok(RouterWord::Gone | RouterWord::Model(LlamaModelState::Unloaded)) = word {
+            return LoadOutcome::Failed("the llama.cpp router ended the load".into());
+        }
+    }
     let params = json!({"request": &request});
     let response = crate::handlers::serve_model(state, &params)
         .await
@@ -287,7 +299,9 @@ async fn load(state: &AppState, request: ServeModelRequest) -> LoadOutcome {
         _ if known
             && matches!(
                 crate::handlers::ask_router(state, &request, false).await,
-                Ok(RouterWord::NoRouter | RouterWord::Model(LlamaModelState::Unloaded))
+                Ok(RouterWord::NoRouter
+                    | RouterWord::Gone
+                    | RouterWord::Model(LlamaModelState::Unloaded))
             ) =>
         {
             LoadOutcome::Failed(reason)

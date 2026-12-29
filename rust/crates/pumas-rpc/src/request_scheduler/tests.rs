@@ -37,6 +37,8 @@ struct Runtime {
     hangs_up: watch::Sender<bool>,
     away: watch::Sender<bool>,
     loaded: Mutex<BTreeSet<String>>,
+    /// Its server, to end it.
+    server: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// It is busy loading these.
     loading: Mutex<BTreeSet<String>>,
     /// It does not end a load that goes on.
@@ -54,6 +56,7 @@ impl Runtime {
             hangs_up: watch::Sender::new(false),
             away: watch::Sender::new(false),
             loaded: Mutex::default(),
+            server: Mutex::default(),
             loading: Mutex::default(),
             keeps_loading: watch::Sender::new(false),
             loads: Mutex::default(),
@@ -135,7 +138,8 @@ impl Runtime {
             .with_state(runtime.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        *lock(&runtime.server) = Some(server);
         (runtime, format!("http://{address}"))
     }
 
@@ -591,11 +595,78 @@ async fn a_model_is_not_loaded_a_second_time_beside_a_load_that_was_unknown() {
     lock(&setup.runtime.loading).insert(ALPHA.into());
     setup.runtime.hangs_up.send_replace(false);
     setup.runtime.away.send_replace(false);
+    // Also when the first request that hears it does not have it loaded.
+    let limited = setup.chat(ALPHA).header(MAX_WAIT_HEADER, "0");
+    assert_eq!(send(limited).await.code(), "wait_expired");
     let waits = tokio::spawn(send(setup.chat(ALPHA)));
     setup.until(|queue| queue["loading"].is_object()).await;
     lock(&setup.runtime.loaded).insert(ALPHA.into());
     ok(soon(waits).await.unwrap());
     assert_eq!(other.loads(), [ALPHA], "once, by hand");
+    setup.pumas.shut_down().await;
+}
+
+/// The router ends a load while somebody waits to go on with it.
+#[tokio::test]
+async fn a_load_that_ended_meanwhile_is_not_begun_again_for_those_who_waited_for_it() {
+    let setup = Setup::on().await;
+    setup.runtime.hangs_up.send_replace(true);
+    let first = send(setup.chat(ALPHA)).await;
+    assert_eq!(first.code(), "load_outcome_unknown", "{}", first.2);
+    setup.runtime.hangs_up.send_replace(false);
+    setup.runtime.away.send_replace(false);
+    lock(&setup.runtime.loading).insert(ALPHA.into());
+    setup.runtime.holds_loads(true);
+    let before = tokio::spawn(send(setup.chat(BETA)));
+    setup.until(|queue| queue["loading"].is_object()).await;
+    let waits = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.until_waiting(2).await;
+    lock(&setup.runtime.loading).remove(ALPHA);
+    setup.runtime.holds_loads(false);
+    ok(soon(before).await.unwrap());
+    let got = soon(waits).await.unwrap();
+    assert_eq!(got.code(), "load_failed", "{}", got.2);
+    assert_eq!(setup.runtime.loads(), [ALPHA, BETA]);
+    ok(send(setup.chat(ALPHA)).await);
+    setup.pumas.shut_down().await;
+}
+
+/// A load ends with the router it ran in, so the model can be started on another.
+#[tokio::test]
+async fn a_router_that_is_gone_keeps_no_model_from_running_elsewhere() {
+    let (other, endpoint) = Runtime::start().await;
+    let setup = Setup::prepared(async |api| add_router(api, "other", &endpoint).await).await;
+    setup.runtime.hangs_up.send_replace(true);
+    let first = setup.start(ALPHA, "router").await;
+    assert_eq!(first["load_error"]["code"], "unknown", "{first}");
+    // While it may still load the model, it is not loaded beside it.
+    let beside = setup.start(ALPHA, "other").await;
+    assert_eq!(beside["loaded"], false, "{beside}");
+    let server = lock(&setup.runtime.server).take().unwrap();
+    server.abort();
+    let _ = server.await;
+    let elsewhere = setup.start(ALPHA, "other").await;
+    assert_eq!(elsewhere["loaded"], true, "{elsewhere}");
+    assert_eq!(other.loads(), [ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+/// The last way out, when a router never answers again.
+#[tokio::test]
+async fn removing_a_profile_forgets_what_ran_there() {
+    let setup = Setup::off().await;
+    setup.runtime.hangs_up.send_replace(true);
+    setup.start(ALPHA, "router").await;
+    let rows = async || {
+        let status = setup.pumas.rpc("get_serving_status", json!({})).await;
+        let rows = status["snapshot"]["served_models"].as_array().unwrap();
+        rows.iter().filter(|row| row["model_id"] == ALPHA).count()
+    };
+    assert_eq!(rows().await, 1);
+    let removed = json!({"profile_id": "router"});
+    let removed = setup.pumas.rpc("delete_runtime_profile", removed).await;
+    assert_eq!(removed["success"], true, "{removed}");
+    assert_eq!(rows().await, 0);
     setup.pumas.shut_down().await;
 }
 
@@ -934,6 +1005,7 @@ fn a_load_that_nobody_begins_holds_up_nobody() {
         arrived: 0,
         from_network: false,
         joins: false,
+        takes_over: false,
         any_profile: true,
     };
     for _ in 0..2 {

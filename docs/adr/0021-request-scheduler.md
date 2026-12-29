@@ -113,7 +113,8 @@ waited for it are told that it failed, and it is not repeated for them.
 
 The outcome of a load is unknown only when the runtime falls silent, its answers
 say nothing, or it does not confirm that a load that was stopped ended. Then requests for that model are refused until the runtime tells what
-became of it, the owner starts it by hand, or its profile is stopped. A start by
+became of it, the owner starts it by hand, or its profile is stopped or removed. A
+router that nothing answers for any more is gone, and its loads with it. A start by
 hand asks the router first, and is refused while it still does not answer. A
 request stays with the router that has the model in memory. A llama.cpp
 router is asked again at the next request, and one that Pumas started is asked all

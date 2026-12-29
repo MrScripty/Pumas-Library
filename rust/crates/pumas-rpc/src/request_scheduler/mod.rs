@@ -312,30 +312,27 @@ impl RequestScheduler {
             return Ok(Waited::NotScheduled);
         }
         let arrived = self.now();
-        let mut in_memory = None;
+        let mut in_memory = false;
         let mut planned = plan::plan(self, state, &settings, asked).await?;
         if let Planned::Load(load) = &planned {
-            let key = &load.plan.key;
-            if load.unknown || self.core().rules.is_unsettled(key) {
+            let key = load.plan.key.clone();
+            if load.unknown || self.core().rules.is_unsettled(&key) {
                 // The router may be able to tell by now.
-                if let Ok(RouterWord::Model(now)) = ask_router(state, &load.start, true).await {
-                    self.core().rules.settled(key);
-                    // It has its memory already, or is taking it.
-                    in_memory = (now != LlamaModelState::Unloaded).then(|| key.clone());
-                    let again = plan::plan(self, state, &settings, asked).await?;
-                    planned = match (planned, again) {
-                        // It is loaded where it is in memory, and nowhere else.
-                        (Planned::Load(first), Planned::Load(again))
-                            if in_memory.is_some() && first.plan.key != again.plan.key =>
-                        {
-                            Planned::Load(Box::new(Load {
-                                joins: false,
-                                unknown: false,
-                                ..*first
-                            }))
+                match ask_router(state, &load.start, false).await {
+                    Ok(RouterWord::Model(LlamaModelState::Unloaded) | RouterWord::Gone) => {
+                        self.core().rules.settled(&key);
+                        planned = plan::plan(self, state, &settings, asked).await?;
+                    }
+                    // It has its memory already, or is taking it. So it is loaded
+                    // there and nowhere else, unless that is done by now.
+                    Ok(RouterWord::Model(_)) => {
+                        in_memory = true;
+                        let again = plan::plan(self, state, &settings, asked).await?;
+                        if matches!(again, Planned::Served) {
+                            planned = again;
                         }
-                        (_, again) => again,
-                    };
+                    }
+                    _ => {}
                 }
             }
         }
@@ -346,22 +343,14 @@ impl RequestScheduler {
             profile_is_free,
             ..
         } = match planned {
-            planned @ (Planned::NotOurs | Planned::Served) => {
-                return Ok(match in_memory {
-                    None if matches!(planned, Planned::Served) => Waited::Admitted,
-                    None => Waited::NotScheduled,
-                    // What the router told shows already.
-                    Some(serving) => {
-                        slot.admitted(self.now().saturating_sub(arrived), false, serving);
-                        Waited::Admitted
-                    }
-                });
-            }
+            Planned::NotOurs => return Ok(Waited::NotScheduled),
+            // Looked up again, it is found.
+            Planned::Served => return Ok(Waited::Admitted),
             Planned::Refused(refusal) => return refuse(None, refusal),
             Planned::Load(load) => *load,
         };
         record.set_meant_model(ModelRef::Local(plan.key.model.clone()));
-        if in_memory.is_some() {
+        if in_memory {
             plan.needs = Needs::default();
         }
         // Shared calls pause while the owner waits (ADR 0017 section 3).
@@ -380,7 +369,9 @@ impl RequestScheduler {
             max_wait: hints.max_wait,
             arrived,
             from_network: hints.from_network,
-            joins,
+            // It goes on with a load, instead of waiting for one that failed.
+            joins: joins && !in_memory,
+            takes_over: in_memory,
             any_profile: asked.profile.is_none(),
         };
         let (answer, answered) = oneshot::channel();

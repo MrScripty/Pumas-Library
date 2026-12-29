@@ -149,6 +149,7 @@ impl Computer {
             arrived: self.now,
             from_network: false,
             joins: false,
+            takes_over: false,
             any_profile: true,
         };
         let id = self.scheduler.arrive(self.now, request)?;
@@ -571,6 +572,7 @@ fn a_load_somebody_else_began_is_waited_for() {
             arrived: 0,
             from_network: false,
             joins: false,
+            takes_over: false,
             any_profile: true,
         };
         scheduler.arrive(0, request).unwrap()
@@ -644,6 +646,7 @@ fn requests_from_the_network_have_fewer_places() {
             arrived: 0,
             from_network,
             joins: false,
+            takes_over: false,
             any_profile: true,
         };
         scheduler.arrive(0, request).map_err(|refusal| refusal.why)
@@ -683,6 +686,7 @@ fn nothing_is_loaded_while_a_model_is_on_its_way_out() {
         arrived: 0,
         from_network: false,
         joins: false,
+        takes_over: false,
         any_profile: true,
     };
     scheduler.arrive(0, request).unwrap();
@@ -747,6 +751,7 @@ fn request_for(name: &str) -> Request {
         arrived: 0,
         from_network: false,
         joins: false,
+        takes_over: false,
         any_profile: true,
     }
 }
@@ -818,4 +823,46 @@ fn a_memory_sample_is_not_kept_while_nothing_can_be_observed() {
     scheduler.memory_sampled(Memory::default());
     assert_eq!(scheduler.expire(SECOND), []);
     assert_eq!(scheduler.decide(MINUTE), [Decision::SampleMemory]);
+}
+
+/// A load with an unknown outcome is gone on with by those who heard from the
+/// runtime that the model is there, and by nobody else.
+#[test]
+fn an_uncertain_load_is_taken_over_only_by_who_asked_the_runtime() {
+    let mut scheduler = Scheduler::new(settings());
+    let plan = Request {
+        plan: LoadPlan {
+            needs: Needs::default(),
+            ..request_for("a").plan
+        },
+        takes_over: true,
+        ..request_for("a")
+    };
+    let key = plan.plan.key.clone();
+    let unknown = Observation {
+        uncertain: vec![key],
+        ..Observation::default()
+    };
+    let blind = scheduler.arrive(0, request_for("a")).unwrap();
+    let takes_over = scheduler.arrive(0, plan.clone()).unwrap();
+    scheduler.observe(unknown);
+    let decided = scheduler.decide(0);
+    assert!(matches!(&decided[0], Decision::Refuse(id, refusal)
+        if *id == blind && refusal.code == RefusalCode::LoadOutcomeUnknown));
+    assert_eq!(scheduler.status(0).waiting[0].id, takes_over);
+    scheduler.memory_sampled(Memory::default());
+    assert_eq!(scheduler.decide(0), [Decision::Load(plan.plan.clone())]);
+
+    // When it is known by then that the load failed, it is not begun again, also
+    // if it was one of the scheduler's own.
+    scheduler.load_ended(LoadOutcome::Unknown("silence".into()));
+    assert!(scheduler.is_unsettled(&plan.plan.key));
+    let late = scheduler.arrive(0, plan.clone()).unwrap();
+    scheduler.observe(Observation {
+        failed: vec![(plan.plan.key.clone(), "no memory".into())],
+        ..Observation::default()
+    });
+    let decided = scheduler.decide(0);
+    assert!(matches!(&decided[..], [Decision::Refuse(id, refusal)]
+        if *id == late && refusal.code == RefusalCode::LoadFailed));
 }

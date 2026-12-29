@@ -250,10 +250,15 @@ impl PumasApi {
         profile_id: RuntimeProfileId,
     ) -> Result<RuntimeProfileMutationResponse> {
         self.try_primary()?;
-        self.primary()
-            .runtime_profile_service
-            .delete_profile(profile_id)
-            .await
+        let primary = self.primary();
+        let service = &primary.runtime_profile_service;
+        let deleted = service.delete_profile(profile_id.clone()).await?;
+        if deleted.success {
+            // Nothing is left to say about what ran there.
+            let serving = &primary.serving_service;
+            serving.record_profile_unavailable(&profile_id).await;
+        }
+        Ok(deleted)
     }
 
     pub async fn set_model_runtime_route(

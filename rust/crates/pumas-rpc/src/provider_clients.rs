@@ -172,6 +172,26 @@ impl LlamaCppRouterClient {
         })
     }
 
+    /// Whether nothing listens at the endpoint any more: the router that did is
+    /// gone. One that is busy or out of reach does not count.
+    pub(crate) async fn router_is_gone(&self, endpoint: &str) -> bool {
+        let url = llama_cpp_router_models_url(endpoint);
+        let asked = self.http.for_url(&url).get(&url);
+        let Err(error) = asked.timeout(Duration::from_secs(10)).send().await else {
+            return false;
+        };
+        let mut cause: Option<&dyn std::error::Error> = Some(&error);
+        while let Some(error) = cause {
+            if (error.downcast_ref::<std::io::Error>())
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+            {
+                return true;
+            }
+            cause = error.source();
+        }
+        false
+    }
+
     /// The router's model catalog, or `None` while it cannot answer yet.
     async fn router_catalog(
         &self,

@@ -83,6 +83,9 @@ pub struct Request {
     /// Somebody else is loading the model already. If that fails, so does this:
     /// a load that failed is not repeated for one who waited for it.
     pub joins: bool,
+    /// Nobody knew what became of the last load, but its runtime told that it
+    /// still has the model or loads it. This goes on with that.
+    pub takes_over: bool,
     /// It named no runtime profile, so the model may run on any.
     pub any_profile: bool,
 }

@@ -247,20 +247,25 @@ pub(super) async fn serve_llama_cpp_router_model(
     {
         // A model that did not start leaves the router as it was, so it goes
         // on serving its other models.
-        let settled = tokio::select! {
-            settled = failed_load_settled(
-                &state.llama_cpp_router_client,
-                endpoint.as_str(),
-                &router_model_id,
-                ownership_matches,
-                owns_listener,
-            ) => settled,
-            () = state.shutdown_request.clone().requested() => false,
+        let client = &state.llama_cpp_router_client;
+        let asked = async {
+            let (endpoint, model) = (endpoint.as_str(), &router_model_id);
+            let settled =
+                failed_load_settled(client, endpoint, model, ownership_matches, owns_listener)
+                    .await;
+            // A load ends with the process it ran in.
+            let gone = match owned {
+                Some(_) => matches!(ownership_matches(), Ok(false)),
+                None => !settled && client.router_is_gone(endpoint).await,
+            };
+            (settled, gone)
         };
-        // A load ends with the process it ran in. Otherwise the router may
-        // still be busy with it, so it is not to be started again.
-        let ended_with_router = matches!(ownership_matches(), Ok(false));
-        if !settled && !ended_with_router {
+        let (settled, gone) = tokio::select! {
+            ended = asked => ended,
+            () = state.shutdown_request.clone().requested() => (false, false),
+        };
+        // The router may still be busy with it, so it is not to be started again.
+        if !settled && !gone {
             error.code = ModelServeErrorCode::Unknown;
         }
         if let Some(operation) = operation.filter(|_| settled) {
@@ -564,12 +569,15 @@ async fn failed_load_settled(
 pub(crate) enum RouterWord {
     /// The profile runs no router, or none that could still be loading.
     NoRouter,
+    /// Nothing listens any more where someone else ran it, so its loads ended.
+    Gone,
     /// It does not answer, or not in a way that can be used.
     Nothing,
     Model(LlamaModelState),
 }
 
-/// `take_over`: the caller goes on with the load the router is still busy with.
+/// `take_over`: the caller starts the model there now, also when the router still
+/// has it or loads it.
 pub(crate) async fn ask_router(
     state: &AppState,
     request: &ServeModelRequest,
@@ -609,16 +617,26 @@ pub(crate) async fn ask_router(
         .llama_cpp_router_client
         .router_model_state(endpoint.as_str(), &model, false, deadline)
         .await;
-    let Ok(Some(answer)) = answer else {
-        return Ok(RouterWord::Nothing);
+    let word = match answer {
+        Ok(Some(answer)) => RouterWord::Model(answer),
+        _ if owned.is_none()
+            && (state.llama_cpp_router_client)
+                .router_is_gone(endpoint.as_str())
+                .await =>
+        {
+            RouterWord::Gone
+        }
+        _ => return Ok(RouterWord::Nothing),
     };
-    // A router of Pumas is closed to other loads until this one is settled.
-    let settles = take_over || answer == LlamaModelState::Unloaded;
-    if settles {
+    // Until it is settled the model is loaded nowhere else, and a router of Pumas
+    // is closed to other loads.
+    let ended = word != RouterWord::Model(LlamaModelState::Loading)
+        && word != RouterWord::Model(LlamaModelState::Loaded);
+    if take_over || ended {
         let owned = owned.as_ref();
         state.api.settle_router_load(profile_id, owned, &model)?;
     }
-    Ok(RouterWord::Model(answer))
+    Ok(word)
 }
 
 async fn router_endpoint_after_launch(

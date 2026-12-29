@@ -8,8 +8,8 @@ use crate::contract::{ServeModelParams, UnserveModelParams, ValidateModelServing
 use crate::server::AppState;
 use pumas_library::models::{
     ModelServeError, ModelServeErrorCode, RuntimeProfileId, RuntimeProviderId, ServeModelRequest,
-    ServeModelResponse, ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot,
-    UnserveModelRequest, UnserveModelResponse,
+    ServeModelResponse, ServedModelStatus, ServingEndpointMode, ServingStatusResponse,
+    ServingStatusSnapshot, UnserveModelRequest, UnserveModelResponse,
 };
 use pumas_library::{ProviderServingAdapterKind, ProviderUnloadBehavior};
 use serde::Deserialize;
@@ -95,10 +95,13 @@ pub(super) async fn serve_validated(
         return non_critical_failure_response(state, error).await;
     }
 
-    if has_unknown_outcome(state, &request.model_id, Some(&request.config.profile_id)).await? {
-        // It keeps its place until its router tells what became of it, which it
-        // may be able to by now. If not, the start is refused below.
-        let _ = ask_router(state, &request, true).await;
+    // An earlier load of it keeps its name until its router tells what became of
+    // it, which it may be able to by now. If not, the start is refused below.
+    for row in unknown_outcomes(state, &request.model_id, None).await? {
+        let here = row.profile_id == request.config.profile_id;
+        let mut earlier = request.clone();
+        earlier.config.profile_id = row.profile_id;
+        let _ = ask_router(state, &earlier, here).await;
     }
     let began = std::time::Instant::now();
     let started = request.clone();
@@ -212,18 +215,19 @@ pub(super) async fn unless_llama_cpp(
     })
 }
 
-/// Whether nobody knows what became of a load of the model.
-async fn has_unknown_outcome(
+/// The loads of the model of which nobody knows what became.
+async fn unknown_outcomes(
     state: &AppState,
     model_id: &str,
     profile_id: Option<&RuntimeProfileId>,
-) -> pumas_library::Result<bool> {
-    let served = state.api.get_serving_status().await?.snapshot.served_models;
-    Ok(served.iter().any(|row| {
+) -> pumas_library::Result<Vec<ServedModelStatus>> {
+    let mut served = state.api.get_serving_status().await?.snapshot.served_models;
+    served.retain(|row| {
         row.model_id == model_id.trim()
             && profile_id.is_none_or(|id| *id == row.profile_id)
             && crate::request_scheduler::outcome_unknown(row)
-    }))
+    });
+    Ok(served)
 }
 
 pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
@@ -272,7 +276,8 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
         } = &command.request;
         let load = state.api.stop_serving_load(model_id, profile_id.as_ref());
         if load.await? {
-            stopped = !has_unknown_outcome(state, model_id, profile_id.as_ref()).await?;
+            let unknown = unknown_outcomes(state, model_id, profile_id.as_ref());
+            stopped = unknown.await?.is_empty();
             unconfirmed = (!stopped).then(|| {
                 "Pumas stopped waiting for the load, but the llama.cpp router did not confirm that it ended. The model may still use memory".to_owned()
             });

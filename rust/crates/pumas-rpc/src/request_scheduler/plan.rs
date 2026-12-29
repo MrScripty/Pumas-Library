@@ -1,7 +1,7 @@
 //! Which library model a request means that no served model has the name of,
 //! and how to load it. Every refusal here comes before anything is loaded.
 
-use super::settings::{Run, Settings};
+use super::settings::{Run, Runs, Settings};
 use super::{told, RequestScheduler, ScheduleRefusal};
 use crate::access::{capability_names, Caller};
 use crate::contract::model_operations::{Capability, ErrorCode};
@@ -72,9 +72,10 @@ pub(super) struct Load {
     pub(super) profile_is_free: bool,
 }
 
-/// About the start a serving came from, for one that somebody else began. It is
-/// joined, and never started again with this.
-fn request_of(model: &ServedModelStatus) -> ServeModelRequest {
+/// The start a serving came from. Its row does not hold all of it; `run` is the
+/// last good start there, which has the rest.
+fn request_of(model: &ServedModelStatus, run: Option<&Run>) -> ServeModelRequest {
+    let run = run.map(|run| &run.config);
     ServeModelRequest {
         model_id: model.model_id.clone(),
         config: ModelServingConfig {
@@ -84,9 +85,9 @@ fn request_of(model: &ServedModelStatus) -> ServeModelRequest {
             device_id: model.device_id.clone(),
             gpu_layers: model.gpu_layers,
             tensor_split: model.tensor_split.clone(),
-            cpu_moe_layers: None,
+            cpu_moe_layers: run.and_then(|run| run.cpu_moe_layers),
             context_size: model.context_size,
-            parallel_requests: None,
+            parallel_requests: run.and_then(|run| run.parallel_requests),
             keep_loaded: model.keep_loaded,
             model_alias: model.model_alias.clone(),
         },
@@ -205,7 +206,14 @@ pub(super) async fn plan(
         Named::Started(row) => Ok(match may_not_load(settings, caller, model) {
             Some(refusal) => Planned::Refused(refusal),
             None => {
-                let start = request_of(&row);
+                let start = {
+                    let runs = scheduler.runs();
+                    let runs = runs.current().map(Runs::all).unwrap_or_default();
+                    let run = runs.iter().find(|run| {
+                        run.model_id == row.model_id && run.config.profile_id == row.profile_id
+                    });
+                    request_of(&row, run)
+                };
                 Planned::Load(Box::new(Load {
                     plan: load_plan(scheduler, state, &profiles, &start).await,
                     start,

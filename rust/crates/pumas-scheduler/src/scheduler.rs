@@ -384,19 +384,28 @@ impl Scheduler {
                 RefusalCode::LoadOutcomeUnknown,
                 Why::StillUnknown { key: key.clone() },
             );
-            decisions.extend(self.refuse_all(&refusal, |waiting| waiting.request.plan.key == key));
+            decisions.extend(self.refuse_all(&refusal, |waiting| {
+                waiting.request.plan.key == key && !waiting.request.takes_over
+            }));
         }
     }
 
-    /// Refuse those who waited for a load of somebody else that is over, and did
-    /// not load the model.
+    /// Refuse those who waited for a load of somebody else, or for one they were
+    /// to go on with, that is over and did not load the model.
     fn refuse_joined(&mut self, decisions: &mut Vec<Decision>) {
         let own = self.loading.as_ref().map(|loading| &loading.plan.key);
         let observed = &self.observed;
         let over = self.waiting.extract_if(.., |waiting| {
             let request = &waiting.request;
-            let loads = observed.loading.iter().chain(own);
-            request.joins && !loads.into_iter().any(|key| request.is_for(key))
+            let mut loads = observed.loading.iter().chain(own);
+            // What is seen now counts, also for a load that was begun here.
+            let key = &request.plan.key;
+            let failed = observed.failed.iter().any(|(failed, _)| failed == key);
+            let unknown = self.unsettled.contains(key) && !failed;
+            let goes_on = request.takes_over && (unknown || observed.uncertain.contains(key));
+            (request.joins || request.takes_over)
+                && !goes_on
+                && !loads.any(|key| request.is_for(key))
         });
         for waiting in over {
             let key = waiting.request.plan.key;

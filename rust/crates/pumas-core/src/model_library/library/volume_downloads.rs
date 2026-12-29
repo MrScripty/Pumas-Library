@@ -887,7 +887,6 @@ impl ModelLibrary {
         volume: &DownloadVolume,
         folder: &str,
         expected: &[ExpectedFile],
-        payload: &Path,
     ) -> Result<()> {
         if self.lists_volume_download(volume)?
             || homes::exists(&self.library_root.join(&volume.model_id))
@@ -896,13 +895,12 @@ impl ModelLibrary {
             return Ok(());
         }
         // The one the download holds may be of a connection that ended.
-        let _drive = match self.volume_root_now(&volume.volume_id) {
-            Ok(root) => self
-                .volumes
-                .hold_drive_for_download(&root, DRIVE_PATIENCE)?,
-            // It has gone, or another one is in its place.
-            Err(_) => return Ok(()),
-        };
+        let root = self.volume_root_now(&volume.volume_id)?;
+        let _drive = self
+            .volumes
+            .hold_drive_for_download(&root, DRIVE_PATIENCE)?;
+        // Where the drive is now.
+        let payload = &payloads_root(&root).join(folder);
         for file in expected {
             let below = file.relative.parent().unwrap_or(Path::new(""));
             let path = payload.join(&file.relative);

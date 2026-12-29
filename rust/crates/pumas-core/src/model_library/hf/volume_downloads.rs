@@ -153,18 +153,30 @@ impl VolumeTarget {
         .await
     }
 
-    /// Whether the drive went since `folder` was opened, also when it is back.
-    pub(super) async fn is_cut_off(
+    /// The folder of a cancelled download, opened, with the grant of the
+    /// volume. `None` when the cancel has to end without them, which leaves the
+    /// files on the drive: a cancel that fails would hold up the library.
+    pub(super) async fn reach(
         &self,
         context: &TaskContext,
-        folder: &DownloadDestination,
-    ) -> bool {
-        let folder = folder.clone();
-        self.with_library(context, "look at the folder of a download", move |_| {
-            folder.persisted_identity()
-        })
-        .await
-        .is_err()
+    ) -> Option<(TaskContext, DownloadDestination)> {
+        let reached = async {
+            let folder = self.open(context).await?;
+            // Another download can still hold the one of a drive that was
+            // pulled and is back.
+            let held = context.with_root_grant(folder.execution_root()).await?;
+            Ok::<_, PumasError>((held, DownloadDestination::Managed(folder)))
+        };
+        match reached.await {
+            Ok(reached) => Some(reached),
+            Err(error) => {
+                tracing::info!(
+                    "Download {} is cancelled without its volume: {error}",
+                    context.download_id()
+                );
+                None
+            }
+        }
     }
 
     /// The library's grant, shared with other downloads and waited for while
@@ -549,12 +561,12 @@ impl VolumeTarget {
                 return Ok(());
             }
         }
-        let Some(folder) = folder else {
+        if folder.is_none() {
             return Ok(());
-        };
+        }
         let _one_at_a_time = self.waits.removes.lock().await;
         self.with_library(context, "remove the files of a download", move |library| {
-            library.remove_download_files(&volume, &id, &files, &folder)
+            library.remove_download_files(&volume, &id, &files)
         })
         .await
     }

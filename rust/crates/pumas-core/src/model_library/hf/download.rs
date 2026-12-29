@@ -6384,23 +6384,23 @@ impl HuggingFaceClient {
                     }
                     // A volume that is away keeps what is on it. That is told
                     // when it is back.
-                    let mut opened = None;
-                    if let Some(target) = &volume_target {
-                        // Other work goes on while its files are read.
-                        task_context = task_context.without_root_grant();
-                        match target.open(&task_context).await {
-                            Ok(folder) => opened = Some(DownloadDestination::Managed(folder)),
-                            Err(error) => info!(
-                                "Download {finalizer_id} is cancelled without its volume: {error}"
-                            ),
-                        }
-                    }
-                    let mut out_of_reach = volume_target.is_some() && opened.is_none();
                     let recorded = cleanup_destination.clone();
-                    let mut cleanup_destination = opened.unwrap_or(cleanup_destination);
+                    let mut cleanup_destination = cleanup_destination;
+                    let mut out_of_reach = false;
                     let protected = async {
-                        if out_of_reach {
-                            return Ok(task_context.without_root_grant());
+                        if let Some(target) = &volume_target {
+                            // Other work goes on while its files are read.
+                            let task_context = task_context.without_root_grant();
+                            return Ok(match target.reach(&task_context).await {
+                                Some((held, folder)) => {
+                                    cleanup_destination = folder;
+                                    held
+                                }
+                                None => {
+                                    out_of_reach = true;
+                                    task_context
+                                }
+                            });
                         }
                         if let Some(root) = configured_root {
                             task_context = task_context.with_root_grant(root).await?;
@@ -6428,6 +6428,7 @@ impl HuggingFaceClient {
                     // it fails, or Pumas stops here, the download is still
                     // recorded, and can go on or be cancelled after a restart.
                     if let Some(target) = &volume_target {
+                        let mut again = false;
                         let withdrawn = loop {
                             let folder = (!out_of_reach)
                                 .then(|| cleanup_destination.display_path().to_path_buf());
@@ -6438,29 +6439,25 @@ impl HuggingFaceClient {
                                 break withdrawn;
                             }
                             // That can take long. The drive may be gone since, or
-                            // be back, or be open by itself elsewhere.
-                            if !target.is_cut_off(&task_context, &cleanup_destination).await {
-                                break withdrawn;
-                            }
-                            match target.open(&task_context).await {
-                                Err(error) => {
-                                    info!(
-                                        "Download {finalizer_id} is cancelled without its \
-                                         volume: {error}"
-                                    );
+                            // be back, or be open by itself elsewhere. What was
+                            // open on it is dead then, so it is opened again.
+                            task_context = task_context.without_root_grant();
+                            let done = withdrawn.is_ok() || again;
+                            match target.reach(&task_context).await {
+                                Some((held, folder)) => {
+                                    task_context = held;
+                                    cleanup_destination = folder;
+                                    if done {
+                                        break withdrawn;
+                                    }
+                                    again = true;
+                                }
+                                None => {
                                     out_of_reach = true;
                                     cleanup_destination = recorded.clone();
-                                    task_context = task_context.without_root_grant();
-                                }
-                                Ok(folder) => {
-                                    match task_context
-                                        .with_root_grant(folder.execution_root())
-                                        .await
-                                    {
-                                        Ok(held) => task_context = held,
-                                        Err(error) => break Err(error),
+                                    if withdrawn.is_ok() {
+                                        break withdrawn;
                                     }
-                                    cleanup_destination = DownloadDestination::Managed(folder);
                                 }
                             }
                         };

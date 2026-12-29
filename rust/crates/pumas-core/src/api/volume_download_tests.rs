@@ -1086,8 +1086,8 @@ async fn a_waiting_download_is_cancelled_cleanly() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_drive_is_pulled_while_a_cancel_waits() {
-    for then in ["away", "back", "elsewhere"] {
-        let (setup, id) = Setup::stopped_at(ext4, "download: placed").await.unwrap();
+    for then in ["away", "back", "moved", "elsewhere"] {
+        let (mut setup, id) = Setup::stopped_at(ext4, "download: placed").await.unwrap();
         let kept = setup.drive.with_file_name("kept");
         let scratch = tempfile::tempdir().unwrap();
         let removals = setup.client().hold_removals().await;
@@ -1098,8 +1098,15 @@ async fn a_drive_is_pulled_while_a_cancel_waits() {
                 })
                 .await;
             tokio::time::sleep(Duration::from_millis(700)).await;
-            pull(&setup.drive, &kept);
-            if then != "away" {
+            if then == "moved" {
+                // The same drive, at another place.
+                std::fs::rename(&setup.drive, &kept).unwrap();
+                let drives = MountSource::Folders(vec![kept.clone()]);
+                setup.library().set_mounted_drives(drives);
+            } else {
+                pull(&setup.drive, &kept);
+            }
+            if matches!(then, "back" | "elsewhere") {
                 pull(&kept, &setup.drive);
             }
             let other = (then == "elsewhere").then(|| {
@@ -1124,7 +1131,10 @@ async fn a_drive_is_pulled_while_a_cancel_waits() {
         if then == "away" {
             pull(&kept, &setup.drive);
         }
-        let left = usize::from(then != "back");
+        if then == "moved" {
+            setup.drive = kept;
+        }
+        let left = usize::from(matches!(then, "away" | "elsewhere"));
         assert_eq!(setup.payloads().len(), left, "{then}");
         // Nothing holds the library up.
         setup.library().stop_volume_work_at(None);

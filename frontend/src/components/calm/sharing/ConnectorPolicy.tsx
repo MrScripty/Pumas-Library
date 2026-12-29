@@ -52,8 +52,12 @@ function SwitchField({ id, label, hint, checked, disabled, onToggle }: {
   );
 }
 
-/** Model picks, then the network options. Eligibility and every reason are the backend's. */
-export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }: PolicyProps) {
+/**
+ * What strangers may use: the models, then the request types. Enrolling needs
+ * a request type, so this comes before it. Eligibility and every reason are
+ * the backend's.
+ */
+export function SharedOffer({ descriptor, policy, libraryModels, busy, run }: PolicyProps) {
   const id = descriptor.id;
   const setPolicy = (change: PolicyChange) =>
     run((api) => api.set_connector_policy({ connector_id: id, ...change }));
@@ -86,7 +90,6 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
       : [...policy.allowed_endpoints, endpoint];
     void setPolicy({ allowed_endpoints: allowed });
   };
-  const max = descriptor.controls.concurrency?.max;
 
   return (
     <>
@@ -136,54 +139,67 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
 
       <CloudSharing descriptor={descriptor} policy={policy} busy={busy} run={run} />
 
-      <section className="section" aria-labelledby="connector-options-h" data-testid="connector-controls">
+      <section className="section" aria-labelledby="connector-endpoints-h" data-testid="connector-endpoints">
         <div className="sec-h">
-          <h2 id="connector-options-h">Network options</h2>
+          <h2 id="connector-endpoints-h">Requests</h2>
+          <p>What strangers may send</p>
         </div>
-        {max !== undefined && (
-          <div className="field" data-testid="connector-slots">
-            <span>
-              Calls at once
-              <small>Set at start by the shared models’ presets</small>
-            </span>
-            <span className="field-value">
-              {policy.slots ?? '–'} <span className="note">of {max}</span>
-            </span>
-          </div>
-        )}
-        <div role="group" aria-labelledby="connector-endpoints-h" data-testid="connector-endpoints">
-          <h3 className="group-h" id="connector-endpoints-h">Requests</h3>
-          {policy.endpoints.map((row) => (
-            <SwitchField
-              key={row.endpoint}
-              id={`connector-endpoint-${row.endpoint}`}
-              label={endpointText(row.endpoint)}
-              hint={row.eligible ? null : row.reason ?? 'Not available'}
-              checked={row.eligible && policy.allowed_endpoints.includes(row.endpoint)}
-              disabled={busy || !row.eligible}
-              onToggle={() => toggleEndpoint(row.endpoint)}
-            />
-          ))}
-        </div>
-        {descriptor.controls.allow_tools && (
+        {policy.endpoints.map((row) => (
           <SwitchField
-            id="connector-allow-tools"
-            label="Tool calls"
-            checked={policy.allow_tools}
-            disabled={busy}
-            onToggle={() => void setPolicy({ allow_tools: !policy.allow_tools })}
+            key={row.endpoint}
+            id={`connector-endpoint-${row.endpoint}`}
+            label={endpointText(row.endpoint)}
+            hint={row.eligible ? null : row.reason ?? 'Not available'}
+            checked={row.eligible && policy.allowed_endpoints.includes(row.endpoint)}
+            disabled={busy || !row.eligible}
+            onToggle={() => toggleEndpoint(row.endpoint)}
           />
-        )}
-        {descriptor.controls.vouched_only && (
-          <SwitchField
-            id="connector-vouched-only"
-            label="Vouched accounts only"
-            checked={policy.vouched_only}
-            disabled={busy}
-            onToggle={() => void setPolicy({ vouched_only: !policy.vouched_only })}
-          />
-        )}
+        ))}
       </section>
     </>
+  );
+}
+
+/** The options that apply to the whole network. */
+export function ConnectorOptions({ descriptor, policy, busy, run }: Omit<PolicyProps, 'libraryModels'>) {
+  const setPolicy = (change: PolicyChange) =>
+    run((api) => api.set_connector_policy({ connector_id: descriptor.id, ...change }));
+  const max = descriptor.controls.concurrency?.max;
+  if (max === undefined && !descriptor.controls.allow_tools && !descriptor.controls.vouched_only) return null;
+  return (
+    <section className="section" aria-labelledby="connector-options-h" data-testid="connector-controls">
+      <div className="sec-h">
+        <h2 id="connector-options-h">Network options</h2>
+      </div>
+      {max !== undefined && (
+        <div className="field" data-testid="connector-slots">
+          <span>
+            Calls at once
+            <small>Set at start by the shared models’ presets</small>
+          </span>
+          <span className="field-value">
+            {policy.slots ?? '–'} <span className="note">of {max}</span>
+          </span>
+        </div>
+      )}
+      {descriptor.controls.allow_tools && (
+        <SwitchField
+          id="connector-allow-tools"
+          label="Tool calls"
+          checked={policy.allow_tools}
+          disabled={busy}
+          onToggle={() => void setPolicy({ allow_tools: !policy.allow_tools })}
+        />
+      )}
+      {descriptor.controls.vouched_only && (
+        <SwitchField
+          id="connector-vouched-only"
+          label="Vouched accounts only"
+          checked={policy.vouched_only}
+          disabled={busy}
+          onToggle={() => void setPolicy({ vouched_only: !policy.vouched_only })}
+        />
+      )}
+    </section>
   );
 }

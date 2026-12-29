@@ -27,6 +27,7 @@ ALL = HOSTS
 UNIX = ("Linux", "macOS")
 WINDOWS = ("Windows",)
 LINUX = ("Linux",)
+MACOS = ("macOS",)
 
 # `--tests` selects the library's unit tests, binaries and integration tests,
 # and leaves out doctests (Rust quality runs those on Linux).
@@ -94,6 +95,12 @@ GROUPS = (
             # name, unpacks and installs each engine through its own launcher
             # (a stand-in; no real Strata package is downloaded or run).
             f("version_manager::installer::strata::tests"),
+            # A connector's program is downloaded from a loopback site,
+            # checked, asked for its version, switched to and gone back to
+            # with this host's files and processes (a stand-in; no real
+            # connector is downloaded).
+            f("executable_installs::"),
+            f("release_binary::"),
         ),
     ),
     Group(
@@ -305,6 +312,10 @@ GROUPS = (
             # directly), and the key check, route list, limits and turning
             # off hold with its sockets and files.
             f("network_listener::"),
+            # Installing, enrolling with, draining and ending a stand-in
+            # connector (a shell script). Windows does it with the real
+            # ct-agent in the connector E2E job.
+            f("connector_supervisor::tests::", MACOS),
         ),
         # As the shutdown step before it builds this package.
         features=("--features", "test-support"),

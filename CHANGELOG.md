@@ -19,6 +19,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   is unloaded to make room, a failed load is not repeated by itself, and no request
   is moved to another model. An endpoint key may cause loads only when you allow
   it. The page shows what loads, runs and waits, and cancels a wait.
+- Community Tokens installs from the ready-made program on communitytokens.org,
+  on Linux, macOS and Windows, and no longer needs git or Go. Pumas checks it
+  against the SHA-256 in the site's checksum file, which guards against a broken
+  download but not against a compromised site, because both come from the same
+  server. The Sharing page shows the installed version and says when the site
+  offers another; it changes only when you ask. The program that runs stays until
+  the new one has started and answered, and **Go back** runs it again. A connector
+  that Pumas 0.9 built keeps working and can switch to the ready-made program
+  without enrolling again. Building from source stays possible on Linux. On macOS
+  and Windows the ready-made program has not been run with Pumas yet, and the page
+  says so. When the network says that an update is available or required, the page
+  shows it; nothing updates by itself.
+  ([#501](https://github.com/MrScripty/Pumas-Library/issues/501))
+- For API clients: `install_connector` takes a `source` from the descriptor's new
+  `install_options`, `restore_connector_install` goes back to the previous
+  install, `list_connector_versions` answers `offered` for a download site, and
+  the status names the install that stays (`installed`) and the one to go back to
+  (`previous_install`). Plugin manifests can declare `direct_download` sources,
+  `versionArgs` and `untested` variants.
+- The Community Tokens page links to the network's website and its live view, and
+  once this computer is enrolled, to its own page there. On another gateway they
+  lead to that gateway's pages. The addresses come from the plugin's manifest and
+  open in your browser.
+  ([#506](https://github.com/MrScripty/Pumas-Library/issues/506))
 - Cloud models can be shared through a connector such as Community Tokens. It is
   off until you choose a model, one at a time, and each provider asks first: the
   prompts of strangers go to it under your account, you pay and answer for them,
@@ -267,6 +291,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   load is followed while the server says that it goes on, and given up after
   60 seconds without a sign. When a router that fell silent answers again, Pumas
   sees by itself whether the model is loaded.
+- The Sharing page asks for the models and request types to share before the
+  enrolment form, and says there what is still missing before a code is sent.
+  Enrolling with no request type allowed used to fail with "enrolment needs at
+  least one allowed endpoint (set_connector_policy)", which named no switch on
+  the page. Every request type still starts off.
+  Text that is the network's invite code, which belongs on the network's page, is
+  recognised before anything is sent. The whole command from that page can be
+  pasted: Pumas takes the code out of it, shows the server if it names another
+  one, and never runs it. An error on that page goes away when what it was about
+  succeeds: a refused code with the next attempt, a failed connection once the
+  connector is online. A code the network does not know says that it may belong
+  to another gateway. The steps match the page as it is now. API clients can
+  ask first with `read_connector_enrollment_code`.
+  ([#502](https://github.com/MrScripty/Pumas-Library/issues/502))
+- Building Community Tokens from source without Go, or with one that is too old,
+  now names the Go version the source needs and points to go.dev. It used to
+  suggest the system's package manager, whose Go can be too old.
+  ([#501](https://github.com/MrScripty/Pumas-Library/issues/501))
 - Several copies of Pumas that mark one drive at the same moment no longer
   replace each other's marker: one at a time reads and writes it.
 - When moving a model back to the main drive stopped half way, background work

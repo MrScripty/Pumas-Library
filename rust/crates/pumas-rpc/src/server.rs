@@ -534,6 +534,8 @@ pub(crate) async fn start_server_with_startup(
                     tracing::warn!("connector releases cannot be listed: {error}");
                 })
                 .ok(),
+                #[cfg(test)]
+                download_site: None,
             },
             std::sync::Arc::new(crate::connector_supervisor::AppConnectorHost::new(&state)),
         ));

@@ -2,7 +2,10 @@
 //! settings, listener and process.
 
 use super::child::{self, ChildHandle, ChildMessage, ChildSpec};
+use super::enrol_code;
+use super::errors::{About, Errors};
 use super::host::{ConnectorHost, ServedModelFact};
+use super::installs::{self, Installer};
 use super::policy::{self, Effective, Pick, StopDelivery};
 use super::{Command, Request};
 use crate::connector_listener::{
@@ -12,14 +15,13 @@ use crate::connector_listener::{
 };
 use crate::contract::{
     CloudSharingRefusal, ConnectorBlocker, ConnectorBlockerCode, ConnectorCommandOutcome,
-    ConnectorEngine, ConnectorEnrolment, ConnectorInstall, ConnectorPauseReason,
-    ConnectorPickedCloudModel, ConnectorPolicyParts, ConnectorState, ConnectorStatus,
-    ConnectorStatusParts, ConnectorTokenPlace, ConnectorUsageParts, SetConnectorPolicyParams,
+    ConnectorEngine, ConnectorEnrolment, ConnectorInstall, ConnectorLink, ConnectorNetworkNotice,
+    ConnectorPauseReason, ConnectorPickedCloudModel, ConnectorPolicyParts, ConnectorState,
+    ConnectorStatus, ConnectorStatusParts, ConnectorTokenPlace, ConnectorUsageParts,
+    SetConnectorPolicyParams,
 };
-use pumas_app_manager::release_binary::{self, ReleaseBinarySpec};
-use pumas_app_manager::source_build::{
-    self, BuildStage, GoSourceSpec, HostTools, SourceBuildReceipt,
-};
+use pumas_app_manager::release_binary::{self, direct};
+use pumas_app_manager::source_build::{self, BuildStage, HostTools, SourceBuildReceipt};
 use pumas_library::access::{AccessPolicy, Principal};
 use pumas_library::connectors::events::{BoundedLine, DecodedLine, EventRecord, LineDecoder};
 use pumas_library::connectors::process as connector_process;
@@ -30,9 +32,9 @@ use pumas_library::connectors::template::{render, TemplateValues};
 use pumas_library::connectors::{notice_version, restart_delay};
 use pumas_library::network::GitHubClient;
 use pumas_library::plugins::connector::{
-    CommandName, ConnectorEvent, ConnectorManifest, SecretPersistence,
+    CommandName, ConnectorEvent, ConnectorManifest, Network, SecretPersistence,
 };
-use pumas_library::plugins::manifest::{host_variant, InstallerStrategy, Qualification};
+use pumas_library::plugins::manifest::host_variant;
 use pumas_library::secret_store::{
     connector_token_account, generate_ephemeral_key, Secret, SecretKind, SecretStore,
     SecretStoreStatus,
@@ -64,6 +66,8 @@ const STALE_GRACE: Duration = Duration::from_secs(5);
 /// How often the shared cloud models are looked at again while nothing says
 /// that they changed: a budget resets by the clock, which can also be set.
 const CLOUD_CHECK: Duration = Duration::from_secs(30);
+/// Names the switches as the Sharing page does.
+const NO_REQUEST_TYPE: &str = "no request type is allowed: turn on at least one under \"Requests\"";
 /// What a refused box token needs: the owner's action, in Pumas's terms
 /// (the connector's own wording names its own commands).
 const TOKEN_REFUSED: &str = "the network no longer accepts this box's token; remove the enrolment and enrol again with a new enrolment code";
@@ -174,16 +178,23 @@ pub(super) struct Actor {
     unreadable: bool,
     tools: HostTools,
     github: Option<Arc<GitHubClient>>,
+    /// The kind of source the running install comes from.
+    install_source: &'static str,
     /// The stages the running install goes through.
     install_stages: &'static [BuildStage],
+    /// A loopback site in place of the manifest's.
+    #[cfg(test)]
+    download_site: Option<url::Url>,
     /// True once Pumas quits (see [`unless_stopping`]).
     stop: watch::Receiver<bool>,
     settings: ConnectorSettings,
     install: ConnectorInstall,
     executable: Option<PathBuf>,
-    /// The commit of the build that runs, kept while a new build runs or
-    /// after one fails.
-    installed_commit: Option<String>,
+    /// The install that runs, kept while a new one is made or after one
+    /// fails.
+    current: Option<SourceBuildReceipt>,
+    /// The install it replaced, to go back to.
+    previous: Option<SourceBuildReceipt>,
     install_messages: Option<mpsc::UnboundedReceiver<InstallMessage>>,
     /// Set on quit so a running build stops.
     install_cancel: Option<Arc<AtomicBool>>,
@@ -205,7 +216,8 @@ pub(super) struct Actor {
     failures: u32,
     restart_at: Option<Instant>,
     engine: Option<ConnectorEngine>,
-    last_error: Option<(Option<String>, String, String)>,
+    errors: Errors,
+    notice: Option<ConnectorNetworkNotice>,
     malformed: u64,
     reconciled: Option<String>,
     /// The one count of calls and tokens; `usage` is what it last said.
@@ -267,12 +279,16 @@ pub(super) fn spawn(
         unreadable: settings_error.is_some(),
         tools: config.tools.clone(),
         github: config.github.clone(),
+        install_source: "",
         install_stages: &BuildStage::ALL,
+        #[cfg(test)]
+        download_site: config.download_site.clone(),
         stop,
         settings,
         install: ConnectorInstall::NotInstalled,
         executable: None,
-        installed_commit: None,
+        current: None,
+        previous: None,
         install_messages: None,
         install_cancel: None,
         stderr_tail: None,
@@ -291,7 +307,8 @@ pub(super) fn spawn(
         failures: 0,
         restart_at: None,
         engine: None,
-        last_error: settings_error.map(|error| (None, error, now())),
+        errors: Errors::default(),
+        notice: None,
         malformed: 0,
         reconciled: None,
         ledger: config.usage.clone(),
@@ -307,12 +324,15 @@ pub(super) fn spawn(
         status: watch::Sender::new(placeholder_status()),
         updates,
     };
+    if let Some(error) = settings_error {
+        actor.note(About::Settings, error);
+    }
     actor.read_install();
     // Known to the policy first: only a known plugin is granted a model.
     let ready = register(&actor.access, &actor.manifest, &actor.settings)
         .and_then(|()| actor.import_picks());
     if let Err(error) = ready {
-        actor.last_error = Some((None, error, now()));
+        actor.note(About::Access, error);
     }
     actor.read_picks();
     let status = actor.status.subscribe();
@@ -378,6 +398,7 @@ fn placeholder_status() -> ConnectorStatus {
             missing: Vec::new(),
         },
         install: ConnectorInstall::NotInstalled,
+        previous_install: None,
         enrolment: ConnectorEnrolment::NotEnrolled,
         policy: ConnectorPolicyParts {
             notice_version: String::new(),
@@ -399,11 +420,22 @@ fn placeholder_status() -> ConnectorStatus {
         session: Default::default(),
         totals: Default::default(),
         last_error: None,
+        network_notice: None,
         malformed_lines: 0,
         unknown_events: 0,
         reconciled: None,
         models_note: None,
+        links: Vec::new(),
     })
+}
+
+/// The wire name of a receipt's kind of source.
+fn source_kind(source: &str) -> &'static str {
+    match source {
+        "download" => "download",
+        "release" => "release",
+        _ => "development",
+    }
 }
 
 /// A build stage's wire name, such as `detect_tools`.
@@ -416,6 +448,15 @@ fn stage_name(stage: BuildStage) -> String {
 
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
+}
+
+/// Why the network refused a code, with what the manifest knows about it.
+fn refusal(network: &Network, message: &str) -> String {
+    let mut hints = network.enroll_hints.iter();
+    match hints.find(|known| message.contains(&known.message)) {
+        Some(known) => format!("{}. {}", redact(message), known.hint),
+        None => redact(message),
+    }
 }
 
 fn redact(text: &str) -> String {
@@ -473,17 +514,28 @@ impl Actor {
             Ok(Some(receipt)) => self.installed(receipt),
             Ok(None) => self.install = ConnectorInstall::NotInstalled,
             Err(reason) => {
+                self.previous = source_build::previous(&self.install_dir());
                 self.install = ConnectorInstall::Failed {
                     stage: "install".into(),
                     reason,
+                    source: None,
                     installed_commit: None,
+                    installed: None,
                 }
             }
         }
     }
 
-    /// The install while `stage` runs, with its place among the build's
-    /// stages and the build that runs meanwhile.
+    /// The commit of the install that runs, for one that has a commit.
+    fn installed_commit(&self) -> Option<String> {
+        self.current
+            .as_ref()
+            .map(|receipt| receipt.commit.clone())
+            .filter(|commit| !commit.is_empty())
+    }
+
+    /// The install while `stage` runs, with its place among the install's
+    /// stages and the program that stays meanwhile.
     fn installing(&self, stage: BuildStage) -> ConnectorInstall {
         let stages = self.install_stages;
         ConnectorInstall::Installing {
@@ -493,22 +545,29 @@ impl Actor {
                 .position(|listed| *listed == stage)
                 .map_or(1, |index| index as u32 + 1),
             steps: stages.len() as u32,
-            installed_commit: self.installed_commit.clone(),
+            source: self.install_source.into(),
+            installed_commit: self.installed_commit(),
+            installed: self.current.as_ref().map(installs::build),
         }
     }
 
     fn installed(&mut self, receipt: SourceBuildReceipt) {
         self.executable = Some(receipt.executable.clone());
-        self.installed_commit = Some(receipt.commit.clone());
+        self.notice = None;
+        self.previous = source_build::previous(&self.install_dir());
         self.install = ConnectorInstall::Installed {
-            source: receipt.source,
-            repo: receipt.repo,
-            git_ref: receipt.git_ref,
-            commit: receipt.commit,
-            go_version: receipt.go_version,
-            sha256: receipt.sha256,
-            built_at: receipt.built_at,
+            label: installs::label(&receipt),
+            source: receipt.source.clone(),
+            repo: receipt.repo.clone(),
+            git_ref: receipt.git_ref.clone(),
+            commit: receipt.commit.clone(),
+            go_version: receipt.go_version.clone(),
+            sha256: receipt.sha256.clone(),
+            built_at: receipt.built_at.clone(),
+            version: receipt.version.clone(),
+            url: receipt.url.clone(),
         };
+        self.current = Some(receipt);
     }
 
     async fn run_loop(mut self, mut messages: mpsc::UnboundedReceiver<Message>) {
@@ -664,7 +723,7 @@ impl Actor {
             }
             if self.unsaved {
                 if let Err(error) = self.save() {
-                    self.last_error = Some((None, error, now()));
+                    self.errors.still(About::Settings, (None, error, now()));
                 }
             }
             self.retry_import();
@@ -683,7 +742,7 @@ impl Actor {
     fn blockers(&self, effective: &Effective) -> Vec<ConnectorBlocker> {
         let mut missing = Vec::new();
         match host_variant(&self.manifest.variants) {
-            Some(variant) if variant.qualification == Qualification::Qualified => {}
+            Some(variant) if variant.qualification.is_offered() => {}
             Some(variant) => missing.push(ConnectorBlocker::new(
                 ConnectorBlockerCode::HostUnsupported,
                 variant
@@ -708,16 +767,22 @@ impl Actor {
                 "an install is running; the connector starts once it finishes",
             ));
         } else if self.executable.is_none() {
-            missing.push(ConnectorBlocker::new(
-                ConnectorBlockerCode::NotInstalled,
-                format!("{} is not installed", self.manifest.display_name),
-            ));
+            missing.push(
+                ConnectorBlocker::new(
+                    ConnectorBlockerCode::NotInstalled,
+                    format!("{} is not installed", self.manifest.display_name),
+                )
+                .blocking_enrolment(),
+            );
         }
         if !self.notice_accepted() {
-            missing.push(ConnectorBlocker::new(
-                ConnectorBlockerCode::NoticeNotAccepted,
-                "the privacy notice has not been accepted (or it changed since)",
-            ));
+            missing.push(
+                ConnectorBlocker::new(
+                    ConnectorBlockerCode::NoticeNotAccepted,
+                    "the privacy notice has not been accepted (or it changed since)",
+                )
+                .blocking_enrolment(),
+            );
         }
         if !self.settings.sharing {
             missing.push(ConnectorBlocker::new(
@@ -734,10 +799,11 @@ impl Actor {
         // No served model is not a blocker (owner decision 2026-12-17): the
         // connector runs with an empty list, and the status says why.
         if effective.endpoints.is_empty() {
-            missing.push(ConnectorBlocker::new(
-                ConnectorBlockerCode::NoEndpointAllowed,
-                "no endpoint is allowed; allow at least one (an empty list would mean no restriction to the connector)",
-            ));
+            // To the connector an empty list would mean no restriction.
+            missing.push(
+                ConnectorBlocker::new(ConnectorBlockerCode::NoEndpointAllowed, NO_REQUEST_TYPE)
+                    .blocking_enrolment(),
+            );
         }
         if let Some(held) = &self.held {
             missing.push(ConnectorBlocker::new(
@@ -762,8 +828,21 @@ impl Actor {
     /// Take over the picks an earlier version kept in the settings, once.
     fn import_picks(&mut self) -> Result<(), String> {
         if !self.imported && !self.unreadable {
+            // What stopped the takeover at the start may have stopped this.
+            register(&self.access, &self.manifest, &self.settings)?;
             policy::import_picks(&self.access, &self.principal, &self.id, &self.settings)?;
             self.imported = true;
+            self.errors.over(About::Access);
+        }
+        Ok(())
+    }
+
+    /// Tell the access policy about the enrolment ([`register`]).
+    fn register(&mut self) -> Result<(), String> {
+        register(&self.access, &self.manifest, &self.settings)?;
+        // A takeover that waits is about the policy as well.
+        if self.imported || self.unreadable {
+            self.errors.over(About::Access);
         }
         Ok(())
     }
@@ -804,7 +883,7 @@ impl Actor {
         // Only the owner's own change replaces a file that cannot be read.
         if changed && !self.unreadable {
             if let Err(error) = self.save() {
-                self.last_error = Some((None, error, now()));
+                self.note(About::Settings, error);
             }
         }
     }
@@ -892,6 +971,7 @@ impl Actor {
             connector_id: self.id.clone(),
             state,
             install: self.install.clone(),
+            previous_install: self.previous.as_ref().map(installs::build),
             enrolment,
             policy: ConnectorPolicyParts {
                 notice_version: self.notice_version(),
@@ -950,7 +1030,10 @@ impl Actor {
                                     !shared.is_cloud && shared.served_id == fact.served_id
                                 })
                                 .map(|shared| shared.alias.clone()),
-                            fact.endpoints.iter().map(|endpoint| endpoint.name().to_owned()).collect(),
+                            fact.endpoints
+                                .iter()
+                                .map(|endpoint| endpoint.name().to_owned())
+                                .collect(),
                             fact.slots,
                         )
                     })
@@ -971,24 +1054,53 @@ impl Actor {
             engine: self.engine.clone(),
             session: usage_parts(&self.usage.session),
             totals: usage_parts(&self.usage.totals),
-            last_error: self.last_error.clone(),
+            last_error: self.errors.shown(),
+            network_notice: self.notice.clone(),
             malformed_lines: self.malformed,
             unknown_events: self.unknown_events,
             reconciled: self.reconciled.clone(),
-            models_note: (self.run.is_some() && !offers_local && !offers_cloud).then(|| {
-                if self.picks.is_empty() {
-                    "sharing runs with no models: no model is picked".to_string()
-                } else if self.picks.iter().all(|pick| pick.is_cloud) {
-                    "sharing runs with no models: no picked cloud model can be offered now"
-                        .to_string()
-                } else {
-                    "sharing runs with no models served yet: no picked model is being served by a profile now".to_string()
-                }
-            }),
+            models_note: self.models_note(offers_local || offers_cloud),
+            links: self.links(),
         });
         self.status.send_replace(status.clone());
         let _ = self.updates.send(status.clone());
         status
+    }
+
+    fn links(&self) -> Vec<ConnectorLink> {
+        let network = &self.manifest.connector.network;
+        let enrolment = self.settings.enrolment.as_ref();
+        let server = enrolment.map_or(&network.default_server, |it| &it.server);
+        let box_name = enrolment.map(|it| it.box_name.as_str());
+        let website = ("Website".to_owned(), network.homepage_on(server));
+        let pages = network.links.iter();
+        let pages = pages.map(|link| (link.label.clone(), link.on(server, box_name)));
+        std::iter::once(website)
+            .chain(pages)
+            .filter_map(|(label, url)| Some(ConnectorLink { label, url: url? }))
+            .collect()
+    }
+
+    /// Why nothing is shared though the connector runs, or would not be once
+    /// this box is enrolled. Neither keeps it from running or enrolling.
+    fn models_note(&self, offers: bool) -> Option<String> {
+        if self.settings.enrolment.is_none() {
+            return (self.executable.is_some() && self.picks.is_empty()).then(|| {
+                "no model is picked: this box can enrol, and shares nothing until you pick one"
+                    .to_string()
+            });
+        }
+        if offers || self.run.is_none() {
+            return None;
+        }
+        let reason = if self.picks.is_empty() {
+            "sharing runs with no models: no model is picked"
+        } else if self.picks.iter().all(|pick| pick.is_cloud) {
+            "sharing runs with no models: no picked cloud model can be offered now"
+        } else {
+            "sharing runs with no models served yet: no picked model is being served by a profile now"
+        };
+        Some(reason.to_string())
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -996,7 +1108,14 @@ impl Actor {
         let saved = settings::save(&self.dir, &self.settings);
         self.unsaved = saved.is_err();
         self.unreadable &= saved.is_err();
+        if saved.is_ok() {
+            self.errors.over(About::Settings);
+        }
         saved
+    }
+
+    fn note(&mut self, about: About, message: String) {
+        self.errors.note(about, (None, message, now()));
     }
 
     /// Names this enrolment in the ledger.
@@ -1046,12 +1165,13 @@ impl Actor {
             .map(|(unit, tokens)| (unit, tokens as f64))
             .collect(),
         };
-        if let Err(error) = self
+        match self
             .ledger
             .carry_over(&format!("connector:{}", usage.scope.enrolment), carried)
             .await
         {
-            self.last_error = Some((None, error.to_string(), now()));
+            Ok(_) => self.errors.over(About::Usage),
+            Err(error) => self.note(About::Usage, error.to_string()),
         }
     }
 
@@ -1095,9 +1215,13 @@ impl Actor {
             return;
         };
         match read {
-            Ok(served) => self.served = served,
+            Ok(served) => {
+                self.served = served;
+                self.errors.over(About::Served);
+            }
             Err(reason) => {
-                self.last_error = Some((None, redact(&reason), now()));
+                let reported = (None, redact(&reason), now());
+                self.errors.still(About::Served, reported);
             }
         }
     }
@@ -1161,18 +1285,11 @@ impl Actor {
             return;
         };
         match read {
-            Ok(library) => self.library = library,
-            Err(reason) => {
-                // Keep an earlier error beside this one rather than replace it.
-                let reason = redact(&reason);
-                let message = match self.last_error.take() {
-                    Some((_, earlier, _)) if !earlier.contains(&reason) => {
-                        format!("{earlier}; {reason}")
-                    }
-                    _ => reason,
-                };
-                self.last_error = Some((None, message, now()));
+            Ok(library) => {
+                self.library = library;
+                self.errors.over(About::Library);
             }
+            Err(reason) => self.note(About::Library, redact(&reason)),
         }
     }
 
@@ -1185,7 +1302,8 @@ impl Actor {
         // A command is a policy change: the status shows what follows it.
         self.keep_stopped = false;
         match command {
-            Command::Install { version } => self.start_install(version),
+            Command::Install { version, source } => self.start_install(version, source),
+            Command::RestoreInstall => self.restore_install(),
             Command::StartEnrollment {
                 invite_code,
                 server,
@@ -1320,43 +1438,47 @@ impl Actor {
         self.save()
     }
 
-    fn start_install(&mut self, version: Option<String>) -> Result<(), String> {
+    /// Refuse while the installed program is in use or being replaced.
+    fn install_can_change(&self) -> Result<(), String> {
         if self.install_messages.is_some() {
             return Err("an install is already running".into());
         }
         if self.run.is_some() || self.enrol.is_some() {
             return Err("stop sharing and any enrolment before installing a new build".into());
         }
-        let variant = host_variant(&self.manifest.variants).ok_or_else(|| {
-            format!(
-                "{} has no variant for this host",
-                self.manifest.display_name
-            )
-        })?;
-        if variant.qualification == Qualification::OutOfScope {
-            return Err(variant
-                .reason
-                .clone()
-                .unwrap_or_else(|| "this host is out of scope".into()));
+        Ok(())
+    }
+
+    fn start_install(
+        &mut self,
+        version: Option<String>,
+        source: Option<String>,
+    ) -> Result<(), String> {
+        self.install_can_change()?;
+        let choice = installs::choose(&self.manifest, source.as_deref())?;
+        if let Some(version) = &version {
+            let refused = |why: String| {
+                Err(format!(
+                    "{} {why}, so {version} cannot be chosen",
+                    self.manifest.display_name
+                ))
+            };
+            match &choice.installer {
+                Installer::Release(_) => {}
+                Installer::Build(spec) => {
+                    return refused(format!(
+                        "is built from the newest {} here and has no versions",
+                        spec.git_ref
+                    ))
+                }
+                Installer::Download(spec) => {
+                    return refused(format!(
+                        "comes from {}, which offers only its newest version",
+                        spec.host()
+                    ))
+                }
+            }
         }
-        let source = variant
-            .source
-            .as_ref()
-            .and_then(|id| {
-                self.manifest
-                    .release
-                    .sources
-                    .iter()
-                    .find(|source| &source.id == id)
-            })
-            .ok_or_else(|| format!("variant {} names no release source", variant.id))?;
-        let entry = self
-            .manifest
-            .release
-            .entry
-            .get(&variant.os)
-            .cloned()
-            .ok_or_else(|| format!("the manifest names no executable for {}", variant.id))?;
         let install_root = self.install_dir();
         let scratch = self.dir.join("build-scratch");
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -1365,96 +1487,133 @@ impl Actor {
         let progress = move |stage| {
             let _ = stages.send(InstallMessage::Stage(stage));
         };
-        if source.installer == InstallerStrategy::ReleaseBinary {
-            let spec = ReleaseBinarySpec::from_variant(source, variant, &entry)?;
-            let github = self.github.clone().ok_or_else(|| {
-                "Pumas could not open its GitHub client, so releases cannot be installed".to_owned()
-            })?;
-            self.install_stages = &release_binary::STAGES;
-            let flag = cancel.clone();
-            tokio::spawn(async move {
-                let result = release_binary::install(
-                    &github,
-                    &spec,
-                    version.as_deref(),
-                    &install_root,
-                    &scratch,
-                    &flag,
-                    progress,
-                )
-                .await;
-                let _ = sender.send(InstallMessage::Done(Box::new(result)));
-            });
-        } else {
-            if let Some(version) = version {
-                return Err(format!(
-                    "{} installs here by building {} from source, which has no versions to \
-                     choose; {version} cannot be installed",
-                    self.manifest.display_name,
-                    source.git_ref.as_deref().unwrap_or("its ref")
-                ));
+        let flag = cancel.clone();
+        let (kind, listed) = (choice.installer.kind(), choice.installer.stages());
+        match choice.installer {
+            Installer::Release(spec) => {
+                let github = self.github.clone().ok_or_else(|| {
+                    "Pumas could not open its GitHub client, so releases cannot be installed"
+                        .to_owned()
+                })?;
+                tokio::spawn(async move {
+                    let result = release_binary::install(
+                        &github,
+                        &spec,
+                        version.as_deref(),
+                        &install_root,
+                        &scratch,
+                        &flag,
+                        progress,
+                    )
+                    .await;
+                    let _ = sender.send(InstallMessage::Done(Box::new(result)));
+                });
             }
-            let spec = GoSourceSpec::from_source(source, &entry)?;
-            let tools = self.tools.clone();
-            self.install_stages = &BuildStage::ALL;
-            let flag = cancel.clone();
-            tokio::task::spawn_blocking(move || {
-                let result = source_build::build_and_install(
-                    &spec,
-                    &tools,
-                    &install_root,
-                    &scratch,
-                    &flag,
-                    progress,
-                );
-                let _ = sender.send(InstallMessage::Done(Box::new(result)));
-            });
+            #[cfg_attr(not(test), allow(unused_mut))]
+            Installer::Download(mut spec) => {
+                #[cfg(test)]
+                if let Some(site) = &self.download_site {
+                    spec.base = site.clone();
+                }
+                tokio::spawn(async move {
+                    let result =
+                        direct::install(&spec, &install_root, &scratch, &flag, progress).await;
+                    let _ = sender.send(InstallMessage::Done(Box::new(result)));
+                });
+            }
+            Installer::Build(spec) => {
+                let tools = self.tools.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = source_build::build_and_install(
+                        &spec,
+                        &tools,
+                        &install_root,
+                        &scratch,
+                        &flag,
+                        progress,
+                    );
+                    let _ = sender.send(InstallMessage::Done(Box::new(result)));
+                });
+            }
         }
-        self.install_messages = Some(receiver);
-        self.install_cancel = Some(cancel);
-        self.install = self.installing(self.install_stages[0]);
+        self.install_began(kind, listed, receiver, cancel);
         Ok(())
     }
 
-    fn on_install_message(&mut self, message: Option<InstallMessage>) {
-        match message {
-            Some(InstallMessage::Stage(stage)) => self.install = self.installing(stage),
-            Some(InstallMessage::Done(done)) => {
-                self.install_messages = None;
-                self.install_cancel = None;
-                match *done {
-                    Ok(receipt) => {
-                        self.held = None;
-                        self.installed(receipt);
-                    }
-                    Err(error) => {
-                        self.read_install_keeping_failure();
-                        self.install = ConnectorInstall::Failed {
-                            stage: stage_name(error.stage),
-                            reason: redact(&error.reason),
-                            installed_commit: self.installed_commit.clone(),
-                        };
-                    }
-                }
-            }
-            None => {
-                self.install_messages = None;
-                self.install_cancel = None;
-                self.install = ConnectorInstall::Failed {
-                    stage: "install".into(),
-                    reason: "the install task ended without a result".into(),
-                    installed_commit: self.installed_commit.clone(),
-                };
-            }
-        }
+    /// Go back to the install the current one replaced.
+    fn restore_install(&mut self) -> Result<(), String> {
+        self.install_can_change()?;
+        let previous = self
+            .previous
+            .as_ref()
+            .ok_or("there is no earlier install to go back to")?;
+        let kind = source_kind(&previous.source);
+        let install_root = self.install_dir();
+        let version_args = self.manifest.release.version_args.clone();
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = cancel.clone();
+        // It checks and starts the earlier program, which takes a moment.
+        tokio::task::spawn_blocking(move || {
+            let result = source_build::restore_previous(&install_root, &version_args, &cancelled)
+                .map_err(|reason| source_build::SourceBuildError {
+                    stage: BuildStage::Install,
+                    reason,
+                });
+            let _ = sender.send(InstallMessage::Done(Box::new(result)));
+        });
+        self.install_began(kind, &[BuildStage::Install], receiver, cancel);
+        Ok(())
     }
 
-    /// After a failed build the previous install, if any, still runs.
-    fn read_install_keeping_failure(&mut self) {
+    fn install_began(
+        &mut self,
+        kind: &'static str,
+        stages: &'static [BuildStage],
+        messages: mpsc::UnboundedReceiver<InstallMessage>,
+        cancel: Arc<AtomicBool>,
+    ) {
+        self.install_source = kind;
+        self.install_stages = stages;
+        self.install_messages = Some(messages);
+        self.install_cancel = Some(cancel);
+        self.install = self.installing(stages[0]);
+    }
+
+    fn on_install_message(&mut self, message: Option<InstallMessage>) {
+        let failure = match message {
+            Some(InstallMessage::Stage(stage)) => {
+                self.install = self.installing(stage);
+                return;
+            }
+            Some(InstallMessage::Done(done)) => match *done {
+                Ok(receipt) => {
+                    self.install_messages = None;
+                    self.install_cancel = None;
+                    self.held = None;
+                    self.installed(receipt);
+                    return;
+                }
+                Err(error) => error,
+            },
+            None => source_build::SourceBuildError {
+                stage: BuildStage::Install,
+                reason: "the install task ended without a result".into(),
+            },
+        };
+        self.install_messages = None;
+        self.install_cancel = None;
+        // After a failed install the one before it, if any, still runs.
         if let Ok(Some(receipt)) = source_build::installed(&self.install_dir()) {
-            self.executable = Some(receipt.executable);
-            self.installed_commit = Some(receipt.commit);
+            self.installed(receipt);
         }
+        self.install = ConnectorInstall::Failed {
+            stage: stage_name(failure.stage),
+            reason: redact(&failure.reason),
+            source: Some(self.install_source.into()),
+            installed_commit: self.installed_commit(),
+            installed: self.current.as_ref().map(installs::build),
+        };
     }
 
     // ------------------------------------------------------------- enrolment
@@ -1488,6 +1647,18 @@ impl Actor {
                     .into(),
             );
         }
+        let network = &self.manifest.connector.network;
+        let chosen = server.map(|server| server.trim().to_owned());
+        let chosen = chosen.filter(|server| !server.is_empty());
+        let entered = enrol_code::read(network, &invite_code, chosen.as_deref())
+            .map_err(|refused| refused.reason)?;
+        if let (Some(named), None) = (&entered.server, &chosen) {
+            return Err(format!(
+                "nothing was sent: this command enrols with {named}, not {}. If that is right, enrol again (start_connector_enrollment with that server)",
+                network.default_server
+            ));
+        }
+        let server = chosen.unwrap_or_else(|| network.default_server.clone());
         // Using an enrolment code consumes it, so the store is checked first.
         let store = self.secrets.clone();
         let store_status = store
@@ -1497,36 +1668,11 @@ impl Actor {
         if let SecretStoreStatus::Unavailable { reason } = store_status {
             return Err(reason);
         }
-        let invite = invite_code.trim().to_owned();
-        if invite.is_empty()
-            || invite.starts_with('-')
-            || invite.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err("the code must be one word that does not start with '-'".into());
-        }
-        let network = &self.manifest.connector.network;
-        let server = match server
-            .map(|server| server.trim().to_owned())
-            .filter(|s| !s.is_empty())
-        {
-            None => network.default_server.clone(),
-            Some(_) if !network.server_override => {
-                return Err(format!(
-                    "{} does not allow another server than {}",
-                    network.display_name, network.default_server
-                ));
-            }
-            Some(server) => server,
-        };
-        match url::Url::parse(&server) {
-            Ok(url) if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() => {}
-            _ => return Err(format!("{server:?} is not an http or https server URL")),
-        }
         let effective = self.effective();
         if effective.endpoints.is_empty() {
-            return Err(
-                "enrolment needs at least one allowed endpoint (set_connector_policy)".into(),
-            );
+            return Err(format!(
+                "{NO_REQUEST_TYPE} (set_connector_policy with allowed_endpoints)"
+            ));
         }
         let key = generate_ephemeral_key();
         let listener = self.open_listener(&effective, key.clone()).await?;
@@ -1543,7 +1689,7 @@ impl Actor {
                 engine_url: Some(listener.url()),
                 config_path: Some(self.config_path()),
                 server_url: Some(server.clone()),
-                invite_code: Some(invite),
+                invite_code: Some(entered.code),
                 shared_models: Some(models),
                 allowed_endpoints: Some(endpoints),
                 concurrency: effective.slots,
@@ -1567,6 +1713,7 @@ impl Actor {
             secrets: pipes,
         });
         self.enrol_state = EnrolState::None;
+        self.errors.over(About::Enrolment);
         self.state = ConnectorState::Starting;
         self.enrol = Some(Enrol {
             listener,
@@ -1616,10 +1763,11 @@ impl Actor {
                 let reason = match enrol.error.clone() {
                     Some((code_name, message)) => {
                         self.stderr_tail = None;
-                        self.last_error = Some((code_name, message, now()));
+                        self.errors
+                            .note(About::Enrolment, (code_name, message, now()));
                         reason
                     }
-                    None => self.with_stderr_tail(code, reason),
+                    None => self.with_stderr_tail(About::Enrolment, code, reason),
                 };
                 return self.finish_enrolment(code, reason).await;
             }
@@ -1631,11 +1779,10 @@ impl Actor {
         };
         let BoundedLine::Line(bytes) = line else {
             self.malformed += 1;
-            self.last_error = Some((
-                None,
+            self.note(
+                About::Enrolment,
                 "the connector wrote a line longer than Pumas reads".into(),
-                now(),
-            ));
+            );
             return;
         };
         let connector = &self.manifest.connector;
@@ -1687,7 +1834,10 @@ impl Actor {
             DecodedLine::Event(record) if record.event == ConnectorEvent::Error => {
                 enrol.error = Some((
                     record.code.clone(),
-                    redact(record.message.as_deref().unwrap_or("the enrolment failed")),
+                    refusal(
+                        &self.manifest.connector.network,
+                        record.message.as_deref().unwrap_or("the enrolment failed"),
+                    ),
                 ));
             }
             DecodedLine::Event(_) | DecodedLine::Unknown { .. } => {}
@@ -1700,7 +1850,7 @@ impl Actor {
             }
             DecodedLine::Malformed { reason } => {
                 self.malformed += 1;
-                self.last_error = Some((None, redact(&reason), now()));
+                self.note(About::Enrolment, redact(&reason));
             }
         }
     }
@@ -1766,6 +1916,9 @@ impl Actor {
             })
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
+        if kept.is_ok() {
+            self.errors.over(About::Token);
+        }
         if let Err(reason) = kept {
             self.session_token = Some((
                 token,
@@ -1783,12 +1936,14 @@ impl Actor {
         self.settings.usage = Default::default();
         self.usage.stale = true;
         self.enrol_state = EnrolState::None;
+        // What the connector wrote on its way to this enrolment is past too.
+        self.errors.over(About::Enrolment);
         self.held = None;
-        if let Err(reason) = register(&self.access, &self.manifest, &self.settings) {
-            self.last_error = Some((None, reason, now()));
+        if let Err(reason) = self.register() {
+            self.note(About::Access, reason);
         }
         if let Err(reason) = self.save() {
-            self.last_error = Some((None, reason, now()));
+            self.note(About::Settings, reason);
         }
     }
 
@@ -1815,7 +1970,11 @@ impl Actor {
         let _ = std::fs::remove_dir_all(self.instance_dir());
         self.session_token = None;
         self.settings.enrolment = None;
-        register(&self.access, &self.manifest, &self.settings)?;
+        self.notice = None;
+        // What was wrong with the token or the connection went with it.
+        self.errors.over(About::Token);
+        self.errors.over(About::Connection);
+        self.register()?;
         self.settings.usage = Default::default();
         self.session = new_session(&self.id);
         self.usage.stale = true;
@@ -1878,10 +2037,11 @@ impl Actor {
             // Tokens ADR 0030), so updating the listener is the whole change.
             let config = listener_config(&self.id, &effective, run.key.clone());
             match run.listener.update(config) {
-                Ok(()) => run.effective = effective,
-                Err(error) => {
-                    self.last_error = Some((None, error.reason().to_owned(), now()));
+                Ok(()) => {
+                    run.effective = effective;
+                    self.errors.over(About::Models);
                 }
+                Err(error) => self.note(About::Models, error.reason().to_owned()),
             }
         }
     }
@@ -1906,14 +2066,18 @@ impl Actor {
                     .blocking(move |store| store.load(SecretKind::ConnectorToken, &account))
                     .await;
                 match loaded {
-                    Ok(Ok(Some(token))) => token,
+                    Ok(Ok(Some(token))) => {
+                        self.errors.over(About::Token);
+                        token
+                    }
                     Ok(Ok(None)) => {
                         return self.hold_failed(
+                            About::Token,
                             "the box token is not in the keychain; remove the enrolment and enrol again with a new enrolment code".into(),
                         )
                     }
-                    Ok(Err(refusal)) => return self.hold_failed(refusal.into_reason()),
-                    Err(error) => return self.hold_failed(error.to_string()),
+                    Ok(Err(refusal)) => return self.hold_failed(About::Token, refusal.into_reason()),
+                    Err(error) => return self.hold_failed(About::Token, error.to_string()),
                 }
             }
         };
@@ -1922,6 +2086,8 @@ impl Actor {
             Ok(listener) => listener,
             Err(reason) => return self.schedule_restart(Some(reason)),
         };
+        // It lists the models of now.
+        self.errors.over(About::Models);
         let template = self
             .manifest
             .connector
@@ -1964,10 +2130,11 @@ impl Actor {
             Ok(started) => started,
             Err(reason) => {
                 let _ = listener.shutdown().await;
-                return self.hold_failed(reason);
+                return self.hold_failed(About::Connection, reason);
             }
         };
         self.state = ConnectorState::Starting;
+        self.notice = None;
         let effective_slots = effective.slots;
         self.run = Some(Run {
             phase: Phase::Configuring { token },
@@ -2055,10 +2222,10 @@ impl Actor {
         Ok(())
     }
 
-    fn hold_failed(&mut self, reason: String) {
+    fn hold_failed(&mut self, about: About, reason: String) {
         let reason = redact(&reason);
         self.held = Some(reason.clone());
-        self.last_error = Some((None, reason.clone(), now()));
+        self.note(about, reason.clone());
         self.state = ConnectorState::Failed {
             reason,
             token_refused: false,
@@ -2069,7 +2236,7 @@ impl Actor {
     /// state shows the last error as why it restarts.
     fn schedule_restart(&mut self, reason: Option<String>) {
         if let Some(reason) = reason {
-            self.last_error = Some((None, redact(&reason), now()));
+            self.note(About::Connection, redact(&reason));
         }
         let delay = restart_delay(self.failures, jitter());
         self.failures = self.failures.saturating_add(1);
@@ -2077,8 +2244,8 @@ impl Actor {
         self.state = ConnectorState::Reconnecting {
             retry_in_ms: Some(delay.as_millis() as u64),
             reason: self
-                .last_error
-                .as_ref()
+                .errors
+                .about(About::Connection)
                 .map(|(_, message, _)| message.clone()),
             token_refused: false,
         };
@@ -2153,35 +2320,34 @@ impl Actor {
                 self.stderr_tail = Some(line);
             }
             Some(ChildMessage::SignalFailed { reason }) => {
-                self.last_error = Some((
-                    None,
+                self.note(
+                    About::Process,
                     format!("the connector could not be signalled, so it is killed if it has not exited when the stop bound passes: {reason}"),
-                    now(),
-                ));
+                );
                 let _ = self.publish();
             }
             Some(ChildMessage::Spawned { pid }) => {
                 run.pid = Some(pid);
                 if matches!(run.phase, Phase::Running) {
                     let pid_file = self.pid_file();
-                    if let Err(error) = connector_process::record_process(&pid_file, pid) {
-                        self.last_error = Some((
-                            None,
+                    match connector_process::record_process(&pid_file, pid) {
+                        // The process a signal failed for is gone, too.
+                        Ok(_) => self.errors.over(About::Process),
+                        Err(error) => self.note(
+                            About::Process,
                             format!(
                                 "the connector's identity record could not be written: {error}"
                             ),
-                            now(),
-                        ));
+                        ),
                     }
                 }
             }
             Some(ChildMessage::Line(BoundedLine::TooLong { bytes })) => {
                 self.malformed += 1;
-                self.last_error = Some((
-                    None,
+                self.note(
+                    About::Output,
                     format!("the connector wrote a {bytes}-byte line, longer than Pumas reads"),
-                    now(),
-                ));
+                );
             }
             Some(ChildMessage::Line(BoundedLine::Line(bytes))) => {
                 let configuring = matches!(run.phase, Phase::Configuring { .. });
@@ -2219,7 +2385,7 @@ impl Actor {
             }
             DecodedLine::Malformed { reason } => {
                 self.malformed += 1;
-                self.last_error = Some((None, redact(&reason), now()));
+                self.note(About::Output, redact(&reason));
             }
             DecodedLine::UnsupportedVersion { found, supported } => {
                 let reason = format!(
@@ -2242,6 +2408,7 @@ impl Actor {
             ConnectorEvent::Starting if !stopping => self.state = ConnectorState::Starting,
             ConnectorEvent::Online if !stopping => {
                 self.failures = 0;
+                self.errors.over(About::Connection);
                 self.state = ConnectorState::Online;
             }
             ConnectorEvent::Reconnecting if !stopping => {
@@ -2256,6 +2423,7 @@ impl Actor {
                 };
             }
             ConnectorEvent::EngineDetected => {
+                self.errors.over(About::Engine);
                 self.engine = Some(ConnectorEngine {
                     engine: record
                         .engine
@@ -2268,11 +2436,14 @@ impl Actor {
                 });
             }
             ConnectorEvent::EngineLost => {
-                self.last_error = Some((
-                    Some("engine_lost".into()),
-                    "the connector could not reach the listener".into(),
-                    now(),
-                ));
+                self.errors.note(
+                    About::Engine,
+                    (
+                        Some("engine_lost".into()),
+                        "the connector could not reach the listener".into(),
+                        now(),
+                    ),
+                );
             }
             ConnectorEvent::Call => {
                 if record.outcome.as_deref() == Some("refused") {
@@ -2310,7 +2481,27 @@ impl Actor {
                     now(),
                 );
                 run.reported_error = Some(reported.clone());
-                self.last_error = Some(reported);
+                // The listed codes are why it could not start or connect.
+                let results = &self.manifest.connector.results;
+                let listed = reported.0.as_ref().is_some_and(|code| {
+                    results.terminal.contains(code) || results.retry.contains(code)
+                });
+                let about = if listed {
+                    About::Connection
+                } else {
+                    About::Output
+                };
+                self.errors.note(about, reported);
+            }
+            ConnectorEvent::Notice => {
+                if let Some(message) = record.message.filter(|text| !text.trim().is_empty()) {
+                    self.notice = Some(ConnectorNetworkNotice {
+                        code: record.code.map(|code| redact(&code)),
+                        message: redact(&message),
+                        about_update: record.about_update,
+                        time: now(),
+                    });
+                }
             }
             _ => {}
         }
@@ -2326,7 +2517,7 @@ impl Actor {
             self.stderr_tail = None;
             reason
         } else {
-            self.with_stderr_tail(code, reason)
+            self.with_stderr_tail(About::Connection, code, reason)
         };
         let Some(mut run) = self.run.take() else {
             return;
@@ -2342,7 +2533,7 @@ impl Actor {
                 if let Some(run) = run {
                     let _ = run.listener.shutdown().await;
                 }
-                self.hold_failed(error);
+                self.hold_failed(About::Connection, error);
             }
             return;
         }
@@ -2351,12 +2542,13 @@ impl Actor {
         self.usage.stale = true;
         let _ = run.listener.shutdown().await;
         connector_process::forget_process(&self.pid_file());
+        self.errors.over(About::Process);
         let results = &self.manifest.connector.results;
         let reported_code = reported.as_ref().and_then(|(code, _, _)| code.as_ref());
         let error_terminal = reported_code.is_some_and(|code| results.terminal.contains(code));
         let token_refused = reported_code.is_some_and(|code| results.token_refused.contains(code));
         if let Some(failure) = run.stop_failure.take() {
-            self.hold_failed(failure);
+            self.hold_failed(About::Connection, failure);
         } else if let Some(mode) = run.stopping {
             let (reason, complete) = match mode {
                 StopMode::Abort => ("aborted".to_string(), run.aborted_in_flight == 0),
@@ -2387,22 +2579,26 @@ impl Actor {
         {
             if token_refused {
                 // The owner's action, not the connector's own commands.
-                self.hold_failed(TOKEN_REFUSED.to_owned());
+                self.hold_failed(About::Connection, TOKEN_REFUSED.to_owned());
                 if let ConnectorState::Failed { token_refused, .. } = &mut self.state {
                     *token_refused = true;
                 }
             } else {
-                self.hold_failed(format!(
-                    "{}: {message}",
-                    code_name.as_deref().unwrap_or_default()
-                ));
+                let reason = format!("{}: {message}", code_name.as_deref().unwrap_or_default());
+                self.hold_failed(About::Connection, reason);
             }
             // The error keeps the code and words the connector gave it.
-            self.last_error = Some((code_name, message, time));
+            self.errors
+                .note(About::Connection, (code_name, message, time));
         } else if let Some(reported) = reported {
             // A retryable error stays shown, and says why, while the
             // restart waits.
-            self.last_error = Some(reported);
+            // It ended the run, whatever its code, so it is not about the
+            // output. A line Pumas could not read is still that.
+            if self.errors.about(About::Output) == Some(&reported) {
+                self.errors.over(About::Output);
+            }
+            self.errors.note(About::Connection, reported);
             self.schedule_restart(None);
         } else {
             self.schedule_restart(Some(reason.unwrap_or_else(|| match code {
@@ -2413,8 +2609,13 @@ impl Actor {
     }
 
     /// For a non-zero exit, put the process's last standard-error line in
-    /// `last_error` and in the exit reason.
-    fn with_stderr_tail(&mut self, code: Option<i32>, reason: Option<String>) -> Option<String> {
+    /// the error `about` it and in the exit reason.
+    fn with_stderr_tail(
+        &mut self,
+        about: About,
+        code: Option<i32>,
+        reason: Option<String>,
+    ) -> Option<String> {
         let Some(tail) = self.stderr_tail.take() else {
             return reason;
         };
@@ -2426,7 +2627,7 @@ impl Actor {
             None => "the connector was ended by a signal".into(),
         };
         let message = format!("{}: {tail}", reason.unwrap_or(exited));
-        self.last_error = Some((None, message.clone(), now()));
+        self.note(about, message.clone());
         Some(message)
     }
 

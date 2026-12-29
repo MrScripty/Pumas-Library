@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, ChevronRight, ExternalLink as ExternalLinkIcon } from 'lucide-react';
-import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
+import type { ConnectorBlocker, ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import { ExternalLink } from '../../ui/ExternalLink';
 import type { ConnectorCommand } from '../../../hooks/useConnectors';
+import { useEnrolmentCode } from '../../../hooks/useEnrolmentCode';
 import { disclosureText, formatTime } from './connectorText';
 
 type Run = (command: ConnectorCommand) => Promise<boolean>;
@@ -58,12 +59,15 @@ export function ConnectorNotice({ descriptor, busy, run }: Omit<SectionProps, 's
   );
 }
 
+/** How long typing a server has to pause before it is read. */
+const SERVER_PAUSE_MS = 600;
+
 /** The label for the code the enrolment field takes when the network names none. */
 const GENERIC_CODE_LABEL = 'Invite code';
 
 /**
- * Enrolment: the code the network issues, then the confirmation code to type
- * on the network's page. The label, the steps and the page that issues the
+ * Enrolment: what the backend still needs first, the code the network issues,
+ * then the confirmation code to type on the network's page. The label, the steps and the page that issues the
  * code come from the connector's descriptor; without them generic wording shows.
  */
 export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionProps) {
@@ -79,13 +83,15 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
         <h2 id="connector-enrol-h">Enrolment</h2>
       </div>
       {enrolment.state === 'enrolled' ? (
-        <Enrolled descriptor={descriptor} enrolment={enrolment} busy={busy} run={run} />
+        <Enrolled descriptor={descriptor} website={status?.links[0]?.url} enrolment={enrolment} busy={busy} run={run} />
       ) : enrolling ? (
         <Enrolling descriptor={descriptor} status={status} busy={busy} run={run} />
       ) : (
         <EnrolForm
           descriptor={descriptor}
           failure={enrolment.state === 'failed' ? enrolment.reason : null}
+          missing={status?.state.state === 'off' ? status.state.missing.filter((blocker) => blocker.blocks_enrolment) : []}
+          note={status?.shared_models_reason ?? null}
           server={server}
           onServer={setServer}
           busy={busy}
@@ -96,9 +102,11 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
   );
 }
 
-function EnrolForm({ descriptor, failure, server, onServer, busy, run }: {
+function EnrolForm({ descriptor, failure, missing, note, server, onServer, busy, run }: {
   descriptor: ConnectorDescriptor;
   failure: string | null;
+  missing: readonly ConnectorBlocker[];
+  note: string | null;
   server: string;
   onServer: (server: string) => void;
   busy: boolean;
@@ -110,14 +118,35 @@ function EnrolForm({ descriptor, failure, server, onServer, busy, run }: {
   const { network, id } = descriptor;
   const codeLabel = network.enroll_code_label ?? GENERIC_CODE_LABEL;
   const steps = network.enroll_steps;
+  // A server is asked about once it is whole: when typing pauses or the field is left.
+  const chosen = server.trim();
+  const [settled, setSettled] = useState(chosen);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(chosen), SERVER_PAUSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [chosen]);
+  const answer = useEnrolmentCode(id, invite.trim(), settled);
+  const code = settled === chosen ? answer : null;
+  const reason = code && !code.success ? code.reason ?? 'The backend refused this without giving a reason.' : null;
+  const refused = code?.server_refused ? null : reason;
+  const serverRefused = code?.server_refused ? reason : null;
+  const described = [steps.length > 0 && 'connector-enrol-steps', (refused || code?.command) && 'connector-code-read'].filter(Boolean).join(' ');
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        void run((api) => api.start_connector_enrollment(id, invite.trim(), server.trim() || undefined));
+        if (missing.length > 0 || reason) return;
+        // The server a command names was shown below the field.
+        void run((api) => api.start_connector_enrollment(id, invite.trim(), chosen || code?.server || undefined));
       }}
     >
       {failure && <p className="message error" role="alert" data-testid="connector-enrol-failed">{failure}</p>}
+      {missing.length > 0 && (
+        <ul id="connector-enrol-missing" className="blockers" aria-label="Before you enrol" data-testid="connector-enrol-missing">
+          {missing.map((blocker) => <li key={blocker.code}>{blocker.reason}</li>)}
+        </ul>
+      )}
+      {note && <p className="note" data-testid="connector-enrol-note">{note}</p>}
       {steps.length > 0 && (
         <ol
           id="connector-enrol-steps"
@@ -136,7 +165,8 @@ function EnrolForm({ descriptor, failure, server, onServer, busy, run }: {
             value={invite}
             autoComplete="off"
             spellCheck={false}
-            aria-describedby={steps.length > 0 ? 'connector-enrol-steps' : undefined}
+            aria-describedby={described || undefined}
+            aria-invalid={refused ? true : undefined}
             onChange={(event) => setInvite(event.target.value)}
           />
         </label>
@@ -147,9 +177,25 @@ function EnrolForm({ descriptor, failure, server, onServer, busy, run }: {
             Get your code
           </ExternalLink>
         )}
-        <button type="submit" className="btn primary" data-testid="connector-enrol" disabled={busy || !invite.trim()}>
+        <button
+          type="submit"
+          className="btn primary"
+          data-testid="connector-enrol"
+          disabled={busy || !invite.trim() || missing.length > 0 || Boolean(reason)}
+          aria-describedby={missing.length > 0 ? 'connector-enrol-missing' : undefined}
+        >
           Enrol
         </button>
+      </div>
+      <div id="connector-code-read" role="status">
+        {refused ? (
+          <p className="message warn" data-testid="connector-code-refused">{refused}</p>
+        ) : code?.command && (
+          <p className="note enrol-read" data-testid="connector-code-command">
+            Pumas takes the code from this command and does not run it.
+            {code.server && <> It enrols with <b>{code.server}</b>, the server the command names.</>}
+          </p>
+        )}
       </div>
       {network.server_override && (
         <details className="adv" data-testid="connector-server-options" open={serverShown}>
@@ -164,11 +210,18 @@ function EnrolForm({ descriptor, failure, server, onServer, busy, run }: {
               data-testid="connector-server"
               value={server}
               placeholder={network.default_server}
+              aria-describedby={serverRefused ? 'connector-server-read' : undefined}
+              aria-invalid={serverRefused ? true : undefined}
               onChange={(event) => onServer(event.target.value)}
+              onBlur={() => setSettled(chosen)}
             />
           </label>
         </details>
       )}
+      {/* Outside the details, so that it shows when they are closed. */}
+      <div id="connector-server-read" role="status">
+        {serverRefused && <p className="message warn" data-testid="connector-server-refused">{serverRefused}</p>}
+      </div>
     </form>
   );
 }
@@ -208,8 +261,10 @@ function Enrolling({ descriptor, status, busy, run }: SectionProps) {
 
 type EnrolledState = Extract<ConnectorStatus['enrolment'], { state: 'enrolled' }>;
 
-function Enrolled({ descriptor, enrolment, busy, run }: {
+function Enrolled({ descriptor, website, enrolment, busy, run }: {
   descriptor: ConnectorDescriptor;
+  /** The network's site on the server of the enrolment, its first link. */
+  website: string | undefined;
   enrolment: EnrolledState;
   busy: boolean;
   run: Run;
@@ -237,7 +292,7 @@ function Enrolled({ descriptor, enrolment, busy, run }: {
         <div className="message warn" role="alert" data-testid="connector-remove-warning">
           <span>
             Pumas forgets the token; the box stays registered on {network.display_name}.{' '}
-            <ExternalLink href={network.homepage}>Remove it there too</ExternalLink>.
+            <ExternalLink href={website ?? network.homepage}>Remove it there too</ExternalLink>.
           </span>
           <span className="msg-actions">
             <button

@@ -2425,8 +2425,16 @@ async fn dispatch_method(
             boxed(|| connectors::list_connector_cloud_models(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
+        "restore_connector_install" => {
+            boxed(|| connectors::restore_connector_install(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
         "list_connector_versions" => {
             boxed(|| connectors::list_connector_versions(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "read_connector_enrollment_code" => {
+            boxed(|| connectors::read_connector_enrollment_code(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
         "start_connector_enrollment" => {

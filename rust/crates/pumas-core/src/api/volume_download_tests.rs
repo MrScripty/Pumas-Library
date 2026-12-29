@@ -937,6 +937,43 @@ async fn a_download_that_is_cancelled_while_finishing_leaves_nothing_behind() {
     }
 }
 
+/// A cancel waits while another one removes files, which takes long, and while
+/// all jobs for cancels are in use. Then it ends as any other.
+#[tokio::test]
+async fn a_cancel_waits_for_its_turn() {
+    for jobs in [false, true] {
+        let Some((setup, id)) = Setup::stopped_at(ext4, "download: placed").await else {
+            return;
+        };
+        let folder = setup.payloads().remove(0);
+        let (mut all_jobs, mut removals) = (None, None);
+        if jobs {
+            all_jobs = Some(setup.client().hold_cancel_jobs().await);
+        } else {
+            removals = Some(setup.client().hold_removals().await);
+        }
+        let (cancelled, ()) = tokio::join!(setup.api.cancel_hf_download(&id), async {
+            setup
+                .until(&id, "the cancel begins", |now| {
+                    now.status == DownloadStatus::Cancelling
+                })
+                .await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let now = status(&setup.api, &id).await.unwrap().status;
+            assert_eq!(now, DownloadStatus::Cancelling);
+            assert!(folder.join(FILES[0].0).exists());
+            drop((removals, all_jobs));
+        });
+        assert!(cancelled.unwrap());
+        wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+        assert!(setup.payloads().is_empty(), "{:?}", setup.payloads());
+        // Nothing holds the library up.
+        setup.library().stop_volume_work_at(None);
+        let id = setup.start().await.unwrap();
+        wait_for(&setup.api, &id, DownloadStatus::Completed).await;
+    }
+}
+
 /// The same for one that had begun to finish. It goes on by itself after a
 /// stop, but not when a person paused it.
 #[tokio::test]
@@ -1148,6 +1185,52 @@ async fn a_waiting_download_looks_for_its_drive_by_itself() {
     }
     setup.assert_at_home("by itself").await;
     keeping.abort();
+}
+
+/// One start of a model goes to the main drive and one to a volume, in either
+/// order. The second looks only when the first one's record is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_to_a_volume_and_one_to_the_main_drive_take_turns() {
+    for volume_first in [true, false] {
+        let Some(setup) = Setup::new(ext4).await else {
+            return;
+        };
+        let setup = Arc::new(setup);
+        let (arrived, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        setup.client().at_download_starts(move |step| {
+            if step == "prepare-download-task" {
+                let _ = arrived.send(());
+                // Ends at once when the test let go of the other side.
+                let _ = released.lock().unwrap().recv_timeout(WAIT);
+            }
+        });
+        let start = |to_volume: bool| {
+            let setup = Arc::clone(&setup);
+            tokio::spawn(async move {
+                let volume = to_volume.then_some(setup.volume.as_str());
+                setup.api.start_hf_download_to(&request(), volume).await
+            })
+        };
+        let first = start(volume_first);
+        tokio::time::timeout(WAIT, arrivals.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let second = start(!volume_first);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!second.is_finished(), "volume first: {volume_first}");
+        assert!(arrivals.try_recv().is_err(), "volume first: {volume_first}");
+        drop(release);
+
+        let id = first.await.unwrap().unwrap();
+        let (code, reason) = refused(second.await.unwrap());
+        assert_eq!(code, VolumeRefusalCode::ModelExistsOnVolume);
+        assert!(reason.contains("already being downloaded"), "{reason}");
+        assert!(setup.api.cancel_hf_download(&id).await.unwrap());
+        wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+    }
 }
 
 /// The model is on its way to the main drive, and a second download to the

@@ -11,6 +11,7 @@ use super::types::{
     DownloadCompletionInfo, DownloadDestination, DownloadState, FileToDownload, VolumeDestination,
 };
 use super::HuggingFaceClient;
+use crate::acquisition::task_custody::BlockingTaskError;
 use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::download_recovery::DownloadDestinationRoot;
 use crate::model_library::download_store::DownloadPersistence;
@@ -49,6 +50,9 @@ pub(crate) struct VolumeWaits {
     cut_off_at: std::sync::Mutex<HashMap<String, u64>>,
     /// Why a download could not go on by itself, to log each reason once.
     told: std::sync::Mutex<HashMap<String, String>>,
+    /// Held while a cancel reads the files that it removes. That can take
+    /// minutes, and all cancels together have only a few blocking jobs.
+    pub(super) removes: tokio::sync::Mutex<()>,
 }
 
 fn system_error(error: &PumasError) -> Option<&std::io::Error> {
@@ -116,15 +120,34 @@ impl VolumeTarget {
         what: &'static str,
         work: impl FnOnce(&ModelLibrary) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let library = self.library();
-        // A refusal is an answer, not a failed effect.
-        context
-            .run_fallible_blocking_named(what, move || {
-                Ok::<_, std::convert::Infallible>(work(&library))
-            })
-            .await
-            .map_err(|error| error.into_pumas_error("A volume download was not observed"))?
-            .unwrap_or_else(|never| match never {})
+        let work = Arc::new(std::sync::Mutex::new(Some(work)));
+        loop {
+            let (library, work) = (self.library(), Arc::clone(&work));
+            let ran = context
+                .run_fallible_blocking_named(what, move || {
+                    let work = work
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    // A refusal is an answer, not a failed effect.
+                    Ok::<_, std::convert::Infallible>(match work {
+                        Some(work) => work(&library),
+                        None => Err(PumasError::Other(format!("{what}: it ran before"))),
+                    })
+                })
+                .await;
+            match ran {
+                Ok(answer) => return answer.unwrap_or_else(|never| match never {}),
+                // It did not start. A job is free again soon, and a failed
+                // cancel would hold up the whole library.
+                Err(BlockingTaskError::CapacityExhausted { .. }) => {
+                    tokio::time::sleep(LOOK_AGAIN).await;
+                }
+                Err(error) => {
+                    return Err(error.into_pumas_error("A volume download was not observed"))
+                }
+            }
+        }
     }
 
     /// The folder of the download, wherever its drive is now.
@@ -535,6 +558,7 @@ impl VolumeTarget {
         let Some(folder) = folder else {
             return Ok(());
         };
+        let _one_at_a_time = self.waits.removes.lock().await;
         self.with_library(context, "remove the files of a download", move |library| {
             library.remove_download_files(&volume, &id, &files, &folder)
         })

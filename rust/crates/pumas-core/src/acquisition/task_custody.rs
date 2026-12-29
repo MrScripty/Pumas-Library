@@ -2548,6 +2548,15 @@ impl TaskScope {
             .expect("acquisition blocking-failure observer lock poisoned") = observer;
     }
 
+    /// All blocking jobs of the finalizers, for an owner with the default
+    /// number of them.
+    #[cfg(test)]
+    pub(crate) async fn take_rescue_jobs(&self) -> tokio::sync::OwnedSemaphorePermit {
+        let all = u32::try_from(AcquisitionCapacity::default().rescue_blocking).unwrap();
+        let jobs = Arc::clone(&self.owner.rescue_blocking);
+        jobs.acquire_many_owned(all).await.unwrap()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_ambient_admission_observer(
         &self,

@@ -153,8 +153,9 @@ pub struct HuggingFaceClient {
     pub(super) persistence: Option<Arc<DownloadPersistence>>,
     /// Required metadata/index mutation for configured ordinary downloads.
     download_importer: Option<Arc<super::ModelImporter>>,
-    /// Held while a download to a volume is admitted.
-    volume_starts: Arc<tokio::sync::Mutex<()>>,
+    /// Held while a download is admitted: alone by one to a volume, shared by
+    /// those to the main drive.
+    volume_starts: Arc<tokio::sync::RwLock<()>>,
     volume_waits: Arc<volume_downloads::VolumeWaits>,
     /// Optional callback invoked when a download completes successfully.
     pub(super) completion_callback: Option<DownloadCompletionCallback>,
@@ -520,6 +521,25 @@ impl HuggingFaceClient {
         reader: Arc<dyn gguf_header::GgufHeaderReader>,
     ) {
         self.gguf_header_reader = reader;
+    }
+
+    /// What a cancel holds while it removes files on a volume.
+    #[cfg(test)]
+    pub(crate) async fn hold_removals(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.volume_waits.removes.lock().await
+    }
+
+    /// The jobs that a cancel needs to work at all.
+    #[cfg(test)]
+    pub(crate) async fn hold_cancel_jobs(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.download_tasks.take_rescue_jobs().await
+    }
+
+    /// Called with the step that the start of a download has come to.
+    #[cfg(test)]
+    pub(crate) fn at_download_starts(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        self.download_tasks
+            .set_ambient_admission_observer(Some(Arc::new(move |step, _| hook(step))));
     }
 
     /// Point the client at a scripted fixture. Fixtures script every request,

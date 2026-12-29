@@ -1538,23 +1538,18 @@ impl Actor {
         let install_root = self.install_dir();
         let version_args = self.manifest.release.version_args.clone();
         let (sender, receiver) = mpsc::unbounded_channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = cancel.clone();
         // It checks and starts the earlier program, which takes a moment.
         tokio::task::spawn_blocking(move || {
-            let result =
-                source_build::restore_previous(&install_root, &version_args).map_err(|reason| {
-                    source_build::SourceBuildError {
-                        stage: BuildStage::Install,
-                        reason,
-                    }
+            let result = source_build::restore_previous(&install_root, &version_args, &cancelled)
+                .map_err(|reason| source_build::SourceBuildError {
+                    stage: BuildStage::Install,
+                    reason,
                 });
             let _ = sender.send(InstallMessage::Done(Box::new(result)));
         });
-        self.install_began(
-            kind,
-            &[BuildStage::Install],
-            receiver,
-            Arc::new(AtomicBool::new(false)),
-        );
+        self.install_began(kind, &[BuildStage::Install], receiver, cancel);
         Ok(())
     }
 

@@ -360,7 +360,7 @@ pub async fn install(
                 notices,
             };
             let asset = spec.asset.clone();
-            publish_blocking(new, move |staged| SourceBuildReceipt {
+            publish_blocking(new, cancel, move |staged| SourceBuildReceipt {
                 source: "download".into(),
                 repo: String::new(),
                 git_ref: String::new(),

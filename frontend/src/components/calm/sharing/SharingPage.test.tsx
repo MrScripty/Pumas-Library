@@ -274,6 +274,28 @@ describe('SharingPage: install', () => {
     expect(api.restore_connector_install).toHaveBeenCalledWith('community-tokens');
   });
 
+  it('looks for updates when the user asks and when the network says there is one', async () => {
+    const { api, push } = installApi(status({ install: DOWNLOADED }));
+    const newest = { success: true, versions: [], reason: null, offered: { ...OFFER, ...DOWNLOAD, version: DOWNLOAD.label, installed: true } };
+    api.list_connector_versions.mockResolvedValue(newest);
+    render(<SharingPage libraryModels={models} />);
+    fireEvent.click(await screen.findByTestId('connector-check'));
+    expect(screen.getByTestId('connector-check')).toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId('connector-check')).toBeEnabled());
+    expect(api.list_connector_versions).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('connector-version')).toHaveTextContent('Newest');
+
+    api.list_connector_versions.mockResolvedValue({ ...newest, offered: OFFER });
+    push(status({
+      install: DOWNLOADED,
+      network_notice: { code: 'update_available', message: 'ct-agent 0.1.31 is available', about_update: true, time: '2026-12-17T10:00:00Z' },
+    }));
+    expect(within(await screen.findByTestId('connector-offer')).getByRole('button', { name: 'Update' })).toBeEnabled();
+    expect(screen.queryByTestId('connector-check')).toBeNull();
+    expect(api.list_connector_versions).toHaveBeenCalledTimes(3);
+    expect(api.install_connector).not.toHaveBeenCalled();
+  });
+
   it('offers the ready-made program to who has a build', async () => {
     const { api, push } = installApi(status());
     api.list_connector_versions.mockResolvedValue({ success: true, versions: [], reason: null, offered: OFFER });

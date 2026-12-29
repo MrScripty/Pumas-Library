@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from 'react';
-import { Activity, Bookmark, CircleArrowUp, Info, MessagesSquare, Power, Share2, Sigma, Square, Undo2 } from 'lucide-react';
+import { Activity, Bookmark, CircleArrowUp, Info, MessagesSquare, Power, RefreshCw, Share2, Sigma, Square, Undo2 } from 'lucide-react';
 import type { ConnectorBuild, ConnectorDescriptor, ConnectorInstall, ConnectorInstallOption, ConnectorStatus } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import { useConnectors, type ConnectorCommand } from '../../../hooks/useConnectors';
-import { useConnectorOffer } from '../../../hooks/useConnectorOffer';
+import { useConnectorOffer, type ConnectorOfferState } from '../../../hooks/useConnectorOffer';
 import { ExternalLink } from '../../ui/ExternalLink';
 import { Tooltip } from '../../ui';
 import { EngineGlyph, hueStyle, type EnginePip, type EngineState } from '../EngineGlyph';
@@ -446,21 +446,22 @@ function provenanceText(install: Extract<ConnectorInstall, { state: 'installed' 
 }
 
 /** A newer or a ready-made program on the connector's site, installed only when asked. */
-function OfferedProgram({ descriptor, installed, enrolled, busy, run }: {
+function OfferedProgram({ descriptor, offered, installed, enrolled, busy, run }: {
   descriptor: ConnectorDescriptor;
+  offered: ConnectorOfferState;
   installed: ConnectorBuild;
   enrolled: boolean;
   busy: boolean;
   run: Run;
 }) {
-  const { offer, error, check } = useConnectorOffer(descriptor.id, installed.sha256);
+  const { offer, error, asking, check } = offered;
   const downloaded = installed.source === 'download';
   if (error) {
     return (
       <p className="message" role="status" data-testid="connector-offer-error">
         <span>Newer versions could not be looked up: {error}</span>
         <span className="msg-actions">
-          <button type="button" className="btn quiet slim" disabled={busy} onClick={check}>Check again</button>
+          <button type="button" className="btn quiet slim" disabled={busy || asking} onClick={check}>Check again</button>
         </span>
       </p>
     );
@@ -505,6 +506,8 @@ function LiveFacts({ descriptor, status, busy, run }: {
   const installed = installedBuild(install);
   // A build is renewed by building again; a download only when its site offers another one.
   const rebuild = descriptor.install_options.find((option) => option.kind === installed?.source && option.kind !== 'download');
+  const notice = status.network_notice?.about_update ? status.network_notice.time : null;
+  const offered = useConnectorOffer(descriptor.id, installed?.sha256 ?? null, notice);
   const calls = callTotal(status.session);
 
   return (
@@ -518,12 +521,13 @@ function LiveFacts({ descriptor, status, busy, run }: {
       )}
       {installed && install.state !== 'installing' && (
         <div className="page-notes">
-          <OfferedProgram descriptor={descriptor} installed={installed} enrolled={status.enrolment.state === 'enrolled'} busy={busy} run={run} />
+          <OfferedProgram descriptor={descriptor} offered={offered} installed={installed} enrolled={status.enrolment.state === 'enrolled'} busy={busy} run={run} />
         </div>
       )}
       <dl className="facts" data-testid="connector-status">
         <Fact icon={<Bookmark className="i xs" aria-hidden="true" />} label="Version" testId="connector-version">
           <span className="mono">{installed?.label}</span>
+          {offered.offer?.installed && <span className="note">Newest</span>}
           {install.state === 'installed' && (
             <DetailsTip label="Build details" content={provenanceText(install)} testId="connector-provenance" />
           )}
@@ -547,6 +551,18 @@ function LiveFacts({ descriptor, status, busy, run }: {
                     {rebuild.kind === 'development' ? 'Build again' : 'Update'}
                   </button>
                 </Tooltip>
+              )}
+              {offered.offer?.installed && (
+                <button
+                  type="button"
+                  className="btn quiet slim"
+                  data-testid="connector-check"
+                  disabled={busy || offered.asking}
+                  onClick={offered.check}
+                >
+                  <RefreshCw className="i xs" aria-hidden="true" />
+                  Check for updates
+                </button>
               )}
               {status.previous_install && <GoBack id={descriptor.id} previous={status.previous_install} busy={busy} run={run} />}
             </span>

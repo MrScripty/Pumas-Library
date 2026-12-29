@@ -74,7 +74,8 @@ describe('S3SavedSourcesPanel', () => {
   it('lists sources with their credential mode and keychain state, never a secret', async () => {
     await openPanel();
     expect(screen.getByRole('button', { name: /Saved S3 sources/ })).toHaveAttribute('aria-expanded', 'true');
-    const list = screen.getByRole('list', { name: 'Saved S3 sources' });
+    // openPanel() waits only for the static keychain note.
+    const list = await screen.findByRole('list', { name: 'Saved S3 sources' });
     expect(within(list).getByText('Team models')).toBeInTheDocument();
     expect(within(list).getByText(/Keys in the OS keychain · Keys stored in the keychain/)).toBeInTheDocument();
     expect(within(list).getByText('Anonymous (public bucket)')).toBeInTheDocument();

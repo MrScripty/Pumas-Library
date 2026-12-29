@@ -54,7 +54,7 @@ async fn public_http_stream_delivers_progress_before_provider_eof() {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let (release, released) = oneshot::channel();
         let backend = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
             assert!(request.contains("\"stream\":true"));
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
@@ -106,12 +106,12 @@ async fn public_http_loss_before_headers_cancels_supervised_generation() {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (admitted, admission) = oneshot::channel();
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         read_test_backend_request(&mut socket).await;
         admitted.send(()).unwrap();
         provider_eof(&mut socket).await;
         assert!(
-            futures::poll!(Box::pin(listener.accept())).is_pending(),
+            pumas_library::test_http::nobody_connected(&listener).await,
             "generation was replayed"
         );
     });
@@ -146,13 +146,13 @@ async fn public_http_stream_loss_and_shutdown_close_provider_without_replay() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let backend = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             read_test_backend_request(&mut socket).await;
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
             write_chunk(&mut socket, b"data: first\n\n").await;
             provider_eof(&mut socket).await;
             assert!(
-                futures::poll!(Box::pin(listener.accept())).is_pending(),
+                pumas_library::test_http::nobody_connected(&listener).await,
                 "generation was replayed"
             );
         });
@@ -207,7 +207,7 @@ async fn controlled_stream_body(
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (release, released) = oneshot::channel();
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         read_test_backend_request(&mut socket).await;
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
         write_chunk(&mut socket, b"data: first\n\n").await;
@@ -303,7 +303,7 @@ async fn generation_redirect_is_not_replayed_at_another_provider() {
     let redirect_url = format!("http://{}", redirected.local_addr().unwrap());
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         read_test_backend_request(&mut socket).await;
         socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {redirect_url}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
     });
@@ -317,7 +317,7 @@ async fn generation_redirect_is_not_replayed_at_another_provider() {
     .await;
     assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
     backend.await.unwrap();
-    assert!(futures::poll!(Box::pin(redirected.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&redirected).await);
 }
 
 #[tokio::test]
@@ -376,14 +376,14 @@ async fn saturated_generation_admission_rejects_before_any_provider_wire_effect(
     gateway_stream::TEST_ADMISSION.scope(permits.clone(), async {
         let (status, _) = openai_proxy_json(state.clone(), "/v1/completions", json!({"model":"llama","prompt":"hi","stream":true})).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+        assert!(pumas_library::test_http::nobody_connected(&listener).await);
         held.pop();
         let backend = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             read_test_backend_request(&mut socket).await;
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
             provider_eof(&mut socket).await;
-            assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+            assert!(pumas_library::test_http::nobody_connected(&listener).await);
         });
         let response = handle_openai_proxy(State(state), crate::access::Caller::owner(), OriginalUri("/v1/completions".parse().unwrap()), None,
             Bytes::from(json!({"model":"llama","prompt":"hi","stream":true}).to_string())).await;
@@ -420,5 +420,5 @@ async fn generation_missing_managed_session_fails_before_wire_effect() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }

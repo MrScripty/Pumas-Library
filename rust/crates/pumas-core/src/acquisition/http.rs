@@ -851,7 +851,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = crate::test_http::accept(&listener).await.unwrap();
             let mut request = Vec::new();
             let mut chunk = [0_u8; 1024];
             loop {
@@ -1021,7 +1021,7 @@ mod tests {
         let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
         let server = tokio::spawn(async move {
             // First attempt: three of six bytes, then silence on an open socket.
-            let (mut first, _) = listener.accept().await.unwrap();
+            let (mut first, _) = crate::test_http::accept(&listener).await.unwrap();
             head(&mut first).await;
             first
                 .write_all(
@@ -1030,7 +1030,7 @@ mod tests {
                 .await
                 .unwrap();
             // Second attempt: the rest, as a range from the received offset.
-            let (mut second, _) = listener.accept().await.unwrap();
+            let (mut second, _) = crate::test_http::accept(&listener).await.unwrap();
             let resumed = head(&mut second).await;
             second
                 .write_all(
@@ -1250,11 +1250,8 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, PumasError::Validation { ref message, .. }
             if message == "HTTP artifact credentials require an HTTPS-only transport builder"));
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(30), listener.accept())
-                .await
-                .is_err()
-        );
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(crate::test_http::nobody_connected(&listener).await);
     }
 
     // These refusal tests call `for_request`, where the scheme and credential
@@ -1490,17 +1487,16 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            let (mut first, _) = listener.accept().await.unwrap();
+            let (mut first, _) = crate::test_http::accept(&listener).await.unwrap();
             let mut byte = [0_u8];
             first.read_exact(&mut byte).await.unwrap();
             drop(first);
             let Some(reply) = reply else {
-                let again =
-                    tokio::time::timeout(std::time::Duration::from_millis(150), listener.accept())
-                        .await;
-                return (byte[0], again.is_ok().then(String::new));
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                let again = !crate::test_http::nobody_connected(&listener).await;
+                return (byte[0], again.then(String::new));
             };
-            let (mut stream, _) = listener.accept().await.unwrap();
+            let (mut stream, _) = crate::test_http::accept(&listener).await.unwrap();
             let mut request = Vec::new();
             let mut chunk = [0_u8; 1024];
             while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -1617,10 +1613,9 @@ mod tests {
                 if message == "HTTP artifact credentials require an HTTPS source"));
             assert!(!error.to_string().contains("fixture-secret"));
         }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
-                .await
-                .is_err(),
+            crate::test_http::nobody_connected(&listener).await,
             "a refused source must not be contacted over either scheme"
         );
     }
@@ -2462,11 +2457,8 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(error, PumasError::Validation { .. }));
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
-                .await
-                .is_err()
-        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(crate::test_http::nobody_connected(&listener).await);
     }
 
     #[tokio::test]

@@ -3000,13 +3000,7 @@ impl ModelLibrary {
             return Ok(true);
         };
         let known = match (&file.source, file_identity(&now)) {
-            // The device number is another one after each connection.
-            (Some(copied), Some(now)) => {
-                FileIdentity {
-                    dev: now.dev,
-                    ..*copied
-                } == now
-            }
+            (Some(copied), Some(now)) => copied.same_on_drive(now),
             // Windows records none, but a move that is still running knows it.
             (None, None) => self
                 .volumes
@@ -3127,7 +3121,8 @@ impl ModelLibrary {
     /// Fail when a file was put into the folder of a deleted model since it
     /// was deleted, on another computer for example. With `later`, the folder
     /// was not removed right away, and files that Pumas does not know keep it
-    /// too: one that was copied there may have kept its older time.
+    /// too: one that was copied there may have kept its older time. A weight
+    /// that no time and no number tells apart is read.
     fn require_unused_since(
         &self,
         journal: &MoveJournal,
@@ -3138,19 +3133,39 @@ impl ModelLibrary {
             return Ok(());
         }
         let manifest = self.volumes.journals.read_manifest(&journal.payload_id)?;
-        let weights: Vec<_> = manifest
+        let recorded: Vec<_> = manifest
             .iter()
             .flat_map(|manifest| &manifest.files)
             .chain(&journal.files)
             .collect();
         let settled = Settled::read(&self.library_root, &journal.payload_id);
         let known = |file: &Path| {
-            settled.left_at_home(file, folder)
-                || weights.iter().any(|weight| {
-                    weight.there() == file
-                        && std::fs::symlink_metadata(folder.join(file))
-                            .is_ok_and(|now| now.is_file() && now.len() == weight.size)
-                })
+            let path = folder.join(file);
+            let Some(now) = std::fs::symlink_metadata(&path)
+                .ok()
+                .filter(|now| now.is_file())
+            else {
+                return false;
+            };
+            let there_at_deletion = journal.kind == JournalKind::DeletePayload
+                && journal.files.iter().any(|noted| {
+                    noted.relative == file
+                        && noted.size == now.len()
+                        && noted
+                            .source
+                            .zip(file_identity(&now))
+                            .is_some_and(|(noted, now)| noted.same_on_drive(now))
+                });
+            there_at_deletion
+                || settled.left_at_home(file, folder)
+                || recorded
+                    .iter()
+                    .filter(|weight| weight.there() == file && weight.size == now.len())
+                    .any(|weight| {
+                        !weight.sha256.is_empty()
+                            && hash_file(&path, &self.volumes.closing)
+                                .is_ok_and(|hash| hash == weight.sha256)
+                    })
         };
         let there =
             ModelFiles::read(folder).map_err(|error| PumasError::io_with_path(error, folder))?;
@@ -3832,6 +3847,23 @@ impl ModelLibrary {
             );
             journal.home = matches!(copy, PlacedCopy::Home(_));
             journal.phase = JournalPhase::Cleaning;
+            // All of these go with the model, also when that is finished later.
+            let folder = copy.dir(&root);
+            let there = ModelFiles::read(&folder).unwrap_or_default();
+            journal.files = there
+                .regular
+                .into_keys()
+                .filter_map(|relative| {
+                    let now = std::fs::symlink_metadata(folder.join(&relative)).ok()?;
+                    Some(ManifestFile {
+                        size: now.len(),
+                        sha256: String::new(),
+                        source: file_identity(&now),
+                        copied_from: None,
+                        relative,
+                    })
+                })
+                .collect();
             self.volumes.journals.write(&journal)?;
             journals.push(journal);
         }

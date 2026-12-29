@@ -70,7 +70,9 @@ pub(crate) struct ManifestFile {
     pub size: u64,
     pub sha256: String,
     /// The identity of the file that was copied, so recovery replaces only
-    /// that very file (unix; absent elsewhere and in older records).
+    /// that very file (unix; absent elsewhere and in older records). In the
+    /// journal of a deletion, of the file in the folder that is removed; its
+    /// content is not read then, so `sha256` is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<FileIdentity>,
     /// Its name in the copy, when the library has it under another one.
@@ -94,6 +96,17 @@ pub(crate) struct FileIdentity {
     pub ino: u64,
     pub ctime: i64,
     pub ctime_nsec: i64,
+}
+
+impl FileIdentity {
+    /// Whether both are the same file of a drive, whose device number is
+    /// another one after each connection.
+    pub(crate) fn same_on_drive(self, other: Self) -> bool {
+        Self {
+            dev: other.dev,
+            ..self
+        } == other
+    }
 }
 
 /// The identity of the file `metadata` describes, where the platform has one.

@@ -1685,6 +1685,37 @@ async fn a_file_put_into_the_folder_of_a_deleted_model_is_kept() {
     assert!(homed.codes().await.is_empty());
 }
 
+/// A deletion stopped before the folder on the drive was removed. What was in
+/// it then goes when it is finished; another version of a weight, with an older
+/// time, stays.
+#[tokio::test]
+async fn a_late_deletion_removes_only_what_was_there() {
+    for replaced in [false, true] {
+        let mut homed = Homed::new().await;
+        // Put there by hand, and in no record.
+        std::fs::write(homed.home().join("todo.txt"), "mine").unwrap();
+        let (drive, away) = (homed.fixture.drive.clone(), homed.away());
+        *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "edit: home committed" {
+                std::fs::rename(&drive, &away).unwrap();
+            }
+        }));
+        homed.library().delete_model(MODEL, false).await.unwrap();
+        *lock(&homed.library().volumes.at_step) = None;
+        let other = vec![7; weights(FILES[0]).len()];
+        if replaced {
+            put_weight(&home_dir(&homed.away(), MODEL).join(FILES[0]), &other);
+        }
+        homed.plug_in();
+        restart(&mut homed.fixture).await;
+        assert_eq!(homed.home().exists(), replaced);
+        if replaced {
+            let kept = std::fs::read(homed.home().join(FILES[0])).unwrap();
+            assert_eq!(kept, other);
+        }
+    }
+}
+
 #[tokio::test]
 async fn looking_after_volumes_does_not_hold_the_library_for_nothing() {
     let homed = Homed::new().await;

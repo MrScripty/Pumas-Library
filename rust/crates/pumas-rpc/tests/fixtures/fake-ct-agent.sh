@@ -46,6 +46,7 @@ key=$(read_fd "$key_fd")
 token=$(read_fd "$token_fd")
 line() { printf '{"v":%s,"type":"%s","time":"2026-12-17T00:00:00.000Z"%s}\n' "${V:-1}" "$1" "${2:-}"; }
 printf '%s\n' "$@" > "$command.args"
+echo $$ > "$command.pid"
 
 case "$command" in
   enroll)

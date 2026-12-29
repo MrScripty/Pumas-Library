@@ -1216,6 +1216,111 @@ async fn a_connector_that_does_not_end_is_shown_and_ended_again() {
     CANNOT_END.lock().unwrap().retain(|held| *held != pid);
 }
 
+/// The PID of the fake's `command`, which the system does not end from now on.
+async fn cannot_end(harness: &Harness, command: &str) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let pid = loop {
+        if let Ok(pid) = harness.read(&format!("{command}.pid")).trim().parse() {
+            break pid;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no {command}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    CANNOT_END.lock().unwrap().push(pid);
+    pid
+}
+
+/// The same for the one that enrols. Its token is kept before it has ended,
+/// because the network does not accept the code again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enrolment_that_does_not_end_keeps_its_token_and_shows_no_code() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    std::fs::create_dir_all(harness.instance()).unwrap();
+    std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();
+    let not_ended = |status: &Value| {
+        status["state"]["state"] == "stopping"
+            && status["last_error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("could not be ended yet"))
+    };
+
+    // Cancelled before anybody confirmed it.
+    enrol_with(&harness, "EXAMPLE1").await;
+    let pid = cannot_end(&harness, "enroll").await;
+    harness
+        .wait("the code", |status| {
+            status["enrolment"]["confirm_code"] == "ABC-123"
+        })
+        .await;
+    let outcome = harness.command(Command::CancelEnrollment).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let stopping = harness.wait("the reason", not_ended).await;
+    assert!(
+        stopping["enrolment"]["confirm_code"].is_null(),
+        "{stopping:#}"
+    );
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+    let cancelled = harness
+        .wait("cancelled", |status| {
+            status["enrolment"]["state"] == "failed"
+        })
+        .await;
+    assert!(cancelled.get("last_error").is_none(), "{cancelled:#}");
+    assert!(harness.memory.services().is_empty());
+
+    // Confirmed: it is enrolled whatever becomes of the process.
+    std::fs::remove_file(harness.instance().join("enroll.pid")).unwrap();
+    enrol_with(&harness, "EXAMPLE2").await;
+    let pid = cannot_end(&harness, "enroll").await;
+    std::fs::write(harness.instance().join("confirm"), "").unwrap();
+    harness.wait("the reason", not_ended).await;
+    harness
+        .wait("the token kept", |_| !harness.memory.services().is_empty())
+        .await;
+    harness.command(Command::CancelEnrollment).await;
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+    let enrolled = harness
+        .wait("enrolment", |status| {
+            status["enrolment"]["state"] == "enrolled"
+        })
+        .await;
+    assert_eq!(enrolled["enrolment"]["token"], "keychain", "{enrolled:#}");
+    assert!(enrolled.get("last_error").is_none(), "{enrolled:#}");
+}
+
+/// The same for the one that configures: sharing goes on once it has ended,
+/// and its listener answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configure_that_ends_late_still_leads_to_sharing_that_answers() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("quiet"), "").unwrap();
+    std::fs::write(harness.instance().join("hold-configure"), "").unwrap();
+    harness.share().await;
+    let pid = cannot_end(&harness, "configure").await;
+    std::fs::write(harness.instance().join("configure-go"), "").unwrap();
+    harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    assert!(online.get("last_error").is_none(), "{online:#}");
+    let (status, answer) = harness.shared_chat("qwen3-8b").await;
+    assert_eq!(status, 200, "{answer}");
+}
+
 /// Share, then stop at once a connector that the system does not end.
 async fn abort_one_that_does_not_end(harness: &Harness) -> (u32, Value) {
     share_until_online(harness).await;

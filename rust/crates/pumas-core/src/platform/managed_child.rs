@@ -801,8 +801,8 @@ mod windows {
         AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
         JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
         TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, OpenThread, ResumeThread, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
@@ -935,8 +935,11 @@ mod windows {
             .as_ref()
     }
 
-    const OTHERS_STAY_OUT: JOB_OBJECT_LIMIT =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+    /// A child that asks to leave the Job (`CREATE_BREAKAWAY_FROM_JOB`) still
+    /// may, as before Pumas was in one.
+    const CHILDREN_JOIN: JOB_OBJECT_LIMIT =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    const OTHERS_STAY_OUT: JOB_OBJECT_LIMIT = CHILDREN_JOIN | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
 
     #[allow(unsafe_code)]
     fn enter_own_job() -> io::Result<OwnedHandle> {
@@ -958,7 +961,7 @@ mod windows {
     impl BornInOwnJob {
         fn begin() -> Option<Self> {
             let job = own_job()?;
-            match limit_job(job, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) {
+            match limit_job(job, CHILDREN_JOIN) {
                 Ok(()) => Some(Self(job)),
                 Err(error) => {
                     tracing::warn!(%error, "a child is not created in Pumas's own Job");

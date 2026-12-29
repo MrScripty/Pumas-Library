@@ -242,7 +242,9 @@ function Enrolling({ descriptor, status, busy, run }: SectionProps) {
           {expires && <span className="note" data-testid="connector-confirm-expiry">Expires {formatTime(expires)}</span>}
         </>
       ) : (
-        <span className="note">Asking {network.display_name} for a code…</span>
+        <span className="note">
+          {status?.state.state === 'stopping' ? 'Ending the enrolment…' : `Asking ${network.display_name} for a code…`}
+        </span>
       )}
       <div className="confirm-actions">
         <button

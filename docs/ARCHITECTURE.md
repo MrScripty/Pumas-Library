@@ -272,7 +272,8 @@ crashed Pumas. On Linux, the leader of the tree's process group dies with its
 supervising thread (`PR_SET_PDEATHSIG`). On Windows, the tree runs in a
 kill-on-close Job. Pumas is in such a Job itself and has the tree's first process
 created in it, so that process ends with Pumas even before it is in its own Job.
-Other programs Pumas starts stay out of that Job. On macOS, a watcher joins the
+Other programs Pumas starts stay out of that Job, unless they start in the same
+instant as a managed process. On macOS, a watcher joins the
 tree's process group and kills the group when Pumas's end of its pipe closes, or,
 should another process have inherited that end, once the watcher is reparented to
 launchd. Which runtimes are launched as managed processes is qualified per

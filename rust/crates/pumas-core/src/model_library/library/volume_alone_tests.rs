@@ -396,6 +396,31 @@ async fn a_volume_open_alone_is_kept_from_its_library() {
     both_agree(&fixture.library, &root(&fixture), MODEL);
 }
 
+/// Removing a volume from the list leaves the database that is open elsewhere.
+#[tokio::test]
+async fn an_empty_volume_that_is_open_alone_keeps_its_database() {
+    let Some((fixture, volume)) = two_models().await else {
+        return;
+    };
+    for model in [MODEL, OTHER] {
+        fixture.library.delete_model(model, false).await.unwrap();
+    }
+    let away = tempfile::tempdir().unwrap();
+    let alone = open_alone(&fixture.drive, away.path()).await;
+    let removed = fixture
+        .library
+        .unregister_library_volume(&volume)
+        .await
+        .unwrap();
+    assert!(
+        matches!(removed, UnregisterVolumeOutcome::Unregistered { .. }),
+        "{removed:?}"
+    );
+    add_model(&alone, ADDED, &["added.gguf"]).await;
+    let theirs = VolumeIndex::open_to_read(&volume_library(&root(&fixture))).unwrap();
+    assert!(theirs.records(ADDED).unwrap().present());
+}
+
 /// Work that stopped does not go on while someone else has the drive open.
 #[tokio::test]
 async fn unfinished_work_waits_for_a_volume_open_alone() {

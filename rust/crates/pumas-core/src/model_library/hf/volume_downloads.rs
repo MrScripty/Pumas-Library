@@ -676,17 +676,31 @@ impl HuggingFaceClient {
             let library = importer.library().clone();
             let go_on = tokio::task::spawn_blocking(move || {
                 let volume = &destination.volume;
-                library.volume_is_away(&volume.volume_id).is_none()
-                    && (waits
-                        || library
-                            .volume_download_has_begun_to_finish(
-                                volume,
-                                &destination.recorded.relative_target,
-                            )
-                            .unwrap_or(false))
+                if library.volume_is_away(&volume.volume_id).is_some() {
+                    return Ok(false);
+                }
+                // Asked before the library is held for it.
+                if let Some(reason) = library.volume_is_open_elsewhere(&volume.volume_id) {
+                    return Err(reason);
+                }
+                Ok(waits
+                    || library
+                        .volume_download_has_begun_to_finish(
+                            volume,
+                            &destination.recorded.relative_target,
+                        )
+                        .unwrap_or(false))
             })
             .await
-            .unwrap_or(false);
+            .unwrap_or(Ok(false));
+            let go_on = match go_on {
+                Ok(go_on) => go_on,
+                Err(reason) => {
+                    again = true;
+                    self.note_why_it_waits(&download_id, reason).await;
+                    continue;
+                }
+            };
             if !go_on {
                 continue;
             }

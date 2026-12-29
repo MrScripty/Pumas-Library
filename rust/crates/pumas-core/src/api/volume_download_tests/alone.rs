@@ -74,6 +74,25 @@ async fn use_alone(setup: &Setup, scratch: &Path) -> Vec<String> {
     models.into_iter().map(|model| model.id).collect()
 }
 
+/// Start its own library again, and wait until the download is done there.
+async fn finish(setup: &mut Setup, id: &str, when: &str) {
+    setup.restart().await;
+    setup.look().await;
+    // One that had completed is not listed any more.
+    let now = status(&setup.api, id).await.map(|now| now.status);
+    if matches!(now, Some(DownloadStatus::Error | DownloadStatus::Paused)) {
+        assert!(setup.api.resume_hf_download(id).await.unwrap(), "{when}");
+    }
+    for _ in 0..WAIT.as_millis() / 20 {
+        let pending = setup.library().pending_volume_downloads().unwrap();
+        if pending.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    setup.assert_at_home(when).await;
+}
+
 async fn waits(setup: &Setup, id: &str) -> String {
     let now = setup
         .until(id, "it waits for the other Pumas", |now| {
@@ -258,9 +277,7 @@ async fn a_download_goes_on_after_its_drive_was_open_alone() {
                 "{}",
                 refused.reason
             );
-            setup.go_on(&id).await;
-            wait_for(&setup.api, &id, DownloadStatus::Completed).await;
-            setup.assert_at_home(step).await;
+            finish(&mut setup, &id, step).await;
             continue;
         }
         let models = use_alone(&setup, scratch.path()).await;
@@ -269,9 +286,7 @@ async fn a_download_goes_on_after_its_drive_was_open_alone() {
         // It is one only when its folder has its name.
         assert!(models.len() <= 1, "{step}: {models:?}");
         assert!(payloads.is_empty() || models.is_empty(), "{step}");
-        setup.go_on(&id).await;
-        wait_for(&setup.api, &id, DownloadStatus::Completed).await;
-        setup.assert_at_home(step).await;
+        finish(&mut setup, &id, step).await;
     }
 }
 
@@ -384,9 +399,7 @@ async fn a_verified_download_is_not_taken_over_by_another_library() {
             // Then its own library finishes it.
             drop((library, other));
             rename_library(&hidden, &own).await;
-            setup.go_on(&id).await;
-            wait_for(&setup.api, &id, DownloadStatus::Completed).await;
-            setup.assert_at_home(step).await;
+            finish(&mut setup, &id, step).await;
             continue;
         }
         // The model is whole, with its records.

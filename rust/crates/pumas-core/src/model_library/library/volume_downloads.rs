@@ -20,6 +20,9 @@ use crate::model_library::volumes::journal::{hash_file, ManifestFile};
 use crate::model_library::volumes::LIBRARY_STATE_DIR;
 use crate::model_library::DownloadDestinationRoot;
 
+/// How long another Pumas may take to look at the marker, say.
+const DRIVE_PATIENCE: Duration = Duration::from_secs(1);
+
 /// A new download on a volume.
 pub(crate) struct VolumeDownloadPlan {
     pub(crate) volume: DownloadVolume,
@@ -192,7 +195,9 @@ impl ModelLibrary {
             }
             Err(refused) => return Err(refused.into_error()),
         };
-        let drive = self.volumes.hold_drive_for_download(&root)?;
+        let drive = self
+            .volumes
+            .hold_drive_for_download(&root, DRIVE_PATIENCE)?;
         let payloads = payloads_root(&root);
         create_dir_once(&payloads)?;
         DownloadDestinationRoot::open_on_volume(&payloads, drive)
@@ -238,9 +243,24 @@ impl ModelLibrary {
         lock(&self.volumes.readings).remove(volume_id);
     }
 
+    /// Why no download to a volume can go on now: another Pumas has it open
+    /// by itself.
+    pub(crate) fn volume_is_open_elsewhere(&self, volume_id: &str) -> Option<String> {
+        let root = self.volume_root_now(volume_id).ok()?;
+        match self.volumes.hold_drive_for_download(&root, Duration::ZERO) {
+            Err(PumasError::VolumeRefused { reason, .. }) => Some(reason),
+            _ => None,
+        }
+    }
+
     /// Whether a volume can be written to now.
     pub(crate) fn volume_takes_writes(&self, volume_id: &str) -> bool {
         self.volume_root_now(volume_id).is_ok_and(|root| {
+            let _drive = match self.volumes.hold_drive_for_download(&root, DRIVE_PATIENCE) {
+                // Only a drive that takes writes is opened by itself.
+                Err(PumasError::VolumeRefused { .. }) => return true,
+                held => held,
+            };
             admit_writes(
                 &self.volumes.probe(),
                 &root.join(VOLUME_STATE_DIR),
@@ -287,6 +307,10 @@ impl ModelLibrary {
             Ok(root) => root,
             Err(refused) => return Ok(Err(refused)),
         };
+        // From before the first write.
+        let _drive = self
+            .volumes
+            .hold_drive_for_download(&root, DRIVE_PATIENCE)?;
         if let Some(refused) = self.already_somewhere(model_id)? {
             return Ok(Err(refused));
         }
@@ -682,6 +706,10 @@ impl ModelLibrary {
         let model_id = &volume.model_id;
         self.with_held_model(model_id, grant, || {
             let root = self.volume_root_now(&volume.volume_id)?;
+            // The one the download holds may be of a connection that ended.
+            let _drive = self
+                .volumes
+                .hold_drive_for_download(&root, DRIVE_PATIENCE)?;
             let copy = PlacedCopy::Payload(folder.to_string());
             let payload = copy.dir(&root);
             let main = self.library_root.join(model_id);
@@ -860,6 +888,13 @@ impl ModelLibrary {
         {
             return Ok(());
         }
+        // The one the download holds may be of a connection that ended.
+        let _drive = match self.volume_root_now(&volume.volume_id) {
+            Ok(root) => self
+                .volumes
+                .hold_drive_for_download(&root, DRIVE_PATIENCE)?,
+            Err(_) => None,
+        };
         for file in expected {
             let below = file.relative.parent().unwrap_or(Path::new(""));
             let path = payload.join(&file.relative);

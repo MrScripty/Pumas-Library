@@ -174,6 +174,8 @@ impl Setup {
         setup
             .until(&id, step, |now| {
                 matches!(now.status, DownloadStatus::Error | DownloadStatus::Paused)
+                    // The model is there then: it ends.
+                    || (step == "migrate: home entered" && now.status == DownloadStatus::Completed)
             })
             .await;
         Some((setup, id))

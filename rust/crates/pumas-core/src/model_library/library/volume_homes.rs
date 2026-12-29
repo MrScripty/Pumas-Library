@@ -255,13 +255,17 @@ impl VolumeService {
     }
 
     /// The same for as long as a download writes to the drive.
-    pub(super) fn hold_drive_for_download(&self, root: &Path) -> Result<Option<DriveLock>> {
-        self.share_drive(root, Duration::from_secs(1))
+    pub(super) fn hold_drive_for_download(
+        &self,
+        root: &Path,
+        patience: Duration,
+    ) -> Result<Option<DriveLock>> {
+        self.share_drive(root, patience)
             .map_err(|error| match error {
                 DriveLockError::Held => VolumeRefusal::new(
                     VolumeRefusalCode::VolumeInUse,
                     format!(
-                        "another Pumas has the drive in {} open by itself. The download goes on \
+                        "another Pumas has the drive in {} open by itself. Downloads to it go on \
                          when that one is closed",
                         root.display()
                     ),
@@ -2221,6 +2225,10 @@ impl ModelLibrary {
 
     /// Remove the library folder of a volume that holds no model any more.
     pub(super) fn remove_empty_volume_library(&self, root: &Path) {
+        // Another Pumas that has it open may be adding a model.
+        let Ok(_drive) = self.volumes.hold_drive(root) else {
+            return;
+        };
         let library = volume_library(root);
         let empty = folders(&library).is_ok_and(|folders| folders.is_empty())
             && VolumeIndex::open_to_read(&library)

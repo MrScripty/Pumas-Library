@@ -4522,10 +4522,14 @@ impl HuggingFaceClient {
             manifest,
         } = selection;
         let request = &request;
-        // Two starts for one model on two drives are told apart by the first
-        // one's record, so the second waits for that.
+        // A start to a volume is told apart from another one by the record of
+        // the first, so it runs alone. Those to the main drive run together.
         let context = &self.protect_download_mutation(context).await?;
-        let _one_at_a_time = self.volume_starts.clone().lock_owned().await;
+        let volume_starts = self.volume_starts.clone();
+        let _turn = match place {
+            DownloadPlace::Folder(_) => (Some(volume_starts.read_owned().await), None),
+            DownloadPlace::Volume { .. } => (None, Some(volume_starts.write_owned().await)),
+        };
         let (protected_context, destination, persistence) = match place {
             DownloadPlace::Folder(dest_dir) => {
                 self.require_no_volume_download(context, dest_dir).await?;

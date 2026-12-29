@@ -397,6 +397,40 @@ class ResolverTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symlink"):
                 resolver.installed_file_manifest(target)
 
+    def test_staged_bytecode_a_wheel_brings_is_dropped_like_pips_own(self):
+        # As pip records regex 2026.12.26: its own row, then the wheel's.
+        own, brought = "{},,\n", "{},sha256=UZ7IrOPKMRyxcLO6D4Zn9gVMrhwQr7AMkwzQE6fZNik,284\n"
+        cached = "regex/__pycache__/__init__.cpython-312.pyc"
+        for rows in (own + brought, brought + own, brought):
+            with self.subTest(rows=rows), tempfile.TemporaryDirectory() as directory:
+                target = pathlib.Path(directory)
+                bytecode = target / cached
+                bytecode.parent.mkdir(parents=True)
+                bytecode.write_bytes(b"compiled again by pip")
+                metadata = target / "regex-2026.12.26.dist-info"
+                metadata.mkdir()
+                (metadata / "RECORD").write_text(
+                    rows.format(cached, cached) + f"{metadata.name}/RECORD,,\n",
+                    encoding="utf-8",
+                )
+                manifest = resolver.installed_file_manifest(target)
+                self.assertEqual(
+                    [item["path"] for item in manifest["files"]], [f"{metadata.name}/RECORD"]
+                )
+                self.assertFalse(bytecode.exists())
+
+        # A module without source is no cache: it stays, and its digest counts.
+        with tempfile.TemporaryDirectory() as directory:
+            target = pathlib.Path(directory)
+            (target / "module.pyc").write_bytes(b"other bytes")
+            metadata = target / "module-1.0.dist-info"
+            metadata.mkdir()
+            (metadata / "RECORD").write_text(
+                brought.format("module.pyc") + f"{metadata.name}/RECORD,,\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "differs from its wheel RECORD"):
+                resolver.installed_file_manifest(target)
+
     def test_staged_distribution_identity_must_match_pip_report(self):
         with tempfile.TemporaryDirectory() as directory:
             target = pathlib.Path(directory)

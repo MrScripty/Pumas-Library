@@ -25,12 +25,56 @@ pub(crate) fn public_reason_within(text: &str, max_chars: usize) -> String {
     if let Some(home) = std::env::var_os("HOME").filter(|home| home.len() > 1) {
         text = text.replace(home.to_string_lossy().as_ref(), "~");
     }
+    bounded(&text, max_chars)
+}
+
+fn bounded(text: &str, max_chars: usize) -> String {
     let mut reason: String = text.chars().take(max_chars).collect();
     if text.chars().count() > max_chars {
         reason.pop();
         reason.push('…');
     }
     reason
+}
+
+/// [`public_reason`] of an engine's own message, for a caller that is not the
+/// owner. An engine may repeat what the request held, so every path is left out
+/// alike, whether or not it is one of this computer's.
+pub(crate) fn engine_reason_for_others(text: &str) -> String {
+    let normalized: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let redacted = redact_credentials(&normalized);
+    let words: Vec<&str> = redacted
+        .split(' ')
+        .map(|word| if holds_path(word) { "[path]" } else { word })
+        .collect();
+    bounded(&words.join(" "), MAX_PUBLIC_REASON_CHARS)
+}
+
+/// Whether a word is a path or has one in it. A web address is not one, nor is
+/// a single separator between two names, as in `application/json`.
+fn holds_path(word: &str) -> bool {
+    let bare = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+    if ["http://", "https://"]
+        .iter()
+        .any(|scheme| bare.starts_with(scheme))
+    {
+        return false;
+    }
+    let mut separators = 0;
+    let mut before = None;
+    for c in word.chars() {
+        if matches!(c, '/' | '\\') {
+            separators += 1;
+            if !before.is_some_and(char::is_alphanumeric) {
+                return true;
+            }
+        }
+        before = Some(c);
+    }
+    separators > 1
 }
 
 /// Label names whose value is a credential (`token=X`, `token: X`,
@@ -190,6 +234,36 @@ mod tests {
         let long = public_reason_within(&"x".repeat(50), 10);
         assert_eq!(long.chars().count(), 10);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn other_callers_get_an_engine_reason_without_any_path() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/home/someone".into());
+        let told = |path: &str| {
+            [
+                format!("cannot open {path}"),
+                format!("cannot open '{path}/models/a.gguf'"),
+                format!("unsupported value: \"{path}\", send another"),
+                format!("bad value={path}."),
+            ]
+            .map(|text| engine_reason_for_others(&text))
+        };
+        assert_eq!(told(&home), told("/srv/other"));
+        assert_eq!(told(&home)[0], "cannot open [path]");
+        assert_eq!(engine_reason_for_others(r"open C:\Users\a"), "open [path]");
+        for kept in [
+            "the input has 9000 tokens; the context holds 4096",
+            "send application/json, not text/plain, and/or less",
+            "http://127.0.0.1:8080/v1 is busy",
+        ] {
+            assert_eq!(engine_reason_for_others(kept), kept);
+        }
+        assert_eq!(
+            engine_reason_for_others("auth Bearer\nabc123"),
+            "auth Bearer [redacted]"
+        );
+        let long = engine_reason_for_others(&"x".repeat(5000));
+        assert_eq!(long.chars().count(), MAX_PUBLIC_REASON_CHARS);
     }
 
     #[test]

@@ -306,7 +306,6 @@ pub(crate) struct Retold {
 }
 
 const CHAT: &str = "chatcmpl-";
-const FAILED: &str = "The model could not finish this answer.";
 
 impl Retold {
     pub(super) fn new(alias: String) -> Self {
@@ -417,7 +416,7 @@ impl Retold {
                     Ok(event) if event.get("error").is_none_or(Value::is_null) => self
                         .object(&event, "chat.completion.chunk", "delta")
                         .to_string(),
-                    _ => json!({"error": {"code": "call_failed", "message": FAILED}}).to_string(),
+                    _ => super::usage::failed().to_string(),
                 };
                 out.extend_from_slice(format!("data: {told}\n").as_bytes());
             }

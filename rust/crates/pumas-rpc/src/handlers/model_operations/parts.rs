@@ -15,22 +15,22 @@ use image::{codecs::png::PngDecoder, DynamicImage, ImageDecoder, Limits};
 use serde_json::{json, Value};
 use std::io::Cursor;
 
-const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_TOTAL_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+pub(super) const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_TOTAL_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_IMAGES: usize = 4;
 const MAX_MESSAGES: usize = 128;
 const MAX_PARTS: usize = 128;
 const MAX_ENCODED_BYTES: usize = MAX_IMAGE_BYTES.div_ceil(3) * 4;
 const MAX_TOTAL_ENCODED_BYTES: usize = MAX_TOTAL_IMAGE_BYTES.div_ceil(3) * 4 + MAX_IMAGES * 4;
-const MAX_DIMENSION: u32 = 4096;
-const MAX_PIXELS: u64 = 4_194_304;
+pub(super) const MAX_DIMENSION: u32 = 4096;
+pub(super) const MAX_PIXELS: u64 = 4_194_304;
 const MAX_ALLOC: u64 = 64 * 1024 * 1024;
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 pub(super) const MAX_AUDIO_CLIPS: usize = 4;
 const MAX_AUDIO_SECONDS: u64 = 30;
 const MAX_TOTAL_AUDIO_BYTES: usize = 16 * 1024 * 1024;
-const MIN_SAMPLE_RATE: u32 = 8_000;
-const MAX_SAMPLE_RATE: u32 = 192_000;
+pub(super) const MIN_SAMPLE_RATE: u32 = 8_000;
+pub(super) const MAX_SAMPLE_RATE: u32 = 192_000;
 /// Decoded bytes of video a request can carry: its clips' base64 must fit the
 /// request bound. Pumas sets no per-clip or duration limit of its own; clip
 /// length is bounded by the served model's context, which its runtime enforces.

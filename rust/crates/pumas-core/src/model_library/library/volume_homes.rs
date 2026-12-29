@@ -179,8 +179,8 @@ impl VolumeService {
     pub(super) fn stops_at(&self, step: &str) -> bool {
         #[cfg(test)]
         {
-            if std::env::var("PUMAS_TEST_ABORT_AT").is_ok_and(|at| at == step) {
-                std::process::abort();
+            if std::env::var("PUMAS_TEST_KILL_AT").is_ok_and(|at| at == step) {
+                crate::platform::process::kill_this_process();
             }
             if lock(&self.stop_at).as_deref() == Some(step) {
                 return true;
@@ -223,9 +223,9 @@ impl HomeVolumes for VolumeService {
     }
 
     fn may_change(&self, model_id: &str) -> Result<()> {
-        // The home that waits for removal may have been changed elsewhere,
-        // and this would replace that.
-        match self.leaving_home(model_id)? {
+        // The home may have been changed elsewhere since, which reading the
+        // volume leaves for the end of the move. This would replace that.
+        match self.unfinished_move(model_id)? {
             Some(refusal) => Err(change_refusal(refusal.reason)),
             None => Ok(()),
         }
@@ -237,16 +237,27 @@ impl HomeVolumes for VolumeService {
 }
 
 impl VolumeService {
-    /// Why a model whose home waits for its removal cannot be changed.
-    fn leaving_home(&self, model_id: &str) -> Result<Option<VolumeRefusal>> {
-        let journals = self.journals.list()?;
-        let Some(journal) = journals
-            .iter()
-            .find(|journal| journal.model_id == model_id && journal.home && leftover(journal))
-        else {
-            return Ok(None);
+    /// Why a model cannot be changed that gets or leaves its home now, or
+    /// whose home waits for its removal.
+    pub(super) fn unfinished_move(&self, model_id: &str) -> Result<Option<VolumeRefusal>> {
+        Ok(self.unfinished_move_in(model_id, &self.journals.list()?))
+    }
+
+    pub(super) fn unfinished_move_in(
+        &self,
+        model_id: &str,
+        journals: &[MoveJournal],
+    ) -> Option<VolumeRefusal> {
+        let own = || {
+            journals
+                .iter()
+                .filter(|journal| journal.model_id == model_id)
         };
-        Ok(Some(VolumeRefusal::new(
+        if own().any(blocks_model) {
+            return Some(being_switched(model_id));
+        }
+        let journal = own().find(|journal| journal.home && leftover(journal))?;
+        Some(VolumeRefusal::new(
             VolumeRefusalCode::MoveInProgress,
             match self.recovery_failure(&journal.move_id) {
                 Some(reason) => format!("the former copy of {model_id} is kept: {reason}"),
@@ -255,7 +266,7 @@ impl VolumeService {
                      when that is done"
                 ),
             },
-        )))
+        ))
     }
 }
 
@@ -265,7 +276,7 @@ impl ModelLibrary {
     pub(crate) fn volume_refusal(&self, model_id: &str) -> Result<Option<VolumeRefusal>> {
         match self.deletion_refusal(model_id)? {
             Some(refusal) => Ok(Some(refusal)),
-            None => self.volumes.leaving_home(model_id),
+            None => self.volumes.unfinished_move(model_id),
         }
     }
 

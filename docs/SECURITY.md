@@ -35,13 +35,14 @@ maintainer explicitly announces otherwise.
   `PUMAS_RPC_READY` line and `health_check` that echo it, so another process
   on the port is never taken for its backend; `--exit-on-stdin-eof` stops the
   backend when the desktop dies.
-- `pumas-rpc` has no LAN mode. Its receiving HTTP boundary rejects
+- The main server of `pumas-rpc` has no LAN mode. Its receiving HTTP boundary rejects
   non-loopback Host values, non-loopback or malformed Origin values, duplicate
   authority/origin headers, and originless cross-site browser requests before
   dispatch. CORS controls response visibility and is not authorization.
 - Direct local clients without browser headers remain supported. These checks
-  do not authenticate hostile native processes with the same local privileges;
-  a future remote node interface needs a separate authenticated/encrypted contract.
+  do not authenticate hostile native processes with the same local privileges.
+- Containers and other computers can use models only through a listener of its
+  own, off by default; see [Network access](#network-access).
 - The Torch sidecar is loopback-only by default. Non-loopback use requires both
   `PUMAS_TORCH_ALLOW_LAN=1` and `PUMAS_TORCH_API_TOKEN`; all routes except
   `/health` then require the token. A Pumas-managed launch always sets a random
@@ -163,6 +164,36 @@ the owner requires one (off by default). A key that is unknown, rotated or
 revoked is refused with 401. The desktop's routes (`/rpc`, `/events/*`) refuse
 endpoint keys, and stay limited to loopback callers without a browser origin.
 
+### Network access
+
+The owner can open the model endpoint to containers and other computers
+([ADR 0020](adr/0020-network-model-endpoint.md)). It is a separate
+listener with a router of its own (`pumas-rpc/src/network_listener/`), so
+`/rpc`, `/events/*` and any route nobody decided to expose do not exist on it.
+
+- Every request needs an endpoint key; no request there is the owner's. Wrong
+  keys are answered more and more slowly, for the source that sends them only.
+- Before a key is accepted, connections (in total and per source), the TLS
+  handshake, the request head and all waiting times are bounded, and no body
+  is read. A few sources cannot keep the others out.
+- A key has its share of connections, requests and memory for bodies, and a
+  client that does not read its answer is disconnected.
+- Traffic that can leave the computer uses TLS. The private key of the
+  certificate is in the OS keychain (`pumas-library.network-certificate-key`),
+  or in the file the person names on the command line, which Pumas reads and
+  does not copy. Plain HTTP is only for loopback, or for a bridge that the Linux
+  kernel shows to have nothing but `veth` ports that lead to other network
+  namespaces. What an administrator connects inside such a namespace is not
+  visible to Pumas.
+- A request with an `Origin` header, or a `Host` that is not one of the
+  listener's names, is refused.
+- A request body may hold only the fields listed for its route
+  (`request_rules.rs`). Media must be in the request; a URL or a path is
+  refused, so a caller cannot make Pumas or a runtime open one.
+- Revoking or replacing a key, or turning access off, closes its connections.
+- The settings are in `launcher-data/metadata/network_endpoint.json`, which holds
+  no secret. Pumas never changes a firewall or a router.
+
 ### Usage records
 
 `launcher-data/usage/ledger.db` has one record for each request that runs a
@@ -191,7 +222,8 @@ values, secret `key=value` pairs, labelled values (`token: X`,
 `Authorization: X`), JSON pairs (`"token":"X"`), URL user info and URL query
 strings (which can hold signatures) are redacted; and the home directory is
 shown as `~`. Messages may include other local paths and query-free URLs, which
-the receiving boundary already restricts to loopback clients of the same user.
+the main server restricts to loopback clients of the same user. Endpoint-key
+holders on the network listener may see them too.
 Raw subprocess output is not forwarded. New transports must reuse the same
 projection rather than serializing errors directly.
 

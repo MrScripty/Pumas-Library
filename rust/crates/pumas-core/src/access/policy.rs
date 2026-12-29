@@ -657,6 +657,9 @@ impl AccessPolicy {
                 .store(SecretKind::EndpointKey, &id, &key)
                 .map_err(|refusal| AccessError::unavailable(refusal.into_reason()))?;
             record.rotated_at = Some(now());
+            // Before the record changes: whoever sees `rotated_at` must not
+            // still be able to use the old value.
+            policy.forget(&id);
             let saved = policy.change(|document| {
                 // It may have been revoked while the keychain worked.
                 current_key(document, &id)?.rotated_at = record.rotated_at.clone();
@@ -669,7 +672,6 @@ impl AccessPolicy {
                     None => secrets.delete(SecretKind::EndpointKey, &id),
                 };
                 if let Err(refusal) = restored {
-                    policy.forget(&id);
                     return Err(AccessError::unavailable(format!(
                         "{error}, and the key's earlier value could not be put back ({refusal}); rotate the key again"
                     )));

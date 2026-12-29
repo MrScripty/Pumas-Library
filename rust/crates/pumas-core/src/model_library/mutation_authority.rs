@@ -972,11 +972,22 @@ impl LibraryMutationGuard {
         self.mutation_started = true;
     }
 
+    pub(crate) fn started(&self) -> bool {
+        self.mutation_started
+    }
+
     pub(crate) fn finish_success(self) -> Result<()> {
         match self.index {
             Some(index) => release_unstarted(&index, &self.claims),
             None => Ok(()),
         }
+    }
+
+    /// Release the claims of a change that did not start, or that changed
+    /// nothing by what is on the disk. Kept claims would refuse every later
+    /// change.
+    pub(crate) fn finish_unchanged(self) -> Result<()> {
+        self.finish_success()
     }
 
     pub(crate) fn finish_unstarted(self) -> Result<()> {

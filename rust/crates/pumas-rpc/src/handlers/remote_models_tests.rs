@@ -3,6 +3,7 @@
 
 use crate::access::{authenticate, Caller};
 use crate::handlers::test_support::{build_test_api_with_secrets, build_test_app_state_with_api};
+use crate::handlers::FilesFor;
 use crate::server::AppState;
 use axum::body::Body;
 use axum::extract::State;
@@ -636,6 +637,12 @@ async fn a_key_sees_the_remote_models_and_operations_it_was_granted() {
         .set_budget(json!({"limit": {"unit": "usd", "amount": "5"}}))
         .await;
     assert_eq!(models(pumas.send(key, "/v1/models", None).await.1), 1);
+    // The files of a request are for the provider's rules, once it is allowed.
+    let files_for = async |principal: Principal| {
+        let (path, body) = &requests(&pumas.id)[0];
+        super::super::files_for(&pumas.state, &principal.into(), path, body).await
+    };
+    assert!(matches!(files_for(principal).await, FilesFor::Cloud));
     let (_, served) = pumas.send(key, "/v1/served-models", None).await;
     let names = |served: &Value| {
         served["models"][0]["capabilities"]
@@ -664,6 +671,8 @@ async fn a_key_sees_the_remote_models_and_operations_it_was_granted() {
         Principal::EndpointKey(other.record.id.clone()),
         ModelSelector::AllLocal {},
     );
+    let refused = files_for(Principal::EndpointKey(other.record.id.clone())).await;
+    assert!(matches!(refused, FilesFor::Refused(_)));
     let key = Some(other.key.expose());
     assert_eq!(models(pumas.send(key, "/v1/models", None).await.1), 0);
     // One in the catalog and one in none read the same to it.

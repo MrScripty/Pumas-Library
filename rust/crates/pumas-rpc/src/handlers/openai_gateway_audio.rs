@@ -120,8 +120,8 @@ fn utf8(name: &str, value: &[u8]) -> Result<String, String> {
         .map_err(|_| format!("the form field \"{name}\" is not UTF-8 text"))
 }
 
-/// `POST /v1/audio/transcriptions`: `file` (any format the host's FFmpeg
-/// decodes; WAV needs none), `model`, optional `language` and
+/// `POST /v1/audio/transcriptions`: `file` (an audio file as the typed
+/// operation takes it; WAV needs no FFmpeg), `model`, optional `language` and
 /// `response_format` (`json` or `text`).
 pub async fn handle_audio_transcriptions(
     State(state): State<Arc<AppState>>,
@@ -202,7 +202,7 @@ pub async fn handle_audio_transcriptions(
         "request_id": request_id("transcription"),
         "model": model,
         "capability": "audio_transcription",
-        // The typed operation decodes the file (any FFmpeg format).
+        // The typed operation decodes the file.
         "input": {"kind": "audio", "encoding": "file", "data_base64": STANDARD.encode(&file)},
         "output": "text",
         "options": options,

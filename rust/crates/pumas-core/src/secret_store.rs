@@ -84,6 +84,10 @@ pub enum SecretKind {
     /// client on `/v1`; the account is the key's id. Its value is otherwise
     /// only in the answer that makes or rotates it.
     EndpointKey,
+    /// The private key of the certificate that network access to the model
+    /// endpoint uses (ADR 0020), as base64 PKCS#8; the account is the
+    /// certificate's id.
+    NetworkCertificateKey,
 }
 
 impl SecretKind {
@@ -98,6 +102,7 @@ impl SecretKind {
             Self::ConnectorToken => "pumas-library.connector-token",
             Self::ProviderCredential => "pumas-library.provider-credential",
             Self::EndpointKey => "pumas-library.endpoint-key",
+            Self::NetworkCertificateKey => "pumas-library.network-certificate-key",
         }
     }
 
@@ -119,6 +124,9 @@ impl SecretKind {
             }
             Self::EndpointKey => {
                 "an endpoint key is kept only in the keychain, so make or use one once a keychain is available"
+            }
+            Self::NetworkCertificateKey => {
+                "the private key of the network certificate is kept only in the keychain, so turn on encrypted network access once a keychain is available"
             }
         }
     }

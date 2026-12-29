@@ -217,6 +217,67 @@ caller sends its key as `Authorization: Bearer <key>` on any `/v1` route.
   error shape: `{"error": {"message", "type": "pumas_error", "code"}}`.
 - An endpoint key is refused with 403 on `/rpc` and `/events/*`.
 
+### Over the network
+
+The owner can open these routes to containers and other computers
+([ADR 0020](../adr/0020-network-model-endpoint.md)). There:
+
+- Every request needs an endpoint key, also to read an artifact by its id.
+- `Host` must be the listener's address or one of its names, and a request with
+  an `Origin` header is refused (403).
+- A body may hold only the fields Pumas lists for the route; another one is
+  refused with its name (400). Media must be in the request, never a URL or a
+  path.
+- Pumas decodes each picture and recording itself and gives the runtime a PNG or
+  a WAV that it wrote. A picture of more than 4096 pixels a side or 4,194,304 in
+  all is scaled down, and its mask alike. It loses its colour profile, so one in a
+  wide colour space, as some phones take, looks slightly paler to the model. A file
+  it cannot read, or not within 60 seconds, is refused with the reason (400), and
+  so is video. So is a lossless WebP that needs more memory than there is for it.
+  Waiting as long for the files of other requests ends in 503 with `Retry-After`.
+  Requests for a cloud model follow the provider's rules instead.
+- The number of requests at once is lower, in total and for each key: 503 with
+  `Retry-After`.
+
+When a runtime refuses a chat, completion, embedding or rerank request, its own
+reason is the answer's message. For every caller but the owner, each path in it
+reads `[path]`.
+
+### Through a connector
+
+A connector such as Community Tokens brings requests of other people for chat,
+images, speech and transcriptions with the models the owner shares. Their clients
+add fields of their own, so for a local model:
+
+- Only the fields Pumas lists for the route reach the runtime. An unknown field is
+  left out, at the top level, in a message and in any other object, and the caller
+  is not told.
+- A field is refused with its name (400, `field_not_allowed`) when the answer
+  would be another one without it: media where the route takes none; `n` other
+  than 1; for a chat `format`, `json_schema`, `structured_outputs`, `guided_json`,
+  `guided_choice`, `guided_grammar` and `guided_regex` (send `response_format` or
+  `grammar`); for an image `negative_prompt`, `steps`, `num_inference_steps`,
+  `guidance`, `guidance_scale`, `cfg_scale`, `sampler`, `scheduler`, `strength`,
+  `quality` and `style`; for speech `instructions` and `language`. One that is
+  empty or `"auto"` is left out.
+- An image's `size`, such as `"512x768"`, is read as
+  [everywhere else](image-generation.md). It may have up to 32 characters.
+- An image request that the route would refuse, for example without a width and
+  height or with a `size` that contradicts them, is refused with that reason (400,
+  `field_not_allowed`).
+- Of any other failure the caller learns the status and `call_failed`, not the
+  reason, which can name something local. The message advises to retry only when
+  that can help: not for 400, 413, 415 and 422.
+- Of Ollama's `options`, those that shape the answer are kept. Those that say how
+  a model is loaded, such as `num_ctx`, are left out.
+- `repeat_last_n` and `dry_penalty_last_n` are lowered to the model's context, or
+  to 131,072 tokens when that is not known. -1 stands for the whole context: it
+  is passed on as the length of the context, or left out when that is not known,
+  and stays as it is in Ollama's `options`.
+  `top_logprobs` may be up to 20. `samplers` and `dry_sequence_breakers` may hold
+  up to 32 names.
+- The rules for media are those of the network, with places and memory of its own.
+
 ## Usage records
 
 Pumas records each request that runs a model, on every `/v1` route and over
@@ -538,18 +599,20 @@ are accepted in user messages only.
 
 Any audio input, part or clip may instead be an audio file:
 `{"kind":"audio","encoding":"file","data_base64":"..."}` with no
-`sample_rate_hz`, `channels` or `sample_count`. The file may be in any
-format the host's FFmpeg decodes (WAV, MP3, Ogg Vorbis and Opus, FLAC, AAC,
-...). Pumas decodes it to `pcm_s16le` at its own sample rate before
-validation, so every runtime receives PCM; more than two channels are
-averaged to one, and the decoded audio must meet the bounds above. 16-bit
-or float WAV needs no FFmpeg. FFmpeg is host-owned, as for video (ADR 0010):
-Pumas looks for `ffmpeg` on the `PATH` it passes to runtimes and never
-installs it. Without it, any other format is refused with
-`capability_unavailable` and a reason naming FFmpeg; a file FFmpeg cannot
-read is refused with `invalid_request` and FFmpeg's reason. A request holds
-at most 4 audio files. Transcription descriptors list `audio_file` among
-their input formats.
+`sample_rate_hz`, `channels` or `sample_count`. The file is a WAV,
+MP3, AAC, AC-3, FLAC, WavPack, Ogg, M4A or MP4, WebM or Matroska, AIFF, AU, CAF,
+W64, AMR or WMA file, known by its first bytes. A conversion may take 60 seconds.
+Playlists, manifests and anything else are refused: they can name other files and
+addresses. Once the model is found to take the request and the caller may use it,
+Pumas decodes the file to `pcm_s16le` at its own sample rate, so every runtime
+receives PCM; more than two channels are averaged to one, and the decoded audio
+must meet the bounds above. 16-bit or float WAV needs no FFmpeg. FFmpeg is
+host-owned, as for video (ADR 0010): Pumas looks for `ffmpeg` on the `PATH` it
+passes to runtimes and never installs it. Without it, any other format is refused
+with `capability_unavailable` and a reason naming FFmpeg; a file FFmpeg cannot
+read is refused with `invalid_request` and FFmpeg's reason. A request holds at
+most 4 audio files. Transcription descriptors list `audio_file` among their input
+formats.
 
 Messages that contain an audio part resolve to `chat_generation`, and so do
 image messages when the request names `chat_generation`. Image-only
@@ -819,11 +882,10 @@ errors keep the typed `code`, `outcome` and reason in
 HTTP status.
 
 - `POST /v1/audio/transcriptions` takes `multipart/form-data` with `file`
-  (an audio file in any format the host's FFmpeg decodes, as above; WAV
-  needs none), `model` (a served alias) and optional `language` and
-  `response_format` (`json`, the default, answering `{"text":"..."}`, or
-  `text`). Other or repeated fields and other formats are refused with the
-  supported ones named.
+  (an audio file in one of the formats above; WAV needs no FFmpeg), `model` (a
+  served alias) and optional `language` and `response_format` (`json`, the
+  default, answering `{"text":"..."}`, or `text`). Other or repeated fields and
+  other formats are refused with the supported ones named.
 - `POST /v1/audio/speech` takes a JSON object (`Content-Type: application/json`)
   with `model`, `input`, optional `voice`, and optional `response_format` and
   `speed` (`1` only). The audio is 16-bit PCM at the model's sample rate:

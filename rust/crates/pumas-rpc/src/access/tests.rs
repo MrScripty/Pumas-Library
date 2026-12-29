@@ -20,7 +20,7 @@ pub(crate) struct Pumas {
     server: ServerHandle,
     pub(crate) policy: AccessPolicy,
     pub(crate) usage: UsageLedger,
-    memory: Arc<MemorySecrets>,
+    pub(crate) memory: Arc<MemorySecrets>,
     seen: Seen,
 }
 
@@ -133,7 +133,13 @@ impl Pumas {
         format!("http://{}{path}", self.server.addr())
     }
 
-    fn sent_to_runtime(&self) -> Vec<Value> {
+    /// Its result is not looked at: right after a start it also names library
+    /// work that was cut short.
+    pub(crate) async fn shut_down(&self) {
+        let _ = self.server.shutdown().await;
+    }
+
+    pub(crate) fn sent_to_runtime(&self) -> Vec<Value> {
         std::mem::take(&mut *self.seen.lock().unwrap())
     }
 }
@@ -277,6 +283,31 @@ async fn a_key_sees_and_uses_only_what_it_is_granted() {
         pumas.get(None, "/v1/models").await.1
     );
     pumas.server.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn nothing_opens_the_recording_of_a_caller_that_may_not_use_the_model() {
+    let pumas = Pumas::start().await;
+    let (key, _) = pumas.key().await;
+    let mut body = typed("writer");
+    body["input"] = json!({"kind": "audio", "encoding": "file", "data_base64": "bm90IGF1ZGlv"});
+    for capability in [Some("audio_transcription"), None] {
+        match capability {
+            Some(name) => {
+                body["capability"] = json!(name);
+                body["options"] = json!({"kind": "audio"});
+            }
+            None => {
+                body.as_object_mut().unwrap().remove("capability");
+                body.as_object_mut().unwrap().remove("options");
+            }
+        }
+        let path = "/v1/model-operations";
+        let (status, answer) = pumas.post(Some(&key), path, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        refused(path, "access_denied", &answer);
+    }
+    pumas.shut_down().await;
 }
 
 #[tokio::test]

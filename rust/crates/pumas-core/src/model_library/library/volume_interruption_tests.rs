@@ -320,11 +320,11 @@ async fn a_killed_process_loses_nothing_at_any_step() {
                 Command::new(std::env::current_exe().unwrap())
                     .env(PLACE, top.path())
                     .env(WORK, format!("{work:?}"))
-                    .env("PUMAS_TEST_ABORT_AT", &step),
+                    .env("PUMAS_TEST_KILL_AT", &step),
             );
             assert_eq!(
                 output.status.signal(),
-                Some(6),
+                Some(libc::SIGKILL),
                 "{when}: {}",
                 String::from_utf8_lossy(&output.stderr)
             );

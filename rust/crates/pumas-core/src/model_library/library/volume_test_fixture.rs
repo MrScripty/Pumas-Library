@@ -56,6 +56,22 @@ pub(super) async fn fixture() -> Fixture {
     fixture_in(None).await
 }
 
+/// Whether this host makes links. Without them nothing can be placed on a
+/// volume, as on Windows without Developer Mode.
+pub(super) fn makes_links(fixture: &Fixture) -> bool {
+    let link = fixture.library_root.join("probe");
+    let made = crate::model_library::volumes::filesystem::create_file_symlink(
+        &fixture.library_root.join("models.db"),
+        &link,
+    );
+    let _ = std::fs::remove_file(link);
+    assert!(
+        made.is_ok() || std::env::var_os("CI").is_none(),
+        "CI hosts must allow links"
+    );
+    made.is_ok()
+}
+
 pub(super) fn weights(name: &str) -> Vec<u8> {
     // Small and distinct per file, which is what verification compares.
     format!("GGUF fake weights for {name}")
@@ -64,14 +80,22 @@ pub(super) fn weights(name: &str) -> Vec<u8> {
 }
 
 pub(super) async fn add_model(library: &ModelLibrary, model_id: &str, files: &[&str]) -> PathBuf {
+    try_add_model(library, model_id, files).await.unwrap()
+}
+
+pub(super) async fn try_add_model(
+    library: &ModelLibrary,
+    model_id: &str,
+    files: &[&str],
+) -> Result<PathBuf> {
     let dir = library.library_root().join(model_id);
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir)?;
     for name in files {
         let path = dir.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, weights(name)).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, weights(name))?;
     }
-    std::fs::write(dir.join("config.json"), br#"{"architectures":["Tiny"]}"#).unwrap();
+    std::fs::write(dir.join("config.json"), br#"{"architectures":["Tiny"]}"#)?;
     let parts: Vec<&str> = model_id.split('/').collect();
     let metadata = ModelMetadata {
         schema_version: Some(2),
@@ -90,9 +114,9 @@ pub(super) async fn add_model(library: &ModelLibrary, model_id: &str, files: &[&
         updated_date: Some("2026-01-02T03:04:05+00:00".into()),
         ..Default::default()
     };
-    library.save_metadata(&dir, &metadata).await.unwrap();
-    library.index_model_dir(&dir).await.unwrap();
-    dir
+    library.save_metadata(&dir, &metadata).await?;
+    library.index_model_dir(&dir).await?;
+    Ok(dir)
 }
 
 pub(super) async fn try_register(fixture: &Fixture) -> RegisterVolumeOutcome {

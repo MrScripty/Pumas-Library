@@ -98,6 +98,7 @@ Important launcher-root paths are:
 | `shared-resources/models/models.db` | SQLite model index and durable update feed |
 | `shared-resources/models/.pumas-volumes/` | Library volume registrations, move journals and placed-payload manifests |
 | `<volume>/.pumas-volume/` | A registered volume's marker, placed payloads and copies in progress |
+| `launcher-data/library-volumes/<volume id>/` | App links made while that volume was open by itself |
 | `<top of the library's drive>/.pumas-volume/volume.json` | Where the library is on that drive, so another computer finds it |
 | `shared-resources/cache/search.sqlite` | Hugging Face search cache |
 | `launcher-data/cache/` | Download and runtime cache state |
@@ -158,6 +159,10 @@ each weight file, so the model's ID, links and runtime routes do not change.
 A change is stored in the home first, and refused with the reason while the
 home is away; the model stays listed. `ModelIndex::commit_records` is the one
 place that writes records. Moves are journaled and recovered at startup.
+A download can go straight to a volume: the download pipeline writes into a
+folder there, and the finished model gets its home by a rename.
+A drive that is gone for good is forgotten on request: its models leave the list
+and their details are saved on the primary volume.
 v0.9.0 kept only the weights on a volume; Pumas completes those models by
 itself, in the background. See [ADR 0013](adr/0013-library-volumes.md) and
 [ADR 0019](adr/0019-self-contained-library-volumes.md).
@@ -287,11 +292,14 @@ Pumas and installed by Strata's own Control, which checks their signatures
 Pumas owns each managed runtime's process tree and keeps it from outliving a
 crashed Pumas. On Linux, the leader of the tree's process group dies with its
 supervising thread (`PR_SET_PDEATHSIG`). On Windows, the tree runs in a
-kill-on-close Job. On macOS, a watcher joins the tree's process group and kills
-the group when Pumas's end of its pipe closes, or, should another process
-have inherited that end, once the watcher is reparented to launchd. Which
-runtimes are launched
-as managed processes is qualified per platform:
+kill-on-close Job. Pumas is in such a Job itself and has the tree's first process
+created in it, so that process ends with Pumas even before it is in its own Job.
+Other programs Pumas starts stay out of that Job, unless they start in the same
+instant as a managed process. On macOS, a watcher joins the
+tree's process group and kills the group when Pumas's end of its pipe closes, or,
+should another process have inherited that end, once the watcher is reparented to
+launchd. Which runtimes are launched as managed processes is qualified per
+platform:
 
 - Linux launches all of them.
 - Windows launches Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt,

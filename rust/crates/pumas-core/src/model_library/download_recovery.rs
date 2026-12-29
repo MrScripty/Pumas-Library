@@ -37,6 +37,31 @@ const MAX_HF_REPO_ID_BYTES: usize = 96;
 const MAX_PORTABLE_PATH_COMPONENT_BYTES: usize = 255;
 const LIBRARY_ID_MARKER: &str = ".pumas-library-id.json";
 const LIBRARY_ID_LOCK: &str = ".pumas-library-id.lock";
+
+/// Whether `entry` is a file that gives the folder it is in, one that
+/// downloads are written to, its ID.
+pub(crate) fn is_root_id_file(entry: &std::fs::DirEntry) -> bool {
+    let name = entry.file_name();
+    let name = name.to_string_lossy();
+    (name == LIBRARY_ID_MARKER
+        || name == LIBRARY_ID_LOCK
+        || crate::metadata::is_durable_staging_name(LIBRARY_ID_MARKER, &name))
+        && entry.file_type().is_ok_and(|kind| kind.is_file())
+}
+
+/// Remove `folder` when it holds nothing but the files of its ID.
+pub(crate) fn remove_empty_root(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder).and_then(Iterator::collect::<io::Result<Vec<_>>>)
+    else {
+        return;
+    };
+    if entries.iter().all(is_root_id_file) {
+        for entry in entries {
+            let _ = std::fs::remove_file(entry.path());
+        }
+        let _ = std::fs::remove_dir(folder);
+    }
+}
 const MAX_LIBRARY_ID_BYTES: u64 = 1024;
 
 #[derive(Serialize, Deserialize)]
@@ -241,6 +266,9 @@ pub(crate) struct VerifiedDownloadRecovery {
 #[derive(Clone)]
 pub(crate) struct DownloadRecoveryDestination {
     authority: Arc<RecoveryRoot>,
+    /// The model it is for, when it is on another volume, where its folder
+    /// has a name of its own.
+    volume: Option<super::download_store::DownloadVolume>,
     model_relative: PathBuf,
     display_path: PathBuf,
     held: Arc<OnceLock<HeldDestination>>,
@@ -300,6 +328,30 @@ struct HeldDestination {
 pub(crate) struct DestinationIdentity {
     root: FilesystemIdentity,
     relative: String,
+}
+
+impl DestinationIdentity {
+    /// A destination on a library volume, by the id its root has wherever the
+    /// drive is.
+    fn on_volume(root: uuid::Uuid, relative: String) -> Self {
+        let (volume, file) = root.as_u64_pair();
+        Self {
+            root: FilesystemIdentity { volume, file },
+            relative,
+        }
+    }
+
+    /// The same for a recorded destination, while its volume may be away.
+    pub(crate) fn of_recorded(
+        recorded: &super::download_store::PersistedDestinationIdentity,
+    ) -> Result<Self> {
+        let id = recorded
+            .library_root
+            .strip_prefix("uuid:")
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .ok_or_else(invalid_library_id)?;
+        Ok(Self::on_volume(id, recorded.relative_target.clone()))
+    }
 }
 
 /// Equality key for one configured physical root; it grants no filesystem access.
@@ -501,6 +553,30 @@ impl DownloadDestinationRoot {
         }
     }
 
+    /// Open the folder on a library volume that downloads are written to, and
+    /// keep `drive`, the lock on that volume, for as long as it is open.
+    pub(crate) fn open_on_volume(
+        path: &Path,
+        drive: Option<super::volumes::drive_lock::DriveLock>,
+    ) -> Result<Self> {
+        let mut root = RecoveryRoot::open(path)?.ok_or_else(invalid_capability_path)?;
+        root.on_volume = true;
+        root.drive = drive.map(Arc::new);
+        root.initialize_library_id()?;
+        Ok(Self(Arc::new(root)))
+    }
+
+    /// The folder `name` in this root on a volume, for a download.
+    pub(crate) fn resolve_on_volume(
+        &self,
+        name: &str,
+        volume: super::download_store::DownloadVolume,
+    ) -> io::Result<DownloadRecoveryDestination> {
+        let mut destination = self.resolve(Path::new(name))?;
+        destination.volume = Some(volume);
+        Ok(destination)
+    }
+
     /// Open the private stage `TEMP_IMPORT_PREFIX + name`, creating it with
     /// the same owner-only permissions as [`Self::create_import_stage`] when
     /// `create` is set. A named stage is found again by a later attempt of
@@ -601,6 +677,7 @@ impl DownloadDestinationRoot {
         }
         let destination = DownloadRecoveryDestination {
             authority: self.0.clone(),
+            volume: None,
             display_path: self.0.root_canonical_path.join(&relative),
             creation_anchor: Arc::new(CreationAnchor::capture(&self.0.root, &relative)?),
             model_relative: relative,
@@ -628,6 +705,12 @@ impl DownloadDestinationRoot {
 }
 
 struct RecoveryRoot {
+    /// The folder for downloads on another volume of the library. The drive
+    /// can come back elsewhere with other file numbers, so its destinations
+    /// are known by the root's own id.
+    on_volume: bool,
+    /// Keeps that drive from being opened by itself while this is open.
+    drive: Option<Arc<super::volumes::drive_lock::DriveLock>>,
     root: Dir,
     root_source_path: PathBuf,
     root_canonical_path: PathBuf,
@@ -644,6 +727,8 @@ impl RecoveryRoot {
         };
         let root_canonical_path = std::fs::canonicalize(library_root).map_err(PumasError::from)?;
         let authority = Self {
+            on_volume: false,
+            drive: None,
             library_id: read_library_id(&root)?,
             root,
             root_source_path: library_root.to_path_buf(),
@@ -690,6 +775,7 @@ impl RecoveryRoot {
             .map_err(|error| self.destination_error(&model_relative, &error))?;
         Ok(DownloadRecoveryDestination {
             authority: self.clone(),
+            volume: None,
             creation_anchor: Arc::new(creation_anchor),
             model_relative,
             display_path,
@@ -815,6 +901,8 @@ impl RecoveryRoot {
             return self.reconfirm_library_id();
         }
         let validator = Self {
+            on_volume: self.on_volume,
+            drive: None,
             root: self.root.try_clone()?,
             root_source_path: self.root_source_path.clone(),
             root_canonical_path: self.root_canonical_path.clone(),
@@ -912,6 +1000,9 @@ impl DownloadRecoveryDestination {
 
     /// Observed catalog identity, not authority to perform filesystem effects.
     pub(crate) fn library_model_id(&self) -> String {
+        if let Some(volume) = &self.volume {
+            return volume.model_id.clone();
+        }
         self.model_relative
             .components()
             .map(|component| component.as_os_str().to_string_lossy().into_owned())
@@ -962,10 +1053,23 @@ impl DownloadRecoveryDestination {
         )
     }
 
+    /// The lock on its volume, to keep that when the folder is closed.
+    pub(crate) fn drive(&self) -> Option<Arc<super::volumes::drive_lock::DriveLock>> {
+        self.authority.drive.clone()
+    }
+
+    pub(crate) fn volume(&self) -> Option<&super::download_store::DownloadVolume> {
+        self.volume.as_ref()
+    }
+
     pub(crate) fn identity(&self) -> DestinationIdentity {
-        DestinationIdentity {
-            root: self.authority.root_identity,
-            relative: portable_native_path(&self.model_relative),
+        let relative = portable_native_path(&self.model_relative);
+        match self.authority.library_id {
+            Some(id) if self.authority.on_volume => DestinationIdentity::on_volume(id, relative),
+            _ => DestinationIdentity {
+                root: self.authority.root_identity,
+                relative,
+            },
         }
     }
 
@@ -2123,7 +2227,7 @@ pub(crate) enum DownloadRecoveryVerification {
     Complete,
     Unavailable(DownloadRecoveryUnavailable),
     Stale,
-    Verified(VerifiedDownloadRecovery),
+    Verified(Box<VerifiedDownloadRecovery>),
 }
 
 /// What the library knows about resuming one model's download. Cases may
@@ -2479,14 +2583,14 @@ pub(crate) fn verify_download_recovery_ticket(
     if snapshot.token() != *token {
         return Ok(DownloadRecoveryVerification::Stale);
     }
-    Ok(DownloadRecoveryVerification::Verified(
+    Ok(DownloadRecoveryVerification::Verified(Box::new(
         VerifiedDownloadRecovery {
             destination: snapshot.destination,
             repo_id: snapshot.repo_id,
             revision: snapshot.revision,
             files: snapshot.selected_artifact_files,
         },
-    ))
+    )))
 }
 
 enum RecoverySnapshotOutcome {

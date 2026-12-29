@@ -22,6 +22,7 @@ export function projectDownloadProgress(progress: DownloadProgressOutcome): Mode
     nextRetryDelaySeconds: progress.nextRetryDelaySeconds ?? undefined,
     error: progress.error ?? undefined,
     notices: noticesOf(progress),
+    waitingForVolume: progress.waitingForVolume ?? undefined,
   };
 }
 

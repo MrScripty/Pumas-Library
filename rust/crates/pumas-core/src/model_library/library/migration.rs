@@ -2074,10 +2074,14 @@ fn artifact_directory_findings(
         .collect::<HashSet<_>>();
     let has_expected_partial_download = expected_files
         .iter()
-        .any(|expected_file| model_dir.join(format!("{expected_file}.part")).is_file());
+        .filter_map(|expected_file| recorded_file(model_dir, &format!("{expected_file}.part")))
+        .any(|part| part.is_file());
 
     for expected_file in expected_files {
-        let expected_path = model_dir.join(expected_file);
+        let Some(expected_path) = recorded_file(model_dir, expected_file) else {
+            findings.push("expected_artifact_file_missing".to_string());
+            continue;
+        };
         // A placed file whose volume is offline is not missing.
         if !has_expected_partial_download
             && !expected_path.is_file()

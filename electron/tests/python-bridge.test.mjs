@@ -951,6 +951,36 @@ test('a backend that never announces readiness fails startup with a typed reason
   children[0].exit();
 });
 
+test('a drive that hangs gets longer, and does not keep the own library from starting', async () => {
+  const { bridge, children, timers } = stopFixture({
+    options: { port: 0, libraryVolume: '/media/drive' }, announce: false,
+  });
+  bridge.process = null;
+  const settle = async (delay) => {
+    for (let turn = 0; turn < 50 && !timers.hasDelay(delay); turn += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await timers.runDelay(delay);
+  };
+  const refused = assert.rejects(bridge.start(), /The drive did not answer within 120 seconds/);
+  await settle(120_000);
+  await refused;
+  // Not even a forced end reaches a process that waits for its drive.
+  const stopped = assert.rejects(bridge.stop(), /unconfirmed/);
+  await settle(30_000);
+  await settle(5_000);
+  await stopped;
+  await assert.rejects(bridge.start(), /stopping/);
+  bridge.openOwnLibrary();
+  const own = assert.rejects(bridge.start(), /did not finish starting within 30 seconds/);
+  await settle(30_000);
+  await own;
+  assert.equal(children.length, 2);
+  children[0].exit();
+  assert.equal(bridge.process, children[1], 'the late end is not the new backend\'s');
+  children[1].exit();
+});
+
 test('a health check that hangs past the readiness deadline fails startup with the same reason', async () => {
   const { bridge, children, timers } = stopFixture({ options: { port: 0 } });
   bridge.process = null;

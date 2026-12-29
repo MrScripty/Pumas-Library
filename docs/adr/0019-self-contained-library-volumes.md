@@ -1,7 +1,7 @@
 # ADR 0019: Self-contained library volumes
 
 Status: Accepted for v0.10.0 (2026-12-25, [owner decisions](#owner-decisions)).
-Being implemented in [phases](#phases); phases 1 to 3 are in the code.
+Being implemented in [phases](#phases); phases 1 to 4 are in the code.
 Issue: [#374](https://github.com/MrScripty/Pumas-Library/issues/374).
 
 This replaces [ADR 0013](0013-library-volumes.md) §1 (only weight files move)
@@ -147,6 +147,37 @@ read-only refuses the same changes, and its models still run.
 removes the drive's models from the list. Nothing on the drive is touched, and
 if it is connected again it is offered as a found drive (§7).
 
+- The warning lists the models that go and the ones that stay. A person confirms
+  that very list: if it changed meanwhile, Pumas asks again.
+- A model stays when it has a weight file or a link in another place, or when a
+  move that stopped may have left a copy on another volume. It keeps those and
+  loses its links into the drive. A copy on another volume is not removed while
+  the model's own files cannot be read.
+- A move that waited for the drive is settled with what is on the main drive.
+  Files that a move back had already copied may be the last ones, so they are
+  kept, also when the move stopped while copying. Finished copies take their
+  places in the model. One whose place another file or link has taken, or that cannot be
+  confirmed, is kept in `.pumas-volumes/replaced/<model_id>/`, and the answer
+  names that folder. Until then such copies wait for the drive: when it comes
+  back, the move is undone and they are removed.
+- The records and small files of the models that go are saved first, laid out as
+  on a volume, in `.pumas-volumes/forgotten/<volume_id>/<time>/`. What is
+  written until a model is deleted is saved too. Pumas never reads them by
+  itself.
+- It is refused while the drive is connected, at its own place or another one
+  and also when it cannot be used, or when another drive with a copy of it is at
+  its place, and every step checks that again. The answer
+  then says how many models already left and where their details are, one folder
+  for each.
+- The models that stay lose their links last, right before the registration goes.
+  If the drive is connected meanwhile, or the registration cannot go, they get
+  their links back. So a forgetting that was interrupted is repeated, or undone by connecting the
+  drive. Only when Pumas was stopped between these two is the drive's copy of
+  such a model reported as a second one. A model that v0.9.0 placed on the drive
+  and that was never completed (§9) has no records there. If it was already
+  removed, or lost its links right before Pumas was killed, when the drive comes
+  back, its files are reported as files without a model, and stay.
+
 ### 4. When a volume returns
 
 The home's records replace the main drive's copy. Only one side could change,
@@ -160,6 +191,7 @@ Some copies can still disagree:
 | The volume was restored from an older backup, or is a clone that went another way | The main drive's copy may be newer, so it is not replaced. The volume is read-only until a person chooses which records to keep |
 | Two drives with the same volume ID are connected | The second is refused, naming the first |
 | A volume was added to another library | Its marker names that library, so it is offline here (`library_mismatch`, ADR 0013). Registering it again takes the home's records |
+| A move or a deletion here was interrupted, and the volume was changed elsewhere before it went on | The move is finished or undone first, and then the volume is read. A deletion that had not removed the files yet keeps the model when the volume lists it again. Records that were changed there since they were copied stay; when the library changed them too, its own are kept in `.pumas-volumes/replaced/` |
 | Weight files differ in size from the records | Reported. That model is not used, and nothing is changed |
 
 To detect the first case, each volume database keeps a list of random change
@@ -188,6 +220,31 @@ The main library may also be at another place. A copy of its drive has the same
 identity, so a library on such a copy does not use the volumes while the original
 is connected at its place. While the original is away, the two cannot be told
 apart.
+
+**Without the main drive.** Pumas can open one volume by itself (`pumas-rpc
+--library-volume <folder>`, or **Open by itself** at a found drive). Its
+`library/` is then the library, so an edit, an added model and a deletion commit
+in the database that decides, each with a change ID. When the main drive is back
+they are what this section describes.
+
+- The drive is looked through first and refused as a whole, with the reason, when
+  anything in its library is a link, a pipe or a device, another mount, a name
+  that is no plain path, or a file that is read whole and is larger than its limit. A volume with
+  only v0.9.0 weights, a network drive and a read-only drive are refused too.
+- Pumas holds the lock of the volume's folder until it closes. Every other Pumas
+  takes that lock, shared, while it writes there, so both never write at once.
+- Paths in the records are kept relative to the volume. One that leads outside of
+  the model's folder is left out.
+- A deleted model leaves the library in one step, by a rename into `staging/`,
+  before its records are removed. If that stops half way, the main library
+  reports the model as gone and the files as removable.
+- Unfinished work of the main library on that drive waits until it is closed.
+- Downloads, S3 imports, moves and adding drives wait until the own library is
+  open again, and say so. App links are recorded on this computer
+  (`launcher-data/library-volumes/<volume id>/`).
+- Network access and endpoint keys stay as they are on this computer, so a key
+  that covers all local models then covers those of the drive.
+- It lasts until the next start.
 
 ### 5. The same model on two volumes
 
@@ -247,7 +304,8 @@ before that one.
   library is any more. An additional volume of another library cannot be
   registered in the same folder; a folder inside it works. Every Pumas on the
   computer locks the marker's folder from reading a marker to placing the new
-  one. On Windows that leaves an empty `volume.lock` beside the marker.
+  one. On Windows that, and opening a volume or asking whether it can be opened,
+  leaves an empty `volume.lock` beside the marker.
 
 ### 8. A drive from someone else
 
@@ -265,7 +323,9 @@ A found drive is untrusted and only read until the person adds it.
   SQLite would open, and could delete, that file on this computer.
 - **Records.** Model IDs must be plain relative paths, and stored absolute paths
   are ignored. Markers, JSON, and the number of models, files and marked folders
-  taken from one drive have limits. One bad model is left out with
+  taken from one drive have limits. A file name in a record that leads out of
+  the model's folder names no file. Before a small file is
+  copied, Pumas checks that the drive has room for it and for its database. One bad model is left out with
   a reason; the rest still open.
 - **Files.** Symlinks are not followed, and cards use the same sanitised view as
   any other. Model code runs only under the existing rules, after the drive has
@@ -273,8 +333,11 @@ A found drive is untrusted and only read until the person adds it.
 - **Never loaded from a drive:** plugins, runtimes, settings or secrets. Opening
   a volume alone selects its `library/` folder as the library root, and this
   computer's own launcher folder stays in use.
-- **Adding it** copies validated values into a database this Pumas created. If
-  the marker names another library, ADR 0013's ownership rules apply.
+- **Adding it** looks through the whole drive first, as for opening it alone, and
+  copies validated values into a database this Pumas created. If the marker names
+  another library, ADR 0013's ownership rules apply: refused while that library
+  is reachable and uses it, and after a person confirms when it cannot be checked.
+  A volume with files that only its own library can name (v0.9.0) is refused.
 
 ### 9. Automatic migration from v0.9.0
 
@@ -325,6 +388,72 @@ report gives the reason, and Pumas tries again when the cause may have changed:
 
 For the owner's library this is 11 folder renames and about 74 MB of copies.
 
+### 10. Downloads to a volume
+
+A download can go straight to a volume, chosen where it starts. It uses the one
+download pipeline and its recovery. Only its folder is another one:
+`.pumas-volume/payloads/<id>/` on the volume. The queue, the parts list and the
+resume state stay on this computer.
+
+Before anything is downloaded, Pumas checks what it checks before a move: the
+volume is connected and takes changes, it has the space for all files, beside what
+other unfinished downloads to it still write, it can hold the largest, and it accepts the names and links. A model that is already in
+the library, on any drive, or that is being downloaded or moved, is refused with
+the reason. Until the files are complete, the library does not list the model,
+and other work on the library does not wait.
+
+When every file is verified, the model gets its home with the steps of §9:
+
+1. The main drive gets the small files and links to the weights, in a folder
+   that appears whole.
+2. The ordinary import writes the records.
+3. The records go to the volume's database, and the folder is renamed to
+   `library/<model_id>`.
+4. The folder is synced and looked at again. Only then does the download end, and
+   its resume state with it.
+
+Each step can be repeated, so a download that stopped at any of them goes on from
+there. The import is not repeated: what a person wrote about the model since
+stays. While these steps run, the download cannot be cancelled.
+
+**The drive is pulled out.** The download is paused and says that it waits for
+its drive. When the drive is back, at whatever place, it goes on by itself from
+the bytes it has. After a restart of Pumas a person resumes it, like every
+download, unless only the steps above were left. The volume stays registered while
+a download to it is unfinished.
+
+**Another Pumas uses the drive.** A download that runs holds the lock of the
+volume, shared, until its model has its home, so no other Pumas can open the
+drive by itself or take it over; the refusal there names the download. One that is
+paused or waits holds nothing. While the drive is open by itself elsewhere, a new
+download is refused before anything is fetched, and one that is resumed waits with
+the reason, writes nothing, and goes on by itself when the drive is free.
+An unfinished download is not in the volume's records. Whoever opens the drive by
+itself or adds it does not take its folder for a model. A library that added the
+drive reports the folder as files it does not know, and says that they may be an
+unfinished download, which only costs downloading again. While the files
+are complete and the model does not have its home yet, the volume cannot be added
+to another library: only its own library can name those files. In the short time
+between the records and the rename it cannot be opened by itself either.
+
+**Cancelling.** The files that the download brought are removed from the volume,
+after reading them: only a file that is proven to be the published one goes, and
+a changed or added one stays. If the model was not in the library yet, its links
+go too. If it was, also under another ID, it stays there with its files. Without its drive a download can be cancelled
+as well; what is on the drive stays there, and the volumes report names it.
+
+**FAT and exFAT.** §9 leaves models on such drives where they are, because the
+rename can lose a folder that may be the only copy. A model that was just
+downloaded can be fetched again, so it is renamed, if the folder holds nothing but
+the files that the download verified, unchanged since. With any other file it
+stays under `payloads/`, and works from there. If the folder is gone afterwards,
+the model leaves the library, the download says what happened and where the
+details of the model were saved, and resuming it fetches the files again. The
+folder counts as lost only when the volume takes a write and has the records of
+the model, which it gets just before the rename. Otherwise it may be an older copy
+of the drive, or somebody moved the folder: the model stays listed, and the
+download says so.
+
 ## The 13 questions
 
 | # | Answer | Why |
@@ -340,7 +469,7 @@ For the owner's library this is 11 folder renames and about 74 MB of copies.
 | 9. Migration | Automatic, forward only, resumable (§9) | Owner decision |
 | 10. Cost of consistency | Two synced commits per edit, with no new journal | Edits are rare and small, and the home always decides |
 | 11. Windows and macOS identity | Volume GUID and volume UUID. Older path-based registrations are upgraded when next seen online with the right marker | A new drive letter should not look like a missing drive |
-| 12. Downloads | A chosen volume, in the last phase. Resume state stays on this computer, and a missing drive pauses the download | The main drive may lack the space |
+| 12. Downloads | A chosen volume, in the last phase (§10). Resume state stays on this computer, and a missing drive pauses the download | The main drive may lack the space |
 | 13. Untrusted volumes | Read-only and validated until added (§8) | A drive can carry a hostile database or files |
 
 `.pumas-library-id.json` must not gain fields, because released versions reject
@@ -357,7 +486,7 @@ unmount at every step.
 | 2. Safe, small index ([#433](https://github.com/MrScripty/Pumas-Library/issues/433), in progress) | Rebuilds keep every record. The database gives back empty space by itself | A test for each rebuild path keeps review edits, history and bindings, including with a model folder missing. Repeated scans without changes do not grow the database. A kill while shrinking leaves it valid |
 | 3. Complete volumes | Automatic migration, whole-folder moves, records decided by the home, and no changes while a volume is away | An interruption at each step of a migration, move or edit loses no weight byte and no confirmed record. Each reason in §9 leaves the model working. The unplugged drive opens read-only on another machine with the same records and files. v0.9.0 refuses the library without writing. Each §4 case gets its answer |
 | 4. Use a volume alone | A volume opened alone can be edited, and a found volume can be added to another library | Edits, additions and deletions made alone appear as §4 says when the main drive is back. Joining twice changes nothing the second time |
-| 5. Everyday use | Downloads to a chosen volume. Stable identity on Windows and macOS | A download resumes after its drive is pulled. A drive at a new letter or mount point is online without registering again |
+| 5. Everyday use | Downloads to a chosen volume. Stable identity on Windows and macOS. Forget this drive | A download resumes after its drive is pulled, and its files never touch the main drive first. A drive at a new letter or mount point is online without registering again. A drive that is gone for good leaves the list, nothing waits for it any more, and every file and record that is left on the main drive is kept |
 
 Phase 1 changes no existing file. Phase 3 needs phase 2, because a rebuild must
 not drop the rows of absent models. Phase 1 cannot use `PumasReadOnlyLibrary`

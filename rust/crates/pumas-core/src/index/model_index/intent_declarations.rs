@@ -215,6 +215,13 @@ impl ModelIndex {
         before_commit: impl FnOnce(&Transaction<'_>) -> Result<()>,
     ) -> Result<IntentDeclarationRecord> {
         validate_consumer_key(consumer_key)?;
+        if self.on_volume {
+            // They are kept on this computer only (ADR 0019 §2).
+            return Err(intent_validation(
+                "a library volume is open alone, and model requirements are not kept on a volume. \
+                 Open your own library to declare them",
+            ));
+        }
         let normalized = normalize_original_requirement(original_requirement)?;
         let original_json = serde_json::to_string(&normalized)?;
         let declaration_id = declaration_id(consumer_key, &original_json);

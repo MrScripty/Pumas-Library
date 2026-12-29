@@ -53,7 +53,7 @@ mod hashing;
 mod hf;
 #[cfg(test)]
 pub(crate) use hf::download_transport_builder;
-pub(crate) use hf::{DownloadInvocationContext, HF_HUB_BASE};
+pub(crate) use hf::{DownloadInvocationContext, DownloadPlace, HF_HUB_BASE};
 mod basalt_pack;
 pub(crate) use hf::FileToDownload as SelectedDownloadFile;
 pub(crate) use package_selection::is_weight_index;
@@ -107,7 +107,7 @@ pub(crate) use download_recovery::{
     DownloadDestinationRoot, DownloadRecoveryDestination, DownloadRecoveryVerification,
     RecoveryDownloadAdmission, RootExecutionGrant, VerifiedDownloadRecovery,
 };
-pub use download_store::DownloadPersistence;
+pub use download_store::{DownloadPersistence, DownloadVolume};
 pub(crate) use external_assets::get_diffusers_bundle_lookup_hints;
 pub use external_assets::{get_diffusers_component_manifest, MODEL_EXECUTION_CONTRACT_VERSION};
 pub use hashing::{compute_dual_hash, compute_fast_hash, compute_sha256, DualHash};
@@ -189,15 +189,16 @@ pub use task_signature::{
 };
 pub use types::*;
 pub use volumes::{
-    DismissFoundVolumeOutcome, FoundLeftOut, FoundModel, FoundModelFile, FoundModelFileState,
-    FoundVolume, FoundVolumeCode, FoundVolumeContents, FoundVolumeKind, FoundVolumeOwner,
-    FoundVolumeSearch, FoundVolumeSearchState, HeldBackModel, LibraryVolume, LibraryVolumeIssue,
-    LibraryVolumeIssueCode, LibraryVolumeKind, LibraryVolumeState, LibraryVolumesReport,
-    MainDriveMarker, MainDriveMarkerState, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase,
-    ModelMoveStatus, ModelPlacement, ModelPlacementState, MountSource, OpenFoundVolumeOutcome,
-    RegisterVolumeOutcome, UncheckedDrive, UnregisterVolumeOutcome, VolumeCompletion,
-    VolumeOfflineCategory, VolumeOfflineCode, VolumeRecordsChoice, VolumeRecordsOutcome,
-    VolumeRefusal, VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
+    CheckVolumeOutcome, DismissFoundVolumeOutcome, ForgetVolumeOutcome, FoundLeftOut, FoundModel,
+    FoundModelFile, FoundModelFileState, FoundVolume, FoundVolumeCode, FoundVolumeContents,
+    FoundVolumeKind, FoundVolumeOwner, FoundVolumeSearch, FoundVolumeSearchState, HeldBackModel,
+    KeptModel, LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
+    LibraryVolumeState, LibraryVolumesReport, MainDriveMarker, MainDriveMarkerState,
+    ModelMoveDirection, ModelMoveOutcome, ModelMovePhase, ModelMoveStatus, ModelPlacement,
+    ModelPlacementState, MountSource, OpenFoundVolumeOutcome, RegisterVolumeOutcome,
+    UncheckedDrive, UnregisterVolumeOutcome, VolumeCompletion, VolumeOfflineCategory,
+    VolumeOfflineCode, VolumeRecordsChoice, VolumeRecordsOutcome, VolumeRefusal, VolumeRefusalCode,
+    LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
 };
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};
 

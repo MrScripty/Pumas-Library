@@ -11,12 +11,14 @@ use super::mounts::MountList;
 use super::placement::{parse_placed_target, same_path, valid_payload_id};
 use super::registry::{marker_path, VolumeMarker};
 use super::types::{
-    FoundLeftOut, FoundModel, FoundModelFile, FoundModelFileState, FoundVolumeCode, FoundVolumeKind,
+    FoundLeftOut, FoundModel, FoundModelFile, FoundModelFileState, FoundVolumeCode,
+    FoundVolumeKind, VolumeRefusal, VolumeRefusalCode,
 };
 use super::{INDEX_FILENAME, PAYLOADS_DIR, VOLUME_LIBRARY_DIR, VOLUME_STATE_DIR};
 use crate::index::found_index::{
     read_found_index, FoundIndexAccess, FoundIndexError, FoundIndexProblem,
 };
+use crate::model_library::download_recovery::is_root_id_file;
 use crate::platform::filesystem::open_real_file;
 use std::collections::HashSet;
 use std::io::Read;
@@ -26,7 +28,10 @@ use std::time::Instant;
 /// Pumas's markers are a few hundred bytes.
 pub(super) const MAX_MARKER_BYTES: u64 = 64 * 1024;
 /// A payload record holds about 300 bytes for each file.
-const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+/// The largest other file that is read whole, of a model on a drive that is
+/// added or opened. Tokenizers take tens of megabytes.
+pub(crate) const MAX_READ_WHOLE_BYTES: u64 = 256 * 1024 * 1024;
 /// Models and files listed for one drive, together. The app takes a reply of
 /// a million JSON values, and a model is at most six of them, a file four.
 const MAX_LISTED: usize = 100_000;
@@ -700,15 +705,19 @@ impl Look<'_> {
         for entry in std::fs::read_dir(payloads).map_err(unreadable)? {
             self.deadline.check()?;
             let entry = entry.map_err(unreadable)?;
+            if is_root_id_file(&entry) {
+                continue;
+            }
             kept.file(&entry.file_name().to_string_lossy())?;
             folders.push(entry.path());
         }
         folders.sort();
-        let mut listed: HashSet<String> = contents
+        let recorded: HashSet<String> = contents
             .models
             .iter()
             .map(|model| model.model_id.clone())
             .collect();
+        let mut listed = recorded.clone();
         for folder in folders {
             self.deadline.check()?;
             let name = folder
@@ -717,6 +726,17 @@ impl Look<'_> {
                 .unwrap_or_default();
             match self.payload(payloads, &name, volume_id, &mut contents.kept) {
                 Ok(model) if listed.insert(model.model_id.clone()) => contents.models.push(model),
+                Ok(model) if recorded.contains(&model.model_id) => contents.leave_out(
+                    &name,
+                    LookRefusal::new(
+                        FoundVolumeCode::MarkerDamaged,
+                        format!(
+                            "the library it belongs to has not finished giving {} its folder \
+                             here. Open that library once while the drive is connected",
+                            model.model_id
+                        ),
+                    ),
+                ),
                 Ok(model) => contents.leave_out(
                     &name,
                     LookRefusal::new(
@@ -752,8 +772,13 @@ impl Look<'_> {
         };
         let folder = folder.ok_or_else(|| damaged("it is not a folder Pumas makes".into()))?;
         let record = folder.join(PAYLOAD_RECORD);
-        let bytes = read_small_file(&record, MAX_RECORD_BYTES)?
-            .ok_or_else(|| damaged(format!("its record {PAYLOAD_RECORD} is missing")))?;
+        let bytes = read_small_file(&record, MAX_RECORD_BYTES)?.ok_or_else(|| {
+            // The record is written last.
+            LookRefusal::new(
+                FoundVolumeCode::Empty,
+                "a download or a copy to it is not finished",
+            )
+        })?;
         let manifest: PayloadManifest = serde_json::from_slice(&bytes)
             .map_err(|error| damaged(format!("its record cannot be read: {error}")))?;
         if manifest.version > MANIFEST_VERSION {
@@ -856,6 +881,40 @@ impl Contents {
     }
 }
 
+/// Why the volume in `root` cannot be locked alone. Another Pumas holds it,
+/// and what it may be doing there is told.
+pub(crate) fn drive_in_use(root: &Path, shown: &str) -> VolumeRefusal {
+    let why = match unfinished_download(root) {
+        Some(repo) => format!(
+            "another Pumas is using {shown}. A download of {repo} to it is not finished: pause \
+             that download there, or wait until it is finished, then try again"
+        ),
+        None => format!("another Pumas is using {shown}. Try again when it is closed"),
+    };
+    VolumeRefusal::new(VolumeRefusalCode::VolumeInUse, why)
+}
+
+/// What a download that is not finished on the volume in `root` brings, from
+/// the note it keeps in its folder.
+fn unfinished_download(root: &Path) -> Option<String> {
+    let until = Instant::now() + std::time::Duration::from_secs(1);
+    let payloads = root.join(VOLUME_STATE_DIR).join(PAYLOADS_DIR);
+    if !std::fs::symlink_metadata(&payloads).ok()?.is_dir() {
+        return None;
+    }
+    std::fs::read_dir(payloads)
+        .ok()?
+        .take_while(|_| Instant::now() < until)
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .find_map(|entry| {
+            let note = entry.path().join(".pumas_download");
+            let bytes = read_small_file(&note, MAX_RECORD_BYTES).ok()??;
+            let note: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            Some(shown(note.get("repo_id")?.as_str()?))
+        })
+}
+
 /// Refusals about the drive or its size end the look; the others are about
 /// one model.
 fn stops_the_look(refusal: &LookRefusal) -> bool {
@@ -938,6 +997,16 @@ fn leads_to_another_volume(target: &Path) -> bool {
             .any(|(first, second)| {
                 first.as_os_str() == VOLUME_STATE_DIR && second.as_os_str() == VOLUME_LIBRARY_DIR
             })
+}
+
+/// Where a file is that the records of the model in `model_dir` name. `None`
+/// when the name leads out of the folder: the records may come with a drive
+/// from anyone.
+pub(crate) fn recorded_file(model_dir: &Path, name: &str) -> Option<PathBuf> {
+    // Windows writes `\` between names.
+    let steps = name.replace('\\', "/");
+    let steps = plain_path(&steps).ok()?;
+    Some(model_dir.join(steps.iter().collect::<PathBuf>()))
 }
 
 /// The steps of a plain relative path with `/` between names, or why it is
@@ -1084,7 +1153,7 @@ fn in_use() -> LookRefusal {
 }
 
 /// A file of at most `limit` bytes; `None` when it is not there.
-pub(super) fn read_small_file(path: &Path, limit: u64) -> Looked<Option<Vec<u8>>> {
+pub(crate) fn read_small_file(path: &Path, limit: u64) -> Looked<Option<Vec<u8>>> {
     let too_large = || {
         LookRefusal::new(
             FoundVolumeCode::TooLarge,
@@ -1120,7 +1189,7 @@ pub(super) fn read_small_file(path: &Path, limit: u64) -> Looked<Option<Vec<u8>>
 /// databases. Pumas never makes one, and SQLite would open, and could
 /// delete, whatever file it names on this computer. The name is followed by
 /// its length, a checksum and these 8 bytes at the end of the journal.
-fn refuse_shared_journal(path: &Path) -> Looked<()> {
+pub(crate) fn refuse_shared_journal(path: &Path) -> Looked<()> {
     use std::io::{Seek, SeekFrom};
     const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
     let mut end = [0_u8; 8];

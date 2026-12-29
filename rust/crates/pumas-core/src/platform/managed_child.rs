@@ -1,7 +1,9 @@
 //! Generation-owned child supervision for managed Torch operations.
 //!
 //! Unix children lead a private process group. Windows children are admitted
-//! suspended to a retained kill-on-close Job before their first instruction.
+//! suspended to a retained kill-on-close Job before their first instruction,
+//! and are created in a Job that ends with Pumas, so that one that has not
+//! been admitted yet ends too.
 
 use crate::models::RuntimeEndpointUrl;
 use std::io;
@@ -799,10 +801,11 @@ mod windows {
         AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
         JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
         TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
     };
     use windows_sys::Win32::System::Threading::{
-        OpenThread, ResumeThread, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
+        GetCurrentProcess, OpenThread, ResumeThread, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
     };
 
     fn checked_tcp_row_count(
@@ -864,6 +867,132 @@ mod windows {
         }
     }
 
+    /// A new Job with `limits`, whose handle no child inherits.
+    #[allow(unsafe_code)]
+    fn new_job(limits: JOB_OBJECT_LIMIT) -> io::Result<OwnedHandle> {
+        // SAFETY: null security attributes and a null name are documented
+        // valid arguments; the call borrows no Rust memory.
+        let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw_job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw_job` is a fresh, non-null Job handle that nothing else
+        // owns; OwnedHandle closes it exactly once.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw_job) };
+        limit_job(&job, limits)?;
+        Ok(job)
+    }
+
+    #[allow(unsafe_code)]
+    fn limit_job(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
+        // SAFETY: JOBOBJECT_EXTENDED_LIMIT_INFORMATION is a plain C struct of
+        // integers for which all-zero bytes are a valid value.
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
+        limits.BasicLimitInformation.LimitFlags = flags;
+        // SAFETY: `job` borrows a live Job handle; the pointer and size
+        // describe `limits`, which outlives the call and is only read.
+        if unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// The Job this process is in itself, so that Windows creates managed
+    /// children in it. This process holds its only handle, never closes it
+    /// and passes it to nobody: Windows closes it when this process ends, in
+    /// whatever way, and then ends what is still in the Job. Each managed
+    /// child's own Job is nested in it.
+    ///
+    /// Without it, a Pumas that ends between creating a child and admitting
+    /// it to its own Job would leave that child suspended for good. Naming
+    /// the child's own Job at its creation (`PROC_THREAD_ATTRIBUTE_JOB_LIST`)
+    /// would do the same, but std offers no stable way to pass it.
+    ///
+    /// Other children of this process, such as a browser opened for the user,
+    /// stay out of it (`SILENT_BREAKAWAY`) except while a managed child is
+    /// being created ([`BornInOwnJob`]).
+    fn own_job() -> Option<&'static OwnedHandle> {
+        static OWN_JOB: std::sync::OnceLock<Option<OwnedHandle>> = std::sync::OnceLock::new();
+        OWN_JOB
+            .get_or_init(|| match enter_own_job() {
+                Ok(job) => Some(job),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "Pumas could not enter a Job of its own; a runtime or connector would be left suspended if Pumas ended at the moment it starts one"
+                    );
+                    None
+                }
+            })
+            .as_ref()
+    }
+
+    /// A child that asks to leave the Job (`CREATE_BREAKAWAY_FROM_JOB`) still
+    /// may, as before Pumas was in one.
+    const CHILDREN_JOIN: JOB_OBJECT_LIMIT =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    const OTHERS_STAY_OUT: JOB_OBJECT_LIMIT = CHILDREN_JOIN | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+
+    #[allow(unsafe_code)]
+    fn enter_own_job() -> io::Result<OwnedHandle> {
+        let job = new_job(OTHERS_STAY_OUT)?;
+        // SAFETY: `job` owns a live Job handle, and GetCurrentProcess returns
+        // a pseudo handle that is always valid and needs no closing.
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) } == 0 {
+            // Closing the Job ends nothing: this process is not in it.
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+
+    /// While it lives, children of this process are created in its own Job.
+    /// Hold it under [`CREATION`] and for the creation only: a child that is
+    /// not managed and starts meanwhile would end with Pumas as well.
+    struct BornInOwnJob(&'static OwnedHandle);
+
+    impl BornInOwnJob {
+        fn begin() -> Option<Self> {
+            let job = own_job()?;
+            match limit_job(job, CHILDREN_JOIN) {
+                Ok(()) => Some(Self(job)),
+                Err(error) => {
+                    tracing::warn!(%error, "a child is not created in Pumas's own Job");
+                    None
+                }
+            }
+        }
+    }
+
+    impl Drop for BornInOwnJob {
+        fn drop(&mut self) {
+            if let Err(error) = limit_job(self.0, OTHERS_STAY_OUT) {
+                tracing::warn!(%error, "every child of Pumas now ends with Pumas");
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[allow(unsafe_code)]
+    pub(super) fn in_own_job(process: &impl AsRawHandle) -> bool {
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        let job = own_job().expect("this process has a Job of its own");
+        let mut member = 0;
+        // SAFETY: both handles are live for the call and `member` is a
+        // writable BOOL.
+        let asked =
+            unsafe { IsProcessInJob(process.as_raw_handle(), job.as_raw_handle(), &mut member) };
+        assert_ne!(asked, 0, "{}", io::Error::last_os_error());
+        member != 0
+    }
+
     #[allow(unsafe_code)]
     pub(super) fn spawn(
         command: &mut Command,
@@ -874,44 +1003,31 @@ mod windows {
         use std::os::windows::process::CommandExt;
         // The child cannot execute or create descendants before Job admission.
         command.creation_flags(CREATE_SUSPENDED | creation_flags);
-        // SAFETY: null security attributes and a null name are documented
-        // valid arguments; the call borrows no Rust memory.
-        let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if raw_job.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `raw_job` is a fresh, non-null Job handle that nothing else
-        // owns; OwnedHandle closes it exactly once.
-        let job = std::sync::Arc::new(unsafe { OwnedHandle::from_raw_handle(raw_job) });
-        // SAFETY: JOBOBJECT_EXTENDED_LIMIT_INFORMATION is a plain C struct of
-        // integers for which all-zero bytes are a valid value.
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: `raw_job` is live (owned by `job`); the pointer and size
-        // describe `limits`, which outlives the call and is only read.
-        if unsafe {
-            SetInformationJobObject(
-                raw_job,
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
+        let job = std::sync::Arc::new(new_job(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?);
         let mut child = {
             let _creating = CREATION
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let marked = InheritedForCreation::mark(inherit)?;
+            let born = BornInOwnJob::begin();
             let spawned = command.spawn();
+            drop(born);
             drop(marked);
             spawned?
         };
+        #[cfg(test)]
+        if command
+            .get_envs()
+            .any(|(key, _)| key == "PUMAS_TEST_HOLD_BEFORE_ADMISSION")
+        {
+            println!("suspended-pid={}", child.id());
+            loop {
+                std::thread::park();
+            }
+        }
         // SAFETY: both handles are live: `job` owns the Job and `child` owns
         // the suspended process handle for the duration of the call.
-        if unsafe { AssignProcessToJobObject(raw_job, child.as_raw_handle()) } == 0 {
+        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
             let error = io::Error::last_os_error();
             // Still suspended: no child code or descendant could have run.
             let _ = child.kill();
@@ -1629,16 +1745,59 @@ mod unix_tests {
     }
 }
 
+/// Watching a process that another one started, for the tests that end that
+/// other one.
 #[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
+#[allow(unsafe_code)]
+pub(crate) mod windows_watch {
+    use super::Duration;
     use std::io::BufRead;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
+
+    /// The PID that a fixture writes after `label`.
+    pub(crate) fn reported_pid(output: impl std::io::Read, label: &str) -> u32 {
+        std::io::BufReader::new(output)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| line.split_once(label)?.1.trim().parse().ok())
+            .unwrap_or_else(|| panic!("the fixture ended without writing {label}"))
+    }
+
+    /// The running process `pid`. The handle names the same process even
+    /// after its PID is used again.
+    pub(crate) fn open(pid: u32) -> OwnedHandle {
+        // SAFETY: OpenProcess takes only integer arguments; a null result is
+        // checked before use.
+        let process = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        assert!(!process.is_null(), "{}", std::io::Error::last_os_error());
+        // SAFETY: OpenProcess returned an owned handle, and OwnedHandle closes
+        // it once.
+        unsafe { OwnedHandle::from_raw_handle(process) }
+    }
+
+    pub(crate) fn ended_within(process: &OwnedHandle, wait: Duration) -> bool {
+        let wait = u32::try_from(wait.as_millis()).unwrap();
+        // SAFETY: OwnedHandle keeps the process handle live through this wait.
+        unsafe { WaitForSingleObject(process.as_raw_handle(), wait) == WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::windows_watch::{ended_within, open, reported_pid};
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 
     #[test]
     fn failed_resume_parks_suspended_job_for_bounded_retry() {
@@ -1674,7 +1833,8 @@ mod windows_tests {
     }
 
     /// Does nothing in an ordinary run. As `parent`, starts a descendant and
-    /// reports its PID; either role then stays until its Job is terminated.
+    /// reports its PID; as `held`, starts a managed child but never admits it
+    /// to its Job. Every role then stays until it is ended.
     #[test]
     fn descendant_fixture() {
         let Ok(role) = std::env::var(FIXTURE_ROLE) else {
@@ -1686,6 +1846,11 @@ mod windows_tests {
                 .spawn()
                 .unwrap();
             println!("{DESCENDANT_REPORT}{}", descendant.id());
+        }
+        if role == "held" {
+            let mut command = fixture_command("descendant");
+            command.env("PUMAS_TEST_HOLD_BEFORE_ADMISSION", "1");
+            let _ = ManagedChild::spawn(&mut command, ManagedChildCustodySlot::new());
         }
         std::thread::sleep(Duration::from_secs(60));
     }
@@ -1701,26 +1866,8 @@ mod windows_tests {
         // Only the fixture processes hold the pipe now, so this wait ends with the PID
         // or with the fixture itself, however slow the machine is.
         drop(command);
-        let descendant = std::io::BufReader::new(reported)
-            .lines()
-            .map_while(Result::ok)
-            .find_map(|line| {
-                let (_, pid) = line.split_once(DESCENDANT_REPORT)?;
-                pid.trim().parse::<u32>().ok()
-            })
-            .expect("the fixture ended without starting its descendant");
-        // SAFETY: The descendant PID came from the launched fixture; OpenProcess
-        // returns a handle owned by this test when it succeeds.
-        let process = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                0,
-                descendant,
-            )
-        };
-        assert!(!process.is_null());
-        // SAFETY: OpenProcess returned an owned handle, and OwnedHandle closes it once.
-        let process = unsafe { OwnedHandle::from_raw_handle(process) };
+        let descendant = reported_pid(reported, DESCENDANT_REPORT);
+        let process = open(descendant);
         let mut member = 0;
         assert_ne!(
             // SAFETY: Both process and Job handles are live, and member is a
@@ -1740,11 +1887,49 @@ mod windows_tests {
         // Drain completes when the Job reports no active processes; Windows can
         // drop the Job count shortly before the terminated process object is
         // signaled, so allow a bounded wait rather than polling it once.
-        assert_eq!(
-            // SAFETY: OwnedHandle keeps the process handle live through this wait.
-            unsafe { WaitForSingleObject(process.as_raw_handle(), 5_000) },
-            WAIT_OBJECT_0
-        );
+        assert!(ended_within(&process, Duration::from_secs(5)));
         assert!(!windows::terminate_and_has_members(&child.job).unwrap());
+    }
+
+    /// Issue #504: Pumas ends after it created a child and before it admitted
+    /// the child to its Job.
+    #[test]
+    fn a_child_not_admitted_yet_ends_with_pumas() {
+        let (reported, report) = std::io::pipe().unwrap();
+        let mut command = fixture_command("held");
+        command.stdout(report);
+        let mut pumas = command.spawn().unwrap();
+        drop(command);
+        let child = open(reported_pid(reported, "suspended-pid="));
+        assert!(!ended_within(&child, Duration::from_millis(200)));
+        pumas.kill().unwrap();
+        pumas.wait().unwrap();
+        assert!(ended_within(&child, Duration::from_secs(10)));
+    }
+
+    /// Only managed children end with Pumas: not, say, a browser it opened.
+    #[test]
+    fn only_managed_children_are_created_in_pumas_own_job() {
+        let mut command = fixture_command("descendant");
+        command.stdout(std::process::Stdio::null());
+        let mut managed =
+            ManagedChild::spawn(&mut command, ManagedChildCustodySlot::new()).unwrap();
+        assert!(windows::in_own_job(managed.child.as_ref().unwrap()));
+        // Another test may create a managed child at this very moment, and
+        // this one then joins as well, so it has more than one try.
+        let stays_out = (0..5).any(|_| {
+            let mut other = fixture_command("descendant")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let stays_out = !windows::in_own_job(&other);
+            other.kill().unwrap();
+            other.wait().unwrap();
+            stays_out
+        });
+        assert!(stays_out);
+        managed
+            .terminate_and_drain(Duration::from_secs(10))
+            .unwrap();
     }
 }

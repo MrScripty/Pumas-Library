@@ -12,7 +12,8 @@ mod atomicity_tests;
 mod governance;
 mod homes;
 pub(crate) use homes::{
-    portable_metadata, volume_index_problem, HomeVolumes, ModelHome, ModelRecords, VolumeIndex,
+    is_volume_index, located_path, portable_metadata, volume_index_problem, HomeVolumes, ModelHome,
+    ModelRecords, VolumeIndex,
 };
 mod intent_declarations;
 mod metadata_overlays;
@@ -331,7 +332,7 @@ impl ModelIndex {
         Self::ensure_intent_schema(&mut conn)?;
         Self::guard_person_records(&conn)?;
         if identity == IndexSchemaIdentity::WithHomes {
-            Self::watch_home_records(&conn)?;
+            Self::watch_home_records(&conn, on_volume)?;
         }
 
         Ok(Self {
@@ -499,6 +500,13 @@ impl ModelIndex {
         conn: &Connection,
         record: &ModelRecord,
     ) -> Result<(bool, Option<i64>)> {
+        let kept;
+        let record = if self.on_volume {
+            kept = homes::portable(record.clone());
+            &kept
+        } else {
+            record
+        };
         let (existing, arrival) = match conn
             .query_row(
                 "SELECT id, path, cleaned_name, official_name, model_type,
@@ -612,7 +620,7 @@ impl ModelIndex {
         })?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(expected) = expected {
-            let current = Self::projection_row(&tx, old_id)?;
+            let current = Self::projection_row(&tx, old_id)?.map(|row| self.locate(row));
             if serde_json::to_value(&current)? != serde_json::to_value(Some(expected))? {
                 return Err(PumasError::Validation { field: "import_publication".into(), message: "Source publication index changed during its owned move; retained destination requires diagnosis".into() });
             }
@@ -822,8 +830,7 @@ impl ModelIndex {
             }
             Self::row_to_record(row)
         })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        rows.map(|row| Ok(self.locate(row?))).collect()
     }
 
     /// Every model whose metadata records one of `repo_ids` as its source
@@ -849,8 +856,7 @@ impl ModelIndex {
             rusqlite::params_from_iter(lowered.iter()),
             Self::row_to_record,
         )?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        rows.map(|row| Ok(self.locate(row?))).collect()
     }
 
     /// Return every model in stable order without applying a pagination cap.

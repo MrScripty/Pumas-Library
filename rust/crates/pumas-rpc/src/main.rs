@@ -193,6 +193,13 @@ struct Args {
     /// Launcher root directory (defaults to current directory's parent)
     #[arg(long)]
     launcher_root: Option<PathBuf>,
+
+    /// Open the library volume in this folder, the one that holds
+    /// `.pumas-volume`, without the library it belongs to. Settings, runtimes
+    /// and secrets stay those of the launcher root, whose own library is not
+    /// opened.
+    #[arg(long, requires = "launcher_root", conflicts_with_all = ["build_info", "discover_local", "describe_local_http", "attach_or_start_local_http", "retain_local_http_owner", "migrate_download_store_offline", "release_stale_instance"])]
+    library_volume: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {

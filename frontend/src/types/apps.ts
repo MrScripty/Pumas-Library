@@ -66,6 +66,8 @@ export interface ModelInfo {
   downloadSpeed?: number;
   /** Non-fatal events the download reported, such as a file fetched whole. */
   downloadNotices?: string[];
+  /** Why the download waits for the drive it goes to. */
+  downloadWaitingForVolume?: string;
   wasDequantized?: boolean;
   convertedFrom?: string;
   repoId?: string;

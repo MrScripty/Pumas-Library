@@ -450,6 +450,10 @@ pub(crate) async fn start_server_with_startup(
     let shutdown_signal = shutdown_request.signal.clone();
     #[cfg(feature = "s3")]
     let (s3_imports, s3_jobs) = crate::s3_imports::S3Imports::channel();
+    #[cfg(feature = "s3")]
+    if let Some(reason) = api.model_library().open_alone_reason() {
+        s3_imports.refuse(reason);
+    }
     let state = Arc::new(AppState {
         #[cfg(feature = "s3")]
         s3_imports,

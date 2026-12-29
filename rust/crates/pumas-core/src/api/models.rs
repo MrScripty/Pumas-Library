@@ -1378,6 +1378,20 @@ impl PumasApi {
             .await
     }
 
+    /// Whether the volume in `folder` can be opened by itself with
+    /// [`crate::PumasApiBuilder::with_library_volume`], or why not. Nothing on
+    /// the drive is changed.
+    pub async fn check_library_volume(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<model_library::CheckVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .check_library_volume(folder)
+            .await
+    }
+
     /// Remove a volume registration; refused while any model uses it.
     pub async fn unregister_library_volume(
         &self,
@@ -1387,6 +1401,26 @@ impl PumasApi {
         self.primary()
             .model_library
             .unregister_library_volume(volume_id)
+            .await
+    }
+
+    /// Forget a volume whose drive is not coming back: its models leave the
+    /// library, and nothing on the drive is touched. Without `confirmation`,
+    /// or with one for another state than now, nothing changes and the answer
+    /// says what would happen. Refused while the drive is connected.
+    pub async fn forget_library_volume(
+        &self,
+        volume_id: &str,
+        confirmation: Option<String>,
+    ) -> Result<model_library::ForgetVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .forget_library_volume_with(volume_id, confirmation, |model_id, forgotten| async move {
+                self.primary()
+                    .delete_library_model_forgetting(&model_id, Some(forgotten))
+                    .await
+            })
             .await
     }
 

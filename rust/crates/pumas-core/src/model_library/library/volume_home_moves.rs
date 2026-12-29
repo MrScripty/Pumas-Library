@@ -5,15 +5,75 @@
 //! folder into, or out of, the volume's `library/`. Before it the main drive
 //! has everything; after it the volume has. Each step can be repeated, and
 //! where the folder is tells recovery which way to go.
-use super::volume_homes::is_volume_refusal;
+use super::volume_homes::{is_volume_refusal, DELETED};
 use super::*;
 use crate::index::{ModelHome, ModelRecords, VolumeIndex};
 use crate::model_library::volumes::homes::{
-    complete, copy_file, make_parents, rename_folder, replaced_dir, same_content, settle,
-    InPlaceOf, Use,
+    self, complete, copy_file, keep_records, look, make_parents, rename_folder, replaced_dir,
+    same_content, settle, stamp, InPlaceOf, Look, Use,
 };
 
 impl ModelLibrary {
+    /// With a drive open by itself, a model that is deleted leaves its folder
+    /// in one step, before its records are removed. The files would otherwise
+    /// bring the model back, without what only the records had, when the drive
+    /// is pulled out in between. `None` when the main library is open.
+    pub(in crate::model_library::library) fn set_deleted_model_aside(
+        &self,
+        model_id: &str,
+    ) -> Result<Option<PathBuf>> {
+        let Some(alone) = &self.volumes.alone else {
+            return Ok(None);
+        };
+        alone.require_in_place()?;
+        let staging = alone.root().join(VOLUME_STATE_DIR).join(STAGING_DIR);
+        std::fs::create_dir_all(&staging)
+            .map_err(|error| PumasError::io_with_path(error, &staging))?;
+        let aside = staging.join(format!("{DELETED}{}", uuid::Uuid::new_v4()));
+        let folder = self.library_root.join(model_id);
+        self.notify_owned_model_write(&folder);
+        if let Err(error) = rename_folder(&folder, &aside) {
+            // It may have been renamed, and only syncing that failed.
+            if aside.is_dir() {
+                self.put_deleted_model_back(model_id, &aside)?;
+            }
+            return Err(error);
+        }
+        self.volumes.stop("delete alone: set aside")?;
+        Ok(Some(aside))
+    }
+
+    /// The records of the model stay, so its folder comes back.
+    pub(in crate::model_library::library) fn put_deleted_model_back(
+        &self,
+        model_id: &str,
+        aside: &Path,
+    ) -> Result<()> {
+        let folder = self.library_root.join(model_id);
+        self.notify_owned_model_write(&folder);
+        match rename_folder(aside, &folder) {
+            Err(error) if aside.is_dir() => Err(PumasError::Other(format!(
+                "{model_id} was not deleted, and its files are in {}: {error}",
+                aside.display()
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Remove what [`Self::set_deleted_model_aside`] put aside.
+    pub(in crate::model_library::library) fn remove_deleted_model(
+        &self,
+        model_id: &str,
+        aside: &Path,
+    ) -> Result<()> {
+        self.volumes.stop("delete alone: records removed")?;
+        std::fs::remove_dir_all(aside).map_err(|error| PumasError::io_with_path(error, aside))?;
+        if let Some(alone) = &self.volumes.alone {
+            homes::remove_empty_parents(alone.root(), model_id);
+        }
+        Ok(())
+    }
+
     /// Complete the verified copies in `staging` with the small files and
     /// records, and make the folder the model's home. The caller holds the
     /// library's switch and `homes_lock`.
@@ -67,6 +127,7 @@ impl ModelLibrary {
             .registry()
             .find(&journal.volume_id)?
             .ok_or_else(|| PumasError::Other("the volume is no longer registered".into()))?;
+        let _drive = self.volumes.hold_drive(&root)?;
         let library = self.open_volume_library(&volume, &root)?;
         if let Some(refusal) = self.home_is_taken(&model_id, &volume.label, &root)? {
             return Err(PumasError::Validation {
@@ -75,7 +136,7 @@ impl ModelLibrary {
             });
         }
         let mut settled = Settled::default();
-        complete(&journal.model_dir, staging, &mut settled)?;
+        complete(&journal.model_dir, staging, &mut settled, None)?;
         self.write_home_details(&model_id, &journal.model_dir, staging)?;
         settled.write(&self.library_root, &journal.payload_id)?;
         sync_tree(staging)?;
@@ -84,8 +145,12 @@ impl ModelLibrary {
         journal.phase = JournalPhase::Switching;
         self.volumes.journals.write(journal)?;
         self.volumes.stop("move out: switch recorded")?;
-        self.index
-            .copy_records_to(&model_id, &journal.volume_id, &library)?;
+        journal.records = Some(self.index.copy_records_to(
+            &model_id,
+            &journal.volume_id,
+            &library,
+        )?);
+        self.volumes.journals.write(journal)?;
         self.volumes.stop("move out: records copied")?;
         make_parents(&root, &model_id)?;
         rename_folder(staging, &journal.copy_dir())?;
@@ -119,6 +184,11 @@ impl ModelLibrary {
                 payload_id: Some(journal.payload_id.clone()),
             },
             library,
+            journal.records.as_deref(),
+            |mine| {
+                let aside = replaced_dir(&self.library_root, &journal.model_id);
+                keep_records(&aside, mine)
+            },
             |record, stored| self.write_details(record, stored),
         )?;
         if let Err(error) =
@@ -231,7 +301,6 @@ impl ModelLibrary {
         let folder = home_dir(root, &journal.model_id);
         // Without the folder, a person has finished this.
         if folder.is_dir() {
-            self.require_moved_back(journal, &folder)?;
             // The drive may have been elsewhere since the switch.
             let here = MoveJournal {
                 volume_root: root.to_path_buf(),
@@ -239,8 +308,16 @@ impl ModelLibrary {
             };
             self.read_changed_home(&here, ModelRecords::holds)
                 .map_err(|error| {
+                    let only_there: String = ModelFiles::read(&folder)
+                        .map(|files| files.regular)
+                        .unwrap_or_default()
+                        .into_keys()
+                        .filter(|file| std::fs::symlink_metadata(main.join(file)).is_err())
+                        .map(|file| format!(" {} is only there.", file.display()))
+                        .collect();
                     PumasError::Other(format!(
-                        "{error}. Delete {} to keep the ones of the library",
+                        "{error}.{only_there} Copy what you still need from {}, then delete that \
+                         folder to keep the records of the library",
                         folder.display()
                     ))
                 })?;
@@ -252,35 +329,24 @@ impl ModelLibrary {
                     journal.model_id
                 )));
             }
-            let there = ModelFiles::read(&folder)
-                .map_err(|error| PumasError::io_with_path(error, &folder))?;
-            let unknown = there
-                .foreign
-                .iter()
-                .chain(there.placed.keys())
-                .next()
-                .map(|file| file.display().to_string())
-                .or_else(|| {
-                    there
-                        .unfinished
-                        .then(|| "an unfinished download".to_string())
-                });
-            if let Some(unknown) = unknown {
-                return Err(PumasError::Other(format!(
-                    "{} holds {unknown}, which Pumas cannot copy, so the folder is kept",
-                    folder.display()
-                )));
-            }
-            for relative in there
-                .regular
-                .iter()
-                .filter_map(|(file, weight)| weight.then_some(file))
-            {
+            let mut as_read = AsRead::of(journal, &folder, weights(&only_known_files(&folder)?));
+            // This may read the weights, so it comes after what a person has
+            // to settle first.
+            self.require_moved_back(journal, &folder)?;
+            // A person may have put a file there meanwhile.
+            let there = only_known_files(&folder)?;
+            as_read.add(main, &folder, weights(&there));
+            self.volumes.stop("move back: home listed")?;
+            for relative in weights(&there) {
                 let here = main.join(relative);
                 let regular =
                     std::fs::symlink_metadata(&here).is_ok_and(|metadata| metadata.is_file());
                 if !regular {
-                    copy_file(&folder, main, relative, InPlaceOf::Link)?;
+                    let copied = copy_file(&folder, main, relative, InPlaceOf::Link)?;
+                    if stamp(&here)? != copied {
+                        return Err(changed_meanwhile(&here, &folder));
+                    }
+                    as_read.written(here);
                 } else if !journal
                     .files
                     .iter()
@@ -304,6 +370,9 @@ impl ModelLibrary {
             if let Some(relative) = settling.conflicting.first() {
                 return Err(PumasError::Other(two_versions(relative, &journal.model_id)));
             }
+            self.volumes.stop("move back: files settled")?;
+            // Copying and comparing took time too.
+            let there = only_known_files(&folder)?;
             let mine =
                 ModelFiles::read(main).map_err(|error| PumasError::io_with_path(error, main))?;
             if let Some(missing) = there
@@ -315,6 +384,14 @@ impl ModelLibrary {
                     "{} is not in the library yet, so the copy on the volume is kept",
                     missing.display()
                 )));
+            }
+            as_read.require_unchanged(&folder, weights(&there))?;
+            let written = there
+                .regular
+                .iter()
+                .find(|(file, weight)| !**weight && !settled.left_at_home(file, &folder));
+            if let Some((file, _)) = written {
+                return Err(changed_meanwhile(&folder.join(file), &folder));
             }
         }
         self.volumes.stop("move back: files complete")?;
@@ -328,4 +405,109 @@ pub(super) fn two_versions(relative: &Path, model_id: &str) -> String {
          rename the one you do not want, so that no version is lost",
         relative.display()
     )
+}
+
+/// Files of a move back on both sides, as they were before they were read.
+/// Reading weights takes long, and a person may put another version in place of
+/// one that was read already.
+pub(super) struct AsRead(BTreeMap<PathBuf, Option<Look>>);
+
+impl AsRead {
+    /// Those of `journal`, and the ones `there`, in the copy in `folder`.
+    pub(super) fn of<'a>(
+        journal: &MoveJournal,
+        folder: &Path,
+        there: impl Iterator<Item = &'a PathBuf>,
+    ) -> Self {
+        let mut read = Self(BTreeMap::new());
+        for file in &journal.files {
+            read.look_at(journal.model_dir.join(&file.relative));
+            read.look_at(folder.join(file.there()));
+        }
+        read.add(&journal.model_dir, folder, there);
+        read
+    }
+
+    /// Add those that were not there before.
+    fn add<'a>(&mut self, main: &Path, folder: &Path, there: impl Iterator<Item = &'a PathBuf>) {
+        for relative in there {
+            self.look_at(main.join(relative));
+            self.look_at(folder.join(relative));
+        }
+    }
+
+    fn look_at(&mut self, path: PathBuf) {
+        if !self.0.contains_key(&path) {
+            self.written(path);
+        }
+    }
+
+    /// Pumas has just written the file at `path`.
+    fn written(&mut self, path: PathBuf) {
+        let now = look(&path);
+        self.0.insert(path, now);
+    }
+
+    /// Fail when a file is another one than before, or one of `there`, which
+    /// the copy in `folder` has now, was not looked at.
+    pub(super) fn require_unchanged<'a>(
+        &self,
+        folder: &Path,
+        mut there: impl Iterator<Item = &'a PathBuf>,
+    ) -> Result<()> {
+        let changed = self
+            .0
+            .iter()
+            .find(|(path, before)| look(path) != **before)
+            .map(|(path, _)| path.clone())
+            .or_else(|| {
+                there
+                    .find(|relative| !self.0.contains_key(&folder.join(relative)))
+                    .map(|relative| folder.join(relative))
+            });
+        match changed {
+            Some(path) => Err(changed_meanwhile(&path, folder)),
+            None => Ok(()),
+        }
+    }
+}
+
+pub(super) fn changed_meanwhile(path: &Path, folder: &Path) -> PumasError {
+    PumasError::Other(format!(
+        "{} was changed while Pumas compared the files, so {} is kept until they are compared \
+         again",
+        path.display(),
+        folder.display()
+    ))
+}
+
+fn weights(files: &ModelFiles) -> impl Iterator<Item = &PathBuf> {
+    files
+        .regular
+        .iter()
+        .filter_map(|(file, weight)| weight.then_some(file))
+}
+
+/// The files of the home in `folder`. Fail when Pumas cannot copy one.
+fn only_known_files(folder: &Path) -> Result<ModelFiles> {
+    let files =
+        ModelFiles::read(folder).map_err(|error| PumasError::io_with_path(error, folder))?;
+    let unknown = files
+        .foreign
+        .iter()
+        .chain(files.placed.keys())
+        .next()
+        .map(|file| file.display().to_string())
+        .or_else(|| {
+            files
+                .unfinished
+                .then(|| "an unfinished download".to_string())
+        });
+    match unknown {
+        Some(unknown) => Err(PumasError::Other(format!(
+            "{} holds {unknown}, which Pumas cannot copy, so the folder is kept",
+            folder.display()
+        ))),
+        None => Ok(files),
+    }
 }

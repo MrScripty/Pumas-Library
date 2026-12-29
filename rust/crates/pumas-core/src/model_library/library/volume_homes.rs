@@ -9,28 +9,32 @@ use super::*;
 use crate::index::{
     found_index, portable_metadata, volume_index_problem, HomeVolumes, ModelHome, VolumeIndex,
 };
+use crate::model_library::download_recovery::remove_empty_root;
+use crate::model_library::volumes::drive_lock::{DriveLock, DriveLockError};
 use crate::model_library::volumes::filesystem::FilesystemFacts;
 use crate::model_library::volumes::homes::{
     self, copy_file, folders, home_of_links, settle, write_json, InPlaceOf, ModelFiles, Settled,
-    Settling, Use, METADATA,
+    Settling, Use, DATABASE_BYTES, METADATA,
 };
-use crate::model_library::volumes::look::plain_path;
+use crate::model_library::volumes::look::{plain_path, read_small_file, MAX_RECORD_BYTES};
 use crate::model_library::volumes::placement::{home_dir, volume_library};
 use crate::model_library::volumes::{
     VolumeRecordsChoice, VolumeRecordsOutcome, INDEX_FILENAME, LIBRARY_STATE_DIR,
-    VOLUME_LIBRARY_DIR,
 };
 
 /// The copy of the library's database from before it could name homes on
 /// other volumes, under [`LIBRARY_STATE_DIR`]. Older releases can open it.
 pub(crate) const INDEX_BACKUP: &str = "models-before-0.10.0.db";
 
+/// How long reading a volume waits for another Pumas that opens or marks it.
+const LOCK_PATIENCE: Duration = Duration::from_secs(5);
+
 /// When models that could not be completed are tried again, besides whenever
 /// a drive comes or leaves.
 const TRY_AGAIN: Duration = Duration::from_secs(10 * 60);
 
-/// Room that a change of a volume's database needs.
-pub(super) const DATABASE_BYTES: u64 = 1 << 20;
+/// When a volume that another Pumas has open is asked again.
+const IN_USE_AGAIN: Duration = Duration::from_secs(30);
 
 /// What reading a connected volume found.
 #[derive(Debug, Clone, Default)]
@@ -66,6 +70,21 @@ fn added_staging(root: &Path, payload_id: &str) -> PathBuf {
 
 /// Starts the names of those folders.
 pub(super) const ADDED: &str = "added-";
+
+/// Starts the names of the folders in which a model waits to be removed that
+/// is deleted while its drive is open by itself.
+pub(super) const DELETED: &str = "deleted-";
+
+/// The model whose files are in `folder`, one of those, as its details say.
+pub(super) fn deleted_model(folder: &Path) -> Option<String> {
+    let name = folder.file_name()?.to_str()?;
+    name.strip_prefix(DELETED)?;
+    let details = read_small_file(&folder.join(METADATA), MAX_RECORD_BYTES).ok()??;
+    let details: serde_json::Value = serde_json::from_slice(&details).ok()?;
+    let model_id = details["model_id"].as_str()?;
+    plain_path(model_id).ok()?;
+    Some(model_id.to_string())
+}
 
 /// Whether `journal` is about a model that gets or leaves its home now. Before
 /// it switches, a move only has a copy in its own staging folder.
@@ -154,6 +173,9 @@ impl VolumeService {
             }) => return Err(refusal.clone()),
             Some(_) => {}
         }
+        if let Some(refusal) = open_elsewhere(&root, &volume.label) {
+            return Err(refusal);
+        }
         if self.facts(&root).read_only {
             return refused(
                 VolumeRefusalCode::NotWritable,
@@ -202,6 +224,60 @@ impl VolumeService {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The lock that keeps the volume at `root` from being opened alone.
+    fn share_drive(
+        &self,
+        root: &Path,
+        patience: Duration,
+    ) -> std::result::Result<Option<DriveLock>, DriveLockError> {
+        match DriveLock::shared(&root.join(VOLUME_STATE_DIR), patience) {
+            // Nobody opens a write-protected drive alone, and Windows cannot
+            // make the file of the lock there.
+            Err(DriveLockError::Io(_)) if self.facts(root).read_only => Ok(None),
+            held => held.map(Some),
+        }
+    }
+
+    /// The same while files on the drive are moved or removed.
+    pub(super) fn hold_drive(&self, root: &Path) -> Result<Option<DriveLock>> {
+        // One that is open stays open for long, and recovery comes back to it.
+        self.share_drive(root, Duration::from_secs(1))
+            .map_err(|error| {
+                PumasError::Other(match error {
+                    DriveLockError::Held => format!(
+                        "another Pumas has the drive in {} open by itself. Pumas goes on when \
+                         that one is closed",
+                        root.display()
+                    ),
+                    error => format!("the drive in {} cannot be locked: {error}", root.display()),
+                })
+            })
+    }
+
+    /// The same for as long as a download writes to the drive.
+    pub(super) fn hold_drive_for_download(
+        &self,
+        root: &Path,
+        patience: Duration,
+    ) -> Result<Option<DriveLock>> {
+        self.share_drive(root, patience)
+            .map_err(|error| match error {
+                DriveLockError::Held => VolumeRefusal::new(
+                    VolumeRefusalCode::VolumeInUse,
+                    format!(
+                        "another Pumas has the drive in {} open by itself. Downloads to it go on \
+                         when that one is closed",
+                        root.display()
+                    ),
+                )
+                .into_error(),
+                error => PumasError::Other(format!(
+                    "the drive in {} cannot be locked: {error}",
+                    root.display()
+                )),
+            })
+    }
+
     /// Wait while the links of a model change to its renamed folder.
     pub(super) fn wait_for_links(&self) {
         drop(self.loads.read());
@@ -215,7 +291,28 @@ impl VolumeService {
     }
 }
 
+/// Why the volume at `root` cannot be written: another Pumas on this computer
+/// has it open by itself.
+fn open_elsewhere(root: &Path, label: &str) -> Option<VolumeRefusal> {
+    // Long enough for one that only looks at the marker.
+    const PATIENCE: Duration = Duration::from_millis(200);
+    let held = DriveLock::shared(&root.join(VOLUME_STATE_DIR), PATIENCE);
+    matches!(held, Err(DriveLockError::Held)).then(|| {
+        VolumeRefusal::new(
+            VolumeRefusalCode::VolumeInUse,
+            format!(
+                "another Pumas has {label} open by itself. Its models can be used here, and \
+                 changed when that Pumas is closed"
+            ),
+        )
+    })
+}
+
 impl HomeVolumes for VolumeService {
+    fn require_in_place(&self) -> Result<()> {
+        self.alone().map_or(Ok(()), AloneVolume::require_in_place)
+    }
+
     fn writable_library(&self, volume_id: &str) -> Result<PathBuf> {
         self.changeable_root(volume_id)
             .map(|root| volume_library(&root))
@@ -268,6 +365,33 @@ impl VolumeService {
             },
         ))
     }
+}
+
+/// The record in a model folder on a volume. The drive may come from anyone,
+/// so its paths must stay inside the folder.
+fn read_payload_record(folder: &Path) -> Result<Option<PayloadManifest>> {
+    let path = folder.join(PAYLOAD_RECORD);
+    let unusable = |why: String| PumasError::Other(format!("{}: {why}", path.display()));
+    let bytes = read_small_file(&path, MAX_RECORD_BYTES).map_err(|error| unusable(error.reason))?;
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let manifest: PayloadManifest =
+        serde_json::from_slice(&bytes).map_err(|error| unusable(error.to_string()))?;
+    if !crate::model_library::volumes::placement::valid_payload_id(&manifest.payload_id) {
+        return Err(unusable("it has no valid ID".into()));
+    }
+    let inside = |path: &Path| {
+        path.components()
+            .all(|step| matches!(step, std::path::Component::Normal(_)))
+    };
+    if let Some(file) = manifest.files.iter().find(|file| !inside(&file.relative)) {
+        return Err(unusable(format!(
+            "it names {}, which is not inside the folder",
+            file.relative.display()
+        )));
+    }
+    Ok(Some(manifest))
 }
 
 impl ModelLibrary {
@@ -500,6 +624,7 @@ impl ModelLibrary {
                     tracing::warn!(%error, "The library volumes could not be looked after");
                     true
                 });
+                self.volumes.looked.send_modify(|passes| *passes += 1);
                 let changed = self.volumes.changed.notified();
                 if waiting {
                     let _ = tokio::time::timeout(TRY_AGAIN, changed).await;
@@ -658,7 +783,11 @@ impl ModelLibrary {
             );
             // A person settles which records stay. Anything else may pass.
             if refusal.code != VolumeRefusalCode::RecordsDiverged {
-                reading.again_at = Some(Instant::now() + TRY_AGAIN);
+                let wait = match refusal.code {
+                    VolumeRefusalCode::VolumeInUse => IN_USE_AGAIN,
+                    _ => TRY_AGAIN,
+                };
+                reading.again_at = Some(Instant::now() + wait);
                 self.volumes.changed.notify_one();
             }
             reading.refused = Some(refusal);
@@ -678,6 +807,17 @@ impl ModelLibrary {
         let label = &volume.label;
         let broken = |error: PumasError| unreadable(label, error);
         let library = volume_library(root);
+        // Until the volume is read, nobody opens it alone.
+        let _lock = match self.volumes.share_drive(root, LOCK_PATIENCE) {
+            Err(DriveLockError::Held) => {
+                return refused(
+                    VolumeRefusalCode::VolumeInUse,
+                    format!("another Pumas has {label} open by itself"),
+                )
+            }
+            Err(error) => return Err(unreadable(label, error)),
+            Ok(held) => held,
+        };
         let homes: Vec<ModelHome> = self
             .index
             .homes()
@@ -704,6 +844,7 @@ impl ModelLibrary {
                 format!("{INDEX_FILENAME} is not in its library"),
             ));
         }
+        VolumeIndex::undo_unfinished_change(&library).map_err(broken)?;
         if self.index.last_seen_change(id).map_err(broken)?.is_none() {
             found_index::require_own_schema(&library.join(INDEX_FILENAME))
                 .map_err(|error| unreadable(label, error.reason))?;
@@ -742,7 +883,25 @@ impl ModelLibrary {
         }
         drop(there);
 
-        let journals = self.volumes.journals.list().unwrap_or_default();
+        let journals = self.volumes.journals.list().map_err(broken)?;
+        // What someone else changed about a model in the middle of a move is
+        // told from a copy of this library's records only by the change it
+        // came with. It stays unread until the move is over.
+        let half_moved = journals.iter().find(|journal| {
+            &journal.volume_id == id
+                && blocks_model(journal)
+                && home_dir(root, &journal.model_id).is_dir()
+        });
+        if let Some(journal) = half_moved.filter(|_| seen.is_some() && seen != last) {
+            return refused(
+                VolumeRefusalCode::MoveInProgress,
+                format!(
+                    "{label} was changed elsewhere while a move of {} was not finished. Pumas \
+                     finishes the move first",
+                    journal.model_id
+                ),
+            );
+        }
         let mut found = Vec::new();
         let mut still_there = HashSet::new();
         for model_id in listed
@@ -910,7 +1069,11 @@ impl ModelLibrary {
         let homed_here = home
             .as_ref()
             .is_some_and(|home| home.volume_id == volume.volume_id);
-        if !there && homed_here && listed {
+        let under_old_id = || {
+            home_of_links(&main, root)
+                .is_some_and(|old| old != model_id && home_dir(root, &old).is_dir())
+        };
+        if !there && homed_here && listed && under_old_id() {
             // Another ID was given to the model and its folder has yet to
             // follow.
             self.follow_renamed_home(model_id, root)?;
@@ -1085,16 +1248,15 @@ impl ModelLibrary {
 
     /// The ID of the record in a model folder on a volume.
     pub(super) fn payload_record(&self, folder: &Path) -> Option<String> {
-        crate::metadata::atomic_read_json::<PayloadManifest>(&folder.join(PAYLOAD_RECORD))
+        read_payload_record(folder)
             .ok()
             .flatten()
             .map(|manifest| manifest.payload_id)
-            .filter(|id| crate::model_library::volumes::placement::valid_payload_id(id))
     }
 
     /// Make the main drive's folder of a model that is new on a volume. It
     /// appears whole, under its name, or not at all.
-    fn add_folder(&self, model_id: &str, home: &Path) -> Result<()> {
+    pub(super) fn add_folder(&self, model_id: &str, home: &Path) -> Result<()> {
         let staging = self
             .volumes
             .journals
@@ -1105,6 +1267,14 @@ impl ModelLibrary {
         let made = ModelFiles::read(home)
             .map_err(|error| PumasError::io_with_path(error, home))
             .and_then(|files| {
+                // All of them, before the first is copied for nothing.
+                let small = files
+                    .regular
+                    .iter()
+                    .filter(|(_, weight)| !**weight)
+                    .filter_map(|(file, _)| std::fs::symlink_metadata(home.join(file)).ok())
+                    .fold(0, |sum: u64, file| sum.saturating_add(file.len()));
+                homes::require_space(small, home, &self.library_root)?;
                 for (relative, weight) in &files.regular {
                     if *weight {
                         let link = staging.join(relative);
@@ -1202,6 +1372,7 @@ impl ModelLibrary {
             &aside,
             &self.volumes.closing,
         )?;
+        self.volumes.stop("edit: files compared")?;
         let unrecorded = match payload {
             Some(payload) => self.unrecorded_weights(payload, &result.equal)?,
             None => Vec::new(),
@@ -1220,6 +1391,7 @@ impl ModelLibrary {
                 &main.join(relative),
                 &folder.join(relative),
                 weight.before.as_ref(),
+                weight.at_home.as_ref(),
             )?;
         }
         if let Some(payload) = payload.filter(|_| settled != before) {
@@ -1247,7 +1419,7 @@ impl ModelLibrary {
         else {
             return Ok(());
         };
-        portable_metadata(model_id, main, &mut details);
+        portable_metadata(model_id, &mut details);
         write_json(folder, METADATA, &details)
     }
 
@@ -1286,9 +1458,7 @@ impl ModelLibrary {
         {
             return Ok(());
         }
-        let manifest: Option<PayloadManifest> =
-            crate::metadata::atomic_read_json(&folder.join(PAYLOAD_RECORD))?;
-        match manifest {
+        match read_payload_record(folder)? {
             Some(mut manifest) => {
                 manifest.volume_id.clone_from(&home.volume_id);
                 manifest.model_id.clone_from(&home.model_id);
@@ -1432,7 +1602,9 @@ impl ModelLibrary {
                 if before.is_none() || homes::seen(&source) != before {
                     return Ok(false);
                 }
+                let made = homes::stamp(&copy)?;
                 homes::take_name(&copy, &folder, relative)?;
+                let at_home = homes::look(&folder.join(relative)).filter(|now| now.0 == made);
                 self.volumes.stop("add: weight at home")?;
                 copied.relative = relative.to_path_buf();
                 self.index
@@ -1440,8 +1612,12 @@ impl ModelLibrary {
                 self.record_new_weights(payload, &folder, &[copied])?;
                 self.volumes.stop("add: weight recorded")?;
                 // Saving the records can take long enough for another version.
-                let linked =
-                    homes::link_unchanged(&source, &folder.join(relative), before.as_ref())?;
+                let linked = homes::link_unchanged(
+                    &source,
+                    &folder.join(relative),
+                    before.as_ref(),
+                    at_home.as_ref(),
+                )?;
                 self.volumes.stop("add: link made")?;
                 Ok(linked)
             });
@@ -2002,6 +2178,7 @@ impl ModelLibrary {
             )
             .into());
         }
+        let _drive = self.volumes.hold_drive(&root)?;
         let library = volume_library(&root);
         if keep == VolumeRecordsChoice::Library {
             if self.volumes.facts(&root).read_only {
@@ -2048,6 +2225,10 @@ impl ModelLibrary {
 
     /// Remove the library folder of a volume that holds no model any more.
     pub(super) fn remove_empty_volume_library(&self, root: &Path) {
+        // Another Pumas that has it open may be adding a model.
+        let Ok(_drive) = self.volumes.hold_drive(root) else {
+            return;
+        };
         let library = volume_library(root);
         let empty = folders(&library).is_ok_and(|folders| folders.is_empty())
             && VolumeIndex::open_to_read(&library)
@@ -2056,14 +2237,19 @@ impl ModelLibrary {
         if !empty {
             return;
         }
-        for name in [
-            INDEX_FILENAME,
-            ".pumas-library-id.json",
-            ".pumas-library-id.lock",
-        ] {
-            let _ = std::fs::remove_file(library.join(name));
+        let _ = std::fs::remove_file(library.join(INDEX_FILENAME));
+        // The folders of a type or family that a stopped attempt left. Only
+        // empty ones can be removed so.
+        for folder in WalkDir::new(&library)
+            .min_depth(1)
+            .contents_first(true)
+            .into_iter()
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_type().is_dir())
+        {
+            let _ = std::fs::remove_dir(folder.path());
         }
-        let _ = std::fs::remove_dir(root.join(VOLUME_STATE_DIR).join(VOLUME_LIBRARY_DIR));
+        remove_empty_root(&library);
     }
 }
 

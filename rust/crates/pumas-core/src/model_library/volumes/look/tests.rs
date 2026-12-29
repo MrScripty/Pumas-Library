@@ -315,6 +315,17 @@ fn hostile_payload_records_are_left_out() {
     );
 }
 
+/// A download to a volume has no record there before it is whole.
+#[test]
+fn an_unfinished_download_is_not_called_damaged() {
+    let drive = Drive::new();
+    let payload = placed_volume(&drive.top, VOLUME, "llm/acme/tiny");
+    std::fs::remove_file(payload.join(PAYLOAD_RECORD)).unwrap();
+    let left_out = only(&drive).contents.unwrap().left_out;
+    assert_eq!(left_out[0].code, FoundVolumeCode::Empty);
+    assert!(left_out[0].reason.contains("not finished"));
+}
+
 /// The `-wal` a stopped Pumas left holds its last changes. It is applied to
 /// a private copy, and the drive keeps both files as they were.
 #[test]

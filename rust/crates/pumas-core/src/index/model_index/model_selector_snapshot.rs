@@ -142,10 +142,10 @@ fn row_to_selector_snapshot_row(
 ) -> rusqlite::Result<ModelLibrarySelectorSnapshotRow> {
     let model_id: String = row.get(0)?;
     let locate = |path: String| match library {
-        Some(library) => super::homes::located_path(&model_id, path, library),
-        None => path,
+        Some(library) => super::homes::located_path(&model_id, &path, library),
+        None => Some(path),
     };
-    let indexed_path = locate(row.get(1)?);
+    let indexed_path = locate(row.get(1)?).unwrap_or_default();
     let cleaned_name: String = row.get(2)?;
     let official_name: String = row.get(3)?;
     let model_type: String = row.get(4)?;
@@ -154,7 +154,7 @@ fn row_to_selector_snapshot_row(
     let repo_id: Option<String> = row.get(7)?;
     let metadata_selected_artifact_id: Option<String> = row.get(8)?;
     let upstream_revision: Option<String> = row.get(9)?;
-    let metadata_entry_path = row.get::<_, Option<String>>(10)?.map(locate);
+    let metadata_entry_path = row.get::<_, Option<String>>(10)?.and_then(locate);
     let storage_kind: Option<StorageKind> = parse_optional_snake_enum(row.get(11)?);
     let import_state: Option<String> = row.get(12)?;
     let validation_state: Option<AssetValidationState> = parse_optional_snake_enum(row.get(13)?);

@@ -19,6 +19,8 @@ export interface DownloadStatus {
   nextRetryDelaySeconds?: number;
   /** Non-fatal events the backend reports; never a failure. */
   notices?: string[];
+  /** Why it waits for the drive it downloads to; it goes on by itself. */
+  waitingForVolume?: string;
 }
 
 const TRACKED_STATUSES = ['queued', 'downloading', 'pausing', 'paused', 'cancelling', 'error'] as const;
@@ -58,6 +60,7 @@ interface ModelDownloadStatusPayload {
   nextRetryDelaySeconds?: number;
   error?: string;
   notices?: string[];
+  waitingForVolume?: string;
 }
 
 interface RepoDownloadCandidate extends RepoDownloadSelection {
@@ -140,6 +143,7 @@ function toRepoDownloadCandidate(
       notices: Array.isArray(download.notices) && download.notices.length > 0
         ? download.notices.filter((notice): notice is string => typeof notice === 'string')
         : undefined,
+      waitingForVolume: download.waitingForVolume,
     },
     error: download.error,
   };

@@ -7,6 +7,7 @@ import { ModelManager } from './components/ModelManager';
 import { ModelImportDialog } from './components/ModelImportDialog';
 import { ModelImportDropZone } from './components/ModelImportDropZone';
 import { LocalOllamaNotice } from './components/LocalOllamaNotice';
+import { OpenedVolumeBanner } from './components/OpenedVolumeBanner';
 import { StatusNoticesBanner } from './components/StatusNoticesBanner';
 import { EnginePage, type PresetSetup } from './components/calm/EnginePage';
 import { MemoryBand, type MemoryPreview } from './components/calm/MemoryBand';
@@ -383,6 +384,7 @@ export default function InferencePluginsApp() {
         onClose={closeWindow}
       />
       <div className="notices">
+        <OpenedVolumeBanner />
         <StatusNoticesBanner notices={status?.notices ?? []} />
         <LocalOllamaNotice onShowDetails={() => setView({ kind: 'maintenance' })} />
       </div>

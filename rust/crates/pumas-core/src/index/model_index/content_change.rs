@@ -7,7 +7,7 @@ use super::*;
 use serde_json::Value;
 
 /// The metadata field that says when `metadata.json` was last written.
-const METADATA_TIME: &str = "updated_date";
+pub(super) const METADATA_TIME: &str = "updated_date";
 
 pub(crate) fn same_model(stored: &ModelRecord, new: &ModelRecord) -> bool {
     // `updated_at` is a time.

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { OpenedVolumeBanner } from '../components/OpenedVolumeBanner';
 import { APIError } from '../errors';
 import {
   LauncherRootRecoveryProvider,
@@ -76,6 +77,25 @@ function DoubleChooseContent() {
 }
 
 describe('LauncherRootRecoveryProvider', () => {
+  it('says which volume is open by itself, and goes back to the own library', async () => {
+    const ready = { status: 'ready', selectionAction: 'select-library', libraryScopeId: null };
+    const bridge = installElectronBridge(async () => ({ ...ready, libraryVolume: '/media/travel' }));
+    bridge.open_library_volume = vi.fn(async () => ({ status: 'unavailable' as const }));
+    const view = render(<LauncherRootRecoveryProvider><OpenedVolumeBanner /></LauncherRootRecoveryProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open my library' }));
+    expect(screen.getByText('/media/travel')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('cannot restart now');
+    expect(bridge.open_library_volume).toHaveBeenCalledExactlyOnceWith(null);
+    view.unmount();
+
+    installElectronBridge(async () => ({ ...ready, libraryVolumeRefused: 'another Pumas is using it' }));
+    render(<LauncherRootRecoveryProvider><OpenedVolumeBanner /></LauncherRootRecoveryProvider>);
+    const dismiss = await screen.findByRole('button', { name: 'Dismiss' });
+    expect(screen.getByRole('status')).toHaveTextContent('another Pumas is using it');
+    fireEvent.click(dismiss);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   const browserUserAgent = window.navigator.userAgent;
 
   beforeEach(() => {

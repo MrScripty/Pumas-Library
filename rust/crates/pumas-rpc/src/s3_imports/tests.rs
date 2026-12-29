@@ -420,6 +420,24 @@ fn source_progress_preserves_u64_and_job_admission_is_bounded() {
 }
 
 #[test]
+fn a_library_that_takes_no_imports_says_why() {
+    let (client, mut receiver) = S3Imports::channel();
+    client.refuse("Second drive is open by itself. Open your own library to do this".into());
+    let request: S3ImportParams = serde_json::from_value(params("https://source.invalid")).unwrap();
+    match client.admit(request).unwrap() {
+        S3ImportOutcome::Rejected { error } => {
+            assert!(
+                error.message.contains("open by itself"),
+                "{}",
+                error.message
+            );
+        }
+        _ => panic!("no import may start"),
+    }
+    assert!(receiver.try_recv().is_err());
+}
+
+#[test]
 fn retry_credentials_for_loopback_prefix_skip_https_only_constructor() {
     let loopback = "http://127.0.0.1:9000";
     let request: S3ImportParams = serde_json::from_value(params(loopback)).unwrap();

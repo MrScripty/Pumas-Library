@@ -189,6 +189,10 @@ GROUPS = (
             f("model_library::library::volume_moves::volume_platform_tests::"),
             # A real drive at a new letter or mount point.
             f("model_library::library::volume_moves::volume_places_tests::"),
+            # A drive that is gone for good.
+            f("model_library::library::volume_moves::volume_forget_tests::"),
+            # Downloads that go straight to a drive.
+            f("api::volume_download_tests::"),
             f("model_library::download_recovery::volume_identity::tests", UNIX),
         ),
         test_args=("--nocapture",),

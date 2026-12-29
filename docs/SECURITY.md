@@ -63,7 +63,9 @@ maintainer explicitly announces otherwise.
 - A library drive Pumas finds is untrusted until a person adds it. Pumas only
   reads it: it follows no symbolic links and no path out of the drive, limits
   sizes and time, and opens its database as immutable, or from a private copy if
-  a journal was left. A database with a table, view, trigger or index Pumas does
+  a journal was left. Before a drive is added or opened by itself, Pumas looks
+  through all of it, and refuses it when its library holds a link, another mount
+  or a model name that is no plain path. A database with a table, view, trigger or index Pumas does
   not make is refused before any of its data is read, and no SQL kept in the
   file runs. See
   [ADR 0019](adr/0019-self-contained-library-volumes.md).

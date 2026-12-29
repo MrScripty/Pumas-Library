@@ -5,7 +5,7 @@
  * offline with a reason when it is away, and refuses registrations and
  * removals with reasons. Drives it found and does not use follow below.
  */
-import { useState } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { HardDrive } from 'lucide-react';
 import { modelsAPI } from '../api/models';
 import {
@@ -16,11 +16,13 @@ import {
   type LibraryVolumeIssue,
 } from '../hooks/useLibraryVolumes';
 import { FoundLibraryVolumes } from './FoundLibraryVolumes';
+import { ForgetVolume, ForgottenVolume } from './ForgetVolume';
 import { VolumeRecords } from './VolumeRecords';
 import { formatGb } from './calm/format';
 
+const FIELD_CLASS = 'flex w-full items-center gap-1 sm:w-auto';
 const INPUT_CLASS =
-  'rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--surface-control))] px-2 py-1 text-xs text-[hsl(var(--text-primary))]';
+  'min-w-0 flex-1 rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--surface-control))] px-2 py-1 text-xs text-[hsl(var(--text-primary))]';
 
 function describe(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
@@ -39,6 +41,7 @@ function spaceText(volume: LibraryVolume): string {
 /** `isShown` is false while the panel is mounted but hidden. */
 export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
   const { report, error } = useLibraryVolumesAndDrives(isShown);
+  const alone = report?.opened_alone != null;
   const [path, setPath] = useState('');
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
@@ -46,6 +49,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
   // The backend could not check the library that owns the folder; the person
   // may take the volume over once they know that library is gone.
   const [canTakeOver, setCanTakeOver] = useState(false);
+  const [forgotten, setForgotten] = useState<ComponentProps<typeof ForgottenVolume>['forgotten']>(null);
 
   const register = async (takeOver = false) => {
     setBusy(true);
@@ -94,9 +98,9 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
         Library volumes
       </h3>
       <p className="text-xs text-[hsl(var(--text-muted))]">
-        Where the library keeps its models. Add a folder on another drive to give the library more room. A model
-        moved there takes everything with it, and stays listed when the drive is away. Open a model&apos;s
-        details to move it to another volume.
+        {alone
+          ? 'One drive is open by itself. Its own library shows what you change here when the drive is connected there.'
+          : "Where the library keeps its models. Add a folder on another drive to give the library more room. A model moved there takes everything with it, and stays listed when the drive is away. Open a model's details to move it to another volume."}
       </p>
       {error && (
         <p className="text-xs text-[hsl(var(--text-muted))]">
@@ -104,12 +108,12 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
         </p>
       )}
       {report && (
-        <ul className="flex flex-col gap-1" aria-label="Library volumes">
+        <ul className="flex flex-col divide-y divide-[hsl(var(--border-default))] [&>li]:py-2" aria-label="Library volumes">
           {report.volumes.map((volume) => (
             <li key={volume.volume_id} className="flex flex-wrap items-center gap-2 text-xs">
               <span className="font-medium text-[hsl(var(--text-primary))]">{volume.label}</span>
-              <span className="text-[hsl(var(--text-muted))]">{volume.root}</span>
-              {volume.kind === 'primary' && (
+              <span className="min-w-0 text-[hsl(var(--text-muted))] wrap-anywhere">{volume.root}</span>
+              {volume.kind === 'primary' && !alone && (
                 <span className="text-[hsl(var(--text-muted))]">lists every model of the library</span>
               )}
               {volume.state === 'online' ? (
@@ -127,15 +131,22 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
                   <span>
                     {volume.model_count === 1 ? '1 model' : `${volume.model_count} models`}
                   </span>
-                  <button
-                    type="button"
-                    className="btn"
-                    aria-label={`Remove ${volume.label}`}
-                    disabled={busy}
-                    onClick={() => void remove(volume)}
-                  >
-                    Remove
-                  </button>
+                  {volume.offline_category === 'not_connected' ? (
+                    <ForgetVolume
+                      volume={volume}
+                      onForgotten={(outcome) => setForgotten({ label: volume.label, outcome })}
+                    />
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-label={`Remove ${volume.label}`}
+                      disabled={busy}
+                      onClick={() => void remove(volume)}
+                    >
+                      Remove
+                    </button>
+                  )}
                   <VolumeRecords volume={volume} />
                 </>
               )}
@@ -143,6 +154,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
           ))}
         </ul>
       )}
+      <ForgottenVolume forgotten={forgotten} />
       {report && report.issues.length > 0 && (
         <ul className="flex flex-col gap-1" aria-label="Library volume notes">
           {report.issues.map((issue, index) => (
@@ -156,14 +168,14 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
           ))}
         </ul>
       )}
-      <form
-        className="flex flex-wrap items-center gap-2"
+      {!alone && <form
+        className="flex flex-wrap items-center gap-2 text-xs"
         onSubmit={(event) => {
           event.preventDefault();
           void register();
         }}
       >
-        <label className="flex items-center gap-1 text-xs">
+        <label className={FIELD_CLASS}>
           <span>Folder on another drive</span>
           <input
             className={INPUT_CLASS}
@@ -172,7 +184,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
             onChange={(event) => setPath(event.target.value)}
           />
         </label>
-        <label className="flex items-center gap-1 text-xs">
+        <label className={FIELD_CLASS}>
           <span>Name</span>
           <input
             className={INPUT_CLASS}
@@ -184,7 +196,7 @@ export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
         <button type="submit" className="btn" disabled={busy || path.trim() === ''}>
           Add volume
         </button>
-      </form>
+      </form>}
       {refusal && (
         <p role="alert" className="text-xs text-[hsl(var(--accent-error))]">
           {refusal}

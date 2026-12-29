@@ -11,7 +11,7 @@
 
 use super::journal::{
     copy_verified, hash_file, remove_file_if_present, replace_with_symlink, sync_dir, CopyControl,
-    CopyError, ManifestFile,
+    CopyError, ManifestFile, COPY_BUFFER,
 };
 use super::placement::{home_dir, placed_payload, scan_model_payload, PlacedCopy, PlacedTarget};
 use super::LIBRARY_STATE_DIR;
@@ -31,6 +31,8 @@ const COPY_PREFIX: &str = ".pumas-copy-";
 /// A weight written since is left for later: a program may still be at it.
 const STILL_WRITTEN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 pub(crate) const METADATA: &str = "metadata.json";
+/// Room that a change of a library's database needs.
+pub(crate) const DATABASE_BYTES: u64 = 1 << 20;
 const OVERRIDES: &str = "overrides.json";
 
 /// The size and time of a file, which tell whether it was written since.
@@ -42,7 +44,7 @@ pub(crate) struct Stamp {
 }
 
 impl Stamp {
-    fn of(metadata: &std::fs::Metadata) -> Self {
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> Self {
         let modified =
             metadata
                 .modified()
@@ -143,6 +145,16 @@ pub(crate) struct ModelFiles {
     pub unfinished: bool,
 }
 
+impl ModelFiles {
+    /// Whether both list the same files, whatever these hold.
+    pub(crate) fn same_names(&self, other: &Self) -> bool {
+        self.regular == other.regular
+            && self.placed.keys().eq(other.placed.keys())
+            && self.foreign == other.foreign
+            && self.unfinished == other.unfinished
+    }
+}
+
 /// Names Pumas keeps for itself in a model folder. Its records are at the
 /// `top` only; a model may have files of those names further down.
 fn own_name(name: &str, top: bool) -> bool {
@@ -231,51 +243,70 @@ pub(crate) fn exists(path: &Path) -> bool {
     !matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
+/// Fail when a copy of `size` bytes of `source` in `to` leaves no room for the
+/// database. The drive may come from anyone, and so may the size of what it
+/// calls small.
+pub(crate) fn require_space(size: u64, source: &Path, to: &Path) -> Result<()> {
+    match fs2::available_space(to) {
+        Ok(free) if free < size.saturating_add(DATABASE_BYTES) => Err(PumasError::io_with_path(
+            std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                format!(
+                    "a copy of {} takes {}, and {} is free",
+                    source.display(),
+                    super::bytes_text(size),
+                    super::bytes_text(free)
+                ),
+            ),
+            to,
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Copy `relative` of the folder `from` into the existing folder `to`. The
-/// copy is synced, read back and compared before it takes the name.
+/// copy is synced, read back and compared before it takes the name. The answer
+/// says how it looked then, so that one written since is told.
 pub(crate) fn copy_file(
     from: &Path,
     to: &Path,
     relative: &Path,
     in_place_of: InPlaceOf,
-) -> Result<ManifestFile> {
+) -> Result<Stamp> {
     let target = to.join(relative);
     let parent = target.parent().unwrap_or(to);
     require_real_folders(to, relative.parent().unwrap_or(Path::new("")))?;
     let temporary = parent.join(format!("{COPY_PREFIX}{}", uuid::Uuid::new_v4()));
-    let copied = copy_verified(
-        &from.join(relative),
-        &temporary,
-        to,
-        None,
-        &CopyControl::default(),
-    )
-    .map_err(copy_problem)
-    .and_then(|mut copied| {
-        let expected = match in_place_of {
-            InPlaceOf::Nothing => !exists(&target),
-            InPlaceOf::Link => {
-                !exists(&target)
-                    || std::fs::symlink_metadata(&target).is_ok_and(|now| now.is_symlink())
+    let source = from.join(relative);
+    let size = std::fs::metadata(&source).map_or(0, |file| file.len());
+    require_space(size, &source, to)?;
+    let copied = copy_verified(&source, &temporary, to, None, &CopyControl::default())
+        .map_err(copy_problem)
+        .and_then(|_| {
+            let written = stamp(&temporary)?;
+            let expected = match in_place_of {
+                InPlaceOf::Nothing => !exists(&target),
+                InPlaceOf::Link => {
+                    !exists(&target)
+                        || std::fs::symlink_metadata(&target).is_ok_and(|now| now.is_symlink())
+                }
+                InPlaceOf::File(before) => std::fs::symlink_metadata(&target)
+                    .is_ok_and(|now| now.is_file() && Stamp::of(&now) == before),
+            };
+            if !expected {
+                return Err(PumasError::Other(format!(
+                    "{} was written meanwhile and is kept",
+                    target.display()
+                )));
             }
-            InPlaceOf::File(before) => std::fs::symlink_metadata(&target)
-                .is_ok_and(|now| now.is_file() && Stamp::of(&now) == before),
-        };
-        if !expected {
-            return Err(PumasError::Other(format!(
-                "{} was written meanwhile and is kept",
-                target.display()
-            )));
-        }
-        match in_place_of {
-            InPlaceOf::Nothing => rename_new(&temporary, &target),
-            InPlaceOf::Link | InPlaceOf::File(_) => std::fs::rename(&temporary, &target),
-        }
-        .map_err(|error| PumasError::io_with_path(error, &target))?;
-        sync_up(parent, to)?;
-        copied.relative = relative.to_path_buf();
-        Ok(copied)
-    });
+            match in_place_of {
+                InPlaceOf::Nothing => rename_new(&temporary, &target),
+                InPlaceOf::Link | InPlaceOf::File(_) => std::fs::rename(&temporary, &target),
+            }
+            .map_err(|error| PumasError::io_with_path(error, &target))?;
+            sync_up(parent, to)?;
+            Ok(written)
+        });
     if copied.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
@@ -351,6 +382,30 @@ fn set_aside(from: &Path, relative: &Path, aside: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Keep `records` of a model, which another version replaces, as a file in
+/// `aside`.
+pub(crate) fn keep_records(aside: &Path, records: &serde_json::Value) -> Result<()> {
+    std::fs::create_dir_all(aside).map_err(|error| PumasError::io_with_path(error, aside))?;
+    for count in 1_u64.. {
+        let name = match count {
+            1 => "records.json".to_string(),
+            _ => format!("records.json.{count}"),
+        };
+        let kept = aside.join(&name);
+        let same = || {
+            std::fs::read(&kept)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .as_ref()
+                == Some(records)
+        };
+        if !exists(&kept) || same() {
+            return write_json(aside, &name, records);
+        }
+    }
+    Ok(())
+}
+
 /// Sync `dir` and the folders above it up to `top`: any may be new.
 fn sync_up(dir: &Path, top: &Path) -> Result<()> {
     for folder in dir.ancestors().take_while(|folder| folder.starts_with(top)) {
@@ -398,6 +453,43 @@ pub(crate) fn write_json(dir: &Path, name: &str, value: &serde_json::Value) -> R
 
 pub(crate) fn same_content(left: &Path, right: &Path, control: &CopyControl) -> Result<bool> {
     shared_content(left, right, control).map(|shared| shared.is_some())
+}
+
+/// Whether `copy` is the beginning of `source`, or all of it: a copy that was
+/// cut off, and no other version of the file.
+pub(crate) fn is_beginning_of(copy: &Path, source: &Path, control: &CopyControl) -> Result<bool> {
+    use std::io::Read;
+    let open = |path: &Path| {
+        std::fs::File::open(path).map_err(|error| PumasError::io_with_path(error, path))
+    };
+    let bytes = |file: &std::fs::File, path: &Path| {
+        file.metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|error| PumasError::io_with_path(error, path))
+    };
+    let (mut copied, mut whole) = (open(copy)?, open(source)?);
+    let mut left = bytes(&copied, copy)?;
+    if bytes(&whole, source)? < left {
+        return Ok(false);
+    }
+    let (mut here, mut there) = (vec![0; COPY_BUFFER], vec![0; COPY_BUFFER]);
+    while left > 0 {
+        if control.cancelled() {
+            return Err(copy_problem(CopyError::Cancelled));
+        }
+        let part = usize::try_from(left).map_or(COPY_BUFFER, |left| left.min(COPY_BUFFER));
+        copied
+            .read_exact(&mut here[..part])
+            .map_err(|error| PumasError::io_with_path(error, copy))?;
+        whole
+            .read_exact(&mut there[..part])
+            .map_err(|error| PumasError::io_with_path(error, source))?;
+        if here[..part] != there[..part] {
+            return Ok(false);
+        }
+        left -= part as u64;
+    }
+    Ok(true)
 }
 
 /// The size and hash of two files, when they are the same.
@@ -456,6 +548,8 @@ pub(crate) struct EqualWeight {
     pub file: ManifestFile,
     /// The main drive's file before it was read.
     pub before: Option<Seen>,
+    /// The home's file before it was read.
+    pub at_home: Option<Look>,
 }
 
 /// Fail unless `copy` is a file of `size` bytes: the last look before the
@@ -471,11 +565,20 @@ pub(crate) fn require_copy(copy: &Path, size: u64) -> Result<()> {
     )))
 }
 
-/// Put a link to `target` in the place of the weight `source`, unless that is
-/// no longer the file that was `before` its content was read. `false` when it
-/// was left there.
-pub(crate) fn link_unchanged(source: &Path, target: &Path, before: Option<&Seen>) -> Result<bool> {
-    if before.is_none() || seen(source).as_ref() != before {
+/// Put a link to `target` in the place of the weight `source`, unless one of
+/// them is no longer the file that it was before its content was read: the
+/// source `before`, the target `at_home`. `false` when it was left there.
+pub(crate) fn link_unchanged(
+    source: &Path,
+    target: &Path,
+    before: Option<&Seen>,
+    at_home: Option<&Look>,
+) -> Result<bool> {
+    if before.is_none()
+        || seen(source).as_ref() != before
+        || at_home.is_none()
+        || look(target).as_ref() != at_home
+    {
         return Ok(false);
     }
     let size =
@@ -495,6 +598,28 @@ pub(crate) fn seen(path: &Path) -> Option<Seen> {
             Stamp::of(&metadata),
             super::journal::file_identity(&metadata),
         )
+    })
+}
+
+/// Size, time of writing and, on Unix, time of change. Without the number of
+/// the file: on FAT and exFAT, Linux may give it another one while it is read.
+pub(crate) type Look = (Stamp, Option<(i64, i64)>);
+
+/// A file on a volume as it was, to see whether it still is.
+pub(crate) fn look(path: &Path) -> Option<Look> {
+    seen(path).map(|(stamp, file)| (stamp, file.map(|file| (file.ctime, file.ctime_nsec))))
+}
+
+/// Whether `path` is still the file it was `before`, on a volume that may have
+/// been connected again since.
+pub(crate) fn is_still(path: &Path, before: &Seen) -> bool {
+    seen(path).is_some_and(|now| {
+        now.0 == before.0
+            && match (&before.1, &now.1) {
+                (Some(before), Some(now)) => before.same_on_volume(now),
+                (None, None) => true,
+                _ => false,
+            }
     })
 }
 
@@ -554,6 +679,7 @@ pub(crate) fn settle(
         if here.weight(relative) || there.weight(relative) {
             if !on_main {
                 link(&in_main, &in_home, main)?;
+                result.home_written = true;
             } else if !at_home {
                 result.added.push(relative.clone());
             } else {
@@ -572,7 +698,7 @@ pub(crate) fn settle(
                     result.blocked.push((relative.clone(), refusal.reason));
                     result.to_compare = true;
                 } else {
-                    let before = seen(&in_main);
+                    let (before, at_home) = (seen(&in_main), look(&in_home));
                     settled.different.remove(relative);
                     match shared_content(&in_main, &in_home, control)? {
                         Some((size, sha256)) => result.equal.push(EqualWeight {
@@ -584,6 +710,7 @@ pub(crate) fn settle(
                                 copied_from: None,
                             },
                             before,
+                            at_home,
                         }),
                         None => {
                             settled.different.insert(relative.clone(), now);
@@ -594,13 +721,21 @@ pub(crate) fn settle(
             }
             continue;
         }
-        match (on_main, at_home) {
+        // How a file looked before it was read, so that one that is written
+        // meanwhile counts as written.
+        let (main_then, home_then) = match (on_main, at_home) {
             (true, false) => {
-                copy_file(main, home, relative, InPlaceOf::Nothing)?;
+                let now_main = stamp(&in_main)?;
+                let copied = copy_file(main, home, relative, InPlaceOf::Nothing)?;
                 result.home_written = true;
+                (now_main, copied)
             }
             (false, true) => {
-                copy_file(home, main, relative, InPlaceOf::Nothing)?;
+                let now_home = stamp(&in_home)?;
+                let copied = copy_file(home, main, relative, InPlaceOf::Nothing)?;
+                // An older copy of the drive does not have it.
+                result.home_written = true;
+                (copied, now_home)
             }
             _ => {
                 let (now_main, now_home) = (stamp(&in_main)?, stamp(&in_home)?);
@@ -621,22 +756,28 @@ pub(crate) fn settle(
                     if keep == Use::Main || (main_written && home_written) {
                         set_aside(to, relative, aside)?;
                     }
-                    copy_file(from, to, relative, InPlaceOf::File(lost))?;
+                    let copied = copy_file(from, to, relative, InPlaceOf::File(lost))?;
                     // Also when the home had the newer one: a copy of the
                     // drive from before has an older one.
                     result.home_written = true;
+                    if take_main {
+                        (now_main, copied)
+                    } else {
+                        (copied, now_home)
+                    }
                 } else {
                     // Perhaps copied by a run that stopped before it could say
                     // that it wrote to the home.
                     result.home_written |= home_written;
+                    (now_main, now_home)
                 }
             }
-        }
+        };
         settled.files.insert(
             relative.clone(),
             SettledFile {
-                main: stamp(&in_main)?,
-                home: stamp(&in_home)?,
+                main: main_then,
+                home: home_then,
             },
         );
     }
@@ -675,7 +816,7 @@ pub(crate) fn two_versions(
     Ok(None)
 }
 
-fn stamp(path: &Path) -> Result<Stamp> {
+pub(crate) fn stamp(path: &Path) -> Result<Stamp> {
     std::fs::metadata(path)
         .map(|metadata| Stamp::of(&metadata))
         .map_err(|error| PumasError::io_with_path(error, path))
@@ -711,31 +852,46 @@ fn remove_old_copies(dir: &Path) {
 }
 
 /// Copy the small files of `main` into the folder `home`, which is not the
-/// model's home yet, and compare them. Files that differ are copied again.
+/// model's home yet, and compare them. Files that differ are copied again; one
+/// that Pumas did not leave there like that is kept in `aside`, when given.
 /// Weights are left alone.
-pub(crate) fn complete(main: &Path, home: &Path, settled: &mut Settled) -> Result<()> {
+pub(crate) fn complete(
+    main: &Path,
+    home: &Path,
+    settled: &mut Settled,
+    aside: Option<&Path>,
+) -> Result<()> {
     remove_old_copies(home);
     let read =
         |dir: &Path| ModelFiles::read(dir).map_err(|error| PumasError::io_with_path(error, dir));
     let (files, there) = (read(main)?, read(home)?);
     for (relative, _) in files.regular.iter().filter(|(_, weight)| !**weight) {
         let (from, to) = (main.join(relative), home.join(relative));
-        if !exists(&to) {
-            copy_file(main, home, relative, InPlaceOf::Nothing)?;
+        let from_then = stamp(&from)?;
+        let to_then = if !exists(&to) {
+            copy_file(main, home, relative, InPlaceOf::Nothing)?
         } else if !there.regular.contains_key(relative) {
             return Err(PumasError::Other(format!(
                 "{} has the name of another file of the model there: the names differ only in \
                  case or in how accents are written, which that drive does not tell apart",
                 relative.display()
             )));
-        } else if !same_content(&from, &to, &CopyControl::default())? {
-            copy_file(main, home, relative, InPlaceOf::File(stamp(&to)?))?;
-        }
+        } else {
+            let to_then = stamp(&to)?;
+            if same_content(&from, &to, &CopyControl::default())? {
+                to_then
+            } else {
+                if let Some(aside) = aside.filter(|_| !settled.left_at_home(relative, home)) {
+                    set_aside(home, relative, aside)?;
+                }
+                copy_file(main, home, relative, InPlaceOf::File(to_then))?
+            }
+        };
         settled.files.insert(
             relative.clone(),
             SettledFile {
-                main: stamp(&from)?,
-                home: stamp(&to)?,
+                main: from_then,
+                home: to_then,
             },
         );
     }

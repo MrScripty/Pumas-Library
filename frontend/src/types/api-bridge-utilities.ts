@@ -1,5 +1,6 @@
 import type { LibraryUpgradeConfirmation, LibraryUpgradeResult } from '../../../electron/src/library-upgrade-contract';
 import type {
+  LibraryVolumeOpenResult,
   ModelImportSelection,
   ReleaseSize,
   RemoteCatalogOutcome,
@@ -79,6 +80,9 @@ export interface DesktopBridgeUtilityAPI {
   get_launcher_root_state: () => Promise<LauncherRootStartupState>;
   get_launcher_root_bootstrap: () => LauncherRootStartupState;
   select_launcher_root: () => Promise<LauncherRootSelectionResult>;
+
+  /** Restart to open a library volume by itself, or with `null` the selected library. */
+  open_library_volume: (folder: string | null) => Promise<LibraryVolumeOpenResult>;
   upgrade_launcher_library: (confirmation: LibraryUpgradeConfirmation) => Promise<LibraryUpgradeResult>;
   /** Release the selected library's instance entry left by a Pumas process that is no longer running. */
   release_stale_launcher_instance: (

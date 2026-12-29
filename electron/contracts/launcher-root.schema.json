@@ -55,6 +55,18 @@
             "selectionAction": {"$ref": "#/definitions/LauncherRootSelectionAction"},
             "libraryScopeId": {
               "anyOf": [{"type": "null"}, {"type": "string", "pattern": "^display-v1:[a-f0-9]{64}$"}]
+            },
+            "libraryVolume": {
+              "description": "The folder of the library volume that is open by itself, in place of the selected library.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "libraryVolumeRefused": {
+              "description": "Why a library volume could not be opened by itself. The selected library is open.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
             }
           }
         },
@@ -209,10 +221,31 @@
             "selectionAction": {"$ref": "#/definitions/LauncherRootSelectionAction"},
             "libraryScopeId": {
               "anyOf": [{"type": "null"}, {"type": "string", "pattern": "^display-v1:[a-f0-9]{64}$"}]
+            },
+            "libraryVolume": {
+              "description": "The folder of the library volume that is open by itself, in place of the selected library.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "libraryVolumeRefused": {
+              "description": "Why a library volume could not be opened by itself. The selected library is open.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
             }
           }
         }
       }
+    },
+    "LibraryVolumeOpenResult": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "LibraryVolumeOpenResult",
+      "description": "Whether the app restarts to open a library volume by itself, or to go back to the selected library.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {"status": {"enum": ["restarting", "unavailable"]}}
     },
     "StaleInstanceReleaseConfirmation": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -270,6 +303,18 @@
             "selectionAction": {"$ref": "#/definitions/LauncherRootSelectionAction"},
             "libraryScopeId": {
               "anyOf": [{"type": "null"}, {"type": "string", "pattern": "^display-v1:[a-f0-9]{64}$"}]
+            },
+            "libraryVolume": {
+              "description": "The folder of the library volume that is open by itself, in place of the selected library.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "libraryVolumeRefused": {
+              "description": "Why a library volume could not be opened by itself. The selected library is open.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
             }
           }
         }

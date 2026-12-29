@@ -130,7 +130,7 @@ pub async fn search_models_fts(
     offset: usize,
 ) -> pumas_library::Result<crate::contract::CatalogSearchOutcome> {
     let search = state.api.search_models(query, limit, offset).await?;
-    let root = state.api.launcher_root().join("shared-resources/models");
+    let root = state.api.library_root();
     state.catalog_projection.search(search, root).await
 }
 

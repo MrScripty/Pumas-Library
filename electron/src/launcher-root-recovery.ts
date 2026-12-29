@@ -14,6 +14,12 @@ type LauncherRootRecoveryRequired = Extract<
   { status: 'recovery-required' }
 >;
 
+/** The volume that is open by itself, or why one that was asked for is not. */
+export type OpenedVolume = Pick<
+  Extract<LauncherRootStartupState, { status: 'ready' }>,
+  'libraryVolume' | 'libraryVolumeRefused'
+>;
+
 export type LauncherRootSelectionChoice =
   | { status: 'cancelled' }
   | { status: 'unavailable' }
@@ -37,11 +43,13 @@ export function projectLauncherRootStartupState(
 ): LauncherRootRecoveryRequired;
 export function projectLauncherRootStartupState(
   resolution: LauncherRootResolution,
-  libraryScopeId?: string | null
+  libraryScopeId?: string | null,
+  volume?: OpenedVolume
 ): LauncherRootStartupState;
 export function projectLauncherRootStartupState(
   resolution: LauncherRootResolution,
-  libraryScopeId: string | null = null
+  libraryScopeId: string | null = null,
+  volume: OpenedVolume = {}
 ): LauncherRootStartupState {
   if (resolution.status === 'resolved') {
     return {
@@ -51,6 +59,7 @@ export function projectLauncherRootStartupState(
         resolution.source === 'environment' || resolution.source === 'argument'
           ? 'correct-launch-input'
           : 'select-library',
+      ...volume,
     };
   }
 

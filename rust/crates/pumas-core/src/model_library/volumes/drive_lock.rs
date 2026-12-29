@@ -50,10 +50,24 @@ impl DriveLock {
     /// Lock the existing folder `state`, waiting up to `patience` while
     /// another program holds it.
     pub(crate) fn alone(state: &Path, patience: Duration) -> Result<Self, DriveLockError> {
+        Self::take(state, patience, fs2::FileExt::try_lock_exclusive)
+    }
+
+    /// Lock it together with others that do the same: a library that writes
+    /// to its own volume. Keeps out who wants it alone.
+    pub(crate) fn shared(state: &Path, patience: Duration) -> Result<Self, DriveLockError> {
+        Self::take(state, patience, fs2::FileExt::try_lock_shared)
+    }
+
+    fn take(
+        state: &Path,
+        patience: Duration,
+        try_lock: fn(&File) -> std::io::Result<()>,
+    ) -> Result<Self, DriveLockError> {
         let until = Instant::now() + patience;
         loop {
             let file = open(state)?;
-            match fs2::FileExt::try_lock_exclusive(&file) {
+            match try_lock(&file) {
                 // Removed and made again since it was opened: this lock is on
                 // a folder nobody else will look at.
                 Ok(()) if !still_named(state, &file) => return Err(DriveLockError::Gone),
@@ -69,6 +83,14 @@ impl DriveLock {
                 return Err(DriveLockError::Held);
             }
             std::thread::sleep(RETRY);
+        }
+    }
+
+    /// Whether `state` still is the folder that was locked.
+    pub(super) fn in_place(&self, state: &Path) -> bool {
+        match &self.file {
+            Some(file) => still_named(state, file),
+            None => state.is_dir(),
         }
     }
 
@@ -178,8 +200,8 @@ fn open(state: &Path) -> Result<File, DriveLockError> {
 }
 
 #[cfg(windows)]
-fn still_named(_state: &Path, _file: &File) -> bool {
-    true
+fn still_named(state: &Path, _file: &File) -> bool {
+    std::fs::metadata(lock_file(state)).is_ok()
 }
 
 /// What the lock leaves in the folder, if anything.
@@ -207,6 +229,18 @@ mod tests {
             waiting.join().unwrap().unwrap();
         });
         DriveLock::alone(temp.path(), Duration::ZERO).unwrap();
+    }
+
+    #[test]
+    fn those_who_share_it_keep_out_who_wants_it_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let alone = || DriveLock::alone(temp.path(), Duration::ZERO);
+        let shared = || DriveLock::shared(temp.path(), Duration::ZERO);
+        let both = (shared().unwrap(), shared().unwrap());
+        assert!(matches!(alone(), Err(DriveLockError::Held)));
+        drop(both);
+        let _alone = alone().unwrap();
+        assert!(matches!(shared(), Err(DriveLockError::Held)));
     }
 
     #[test]

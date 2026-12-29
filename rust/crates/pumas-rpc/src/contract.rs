@@ -8,6 +8,7 @@ use pumas_library::intent::{
     EnsureModelOutcome, EnsureModelRequest, GetEnsureStatusOutcome, ListModelDeclarationsOutcome,
     ModelEnsureRef, ModelRequirement, ObservedModelState, QueryModelsOutcome, ReleaseModelOutcome,
 };
+use pumas_library::model_library::VolumeRefusalCode;
 use pumas_library::{
     conversion::{
         BackendStatus, ConversionDirection, ConversionProgress, ConversionRequest,
@@ -599,9 +600,11 @@ pub(crate) enum RpcCommand {
     },
     DownloadModelFromHf {
         request: DownloadRequest,
+        volume_id: Option<String>,
     },
     StartModelDownloadFromHf {
         request: DownloadRequest,
+        volume_id: Option<String>,
     },
     GetModelDownloadStatus {
         download_id: String,
@@ -669,12 +672,20 @@ pub(crate) enum RpcCommand {
     UnregisterLibraryVolume {
         volume_id: String,
     },
+    CheckLibraryVolume {
+        path: String,
+    },
     MoveModelToVolume {
         model_id: String,
         volume_id: String,
     },
     CancelModelMove {
         model_id: String,
+    },
+    /// Forget a volume whose drive is not coming back.
+    ForgetLibraryVolume {
+        volume_id: String,
+        confirmation: Option<String>,
     },
     /// Settle which records stay on a volume that went another way.
     ChooseLibraryVolumeRecords {
@@ -857,8 +868,10 @@ impl RpcCommand {
             Self::ListLibraryVolumes => "list_library_volumes",
             Self::RegisterLibraryVolume { .. } => "register_library_volume",
             Self::UnregisterLibraryVolume { .. } => "unregister_library_volume",
+            Self::CheckLibraryVolume { .. } => "check_library_volume",
             Self::MoveModelToVolume { .. } => "move_model_to_volume",
             Self::CancelModelMove { .. } => "cancel_model_move",
+            Self::ForgetLibraryVolume { .. } => "forget_library_volume",
             Self::ChooseLibraryVolumeRecords { .. } => "choose_library_volume_records",
             Self::FindLibraryVolumes => "find_library_volumes",
             Self::OpenFoundLibraryVolume { .. } => "open_found_library_volume",
@@ -1020,8 +1033,10 @@ pub(crate) enum RpcOutcome {
     LibraryVolumes(Box<LibraryVolumesOutcome>),
     RegisterLibraryVolume(Box<RegisterLibraryVolumeOutcome>),
     UnregisterLibraryVolume(UnregisterLibraryVolumeOutcome),
+    CheckLibraryVolume(CheckLibraryVolumeOutcome),
     OpenFoundLibraryVolume(Box<OpenFoundLibraryVolumeOutcome>),
     DismissFoundLibraryVolume(Box<DismissFoundLibraryVolumeOutcome>),
+    ForgetLibraryVolume(ForgetLibraryVolumeOutcome),
     ChooseLibraryVolumeRecords(ChooseLibraryVolumeRecordsOutcome),
     ModelMove(Box<ModelMoveRequestOutcome>),
     IntentQueryModels(Box<QueryModelsOutcome>),
@@ -1172,8 +1187,10 @@ impl RpcOutcome {
             Self::LibraryVolumes(value) => serde_json::to_value(value),
             Self::RegisterLibraryVolume(value) => serde_json::to_value(value),
             Self::UnregisterLibraryVolume(value) => serde_json::to_value(value),
+            Self::CheckLibraryVolume(value) => serde_json::to_value(value),
             Self::OpenFoundLibraryVolume(value) => serde_json::to_value(value),
             Self::DismissFoundLibraryVolume(value) => serde_json::to_value(value),
+            Self::ForgetLibraryVolume(value) => serde_json::to_value(value),
             Self::ChooseLibraryVolumeRecords(value) => serde_json::to_value(value),
             Self::ModelMove(value) => serde_json::to_value(value),
             Self::IntentQueryModels(value) => serde_json::to_value(value),
@@ -2120,6 +2137,9 @@ pub(crate) struct DownloadStartedSuccess {
 pub(crate) struct DownloadStartedFailure {
     success: bool,
     error: Cow<'static, str>,
+    /// Why the chosen library volume was refused, when that is the reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume_refusal: Option<VolumeRefusalCode>,
 }
 
 impl DownloadStartedOutcome {
@@ -2136,6 +2156,10 @@ impl DownloadStartedOutcome {
         Self::Failed(DownloadStartedFailure {
             success: false,
             error: PublicError::from(error).message,
+            volume_refusal: match error {
+                PumasError::VolumeRefused { code, .. } => Some(*code),
+                _ => None,
+            },
         })
     }
 }
@@ -2208,6 +2232,12 @@ struct DownloadProgressOutcome {
     error: Option<Cow<'static, str>>,
     /// Non-fatal events, oldest first; never a failure (`error` is).
     notices: Vec<String>,
+    /// The library volume its files go to. Absent for the main drive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume_id: Option<String>,
+    /// Why it waits for that volume; it goes on by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_for_volume: Option<String>,
 }
 
 /// Private, closed diagnostics; no domain values or messages reach logs or wire.
@@ -2284,6 +2314,10 @@ impl DownloadProgressOutcome {
                 .iter()
                 .map(|notice| crate::public_text::public_reason(notice))
                 .collect(),
+            volume_id: progress.volume_id,
+            waiting_for_volume: progress
+                .waiting_for_volume
+                .map(|reason| crate::public_text::public_reason(&reason)),
         })
     }
 }
@@ -8168,11 +8202,15 @@ struct DownloadModelFromHfParams {
     model_card_json: Option<String>,
     #[serde(default, alias = "licenseStatus")]
     license_status: Option<String>,
+    /// The library volume to download to. The main drive when absent.
+    #[serde(default, alias = "volumeId")]
+    volume_id: Option<String>,
 }
 
 impl DownloadModelFromHfParams {
-    fn into_request(self) -> Result<DownloadRequest, PublicError> {
-        Ok(DownloadRequest {
+    fn into_request(self) -> Result<(DownloadRequest, Option<String>), PublicError> {
+        let volume_id = validate_optional_bounded("volume_id", self.volume_id)?;
+        let request = DownloadRequest {
             repo_id: validate_bounded_non_empty("repo_id", self.repo_id, MAX_IDENTIFIER_BYTES)?,
             family: validate_bounded_non_empty("family", self.family, MAX_IDENTIFIER_BYTES)?,
             official_name: validate_bounded_non_empty(
@@ -8201,7 +8239,8 @@ impl DownloadModelFromHfParams {
                 MAX_METADATA_JSON_BYTES,
             )?,
             license_status: validate_optional_bounded("license_status", self.license_status)?,
-        })
+        };
+        Ok((request, volume_id))
     }
 }
 
@@ -8731,11 +8770,12 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             validate_bounded_non_empty("url", params.url, MAX_IDENTIFIER_BYTES)
                 .map(|url| RpcCommand::OpenUrl { url })
         }),
-        "download_model_from_hf" => {
-            download_request().map(|request| RpcCommand::DownloadModelFromHf { request })
-        }
+        "download_model_from_hf" => download_request()
+            .map(|(request, volume_id)| RpcCommand::DownloadModelFromHf { request, volume_id }),
         "start_model_download_from_hf" => {
-            download_request().map(|request| RpcCommand::StartModelDownloadFromHf { request })
+            download_request().map(
+                |(request, volume_id)| RpcCommand::StartModelDownloadFromHf { request, volume_id },
+            )
         }
         "get_model_download_status" => {
             parse_params::<DownloadIdParams>(params).and_then(|params| {
@@ -9034,6 +9074,12 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
                 })
             })
         }
+        "check_library_volume" => {
+            parse_params::<CheckLibraryVolumeParams>(params).and_then(|params| {
+                validate_bounded_non_empty("path", params.path, MAX_IDENTIFIER_BYTES)
+                    .map(|path| RpcCommand::CheckLibraryVolume { path })
+            })
+        }
         "unregister_library_volume" => {
             parse_params::<LibraryVolumeIdParams>(params).and_then(|params| {
                 validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES)
@@ -9059,6 +9105,25 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::CancelModelMove { model_id })
         }),
+        "forget_library_volume" => {
+            parse_params::<ForgetLibraryVolumeParams>(params).and_then(|params| {
+                let volume_id = validate_bounded_non_empty(
+                    "volume_id",
+                    params.volume_id,
+                    MAX_IDENTIFIER_BYTES,
+                )?;
+                let confirmation = params
+                    .confirmation
+                    .map(|given| {
+                        validate_bounded_non_empty("confirmation", given, MAX_IDENTIFIER_BYTES)
+                    })
+                    .transpose()?;
+                Ok(RpcCommand::ForgetLibraryVolume {
+                    volume_id,
+                    confirmation,
+                })
+            })
+        }
         "choose_library_volume_records" => parse_params::<ChooseLibraryVolumeRecordsParams>(params)
             .and_then(|params| {
                 validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES).map(
@@ -9425,6 +9490,25 @@ mod tests {
     use std::path::PathBuf;
 
     const SECRET: &str = "hf_test_rpc_secret_do_not_disclose";
+
+    /// A volume that cannot take a download says why, with its code. Other
+    /// failures have no code.
+    #[test]
+    fn a_refused_volume_download_has_its_code_and_reason() {
+        let refused = PumasError::VolumeRefused {
+            code: VolumeRefusalCode::InsufficientSpace,
+            reason: "Second drive has 1 GB free, and 2 GB are needed".into(),
+        };
+        let answer = serde_json::to_value(DownloadStartedOutcome::failed(&refused)).unwrap();
+        assert_eq!(answer["success"], false);
+        assert_eq!(answer["volume_refusal"], "insufficient_space");
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.contains("2 GB are needed"), "{error}");
+
+        let other = PumasError::Other("network".into());
+        let answer = serde_json::to_value(DownloadStartedOutcome::failed(&other)).unwrap();
+        assert!(answer.get("volume_refusal").is_none(), "{answer}");
+    }
 
     /// Invalid parameters keep their stable code and class and explain why.
     fn assert_invalid_params(error: &PublicError) {
@@ -10564,11 +10648,13 @@ mod tests {
                 "modelType": "llm",
                 "filenames": ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"],
                 "pipelineTag": "text-generation",
+                "volumeId": "second-drive",
             })),
         ))
         .unwrap();
         match start.command {
-            RpcCommand::StartModelDownloadFromHf { request } => {
+            RpcCommand::StartModelDownloadFromHf { request, volume_id } => {
+                assert_eq!(volume_id.as_deref(), Some("second-drive"));
                 assert_eq!(request.repo_id, "acme/model");
                 assert_eq!(request.model_type.as_deref(), Some("llm"));
                 assert_eq!(request.pipeline_tag.as_deref(), Some("text-generation"));
@@ -10723,6 +10809,8 @@ mod tests {
             next_retry_delay_seconds: None,
             error: Some(format!("credential {SECRET} failed at {PRIVATE_PATH}")),
             notices: Vec::new(),
+            volume_id: Some("second-drive".into()),
+            waiting_for_volume: Some(format!("{PRIVATE_PATH} is not connected")),
         };
         let encoded = RpcOutcome::DownloadStatus(Box::new(
             DownloadStatusOutcome::new(Some(progress.clone())).unwrap(),
@@ -11098,6 +11186,16 @@ mod tests {
             decode("unregister_library_volume", Some(json!({"volume_id": "v"}))),
             RpcCommand::UnregisterLibraryVolume { .. }
         ));
+        for (params, given) in [
+            (json!({"volume_id": "v"}), None),
+            (json!({"volume_id": "v", "confirmation": "c"}), Some("c")),
+        ] {
+            assert!(matches!(
+                decode("forget_library_volume", Some(params)),
+                RpcCommand::ForgetLibraryVolume { volume_id, confirmation }
+                    if volume_id == "v" && confirmation.as_deref() == given
+            ));
+        }
         assert!(matches!(
             decode(
                 "choose_library_volume_records",
@@ -11131,6 +11229,13 @@ mod tests {
             ("register_library_volume", json!({"path": "  "})),
             ("register_library_volume", json!({"path": "/a", "extra": 1})),
             ("unregister_library_volume", json!({"volume_id": ""})),
+            ("check_library_volume", json!({"path": " "})),
+            ("check_library_volume", json!({})),
+            ("forget_library_volume", json!({"confirmation": "c"})),
+            (
+                "forget_library_volume",
+                json!({"volume_id": "v", "confirmation": " "}),
+            ),
             ("move_model_to_volume", json!({"model_id": "llm/a/b"})),
             (
                 "move_model_to_volume",
@@ -11155,7 +11260,7 @@ mod tests {
         let refused =
             serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
                 code: VolumeRefusalCode::InsufficientSpace,
-                reason: "Second drive has 1.0 GiB free; the move needs 2.0 GiB".into(),
+                reason: "Second drive has 1.0 GiB free, and 2.0 GiB is needed".into(),
             }))
             .unwrap();
         assert_eq!(
@@ -11165,7 +11270,7 @@ mod tests {
                 "result": {
                     "outcome": "refused",
                     "code": "insufficient_space",
-                    "reason": "Second drive has 1.0 GiB free; the move needs 2.0 GiB"
+                    "reason": "Second drive has 1.0 GiB free, and 2.0 GiB is needed"
                 }
             })
         );

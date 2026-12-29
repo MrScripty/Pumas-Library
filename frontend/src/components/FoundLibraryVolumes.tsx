@@ -1,8 +1,8 @@
 /**
  * Library drives the backend found and this library does not use (ADR 0019):
- * what each one is, why it cannot be opened, and a read-only look at what is
- * inside. The backend finds, checks and words everything. Nothing here adds
- * a drive.
+ * what each one is, why it cannot be opened, a read-only look at what is
+ * inside, and the ways to use it. The backend finds, checks and words
+ * everything.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { modelsAPI } from '../api/models';
@@ -13,6 +13,7 @@ import {
   type LibraryVolumesReport,
 } from '../hooks/useLibraryVolumes';
 import { formatBytes } from '../utils/formatters';
+import { UseFoundVolume } from './UseFoundVolume';
 
 const MUTED = 'text-[hsl(var(--text-muted))]';
 
@@ -242,6 +243,7 @@ function FoundDrive({ volume, refusal, onRefusal, onMoved }: FoundDriveProps) {
           {refusal}
         </p>
       )}
+      {volume.is_volume && <UseFoundVolume volume={volume} onAdded={onMoved} />}
       {contents && <Contents contents={contents} />}
     </li>
   );
@@ -333,7 +335,7 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
         </p>
       ))}
       {offered.length > 0 && (
-        <ul className="flex flex-col gap-2" aria-label="Found drives">
+        <ul className="flex flex-col divide-y divide-[hsl(var(--border-default))] [&>li]:py-2" aria-label="Found drives">
           {offered.map(drive)}
         </ul>
       )}
@@ -357,7 +359,7 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
             {showDismissed ? 'Hide dismissed' : `Show dismissed (${dismissed.length})`}
           </button>
           {showDismissed && (
-            <ul className="flex flex-col gap-2" aria-label="Dismissed drives">
+            <ul className="flex flex-col divide-y divide-[hsl(var(--border-default))] [&>li]:py-2" aria-label="Dismissed drives">
               {dismissed.map(drive)}
             </ul>
           )}

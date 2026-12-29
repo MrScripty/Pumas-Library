@@ -10,6 +10,8 @@
 #   hold-confirm     enroll waits until a "confirm" file appears
 #   hold-configure   configure waits until a "configure-go" file appears
 #   enroll-fail      enroll fails with confirm_timeout
+#   enroll-refused   enroll fails with gateway_refused, before any confirmation
+#   quiet            run writes no line that does not decode
 #   already-serving  run stops at once with reason already_serving
 #   ignore-drain     run ignores every SIGTERM (drain.ignored), so only SIGKILL ends it
 #   crash            run exits 1 after connecting
@@ -45,6 +47,10 @@ printf '%s\n' "$@" > "$command.args"
 
 case "$command" in
   enroll)
+    if [ -e enroll-refused ]; then
+      line error ',"error":"gateway_refused","message":"unknown enrollment code"'
+      exit 1
+    fi
     line confirm ',"confirm_code":"ABC-123","expires_at":"2026-12-17T00:10:00.000Z"'
     if [ -e enroll-fail ]; then
       echo "Waiting for Confirm on the page (up to 10 minutes)." >&2
@@ -87,7 +93,7 @@ case "$command" in
     line engine_detected ',"engine":{"name":"Pumas","url":"x"},"models":[],"capabilities":["chat"]'
     line connected ',"box":"testbox","api":"x","models":[]'
     line call ',"endpoint":"/v1/chat/completions","outcome":"refused","status":403,"duration_ms":1,"surprise":true'
-    echo "not json"
+    [ -e quiet ] || echo "not json"
     if [ -e disconnect ]; then
       refused=false
       [ -e disconnect-token ] && refused=true

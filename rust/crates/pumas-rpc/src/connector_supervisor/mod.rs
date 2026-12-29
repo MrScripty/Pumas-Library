@@ -36,6 +36,8 @@
 
 mod actor;
 mod child;
+mod enrol_code;
+mod errors;
 mod host;
 mod installs;
 mod policy;
@@ -49,8 +51,8 @@ pub(crate) use host::{AppConnectorHost, ConnectorHost};
 pub(crate) use policy::shared_name;
 
 use crate::contract::{
-    ConnectorCommandOutcome, ConnectorOffer, ConnectorStatus, ConnectorVersionsListing,
-    ConnectorVersionsOutcome, SetConnectorPolicyParams,
+    ConnectorCommandOutcome, ConnectorEnrollmentCodeOutcome, ConnectorOffer, ConnectorStatus,
+    ConnectorVersionsListing, ConnectorVersionsOutcome, SetConnectorPolicyParams,
 };
 use installs::Installer;
 use pumas_app_manager::release_binary::{self, direct};
@@ -183,6 +185,32 @@ impl ConnectorSupervisor {
         self.actors
             .get(connector_id)
             .map(|actor| actor.status.borrow().clone())
+    }
+
+    /// What `text` is as an enrolment code of this connector's network, by
+    /// its manifest alone.
+    pub(crate) fn read_code(
+        &self,
+        connector_id: &str,
+        text: &str,
+        server: Option<&str>,
+    ) -> ConnectorEnrollmentCodeOutcome {
+        let read = match self.manifests.get(connector_id) {
+            Some(manifest) => enrol_code::read(&manifest.connector.network, text, server),
+            None => Err(format!("no connector plugin is named {connector_id:?}")),
+        };
+        match read {
+            Ok(entered) => ConnectorEnrollmentCodeOutcome {
+                success: true,
+                reason: None,
+                command: entered.command,
+                server: entered.server,
+            },
+            Err(reason) => ConnectorEnrollmentCodeOutcome {
+                reason: Some(reason),
+                ..Default::default()
+            },
+        }
     }
 
     /// What the default source of `connector_id` offers on this host: the

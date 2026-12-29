@@ -2408,6 +2408,10 @@ async fn dispatch_method(
             boxed(|| connectors::list_connector_versions(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
+        "read_connector_enrollment_code" => {
+            boxed(|| connectors::read_connector_enrollment_code(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
         "start_connector_enrollment" => {
             boxed(|| connectors::start_connector_enrollment(state, params)).await
         }

@@ -274,6 +274,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Enrolling with no request type allowed used to fail with "enrolment needs at
   least one allowed endpoint (set_connector_policy)", which named no switch on
   the page. Every request type still starts off.
+  Text that is the network's invite code, which belongs on the network's page, is
+  recognised before anything is sent. The whole command from that page can be
+  pasted: Pumas takes the code out of it, shows the server if it names another
+  one, and never runs it. An error on that page goes away when what it was about
+  succeeds: a refused code with the next attempt, a failed connection once the
+  connector is online. The steps match the page as it is now. API clients can
+  ask first with `read_connector_enrollment_code`.
   ([#502](https://github.com/MrScripty/Pumas-Library/issues/502))
 - Building Community Tokens from source without Go, or with one that is too old,
   now names the Go version the source needs and points to go.dev. It used to

@@ -151,12 +151,28 @@
       "displayName": "Community Tokens",
       "homepage": "https://communitytokens.org",
       "enrollUrl": "https://communitytokens.org/#share-your-computer",
-      "enrollCodeLabel": "Enrolment code",
+      "enrollCodeLabel": "Command or enrolment code",
       "enrollSteps": [
-        "Ask the Community Tokens operators for an invite code.",
-        "Enter it and a box name on the enrolment page.",
-        "Copy the code at the end of its command into the field below. Don't run the command.",
+        "Ask the Community Tokens operators for an invite code. It goes on their page, not here.",
+        "On that page press Begin, enter the invite code and a box name, and press Get the command.",
+        "Copy the whole command into the field below within 10 minutes. Don't run it.",
         "Type the confirmation code Pumas shows on that page."
+      ],
+      "otherCodes": [
+        {
+          "prefix": "cti_",
+          "reason": "This is an invite code. Enter it on the Community Tokens page instead, then paste the command that page shows here."
+        }
+      ],
+      "enrollCommands": [
+        {
+          "before": ["sh", "-s", "--"],
+          "serverVariable": "CT_SERVER"
+        },
+        {
+          "before": ["ct-agent", "enroll"],
+          "serverFlag": "--server"
+        }
       ],
       "defaultServer": "https://communitytokens.org",
       "serverOverride": true,

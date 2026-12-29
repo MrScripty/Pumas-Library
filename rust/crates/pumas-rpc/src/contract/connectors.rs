@@ -576,7 +576,10 @@ mod tests {
             ct["network"]["enroll_url"],
             "https://communitytokens.org/#share-your-computer"
         );
-        assert_eq!(ct["network"]["enroll_code_label"], "Enrolment code");
+        assert_eq!(
+            ct["network"]["enroll_code_label"],
+            "Command or enrolment code"
+        );
         assert_eq!(ct["network"]["enroll_steps"].as_array().unwrap().len(), 4);
 
         let endpoints = ct["endpoints"].as_array().unwrap();

@@ -748,18 +748,48 @@ pub(crate) struct ConnectorStatusParams {
     pub(crate) connector_id: Option<String>,
 }
 
-/// `start_connector_enrollment`.
-#[derive(Debug, Clone, Deserialize)]
+/// `start_connector_enrollment`. Without `Debug`: it carries a code.
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StartConnectorEnrollmentParams {
     pub(crate) connector_id: String,
     /// The one-time code the connector's network issues, from the page its
-    /// descriptor names as `network.enroll_url`. The name is historical; it
-    /// fills the manifest's `{invite_code}` template variable.
+    /// descriptor names as `network.enroll_url`, or the whole command that
+    /// page shows, which is read and never run. The name is historical; the
+    /// code fills the manifest's `{invite_code}` template variable.
     pub(crate) invite_code: String,
     /// Another gateway, where the network allows it; the default otherwise.
+    /// A command that names another one is refused until it is given here
+    /// too, so that its server is seen before it is used.
     #[serde(default)]
+    pub(crate) server: Option<String>,
+}
+
+/// `read_connector_enrollment_code`: what
+/// `start_connector_enrollment` would make of the same text. Nothing is sent
+/// to the network and nothing is kept.
+#[derive(Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReadConnectorEnrollmentCodeParams {
+    pub(crate) connector_id: String,
+    pub(crate) invite_code: String,
+    #[serde(default)]
+    pub(crate) server: Option<String>,
+}
+
+/// The answer of `read_connector_enrollment_code`. It never repeats the code.
+#[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorEnrollmentCodeOutcome {
+    pub(crate) success: bool,
+    /// Why it cannot enrol, such as another code of the network's.
+    pub(crate) reason: Option<String>,
+    /// It is a whole command, of which only the code and server are used.
+    pub(crate) command: bool,
+    /// The server the command names, when it is not the default one. Pass it
+    /// as `server` to use it.
     pub(crate) server: Option<String>,
 }
 

@@ -116,6 +116,12 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   It may also say how to get the code `enroll` takes as `{invite_code}`: the
   page that issues it (`enrollUrl`, an https URL), what the network calls it
   (`enrollCodeLabel`) and a few short steps (`enrollSteps`, one line each).
+  `otherCodes` names, by their `prefix`, codes of the network that do not
+  belong in that field, each with a `reason` that says where it goes; one is
+  refused before anything is sent. `enrollCommands` declares the commands the
+  page shows with the code in them: the words `before` the code, and the
+  `serverVariable` or `serverFlag` that names a server. Pumas then accepts a
+  whole pasted command, reads its code and server, and never runs it.
   Each is optional; the Sharing view shows generic wording without them.
 - `presentation.image` optionally names the connector's mark, an `.svg` or
   `.png` the frontend ships in `frontend/public/`. `presentation.imageDark`

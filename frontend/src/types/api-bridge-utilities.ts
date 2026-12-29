@@ -8,6 +8,7 @@ import type {
   SetRemoteProviderParams,
   StaleInstanceReleaseConfirmation,
   StaleInstanceReleaseResult,
+  ConnectorEnrollmentCodeOutcome,
 } from '@pumas/desktop-contract';
 import type {
   AccessGrantResponse,
@@ -110,7 +111,13 @@ export interface DesktopBridgeUtilityAPI {
   list_connector_versions(connectorId: string, forceRefresh?: boolean): Promise<ConnectorVersionsResponse>;
   /** The cloud models that can be shared through the connector, and what each provider needs first (ADR 0018) */
   list_connector_cloud_models(connectorId: string): Promise<ConnectorCloudModelsResponse>;
-  /** Enrol this box with the one-time code its network issues (and a server where allowed) */
+  /** What `start_connector_enrollment` would make of this text: the code, a whole command, or why neither */
+  read_connector_enrollment_code(
+    connectorId: string,
+    inviteCode: string,
+    server?: string,
+  ): Promise<ConnectorEnrollmentCodeOutcome>;
+  /** Enrol this box with the one-time code its network issues, or the whole command with it (and a server where allowed) */
   start_connector_enrollment(
     connectorId: string,
     inviteCode: string,

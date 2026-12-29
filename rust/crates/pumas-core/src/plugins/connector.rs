@@ -111,6 +111,15 @@ pub struct Network {
     /// enrolment on the network's page. Absent: no steps are shown.
     #[serde(default)]
     pub enroll_steps: Option<Vec<String>>,
+    /// Codes of the network that are not the one `enroll` takes, so that one
+    /// entered by mistake is recognised before anything is sent.
+    #[serde(default)]
+    pub other_codes: Vec<OtherCode>,
+    /// The commands the network's page shows with the code in them. The user
+    /// may enter a whole one: its code and server are read, and it is never
+    /// run.
+    #[serde(default)]
+    pub enroll_commands: Vec<EnrollCommand>,
     /// The gateway `{server_url}` names unless the user overrides it.
     pub default_server: String,
     /// Whether the user may name another gateway.
@@ -119,6 +128,32 @@ pub struct Network {
     /// What the network's operator receives from this machine, shown in the
     /// sharing notice.
     pub discloses: Vec<String>,
+}
+
+/// A code that does not belong in the enrolment field.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct OtherCode {
+    /// What every such code starts with, and no enrolment code does.
+    pub prefix: String,
+    /// What it is and where it goes.
+    pub reason: String,
+}
+
+/// A command that ends in, or is followed by, the enrolment code.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct EnrollCommand {
+    /// The words before the code, programs without directory or `.exe`.
+    pub before: Vec<String>,
+    /// The environment variable that names the server, set before them.
+    #[serde(default)]
+    pub server_variable: Option<String>,
+    /// The option that names the server, after them.
+    #[serde(default)]
+    pub server_flag: Option<String>,
 }
 
 /// A call a connector relays, from the closed set ADR 0017 names.
@@ -827,6 +862,13 @@ pub(super) fn is_https_url(value: &str) -> bool {
             .any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
+fn is_one_word(value: &str) -> bool {
+    !value.is_empty()
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
 /// Text the desktop shows as one line: not blank, no control characters.
 pub(super) fn is_one_line_text(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
@@ -878,6 +920,40 @@ fn network_violations(network: &Network, fail: &mut impl FnMut(String)) {
                 fail(format!(
                     "connector.network.enrollSteps entry {step:?} must be one line of text"
                 ));
+            }
+        }
+    }
+    for other in &network.other_codes {
+        if !is_one_word(&other.prefix) {
+            fail(format!(
+                "connector.network.otherCodes prefix {:?} must be one word",
+                other.prefix
+            ));
+        }
+        if !is_one_line_text(&other.reason) {
+            fail(format!(
+                "connector.network.otherCodes reason {:?} must be one line of text",
+                other.reason
+            ));
+        }
+    }
+    for command in &network.enroll_commands {
+        if command.before.is_empty() || !command.before.iter().all(|word| is_one_word(word)) {
+            fail(format!(
+                "connector.network.enrollCommands before {:?} must name the words before the code",
+                command.before
+            ));
+        }
+        for (field, value) in [
+            ("serverVariable", &command.server_variable),
+            ("serverFlag", &command.server_flag),
+        ] {
+            if let Some(value) = value {
+                if !is_one_word(value) || value.contains('=') {
+                    fail(format!(
+                        "connector.network.enrollCommands {field} {value:?} must be one name"
+                    ));
+                }
             }
         }
     }

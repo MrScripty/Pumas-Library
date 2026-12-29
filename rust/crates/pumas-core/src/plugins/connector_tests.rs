@@ -173,13 +173,22 @@ fn enrolment_guidance_is_optional_and_checked() {
         network.enroll_url.as_deref(),
         Some("https://communitytokens.org/#share-your-computer")
     );
-    assert_eq!(network.enroll_code_label.as_deref(), Some("Enrolment code"));
+    assert_eq!(
+        network.enroll_code_label.as_deref(),
+        Some("Command or enrolment code")
+    );
     assert_eq!(network.enroll_steps.as_ref().unwrap().len(), 4);
 
     // A network with no enrolment page, label or steps is valid.
     let mut value = shipped();
     let section = value["connector"]["network"].as_object_mut().unwrap();
-    for field in ["enrollUrl", "enrollCodeLabel", "enrollSteps"] {
+    for field in [
+        "enrollUrl",
+        "enrollCodeLabel",
+        "enrollSteps",
+        "otherCodes",
+        "enrollCommands",
+    ] {
         section.remove(field);
     }
     let manifest = decode(&value).unwrap();
@@ -217,6 +226,24 @@ fn enrolment_guidance_is_optional_and_checked() {
     refused(
         |value| value["connector"]["network"]["enrollSteps"] = serde_json::json!("Get a code"),
         "invalid type",
+    );
+    refused(
+        |value| value["connector"]["network"]["otherCodes"][0]["prefix"] = "".into(),
+        "connector.network.otherCodes prefix \"\" must be one word",
+    );
+    refused(
+        |value| value["connector"]["network"]["otherCodes"][0]["reason"] = "".into(),
+        "connector.network.otherCodes reason \"\" must be one line of text",
+    );
+    refused(
+        |value| {
+            value["connector"]["network"]["enrollCommands"][0]["before"] = serde_json::json!([])
+        },
+        "connector.network.enrollCommands before [] must name the words before the code",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollCommands"][0]["serverVariable"] = "A=".into(),
+        "connector.network.enrollCommands serverVariable \"A=\" must be one name",
     );
 }
 

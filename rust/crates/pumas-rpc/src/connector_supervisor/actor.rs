@@ -2,6 +2,8 @@
 //! settings, listener and process.
 
 use super::child::{self, ChildHandle, ChildMessage, ChildSpec};
+use super::enrol_code;
+use super::errors::{About, Errors};
 use super::host::{ConnectorHost, ServedModelFact};
 use super::installs::{self, Installer};
 use super::policy::{self, Effective, Pick, StopDelivery};
@@ -213,7 +215,7 @@ pub(super) struct Actor {
     failures: u32,
     restart_at: Option<Instant>,
     engine: Option<ConnectorEngine>,
-    last_error: Option<(Option<String>, String, String)>,
+    errors: Errors,
     malformed: u64,
     reconciled: Option<String>,
     /// The one count of calls and tokens; `usage` is what it last said.
@@ -303,7 +305,7 @@ pub(super) fn spawn(
         failures: 0,
         restart_at: None,
         engine: None,
-        last_error: settings_error.map(|error| (None, error, now())),
+        errors: Errors::default(),
         malformed: 0,
         reconciled: None,
         ledger: config.usage.clone(),
@@ -319,12 +321,15 @@ pub(super) fn spawn(
         status: watch::Sender::new(placeholder_status()),
         updates,
     };
+    if let Some(error) = settings_error {
+        actor.note(About::Settings, error);
+    }
     actor.read_install();
     // Known to the policy first: only a known plugin is granted a model.
     let ready = register(&actor.access, &actor.manifest, &actor.settings)
         .and_then(|()| actor.import_picks());
     if let Err(error) = ready {
-        actor.last_error = Some((None, error, now()));
+        actor.note(About::Access, error);
     }
     actor.read_picks();
     let status = actor.status.subscribe();
@@ -703,7 +708,7 @@ impl Actor {
             }
             if self.unsaved {
                 if let Err(error) = self.save() {
-                    self.last_error = Some((None, error, now()));
+                    self.errors.still(About::Settings, (None, error, now()));
                 }
             }
             self.retry_import();
@@ -850,7 +855,7 @@ impl Actor {
         // Only the owner's own change replaces a file that cannot be read.
         if changed && !self.unreadable {
             if let Err(error) = self.save() {
-                self.last_error = Some((None, error, now()));
+                self.note(About::Settings, error);
             }
         }
     }
@@ -1021,7 +1026,7 @@ impl Actor {
             engine: self.engine.clone(),
             session: usage_parts(&self.usage.session),
             totals: usage_parts(&self.usage.totals),
-            last_error: self.last_error.clone(),
+            last_error: self.errors.shown(),
             malformed_lines: self.malformed,
             unknown_events: self.unknown_events,
             reconciled: self.reconciled.clone(),
@@ -1059,7 +1064,14 @@ impl Actor {
         let saved = settings::save(&self.dir, &self.settings);
         self.unsaved = saved.is_err();
         self.unreadable &= saved.is_err();
+        if saved.is_ok() {
+            self.errors.over(About::Settings);
+        }
         saved
+    }
+
+    fn note(&mut self, about: About, message: String) {
+        self.errors.note(about, (None, message, now()));
     }
 
     /// Names this enrolment in the ledger.
@@ -1109,12 +1121,13 @@ impl Actor {
             .map(|(unit, tokens)| (unit, tokens as f64))
             .collect(),
         };
-        if let Err(error) = self
+        match self
             .ledger
             .carry_over(&format!("connector:{}", usage.scope.enrolment), carried)
             .await
         {
-            self.last_error = Some((None, error.to_string(), now()));
+            Ok(_) => self.errors.over(About::Usage),
+            Err(error) => self.note(About::Usage, error.to_string()),
         }
     }
 
@@ -1158,9 +1171,13 @@ impl Actor {
             return;
         };
         match read {
-            Ok(served) => self.served = served,
+            Ok(served) => {
+                self.served = served;
+                self.errors.over(About::Served);
+            }
             Err(reason) => {
-                self.last_error = Some((None, redact(&reason), now()));
+                let reported = (None, redact(&reason), now());
+                self.errors.still(About::Served, reported);
             }
         }
     }
@@ -1224,18 +1241,11 @@ impl Actor {
             return;
         };
         match read {
-            Ok(library) => self.library = library,
-            Err(reason) => {
-                // Keep an earlier error beside this one rather than replace it.
-                let reason = redact(&reason);
-                let message = match self.last_error.take() {
-                    Some((_, earlier, _)) if !earlier.contains(&reason) => {
-                        format!("{earlier}; {reason}")
-                    }
-                    _ => reason,
-                };
-                self.last_error = Some((None, message, now()));
+            Ok(library) => {
+                self.library = library;
+                self.errors.over(About::Library);
             }
+            Err(reason) => self.note(About::Library, redact(&reason)),
         }
     }
 
@@ -1598,6 +1608,17 @@ impl Actor {
                     .into(),
             );
         }
+        let network = &self.manifest.connector.network;
+        let chosen = server.map(|server| server.trim().to_owned());
+        let chosen = chosen.filter(|server| !server.is_empty());
+        let entered = enrol_code::read(network, &invite_code, chosen.as_deref())?;
+        if let (Some(named), None) = (&entered.server, &chosen) {
+            return Err(format!(
+                "the command enrols with {named}, not {}; pass it as the server to use it",
+                network.default_server
+            ));
+        }
+        let server = chosen.unwrap_or_else(|| network.default_server.clone());
         // Using an enrolment code consumes it, so the store is checked first.
         let store = self.secrets.clone();
         let store_status = store
@@ -1606,31 +1627,6 @@ impl Actor {
             .map_err(|error| error.to_string())?;
         if let SecretStoreStatus::Unavailable { reason } = store_status {
             return Err(reason);
-        }
-        let invite = invite_code.trim().to_owned();
-        if invite.is_empty()
-            || invite.starts_with('-')
-            || invite.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            return Err("the code must be one word that does not start with '-'".into());
-        }
-        let network = &self.manifest.connector.network;
-        let server = match server
-            .map(|server| server.trim().to_owned())
-            .filter(|s| !s.is_empty())
-        {
-            None => network.default_server.clone(),
-            Some(_) if !network.server_override => {
-                return Err(format!(
-                    "{} does not allow another server than {}",
-                    network.display_name, network.default_server
-                ));
-            }
-            Some(server) => server,
-        };
-        match url::Url::parse(&server) {
-            Ok(url) if matches!(url.scheme(), "http" | "https") && url.host_str().is_some() => {}
-            _ => return Err(format!("{server:?} is not an http or https server URL")),
         }
         let effective = self.effective();
         if effective.endpoints.is_empty() {
@@ -1653,7 +1649,7 @@ impl Actor {
                 engine_url: Some(listener.url()),
                 config_path: Some(self.config_path()),
                 server_url: Some(server.clone()),
-                invite_code: Some(invite),
+                invite_code: Some(entered.code),
                 shared_models: Some(models),
                 allowed_endpoints: Some(endpoints),
                 concurrency: effective.slots,
@@ -1677,6 +1673,7 @@ impl Actor {
             secrets: pipes,
         });
         self.enrol_state = EnrolState::None;
+        self.errors.over(About::Enrolment);
         self.state = ConnectorState::Starting;
         self.enrol = Some(Enrol {
             listener,
@@ -1726,10 +1723,11 @@ impl Actor {
                 let reason = match enrol.error.clone() {
                     Some((code_name, message)) => {
                         self.stderr_tail = None;
-                        self.last_error = Some((code_name, message, now()));
+                        self.errors
+                            .note(About::Enrolment, (code_name, message, now()));
                         reason
                     }
-                    None => self.with_stderr_tail(code, reason),
+                    None => self.with_stderr_tail(About::Enrolment, code, reason),
                 };
                 return self.finish_enrolment(code, reason).await;
             }
@@ -1741,11 +1739,10 @@ impl Actor {
         };
         let BoundedLine::Line(bytes) = line else {
             self.malformed += 1;
-            self.last_error = Some((
-                None,
+            self.note(
+                About::Enrolment,
                 "the connector wrote a line longer than Pumas reads".into(),
-                now(),
-            ));
+            );
             return;
         };
         let connector = &self.manifest.connector;
@@ -1810,7 +1807,7 @@ impl Actor {
             }
             DecodedLine::Malformed { reason } => {
                 self.malformed += 1;
-                self.last_error = Some((None, redact(&reason), now()));
+                self.note(About::Enrolment, redact(&reason));
             }
         }
     }
@@ -1876,6 +1873,9 @@ impl Actor {
             })
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
+        if kept.is_ok() {
+            self.errors.over(About::Token);
+        }
         if let Err(reason) = kept {
             self.session_token = Some((
                 token,
@@ -1893,12 +1893,14 @@ impl Actor {
         self.settings.usage = Default::default();
         self.usage.stale = true;
         self.enrol_state = EnrolState::None;
+        // What the connector wrote on its way to this enrolment is past too.
+        self.errors.over(About::Enrolment);
         self.held = None;
         if let Err(reason) = register(&self.access, &self.manifest, &self.settings) {
-            self.last_error = Some((None, reason, now()));
+            self.note(About::Access, reason);
         }
         if let Err(reason) = self.save() {
-            self.last_error = Some((None, reason, now()));
+            self.note(About::Settings, reason);
         }
     }
 
@@ -1988,10 +1990,11 @@ impl Actor {
             // Tokens ADR 0030), so updating the listener is the whole change.
             let config = listener_config(&self.id, &effective, run.key.clone());
             match run.listener.update(config) {
-                Ok(()) => run.effective = effective,
-                Err(error) => {
-                    self.last_error = Some((None, error.reason().to_owned(), now()));
+                Ok(()) => {
+                    run.effective = effective;
+                    self.errors.over(About::Models);
                 }
+                Err(error) => self.note(About::Models, error.reason().to_owned()),
             }
         }
     }
@@ -2016,14 +2019,18 @@ impl Actor {
                     .blocking(move |store| store.load(SecretKind::ConnectorToken, &account))
                     .await;
                 match loaded {
-                    Ok(Ok(Some(token))) => token,
+                    Ok(Ok(Some(token))) => {
+                        self.errors.over(About::Token);
+                        token
+                    }
                     Ok(Ok(None)) => {
                         return self.hold_failed(
+                            About::Token,
                             "the box token is not in the keychain; remove the enrolment and enrol again with a new enrolment code".into(),
                         )
                     }
-                    Ok(Err(refusal)) => return self.hold_failed(refusal.into_reason()),
-                    Err(error) => return self.hold_failed(error.to_string()),
+                    Ok(Err(refusal)) => return self.hold_failed(About::Token, refusal.into_reason()),
+                    Err(error) => return self.hold_failed(About::Token, error.to_string()),
                 }
             }
         };
@@ -2032,6 +2039,8 @@ impl Actor {
             Ok(listener) => listener,
             Err(reason) => return self.schedule_restart(Some(reason)),
         };
+        // It lists the models of now.
+        self.errors.over(About::Models);
         let template = self
             .manifest
             .connector
@@ -2074,7 +2083,7 @@ impl Actor {
             Ok(started) => started,
             Err(reason) => {
                 let _ = listener.shutdown().await;
-                return self.hold_failed(reason);
+                return self.hold_failed(About::Connection, reason);
             }
         };
         self.state = ConnectorState::Starting;
@@ -2165,10 +2174,10 @@ impl Actor {
         Ok(())
     }
 
-    fn hold_failed(&mut self, reason: String) {
+    fn hold_failed(&mut self, about: About, reason: String) {
         let reason = redact(&reason);
         self.held = Some(reason.clone());
-        self.last_error = Some((None, reason.clone(), now()));
+        self.note(about, reason.clone());
         self.state = ConnectorState::Failed {
             reason,
             token_refused: false,
@@ -2179,7 +2188,7 @@ impl Actor {
     /// state shows the last error as why it restarts.
     fn schedule_restart(&mut self, reason: Option<String>) {
         if let Some(reason) = reason {
-            self.last_error = Some((None, redact(&reason), now()));
+            self.note(About::Connection, redact(&reason));
         }
         let delay = restart_delay(self.failures, jitter());
         self.failures = self.failures.saturating_add(1);
@@ -2187,8 +2196,8 @@ impl Actor {
         self.state = ConnectorState::Reconnecting {
             retry_in_ms: Some(delay.as_millis() as u64),
             reason: self
-                .last_error
-                .as_ref()
+                .errors
+                .about(About::Connection)
                 .map(|(_, message, _)| message.clone()),
             token_refused: false,
         };
@@ -2263,35 +2272,34 @@ impl Actor {
                 self.stderr_tail = Some(line);
             }
             Some(ChildMessage::SignalFailed { reason }) => {
-                self.last_error = Some((
-                    None,
+                self.note(
+                    About::Process,
                     format!("the connector could not be signalled, so it is killed if it has not exited when the stop bound passes: {reason}"),
-                    now(),
-                ));
+                );
                 let _ = self.publish();
             }
             Some(ChildMessage::Spawned { pid }) => {
                 run.pid = Some(pid);
                 if matches!(run.phase, Phase::Running) {
                     let pid_file = self.pid_file();
-                    if let Err(error) = connector_process::record_process(&pid_file, pid) {
-                        self.last_error = Some((
-                            None,
+                    match connector_process::record_process(&pid_file, pid) {
+                        // The process a signal failed for is gone, too.
+                        Ok(_) => self.errors.over(About::Process),
+                        Err(error) => self.note(
+                            About::Process,
                             format!(
                                 "the connector's identity record could not be written: {error}"
                             ),
-                            now(),
-                        ));
+                        ),
                     }
                 }
             }
             Some(ChildMessage::Line(BoundedLine::TooLong { bytes })) => {
                 self.malformed += 1;
-                self.last_error = Some((
-                    None,
+                self.note(
+                    About::Output,
                     format!("the connector wrote a {bytes}-byte line, longer than Pumas reads"),
-                    now(),
-                ));
+                );
             }
             Some(ChildMessage::Line(BoundedLine::Line(bytes))) => {
                 let configuring = matches!(run.phase, Phase::Configuring { .. });
@@ -2329,7 +2337,7 @@ impl Actor {
             }
             DecodedLine::Malformed { reason } => {
                 self.malformed += 1;
-                self.last_error = Some((None, redact(&reason), now()));
+                self.note(About::Output, redact(&reason));
             }
             DecodedLine::UnsupportedVersion { found, supported } => {
                 let reason = format!(
@@ -2352,6 +2360,7 @@ impl Actor {
             ConnectorEvent::Starting if !stopping => self.state = ConnectorState::Starting,
             ConnectorEvent::Online if !stopping => {
                 self.failures = 0;
+                self.errors.over(About::Connection);
                 self.state = ConnectorState::Online;
             }
             ConnectorEvent::Reconnecting if !stopping => {
@@ -2366,6 +2375,7 @@ impl Actor {
                 };
             }
             ConnectorEvent::EngineDetected => {
+                self.errors.over(About::Engine);
                 self.engine = Some(ConnectorEngine {
                     engine: record
                         .engine
@@ -2378,11 +2388,14 @@ impl Actor {
                 });
             }
             ConnectorEvent::EngineLost => {
-                self.last_error = Some((
-                    Some("engine_lost".into()),
-                    "the connector could not reach the listener".into(),
-                    now(),
-                ));
+                self.errors.note(
+                    About::Engine,
+                    (
+                        Some("engine_lost".into()),
+                        "the connector could not reach the listener".into(),
+                        now(),
+                    ),
+                );
             }
             ConnectorEvent::Call => {
                 if record.outcome.as_deref() == Some("refused") {
@@ -2420,7 +2433,17 @@ impl Actor {
                     now(),
                 );
                 run.reported_error = Some(reported.clone());
-                self.last_error = Some(reported);
+                // The listed codes are why it could not start or connect.
+                let results = &self.manifest.connector.results;
+                let listed = reported.0.as_ref().is_some_and(|code| {
+                    results.terminal.contains(code) || results.retry.contains(code)
+                });
+                let about = if listed {
+                    About::Connection
+                } else {
+                    About::Output
+                };
+                self.errors.note(about, reported);
             }
             _ => {}
         }
@@ -2436,7 +2459,7 @@ impl Actor {
             self.stderr_tail = None;
             reason
         } else {
-            self.with_stderr_tail(code, reason)
+            self.with_stderr_tail(About::Connection, code, reason)
         };
         let Some(mut run) = self.run.take() else {
             return;
@@ -2452,7 +2475,7 @@ impl Actor {
                 if let Some(run) = run {
                     let _ = run.listener.shutdown().await;
                 }
-                self.hold_failed(error);
+                self.hold_failed(About::Connection, error);
             }
             return;
         }
@@ -2466,7 +2489,7 @@ impl Actor {
         let error_terminal = reported_code.is_some_and(|code| results.terminal.contains(code));
         let token_refused = reported_code.is_some_and(|code| results.token_refused.contains(code));
         if let Some(failure) = run.stop_failure.take() {
-            self.hold_failed(failure);
+            self.hold_failed(About::Connection, failure);
         } else if let Some(mode) = run.stopping {
             let (reason, complete) = match mode {
                 StopMode::Abort => ("aborted".to_string(), run.aborted_in_flight == 0),
@@ -2497,22 +2520,23 @@ impl Actor {
         {
             if token_refused {
                 // The owner's action, not the connector's own commands.
-                self.hold_failed(TOKEN_REFUSED.to_owned());
+                self.hold_failed(About::Connection, TOKEN_REFUSED.to_owned());
                 if let ConnectorState::Failed { token_refused, .. } = &mut self.state {
                     *token_refused = true;
                 }
             } else {
-                self.hold_failed(format!(
-                    "{}: {message}",
-                    code_name.as_deref().unwrap_or_default()
-                ));
+                let reason = format!("{}: {message}", code_name.as_deref().unwrap_or_default());
+                self.hold_failed(About::Connection, reason);
             }
             // The error keeps the code and words the connector gave it.
-            self.last_error = Some((code_name, message, time));
+            self.errors
+                .note(About::Connection, (code_name, message, time));
         } else if let Some(reported) = reported {
             // A retryable error stays shown, and says why, while the
             // restart waits.
-            self.last_error = Some(reported);
+            // It ended the run, whatever its code.
+            self.errors.over(About::Output);
+            self.errors.note(About::Connection, reported);
             self.schedule_restart(None);
         } else {
             self.schedule_restart(Some(reason.unwrap_or_else(|| match code {
@@ -2523,8 +2547,13 @@ impl Actor {
     }
 
     /// For a non-zero exit, put the process's last standard-error line in
-    /// `last_error` and in the exit reason.
-    fn with_stderr_tail(&mut self, code: Option<i32>, reason: Option<String>) -> Option<String> {
+    /// the error `about` it and in the exit reason.
+    fn with_stderr_tail(
+        &mut self,
+        about: About,
+        code: Option<i32>,
+        reason: Option<String>,
+    ) -> Option<String> {
         let Some(tail) = self.stderr_tail.take() else {
             return reason;
         };
@@ -2536,7 +2565,7 @@ impl Actor {
             None => "the connector was ended by a signal".into(),
         };
         let message = format!("{}: {tail}", reason.unwrap_or(exited));
-        self.last_error = Some((None, message.clone(), now()));
+        self.note(about, message.clone());
         Some(message)
     }
 

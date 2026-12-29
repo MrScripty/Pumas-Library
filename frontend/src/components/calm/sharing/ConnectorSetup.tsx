@@ -3,6 +3,7 @@ import { Check, ChevronRight, ExternalLink as ExternalLinkIcon } from 'lucide-re
 import type { ConnectorBlocker, ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import { ExternalLink } from '../../ui/ExternalLink';
 import type { ConnectorCommand } from '../../../hooks/useConnectors';
+import { useEnrolmentCode } from '../../../hooks/useEnrolmentCode';
 import { disclosureText, formatTime } from './connectorText';
 
 type Run = (command: ConnectorCommand) => Promise<boolean>;
@@ -114,12 +115,16 @@ function EnrolForm({ descriptor, failure, missing, note, server, onServer, busy,
   const { network, id } = descriptor;
   const codeLabel = network.enroll_code_label ?? GENERIC_CODE_LABEL;
   const steps = network.enroll_steps;
+  const code = useEnrolmentCode(id, invite.trim(), server.trim());
+  const refused = code && !code.success ? code.reason ?? 'The backend refused this code without giving a reason.' : null;
+  const described = [steps.length > 0 && 'connector-enrol-steps', (refused || code?.command) && 'connector-code-read'].filter(Boolean).join(' ');
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        if (missing.length > 0) return;
-        void run((api) => api.start_connector_enrollment(id, invite.trim(), server.trim() || undefined));
+        if (missing.length > 0 || refused) return;
+        // The server a command names was shown below the field.
+        void run((api) => api.start_connector_enrollment(id, invite.trim(), server.trim() || code?.server || undefined));
       }}
     >
       {failure && <p className="message error" role="alert" data-testid="connector-enrol-failed">{failure}</p>}
@@ -147,7 +152,8 @@ function EnrolForm({ descriptor, failure, missing, note, server, onServer, busy,
             value={invite}
             autoComplete="off"
             spellCheck={false}
-            aria-describedby={steps.length > 0 ? 'connector-enrol-steps' : undefined}
+            aria-describedby={described || undefined}
+            aria-invalid={refused ? true : undefined}
             onChange={(event) => setInvite(event.target.value)}
           />
         </label>
@@ -162,11 +168,21 @@ function EnrolForm({ descriptor, failure, missing, note, server, onServer, busy,
           type="submit"
           className="btn primary"
           data-testid="connector-enrol"
-          disabled={busy || !invite.trim() || missing.length > 0}
+          disabled={busy || !invite.trim() || missing.length > 0 || Boolean(refused)}
           aria-describedby={missing.length > 0 ? 'connector-enrol-missing' : undefined}
         >
           Enrol
         </button>
+      </div>
+      <div id="connector-code-read" role="status">
+        {refused ? (
+          <p className="message warn" data-testid="connector-code-refused">{refused}</p>
+        ) : code?.command && (
+          <p className="note" data-testid="connector-code-command">
+            Pumas takes the code from this command and does not run it.
+            {code.server && <> It enrols with <b>{code.server}</b>, the server the command names.</>}
+          </p>
+        )}
       </div>
       {network.server_override && (
         <details className="adv" data-testid="connector-server-options" open={serverShown}>

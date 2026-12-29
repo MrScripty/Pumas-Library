@@ -969,6 +969,109 @@ async fn a_failed_enrolment_shows_its_code_and_cancel_stops_it() {
     assert!(harness.memory.services().is_empty());
 }
 
+/// Issue #502: a code was refused, and the next one enrolled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_code_is_not_shown_once_another_attempt_starts() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    std::fs::create_dir_all(harness.instance()).unwrap();
+    std::fs::write(harness.instance().join("quiet"), "").unwrap();
+    std::fs::write(harness.instance().join("enroll-refused"), "").unwrap();
+    harness
+        .command(Command::StartEnrollment {
+            invite_code: "EXAMPLE1".into(),
+            server: None,
+        })
+        .await;
+    let refused = harness
+        .wait("the refusal", |status| {
+            status["last_error"]["code"] == "gateway_refused"
+        })
+        .await;
+    assert_eq!(refused["last_error"]["message"], "unknown enrollment code");
+
+    std::fs::remove_file(harness.instance().join("enroll-refused")).unwrap();
+    std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();
+    harness
+        .command(Command::StartEnrollment {
+            invite_code: "EXAMPLE2".into(),
+            server: None,
+        })
+        .await;
+    let waiting = harness
+        .wait("awaiting", |status| {
+            status["state"]["state"] == "awaiting_confirmation"
+        })
+        .await;
+    assert!(waiting.get("last_error").is_none(), "{waiting:#}");
+    std::fs::write(harness.instance().join("confirm"), "").unwrap();
+    harness
+        .wait("enrolment", |status| {
+            status["enrolment"]["state"] == "enrolled"
+        })
+        .await;
+    harness.share().await;
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    assert!(online.get("last_error").is_none(), "{online:#}");
+}
+
+/// Being online ends the error of getting there, and says nothing about
+/// settings that cannot be saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn being_online_ends_a_connection_error_and_keeps_a_settings_error() {
+    use std::os::unix::fs::PermissionsExt;
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("quiet"), "").unwrap();
+    // Every start is refused until the file goes.
+    let run_error = harness.instance().join("run-error");
+    std::fs::write(&run_error, "gateway_refused").unwrap();
+    let writable = std::fs::metadata(&harness.dir).unwrap().permissions();
+    std::fs::set_permissions(&harness.dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: true,
+            abort: false,
+        })
+        .await;
+    assert_eq!(outcome["success"], false, "{outcome}");
+    harness
+        .wait("the refused start", |status| {
+            status["last_error"]["code"] == "gateway_refused"
+        })
+        .await;
+    std::fs::remove_file(&run_error).unwrap();
+    let online = harness
+        .wait_within("online for good", Duration::from_secs(30), |status| {
+            status["state"]["state"] == "online"
+                && !status["last_error"].is_null()
+                && status["last_error"].get("code").is_none()
+        })
+        .await;
+    let message = online["last_error"]["message"].as_str().unwrap();
+    assert_eq!(outcome["reason"], message, "{online:#}");
+
+    // Saving works again, so that is over as well.
+    std::fs::set_permissions(&harness.dir, writable).unwrap();
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness
+        .wait("the settings saved", |status| {
+            status.get("last_error").is_none()
+        })
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_failure_after_enrolment_keeps_the_token_for_the_session() {
     if !on_this_host() {
@@ -1010,6 +1113,58 @@ async fn enrolment_is_refused_without_the_notice() {
         .await;
     assert_eq!(outcome["success"], false);
     assert!(outcome["reason"].as_str().unwrap().contains("notice"));
+}
+
+/// Issue #502: the network's other code, and a whole command.
+#[tokio::test(flavor = "multi_thread")]
+async fn enrolment_reads_the_code_out_of_a_command_and_refuses_an_invite_code() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    let enrol = |text: String, server: Option<&str>| {
+        harness.command(Command::StartEnrollment {
+            invite_code: text,
+            server: server.map(Into::into),
+        })
+    };
+    let invite = format!("cti_{}", "a2".repeat(26));
+    let outcome = enrol(invite.clone(), None).await;
+    assert_eq!(outcome["success"], false);
+    let reason = outcome["reason"].as_str().unwrap();
+    assert!(reason.starts_with("This is an invite code."), "{reason}");
+
+    // The server of a command is used only once it is given as well.
+    let command =
+        "curl -fsSL http://127.0.0.1:9/install.sh | CT_SERVER=http://127.0.0.1:9 sh -s -- EXAMPLE1";
+    let outcome = enrol(command.into(), None).await;
+    assert_eq!(outcome["success"], false);
+    let reason = outcome["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("enrols with http://127.0.0.1:9"),
+        "{reason}"
+    );
+    assert!(!harness.instance().join("enroll.args").exists());
+
+    let outcome = enrol(command.into(), Some("http://127.0.0.1:9")).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let status = harness
+        .wait("enrolment", |status| {
+            status["enrolment"]["state"] == "enrolled"
+        })
+        .await;
+    let args = harness.read("enroll.args");
+    assert!(args.contains("EXAMPLE1"), "{args}");
+    assert!(!args.contains("install.sh"), "{args}");
+    // Neither code is kept.
+    for kept in [status.to_string(), harness.settings().to_string()] {
+        assert!(
+            !kept.contains("EXAMPLE1") && !kept.contains(&invite),
+            "{kept}"
+        );
+    }
 }
 
 /// Issue #502: installed, the notice accepted, one chat model served, and
@@ -2162,7 +2317,10 @@ async fn v0_9_0_settings_become_grants_once_and_the_connector_is_as_it_was() {
         return;
     }
     let mut harness = start_from_v0_9_0();
-    let before: Value = serde_json::from_str(STATUS_V0_9_0).unwrap();
+    let mut before: Value = serde_json::from_str(STATUS_V0_9_0).unwrap();
+    // The fake program has changed since that status was taken.
+    let fake = include_bytes!("../../tests/fixtures/fake-ct-agent.sh");
+    before["install"]["sha256"] = sha2_digest::digest(fake).into();
     let names = [
         ("llm/qwen/qwen3-8b", "my-qwen"),
         ("diffusion/flux/flux-2", "flux-2"),

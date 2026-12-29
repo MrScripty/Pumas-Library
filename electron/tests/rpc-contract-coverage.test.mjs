@@ -58,6 +58,7 @@ const BRIDGE_CALLS = {
   restore_connector_install: (api) => api.restore_connector_install('community-tokens'),
   list_connector_versions: (api) => api.list_connector_versions('community-tokens', true),
   list_connector_cloud_models: (api) => api.list_connector_cloud_models('community-tokens'),
+  read_connector_enrollment_code: (api) => api.read_connector_enrollment_code('community-tokens', 'CODE', 'http://127.0.0.1:8080'),
   start_connector_enrollment: (api) => api.start_connector_enrollment('community-tokens', 'INVITE'),
   cancel_connector_enrollment: (api) => api.cancel_connector_enrollment('community-tokens'),
   accept_connector_notice: (api) => api.accept_connector_notice('community-tokens', '1-abc'),

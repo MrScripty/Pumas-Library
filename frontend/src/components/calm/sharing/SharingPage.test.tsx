@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ConnectorBuild, ConnectorDescriptor, ConnectorInstallOption, ConnectorOffer, ConnectorStatus } from '@pumas/desktop-contract';
+import type { ConnectorBuild, ConnectorDescriptor, ConnectorEnrollmentCodeOutcome, ConnectorInstallOption, ConnectorOffer, ConnectorStatus } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import { SharingPage as Page } from './SharingPage';
 
@@ -127,6 +127,7 @@ function installApi(
     restore_connector_install: vi.fn(() => ok()),
     list_connector_versions: vi.fn(() => Promise.resolve<unknown>({ success: true, versions: [], reason: null })),
     accept_connector_notice: vi.fn(() => ok()),
+    read_connector_enrollment_code: vi.fn(() => Promise.resolve<ConnectorEnrollmentCodeOutcome>({ success: true, reason: null, command: false, server: null })),
     start_connector_enrollment: vi.fn(() => Promise.resolve({ success: false, reason: 'No picked model is being served, so the box cannot enrol yet.' })),
     cancel_connector_enrollment: vi.fn(() => ok()),
     set_connector_sharing: vi.fn(() => ok()),
@@ -403,6 +404,42 @@ describe('SharingPage: enrolment', () => {
     fireEvent.click(screen.getByTestId('connector-enrol'));
     expect(api.start_connector_enrollment).toHaveBeenCalledWith('community-tokens', 'INV-1', 'http://127.0.0.1:8080');
     expect(await screen.findByTestId('connector-refusal')).toHaveTextContent('No picked model is being served');
+  });
+
+  it('says why a code is the wrong one before anything is sent', async () => {
+    const { api } = installApi(status());
+    const reason = 'This is an invite code. Enter it on the network’s page.';
+    api.read_connector_enrollment_code.mockResolvedValue({ success: false, reason, command: false, server: null });
+    render(<SharingPage libraryModels={models} />);
+    const field = await screen.findByTestId('connector-invite-code');
+    fireEvent.change(field, { target: { value: 'WRONG-KIND' } });
+    expect(await screen.findByTestId('connector-code-refused')).toHaveTextContent(reason);
+    expect(field).toBeInvalid();
+    expect(field).toHaveAccessibleDescription(reason);
+    const enrol = screen.getByTestId('connector-enrol');
+    expect(enrol).toBeDisabled();
+    fireEvent.submit(enrol.closest('form') as HTMLFormElement);
+    expect(api.start_connector_enrollment).not.toHaveBeenCalled();
+
+    api.read_connector_enrollment_code.mockResolvedValue({ success: true, reason: null, command: false, server: null });
+    fireEvent.change(field, { target: { value: 'RIGHT-KIND' } });
+    // The answer was for the other text.
+    expect(screen.queryByTestId('connector-code-refused')).toBeNull();
+    expect(enrol).toBeEnabled();
+  });
+
+  it('takes a whole command, and shows the server it names before using it', async () => {
+    const { api } = installApi(status());
+    const server = 'https://other.example.org';
+    api.read_connector_enrollment_code.mockResolvedValue({ success: true, reason: null, command: true, server });
+    render(<SharingPage libraryModels={models} />);
+    const command = 'install --server https://other.example.org EXAMPLE';
+    fireEvent.change(await screen.findByTestId('connector-invite-code'), { target: { value: command } });
+    const note = await screen.findByTestId('connector-code-command');
+    expect(note).toHaveTextContent('does not run it. It enrols with https://other.example.org');
+    expect(api.start_connector_enrollment).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('connector-enrol'));
+    expect(api.start_connector_enrollment).toHaveBeenCalledWith('community-tokens', command, server);
   });
 
   it('shows the network’s steps as a numbered list, labels the field, and links to the page that issues the code', async () => {

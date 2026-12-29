@@ -224,6 +224,11 @@ mod sha2_digest {
 }
 
 fn start(install: bool) -> Harness {
+    start_with(install, None)
+}
+
+/// [`start`], with `site` in place of the network's download site.
+fn start_with(install: bool, site: Option<url::Url>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("connectors");
     if install {
@@ -233,7 +238,7 @@ fn start(install: bool) -> Harness {
     let host = FakeHost::new();
     let access = open_access(&root, &secrets);
     let usage = open_usage(&root);
-    let supervisor = supervise(&root, &secrets, &host, &access, &usage);
+    let supervisor = supervise(&root, &secrets, &host, &access, &usage, site);
     Harness {
         _dir: dir,
         dir: root.join(CONNECTOR),
@@ -259,12 +264,18 @@ fn open_usage(root: &Path) -> UsageLedger {
     UsageLedger::open(&root.join("usage"))
 }
 
+/// Nothing answers here: no test may reach the real download site.
+fn no_site() -> Option<url::Url> {
+    url::Url::parse("http://127.0.0.1:9/dl/").ok()
+}
+
 fn supervise(
     root: &Path,
     secrets: &pumas_library::secret_store::SecretStore,
     host: &Arc<FakeHost>,
     access: &AccessPolicy,
     usage: &UsageLedger,
+    site: Option<url::Url>,
 ) -> ConnectorSupervisor {
     ConnectorSupervisor::start(
         SupervisorConfig {
@@ -279,6 +290,7 @@ fn supervise(
                 path: Default::default(),
             },
             github: None,
+            download_site: site.or_else(no_site),
         },
         host.clone(),
     )
@@ -294,7 +306,14 @@ impl Harness {
         let root = self.dir.parent().unwrap().to_owned();
         self.access = open_access(&root, &self.secrets);
         self.usage = open_usage(&root);
-        self.supervisor = supervise(&root, &self.secrets, &self.host, &self.access, &self.usage);
+        self.supervisor = supervise(
+            &root,
+            &self.secrets,
+            &self.host,
+            &self.access,
+            &self.usage,
+            None,
+        );
     }
 
     fn instance(&self) -> PathBuf {
@@ -471,7 +490,10 @@ impl Harness {
 }
 
 fn on_this_host() -> bool {
-    cfg!(all(target_os = "linux", target_arch = "x86_64"))
+    cfg!(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1060,17 +1082,37 @@ async fn enrolment_is_refused_when_not_installed() {
         .contains("not installed"));
 }
 
+/// Building from source, which only Linux offers.
+fn build_from_source() -> Command {
+    Command::Install {
+        version: None,
+        source: Some("upstream-main".into()),
+    }
+}
+
+fn install_default() -> Command {
+    Command::Install {
+        version: None,
+        source: None,
+    }
+}
+
+fn builds_here() -> bool {
+    cfg!(all(target_os = "linux", target_arch = "x86_64"))
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn install_without_go_is_refused_with_its_reason() {
-    if !on_this_host() {
+async fn building_without_git_is_refused_with_its_reason() {
+    if !builds_here() {
         return;
     }
     let harness = start(false);
-    let outcome = harness.command(Command::Install { version: None }).await;
+    let outcome = harness.command(build_from_source()).await;
     assert_eq!(outcome["success"], true, "{outcome}");
     assert_eq!(
         outcome["status"]["install"],
-        serde_json::json!({"state": "installing", "stage": "detect_tools", "step": 1, "steps": 6}),
+        serde_json::json!({"state": "installing", "stage": "detect_tools", "step": 1, "steps": 6,
+                           "source": "development"}),
         "the first stage and its place among the build's stages"
     );
     let failed = harness
@@ -1078,6 +1120,7 @@ async fn install_without_go_is_refused_with_its_reason() {
             status["install"]["state"] == "failed"
         })
         .await;
+    assert_eq!(failed["install"]["source"], "development");
     assert!(failed["install"]["reason"]
         .as_str()
         .unwrap()
@@ -1086,13 +1129,17 @@ async fn install_without_go_is_refused_with_its_reason() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rebuild_names_the_build_that_keeps_running() {
-    if !on_this_host() {
+    if !builds_here() {
         return;
     }
     let harness = start(true);
-    let outcome = harness.command(Command::Install { version: None }).await;
+    let outcome = harness.command(build_from_source()).await;
     assert_eq!(outcome["success"], true, "{outcome}");
-    assert_eq!(outcome["status"]["install"]["installed_commit"], COMMIT);
+    let install = &outcome["status"]["install"];
+    assert_eq!(install["installed_commit"], COMMIT);
+    // Pumas 0.9 never asked a build for its version.
+    let label = format!("{} (main)", &COMMIT[..7]);
+    assert_eq!(install["installed"]["label"], label);
     let failed = harness
         .wait("the rebuild failure", |status| {
             status["install"]["state"] == "failed"
@@ -1102,6 +1149,227 @@ async fn a_rebuild_names_the_build_that_keeps_running() {
         failed["install"]["installed_commit"], COMMIT,
         "the earlier build still runs: {failed:#}"
     );
+    assert_eq!(failed["install"]["installed"]["source"], "development");
+}
+
+/// A loopback download site that offers one version of the fake ct-agent.
+struct Site {
+    url: url::Url,
+    files: Arc<Mutex<std::collections::BTreeMap<String, Vec<u8>>>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Site {
+    async fn new() -> Self {
+        type Files = Arc<Mutex<std::collections::BTreeMap<String, Vec<u8>>>>;
+        let files = Files::default();
+        let app = axum::Router::new()
+            .route(
+                "/dl/{name}",
+                axum::routing::get(
+                    |axum::extract::Path(name): axum::extract::Path<String>,
+                     axum::extract::State(files): axum::extract::State<Files>| async move {
+                        let files = files.lock().unwrap();
+                        let version = files
+                            .get("version")
+                            .map(|version| String::from_utf8_lossy(version).into_owned())
+                            .unwrap_or_default();
+                        match files.get(&name) {
+                            Some(body) => Ok(([("X-CT-Agent-Version", version)], body.clone())),
+                            None => Err(axum::http::StatusCode::NOT_FOUND),
+                        }
+                    },
+                ),
+            )
+            .with_state(files.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/dl/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self {
+            url: url::Url::parse(&url).unwrap(),
+            files,
+            server,
+        }
+    }
+
+    /// Offer the fake ct-agent, answering `version`.
+    fn offer(&self, version: &str) {
+        let agent = include_str!("../../tests/fixtures/fake-ct-agent.sh")
+            .replacen(
+                "set -u\n",
+                &format!("[ \"$1\" = version ] && {{ echo '{version}'; exit 0; }}\nset -u\n"),
+                1,
+            )
+            .into_bytes();
+        let sha = sha2_digest::digest(&agent);
+        let sums = ["linux-amd64", "darwin-arm64"]
+            .map(|platform| format!("{sha}  ct-agent-{platform}\n"))
+            .concat();
+        let mut files = self.files.lock().unwrap();
+        for platform in ["linux-amd64", "darwin-arm64"] {
+            files.insert(format!("ct-agent-{platform}"), agent.clone());
+        }
+        files.insert("SHA256SUMS".into(), sums.into_bytes());
+        files.insert("version".into(), version.as_bytes().to_vec());
+    }
+}
+
+impl Harness {
+    async fn install_ends(&self) -> Value {
+        self.wait("the install", |status| {
+            status["install"]["state"] != "installing"
+        })
+        .await
+    }
+
+    async fn offered(&self) -> Value {
+        serde_json::to_value(self.supervisor.versions(CONNECTOR, false).await).unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ready_made_program_installs_updates_when_asked_and_goes_back() {
+    if !on_this_host() {
+        return;
+    }
+    let site = Site::new().await;
+    site.offer("ct-agent 1 (aaa)");
+    // Neither git nor Go is there.
+    let harness = start_with(false, Some(site.url.clone()));
+    let refused = harness.command(Command::RestoreInstall).await;
+    assert_eq!(
+        refused["reason"],
+        "there is no earlier install to go back to"
+    );
+    let outcome = harness.command(install_default()).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    assert_eq!(outcome["status"]["install"]["source"], "download");
+    assert_eq!(outcome["status"]["install"]["steps"], 3);
+    let status = harness.install_ends().await;
+    let install = &status["install"];
+    assert_eq!(install["state"], "installed", "{status:#}");
+    assert_eq!(install["version"], "ct-agent 1 (aaa)");
+    assert_eq!(install["label"], "ct-agent 1 (aaa)");
+    assert!(install["url"]
+        .as_str()
+        .unwrap()
+        .starts_with(site.url.as_str()));
+    assert!(status.get("previous_install").is_none());
+    let listing = harness.offered().await;
+    assert_eq!(listing["success"], true, "{listing}");
+    assert_eq!(listing["offered"]["installed"], true);
+    assert_eq!(listing["offered"]["source"], "upstream-download");
+
+    // A newer one is told of, and installed only when asked.
+    site.offer("ct-agent 2 (bbb)");
+    let listing = harness.offered().await;
+    assert_eq!(listing["offered"]["version"], "ct-agent 2 (bbb)");
+    assert_eq!(listing["offered"]["installed"], false);
+    assert_eq!(harness.status()["install"]["version"], "ct-agent 1 (aaa)");
+    harness.command(install_default()).await;
+    let status = harness.install_ends().await;
+    assert_eq!(status["install"]["version"], "ct-agent 2 (bbb)");
+    assert_eq!(status["previous_install"]["label"], "ct-agent 1 (aaa)");
+
+    let outcome = harness.command(Command::RestoreInstall).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let status = harness.install_ends().await;
+    assert_eq!(status["install"]["version"], "ct-agent 1 (aaa)");
+    assert_eq!(status["previous_install"]["label"], "ct-agent 2 (bbb)");
+    assert_eq!(harness.offered().await["offered"]["installed"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_0_9_build_switches_to_the_ready_made_program_with_its_enrolment() {
+    if !on_this_host() {
+        return;
+    }
+    let site = Site::new().await;
+    site.offer("ct-agent 2 (bbb)");
+    let harness = start_from_v0_9_0_with(|_| (), Some(site.url.clone()));
+    let before = harness.status();
+    assert_eq!(before["install"]["commit"], COMMIT);
+    assert_eq!(before["enrolment"]["state"], "enrolled");
+    harness.command(install_default()).await;
+    let status = harness.install_ends().await;
+    assert_eq!(status["install"]["source"], "download", "{status:#}");
+    assert_eq!(status["enrolment"], before["enrolment"]);
+    assert_eq!(status["previous_install"]["source"], "development");
+
+    // The new program shares with the token the keychain has, and is not
+    // replaced while it runs.
+    harness.share().await;
+    harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    assert!(harness.read("run.secrets").contains("ctt_secret_token"));
+    for command in [install_default(), Command::RestoreInstall] {
+        let refused = harness.command(command).await;
+        assert_eq!(refused["success"], false);
+        assert!(refused["reason"].as_str().unwrap().contains("stop sharing"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_that_cannot_be_read_leaves_the_install_and_says_why() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    let listing = harness.offered().await;
+    assert_eq!(listing["success"], false);
+    assert!(listing["reason"]
+        .as_str()
+        .unwrap()
+        .contains("SHA256SUMS cannot be read"));
+    harness.command(install_default()).await;
+    let status = harness.install_ends().await;
+    assert_eq!(status["install"]["state"], "failed");
+    assert_eq!(status["install"]["source"], "download");
+    assert_eq!(status["install"]["installed_commit"], COMMIT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_install_source_or_version_that_is_not_there_is_refused() {
+    if !builds_here() {
+        return;
+    }
+    let harness = start(false);
+    for (version, source, reason) in [
+        (
+            None,
+            Some("upstream-release"),
+            "its sources are: upstream-download, upstream-main",
+        ),
+        (
+            Some("v1"),
+            None,
+            "offers only its newest version, so v1 cannot be chosen",
+        ),
+        (
+            Some("v1"),
+            Some("upstream-main"),
+            "is built from the newest main here and has no versions",
+        ),
+    ] {
+        let outcome = harness
+            .command(Command::Install {
+                version: version.map(str::to_owned),
+                source: source.map(str::to_owned),
+            })
+            .await;
+        assert_eq!(outcome["success"], false, "{outcome}");
+        let given = outcome["reason"].as_str().unwrap();
+        assert!(given.contains(reason), "{given}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1549,6 +1817,7 @@ async fn quitting_does_not_wait_behind_a_host_read_that_never_answers() {
                 path: Default::default(),
             },
             github: None,
+            download_site: no_site(),
         },
         Arc::new(StalledHost(FakeHost::new())),
     );
@@ -1764,9 +2033,13 @@ fn start_from_v0_9_0() -> Harness {
     start_from_v0_9_0_after(|_| ())
 }
 
+fn start_from_v0_9_0_after(prepare: impl FnOnce(&Path)) -> Harness {
+    start_from_v0_9_0_with(prepare, None)
+}
+
 /// The same, with `prepare` run on the policy file's path once the policy is
 /// open and before the connector starts.
-fn start_from_v0_9_0_after(prepare: impl FnOnce(&Path)) -> Harness {
+fn start_from_v0_9_0_with(prepare: impl FnOnce(&Path), site: Option<url::Url>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("connectors");
     install_fake(&root.join(CONNECTOR));
@@ -1782,7 +2055,7 @@ fn start_from_v0_9_0_after(prepare: impl FnOnce(&Path)) -> Harness {
     let access = open_access(&root, &secrets);
     prepare(&policy_file(&root));
     let usage = open_usage(&root);
-    let supervisor = supervise(&root, &secrets, &host, &access, &usage);
+    let supervisor = supervise(&root, &secrets, &host, &access, &usage, site);
     Harness {
         _dir: dir,
         dir: root.join(CONNECTOR),
@@ -1835,7 +2108,13 @@ async fn v0_9_0_settings_become_grants_once_and_the_connector_is_as_it_was() {
     // The first start takes the settings over; the second finds them taken.
     for _ in 0..2 {
         harness
-            .wait("the status v0.9.0 reported", |status| *status == before)
+            .wait("the status v0.9.0 reported", |status| {
+                // Added since: what to call the install.
+                let mut status = status.clone();
+                let install = status["install"].as_object_mut().unwrap();
+                let label = install.remove("label");
+                label == Some(json!("e7ce08f (main)")) && status == before
+            })
             .await;
         assert_eq!(
             harness.settings(),

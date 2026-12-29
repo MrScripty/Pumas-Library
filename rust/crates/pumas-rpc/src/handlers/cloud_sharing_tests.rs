@@ -80,6 +80,7 @@ fn supervise(pumas: &Pumas) -> ConnectorSupervisor {
                 path: Default::default(),
             },
             github: None,
+            download_site: None,
         },
         Arc::new(AppConnectorHost::new(state)),
     )

@@ -333,6 +333,7 @@ export const RPC_METHOD_CONTRACTS = {
   get_connectors: contract(decodeEmptyParams, decodeConnectorsOutcome),
   get_connector_status: contract(decodeConnectorStatusParams, decodeConnectorStatusOutcome),
   install_connector: contract(decodeInstallConnectorParams, decodeConnectorCommandOutcome),
+  restore_connector_install: contract(decodeConnectorIdParams, decodeConnectorCommandOutcome),
   list_connector_versions: contract(decodeConnectorVersionsParams, decodeConnectorVersionsOutcome),
   list_connector_cloud_models: contract(decodeConnectorIdParams, decodeConnectorCloudModelsOutcome),
   start_connector_enrollment: contract(decodeStartConnectorEnrollmentParams, decodeConnectorCommandOutcome),

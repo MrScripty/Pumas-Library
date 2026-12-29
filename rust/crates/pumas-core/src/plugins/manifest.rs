@@ -340,6 +340,7 @@ impl PluginManifest {
             acquisition_consumer: None,
             build_tools: Vec::new(),
             entry: BTreeMap::new(),
+            version_args: Vec::new(),
             builds: Vec::new(),
         };
         match self {
@@ -457,6 +458,11 @@ pub struct Release {
     /// The executable's file name in an install, per operating system.
     #[serde(default)]
     pub entry: BTreeMap<VariantOs, String>,
+    /// The arguments that make the installed executable print its version
+    /// and exit. An install that declares them replaces the one before it
+    /// only once the new executable has started and answered.
+    #[serde(default)]
+    pub version_args: Vec<String>,
     /// The builds of a Tier 1 Python server an install chooses between,
     /// each from one `python_index` venv source (`worker.launch`).
     #[serde(default)]
@@ -624,10 +630,23 @@ pub struct ReleaseSource {
     /// upstream install allows.
     #[serde(default)]
     pub allow_prerelease_dependencies: bool,
-    /// The release asset of a `release_binary` source that lists the
-    /// SHA-256 of every other asset (`SHA256SUMS`).
+    /// The file of a `release_binary` source that lists the SHA-256 of
+    /// every other file (`SHA256SUMS`): a release asset, or a file under
+    /// `baseUrl`.
     #[serde(default)]
     pub checksums: Option<String>,
+    /// The https directory a `direct_download` source's files are in, ending
+    /// in `/`.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// The response header in which a `direct_download` site names the
+    /// version it offers.
+    #[serde(default)]
+    pub version_header: Option<String>,
+    /// License and notice files a `direct_download` site offers, kept beside
+    /// the installed executable.
+    #[serde(default)]
+    pub notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -640,6 +659,9 @@ pub enum ReleaseSourceKind {
     /// source on the user's machine (a development source, ADR 0017
     /// section 7).
     GitSource,
+    /// Ready-made executables on the publisher's own site, always its newest
+    /// version, with a checksum file beside them.
+    DirectDownload,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -653,9 +675,10 @@ pub enum InstallerStrategy {
     PythonIndex,
     /// Build a `git_source` with its declared host build tool.
     SourceBuild,
-    /// One executable asset of a `github_release`, chosen by the host's
-    /// variant, checked against the SHA-256 GitHub publishes for it and
-    /// against the release's checksum file, and installed as it is.
+    /// One executable chosen by the host's variant and installed as it is:
+    /// an asset of a `github_release`, checked against the SHA-256 GitHub
+    /// publishes for it and against the release's checksum file, or a file of
+    /// a `direct_download` site, checked against that site's checksum file.
     ReleaseBinary,
 }
 
@@ -696,7 +719,8 @@ pub struct Variant {
     #[serde(default)]
     pub arch: Option<VariantArch>,
     pub qualification: Qualification,
-    /// Why a `planned` or `out_of_scope` variant is not offered.
+    /// Why a `planned` or `out_of_scope` variant is not offered, or what has
+    /// not been tested of an `untested` one.
     #[serde(default)]
     pub reason: Option<String>,
     /// The id of the evidence record a `qualified` variant rests on.
@@ -719,23 +743,42 @@ impl Variant {
 }
 
 /// The variant for the host Pumas runs on, if any: the first qualified one
-/// that targets it, else the first that targets it. A plugin lists the
+/// that targets it, else the first untested one, else the first that targets
+/// it. A plugin lists the
 /// variants for one host in the order it prefers them (a release before a
 /// source build).
 pub fn host_variant(variants: &[Variant]) -> Option<&Variant> {
     variant_for(variants, std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// The variants the host Pumas runs on can install, in the plugin's order,
+/// one for each release source. [`host_variant`] is the default; the others
+/// are the user's choice.
+pub fn host_choices(variants: &[Variant]) -> Vec<&Variant> {
+    let mut choices: Vec<&Variant> = Vec::new();
+    for variant in variants {
+        if variant.targets(std::env::consts::OS, std::env::consts::ARCH)
+            && variant.qualification.is_offered()
+            && !choices.iter().any(|chosen| chosen.source == variant.source)
+        {
+            choices.push(variant);
+        }
+    }
+    choices
+}
+
 /// [`host_variant`] for `os` and `arch` (`std::env::consts` values).
 pub fn variant_for<'a>(variants: &'a [Variant], os: &str, arch: &str) -> Option<&'a Variant> {
-    let mut targeting = variants
-        .iter()
-        .filter(|variant| variant.targets(os, arch))
-        .peekable();
-    let first = targeting.peek().copied();
-    targeting
-        .find(|variant| variant.qualification == Qualification::Qualified)
-        .or(first)
+    let targeting = || {
+        variants
+            .iter()
+            .filter(move |variant| variant.targets(os, arch))
+    };
+    let rated =
+        |qualification| targeting().find(move |variant| variant.qualification == qualification);
+    rated(Qualification::Qualified)
+        .or_else(|| rated(Qualification::Untested))
+        .or_else(|| targeting().next())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
@@ -792,10 +835,20 @@ impl VariantArch {
 pub enum Qualification {
     /// Supported: offered for install and launch.
     Qualified,
+    /// Offered for install and launch with its reason: what has not been
+    /// tested on this platform.
+    Untested,
     /// Listed with its reason and never chosen; support is planned.
     Planned,
     /// Listed with its reason; not planned.
     OutOfScope,
+}
+
+impl Qualification {
+    /// Whether Pumas installs and runs the variant.
+    pub fn is_offered(self) -> bool {
+        matches!(self, Self::Qualified | Self::Untested)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1454,6 +1507,14 @@ impl InferenceBackendManifest {
         release_violations(&self.release, &mut fail);
         self.storage_violations(&mut fail);
         variant_violations(&self.variants, &self.release, &mut fail);
+        for variant in &self.variants {
+            if variant.qualification == Qualification::Untested {
+                fail(format!(
+                    "variant {:?} is untested, which only a connector's variant may be",
+                    variant.id
+                ));
+            }
+        }
         self.worker_violations(&mut fail);
         self.adapter_violations(&mut fail);
         self.placement_violations(&mut fail);
@@ -2231,6 +2292,58 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
                 }
                 git_only(fail, "python_index");
             }
+            ReleaseSourceKind::DirectDownload => {
+                // The site's files are named after this one directory, so no
+                // other host or path can be reached.
+                let directory = source.base_url.as_deref().is_some_and(|base| {
+                    is_single_https_url(base)
+                        && base.ends_with('/')
+                        && url::Url::parse(base).is_ok_and(|parsed| {
+                            parsed.as_str() == base
+                                && parsed.username().is_empty()
+                                && parsed.password().is_none()
+                        })
+                });
+                if !directory {
+                    fail(format!(
+                        "direct_download source {id:?} needs a baseUrl: one normalized https \
+                         URL ending in /"
+                    ));
+                }
+                if source.installer != InstallerStrategy::ReleaseBinary {
+                    fail(format!(
+                        "direct_download source {id:?} must use the release_binary installer"
+                    ));
+                }
+                if !source.checksums.as_deref().is_some_and(is_path_component) {
+                    fail(format!(
+                        "direct_download source {id:?} needs the file name of its checksum \
+                         file (checksums)"
+                    ));
+                }
+                if source.version_header.as_deref().is_some_and(|header| {
+                    header.is_empty()
+                        || !header
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                }) {
+                    fail(format!(
+                        "direct_download source {id:?} versionHeader must be a header name"
+                    ));
+                }
+                if let Some(notice) = source.notices.iter().find(|name| !is_path_component(name)) {
+                    fail(format!(
+                        "direct_download source {id:?} notice {notice:?} must be one plain file \
+                         name"
+                    ));
+                }
+                if source.repo.is_some() || source.project.is_some() {
+                    fail(format!(
+                        "direct_download source {id:?} takes no repo or project"
+                    ));
+                }
+                git_only(fail, "direct_download");
+            }
             ReleaseSourceKind::GitSource => {
                 if !source.repo.as_deref().is_some_and(is_github_repo) {
                     fail(format!(
@@ -2280,11 +2393,24 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
             }
         }
         if source.installer == InstallerStrategy::ReleaseBinary
-            && source.kind != ReleaseSourceKind::GithubRelease
+            && !matches!(
+                source.kind,
+                ReleaseSourceKind::GithubRelease | ReleaseSourceKind::DirectDownload
+            )
         {
             fail(format!(
                 "source {id:?} uses the release_binary installer, which only installs a \
-                 github_release asset"
+                 github_release asset or a direct_download file"
+            ));
+        }
+        if source.kind != ReleaseSourceKind::DirectDownload
+            && (source.base_url.is_some()
+                || source.version_header.is_some()
+                || !source.notices.is_empty())
+        {
+            fail(format!(
+                "source {id:?} declares baseUrl, versionHeader or notices, which only a \
+                 direct_download source has"
             ));
         }
         if source.checksums.is_some() && source.installer != InstallerStrategy::ReleaseBinary {
@@ -2374,6 +2500,13 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
             tool.as_str()
         ));
     }
+    if release
+        .version_args
+        .iter()
+        .any(|arg| arg.is_empty() || arg.chars().any(char::is_control))
+    {
+        fail("release.versionArgs must be plain arguments".to_string());
+    }
     for (os, entry) in &release.entry {
         if !is_path_component(entry) {
             fail(format!(
@@ -2451,10 +2584,10 @@ pub(super) fn variant_violations(
                     ));
                 }
             }
-            Qualification::Planned | Qualification::OutOfScope => {
+            Qualification::Untested | Qualification::Planned | Qualification::OutOfScope => {
                 if blank(&variant.reason) {
                     fail(format!(
-                        "planned or out_of_scope variant {:?} must give its reason",
+                        "untested, planned or out_of_scope variant {:?} must give its reason",
                         variant.id
                     ));
                 }

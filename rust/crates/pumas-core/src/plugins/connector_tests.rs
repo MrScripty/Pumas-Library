@@ -83,9 +83,8 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
     );
     assert_eq!(section.stop.abort.windows_event, None);
 
-    // Every platform installs upstream's published ct-agent; each waits,
-    // with its reason, until a release is published and its evidence
-    // recorded. Linux x86_64 builds from upstream main meanwhile.
+    // GitHub releases wait, with their reason, until one is published and
+    // its evidence recorded.
     let release = &connector.release.sources[1];
     assert_eq!(release.kind, ReleaseSourceKind::GithubRelease);
     assert_eq!(release.installer, InstallerStrategy::ReleaseBinary);
@@ -114,17 +113,48 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
             variant.id
         );
     }
-    let linux = |arch| crate::plugins::manifest::variant_for(&connector.variants, "linux", arch);
-    assert_eq!(linux("x86_64").unwrap().id, "linux-x86_64");
+    // Each platform Pumas ships for installs the network's own download by
+    // default; only Linux is qualified. Building stays a choice there.
+    let download = &connector.release.sources[2];
+    assert_eq!(download.kind, ReleaseSourceKind::DirectDownload);
+    assert_eq!(download.installer, InstallerStrategy::ReleaseBinary);
     assert_eq!(
-        linux("x86_64").unwrap().source.as_deref(),
-        Some("upstream-main")
+        download.base_url.as_deref(),
+        Some("https://communitytokens.org/dl/")
     );
-    assert_eq!(linux("aarch64").unwrap().id, "linux-aarch64-release");
-    let windows =
-        crate::plugins::manifest::variant_for(&connector.variants, "windows", "x86_64").unwrap();
-    assert_eq!(windows.id, "windows-x86_64-release");
-    assert_eq!(windows.asset.as_deref(), Some("ct-agent-windows-amd64.exe"));
+    assert_eq!(
+        download.version_header.as_deref(),
+        Some("X-CT-Agent-Version")
+    );
+    assert_eq!(download.notices, ["LICENSE", "THIRD_PARTY_NOTICES"]);
+    assert_eq!(connector.release.version_args, ["version"]);
+    let chosen = |os, arch| {
+        let variant = crate::plugins::manifest::variant_for(&connector.variants, os, arch).unwrap();
+        (variant.id.as_str(), variant.qualification)
+    };
+    assert_eq!(
+        chosen("linux", "x86_64"),
+        ("linux-x86_64-download", Qualification::Qualified)
+    );
+    assert_eq!(
+        chosen("macos", "aarch64"),
+        ("macos-aarch64-download", Qualification::Untested)
+    );
+    assert_eq!(
+        chosen("windows", "x86_64"),
+        ("windows-x86_64-download", Qualification::Untested)
+    );
+    assert_eq!(
+        chosen("linux", "aarch64"),
+        ("linux-aarch64-release", Qualification::Planned)
+    );
+    let built = connector
+        .variants
+        .iter()
+        .find(|variant| variant.id == "linux-x86_64")
+        .unwrap();
+    assert_eq!(built.source.as_deref(), Some("upstream-main"));
+    assert_eq!(built.qualification, Qualification::Qualified);
     assert_eq!(
         connector
             .release
@@ -563,6 +593,60 @@ fn endpoints_controls_events_results_and_stop_are_checked() {
     );
     refused(
         |value| {
+            value["release"]["sources"][2]
+                .as_object_mut()
+                .unwrap()
+                .remove("checksums");
+        },
+        "needs the file name of its checksum file",
+    );
+    for base in [
+        "http://communitytokens.org/dl/",
+        "https://communitytokens.org/dl",
+        "https://communitytokens.org/a/../dl/",
+        "https://user@communitytokens.org/dl/",
+        "https://communitytokens.org/dl/?x=/",
+    ] {
+        refused(
+            |value| value["release"]["sources"][2]["baseUrl"] = base.into(),
+            "needs a baseUrl: one normalized https URL ending in /",
+        );
+    }
+    refused(
+        |value| value["release"]["sources"][2]["installer"] = "native_archive".into(),
+        "must use the release_binary installer",
+    );
+    refused(
+        |value| value["release"]["sources"][2]["versionHeader"] = "X: y".into(),
+        "versionHeader must be a header name",
+    );
+    refused(
+        |value| value["release"]["sources"][2]["notices"][0] = "../LICENSE".into(),
+        "must be one plain file name",
+    );
+    refused(
+        |value| value["release"]["sources"][2]["repo"] = "a/b".into(),
+        "takes no repo or project",
+    );
+    refused(
+        |value| value["release"]["sources"][1]["baseUrl"] = "https://x.example/".into(),
+        "which only a direct_download source has",
+    );
+    refused(
+        |value| value["release"]["versionArgs"][0] = "".into(),
+        "release.versionArgs must be plain arguments",
+    );
+    refused(
+        |value| {
+            value["variants"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("reason");
+        },
+        "must give its reason",
+    );
+    refused(
+        |value| {
             value["variants"][0]
                 .as_object_mut()
                 .unwrap()
@@ -575,7 +659,7 @@ fn endpoints_controls_events_results_and_stop_are_checked() {
         "must be one plain file name",
     );
     refused(
-        |value| value["variants"][1]["asset"] = "ct-agent".into(),
+        |value| value["variants"][4]["asset"] = "ct-agent".into(),
         "names an asset, which only a release_binary source installs",
     );
     refused(

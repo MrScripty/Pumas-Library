@@ -7,7 +7,8 @@
 
 use pumas_library::plugins::connector::{ConnectorEndpoint, ConnectorManifest, SecretPersistence};
 use pumas_library::plugins::manifest::{
-    host_variant, Qualification, ReleaseSourceKind, Variant, VariantArch, VariantOs,
+    host_choices, host_variant, Qualification, ReleaseSource, ReleaseSourceKind, Variant,
+    VariantArch, VariantOs,
 };
 use pumas_library::plugins::PluginRegistry;
 use serde::Serialize;
@@ -74,6 +75,9 @@ pub(crate) struct ConnectorDescriptor {
     variants: Vec<ConnectorVariant>,
     /// Whether this host can run the connector, and why not.
     host: ConnectorHostQualification,
+    /// The ways this host can install it, the plugin's own order. Empty when
+    /// it cannot be installed here.
+    install_options: Vec<ConnectorInstallOption>,
     /// The privacy notice the owner accepts before enrolment or sharing.
     notice: ConnectorNotice,
     /// Install, enrolment, policy and run state; absent before the
@@ -203,6 +207,30 @@ pub(crate) enum ConnectorSourceKind {
     Development,
     /// A published, digest-verified release.
     Release,
+    /// A ready-made program from the publisher's own site, always its newest
+    /// version, checked against the checksum file beside it.
+    Download,
+}
+
+/// One way to install the connector on this host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorInstallOption {
+    /// Pass this to `install_connector` as `source`.
+    source: String,
+    kind: ConnectorSourceKind,
+    /// The one `install_connector` uses when no source is named.
+    default: bool,
+    /// Where it comes from: a site's host, or `owner/name` on github.com.
+    from: String,
+    /// Programs it needs on this computer (`git`, `go`); Pumas installs
+    /// none of them. Empty for a ready-made program.
+    needs: Vec<String>,
+    qualified: bool,
+    /// What has not been tested of it here. Present exactly when
+    /// `qualified` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -216,6 +244,9 @@ pub(crate) struct ConnectorSource {
     /// The branch or tag a development source is built from.
     #[serde(skip_serializing_if = "Option::is_none")]
     git_ref: Option<String>,
+    /// The https directory a download source's files are in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -223,6 +254,8 @@ pub(crate) struct ConnectorSource {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ConnectorQualification {
     Qualified,
+    /// Offered, with what has not been tested as its `reason`.
+    Untested,
     Planned,
     OutOfScope,
     /// A value this build's contract does not name yet (never produced by
@@ -262,7 +295,8 @@ pub(crate) struct ConnectorVariant {
     #[serde(skip_serializing_if = "Option::is_none")]
     arch: Option<ConnectorArch>,
     qualification: ConnectorQualification,
-    /// Why a planned or out-of-scope variant is not offered.
+    /// Why a planned or out-of-scope variant is not offered, or what has not
+    /// been tested of an untested one.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
     /// The id of the evidence record a qualified variant rests on.
@@ -283,7 +317,10 @@ pub(crate) struct ConnectorHostQualification {
     /// The variant that targets this host, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     variant: Option<String>,
+    /// Whether the connector was tested on this kind of host.
     qualified: bool,
+    /// Whether it can be installed and run here, tested or not.
+    offered: bool,
     /// Why this host is not qualified. Present exactly when `qualified` is
     /// false.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -374,17 +411,15 @@ impl ConnectorDescriptor {
                 .iter()
                 .map(|source| ConnectorSource {
                     id: source.id.clone(),
-                    kind: if source.kind == ReleaseSourceKind::GitSource {
-                        ConnectorSourceKind::Development
-                    } else {
-                        ConnectorSourceKind::Release
-                    },
+                    kind: source_kind(source),
                     repo: source.repo.clone(),
                     git_ref: source.git_ref.clone(),
+                    url: source.base_url.clone(),
                 })
                 .collect(),
             variants: manifest.variants.iter().map(variant).collect(),
             host: host_qualification(&manifest.variants),
+            install_options: install_options(manifest),
             notice: ConnectorNotice {
                 version: pumas_library::connectors::notice_version(&connector.network.discloses),
                 discloses: connector.network.discloses.clone(),
@@ -392,6 +427,47 @@ impl ConnectorDescriptor {
             status: None,
         }
     }
+}
+
+fn source_kind(source: &ReleaseSource) -> ConnectorSourceKind {
+    match source.kind {
+        ReleaseSourceKind::GitSource => ConnectorSourceKind::Development,
+        ReleaseSourceKind::DirectDownload => ConnectorSourceKind::Download,
+        _ => ConnectorSourceKind::Release,
+    }
+}
+
+fn install_options(manifest: &ConnectorManifest) -> Vec<ConnectorInstallOption> {
+    let default = host_variant(&manifest.variants).map(|variant| &variant.id);
+    host_choices(&manifest.variants)
+        .into_iter()
+        .filter_map(|variant| {
+            let id = variant.source.as_ref()?;
+            let source = manifest
+                .release
+                .sources
+                .iter()
+                .find(|source| &source.id == id)?;
+            let site = source
+                .base_url
+                .as_deref()
+                .and_then(|base| url::Url::parse(base).ok())
+                .and_then(|base| base.host_str().map(str::to_owned));
+            Some(ConnectorInstallOption {
+                source: id.clone(),
+                kind: source_kind(source),
+                default: Some(&variant.id) == default,
+                from: site.or_else(|| source.repo.clone()).unwrap_or_default(),
+                needs: source
+                    .build
+                    .iter()
+                    .flat_map(|build| ["git".to_owned(), build.tool.as_str().to_owned()])
+                    .collect(),
+                qualified: variant.qualification == Qualification::Qualified,
+                reason: variant.reason.clone(),
+            })
+        })
+        .collect()
 }
 
 fn endpoint_name(endpoint: ConnectorEndpoint) -> ConnectorEndpointName {
@@ -430,6 +506,7 @@ fn variant(variant: &Variant) -> ConnectorVariant {
 fn qualification(qualification: Qualification) -> ConnectorQualification {
     match qualification {
         Qualification::Qualified => ConnectorQualification::Qualified,
+        Qualification::Untested => ConnectorQualification::Untested,
         Qualification::Planned => ConnectorQualification::Planned,
         Qualification::OutOfScope => ConnectorQualification::OutOfScope,
         _ => ConnectorQualification::Unknown,
@@ -441,6 +518,7 @@ fn host_qualification(variants: &[Variant]) -> ConnectorHostQualification {
         None => ConnectorHostQualification {
             variant: None,
             qualified: false,
+            offered: false,
             reason: Some(format!(
                 "no variant targets this host ({} {})",
                 std::env::consts::OS,
@@ -451,12 +529,14 @@ fn host_qualification(variants: &[Variant]) -> ConnectorHostQualification {
             ConnectorHostQualification {
                 variant: Some(variant.id.clone()),
                 qualified: true,
+                offered: true,
                 reason: None,
             }
         }
         Some(variant) => ConnectorHostQualification {
             variant: Some(variant.id.clone()),
             qualified: false,
+            offered: variant.qualification.is_offered(),
             reason: Some(
                 variant
                     .reason
@@ -538,21 +618,47 @@ mod tests {
                                 "repo": "economyofwisdom/communitytokens.org",
                                 "git_ref": "main"},
                                {"id": "upstream-release", "kind": "release",
-                                "repo": "economyofwisdom/communitytokens.org"}])
+                                "repo": "economyofwisdom/communitytokens.org"},
+                               {"id": "upstream-download", "kind": "download",
+                                "url": "https://communitytokens.org/dl/"}])
         );
         let variants = ct["variants"].as_array().unwrap();
-        assert_eq!(variants.len(), 6);
+        assert_eq!(variants.len(), 9);
         assert_eq!(variants[0]["asset"], "ct-agent-linux-amd64");
-        assert!(variants[1].get("asset").is_none());
+        assert_eq!(variants[1]["qualification"], "untested");
+        assert!(variants[4].get("asset").is_none());
         let host = &ct["host"];
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             assert_eq!(
                 host,
-                &serde_json::json!({"variant": "linux-x86_64", "qualified": true})
+                &serde_json::json!({"variant": "linux-x86_64-download", "qualified": true,
+                                    "offered": true})
+            );
+            // The ready-made program needs nothing; building it is a choice.
+            assert_eq!(
+                ct["install_options"],
+                serde_json::json!([
+                    {"source": "upstream-download", "kind": "download", "default": true,
+                     "from": "communitytokens.org", "needs": [], "qualified": true},
+                    {"source": "upstream-main", "kind": "development", "default": false,
+                     "from": "economyofwisdom/communitytokens.org", "needs": ["git", "go"],
+                     "qualified": true}
+                ])
             );
         } else {
             assert_eq!(host["qualified"], false);
             assert!(host["reason"].is_string());
+        }
+        if cfg!(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "macos", target_arch = "aarch64")
+        )) {
+            // Not tested here yet, and said so; it can be installed.
+            assert_eq!(host["offered"], true);
+            let options = ct["install_options"].as_array().unwrap();
+            assert_eq!(options.len(), 1);
+            assert_eq!(options[0]["source"], "upstream-download");
+            assert_eq!(options[0]["reason"], host["reason"]);
         }
     }
 

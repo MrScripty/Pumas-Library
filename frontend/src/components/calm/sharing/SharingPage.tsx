@@ -1,8 +1,9 @@
-import { useState } from 'react';
-import { Activity, Bookmark, CircleArrowUp, Info, MessagesSquare, Power, Share2, Sigma, Square } from 'lucide-react';
-import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
+import { useState, type ReactNode } from 'react';
+import { Activity, Bookmark, CircleArrowUp, Info, MessagesSquare, Power, Share2, Sigma, Square, Undo2 } from 'lucide-react';
+import type { ConnectorBuild, ConnectorDescriptor, ConnectorInstall, ConnectorInstallOption, ConnectorStatus } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import { useConnectors, type ConnectorCommand } from '../../../hooks/useConnectors';
+import { useConnectorOffer } from '../../../hooks/useConnectorOffer';
 import { ExternalLink } from '../../ui/ExternalLink';
 import { Tooltip } from '../../ui';
 import { EngineGlyph, hueStyle, type EnginePip, type EngineState } from '../EngineGlyph';
@@ -14,7 +15,7 @@ import { themedImageSrc } from '../engines';
 import type { ResolvedTheme } from '../useThemePreference';
 import { ConnectorEnrolment, ConnectorNotice } from './ConnectorSetup';
 import { ConnectorPolicy } from './ConnectorPolicy';
-import { buildProgress, connectorStateText, formatCount, formatTime, stageText, usageLines, callTotal } from './connectorText';
+import { buildProgress, connectorStateText, formatCount, formatTime, installOptionText, stageText, usageLines, callTotal } from './connectorText';
 
 type Run = (command: ConnectorCommand) => Promise<boolean>;
 
@@ -109,23 +110,60 @@ function ConnectorGlyph({ descriptor, theme, state, pip }: {
 }
 
 /** Licence and source, one quiet line. */
-function MetaRow({ descriptor }: { descriptor: ConnectorDescriptor }) {
+function MetaRow({ descriptor, children }: { descriptor: ConnectorDescriptor; children?: ReactNode }) {
   return (
     <p className="meta-row" data-testid="connector-meta">
       <span>{descriptor.license.spdx}</span>
       <ExternalLink href={descriptor.license.source}>Source</ExternalLink>
+      {children}
     </p>
   );
 }
 
+/** The program that runs now, whatever an install in progress or a failed one says. */
+function installedBuild(install: ConnectorInstall): ConnectorBuild | null {
+  switch (install.state) {
+    case 'installed':
+      return install;
+    case 'not_installed':
+      return null;
+    default:
+      return install.installed ?? null;
+  }
+}
+
+function installFrom(id: string, option: ConnectorInstallOption | null): ConnectorCommand {
+  return (api) => (!option || option.default ? api.install_connector(id) : api.install_connector(id, undefined, option.source));
+}
+
+/** The other ways to install a connector, for who prefers one. */
+function OtherInstalls({ descriptor, options, busy, run }: {
+  descriptor: ConnectorDescriptor;
+  options: readonly ConnectorInstallOption[];
+  busy: boolean;
+  run: Run;
+}) {
+  return options.map((option) => (
+    <Tooltip key={option.source} content={installOptionText(option)}>
+      <button
+        type="button"
+        className="btn quiet slim"
+        data-testid={`connector-install-${option.source}`}
+        disabled={busy}
+        onClick={() => void run(installFrom(descriptor.id, option))}
+      >
+        {option.kind === 'development' ? 'Build from source' : `Install from ${option.from}`}
+      </button>
+    </Tooltip>
+  ));
+}
+
 function ConnectorPage({ descriptor, status, refusal, busy, run, libraryModels, theme }: PageProps) {
   const install = status?.install ?? { state: 'not_installed' as const };
-  // A build that runs while an update builds or after an update fails still counts.
-  const installedCommit =
-    install.state === 'installed' ? install.commit : install.state === 'not_installed' ? null : install.installed_commit ?? null;
   const hue = hueStyle(descriptor.id);
 
-  if (!installedCommit) {
+  // A program that stays while an update installs or after one fails still counts.
+  if (!installedBuild(install)) {
     return (
       <article data-testid={`connector-${descriptor.id}`} aria-label={descriptor.display_name} style={hue}>
         <NotInstalled
@@ -154,17 +192,32 @@ function ConnectorPage({ descriptor, status, refusal, busy, run, libraryModels, 
   );
 }
 
-/** Install, the build's progress, or the failed stage with its reason. */
+/** Install, its progress, or the failed stage with its reason. */
 function ConnectorInstallAction({ descriptor, status, busy, run }: Omit<PageProps, 'refusal' | 'libraryModels' | 'theme'>) {
   const install = status?.install ?? { state: 'not_installed' as const };
   if (install.state === 'installing') {
     const progress = buildProgress(install);
     return (
       <div className="install-progress" data-testid="connector-install-progress">
-        <ProgressTrack label={`${descriptor.display_name} build`} {...progress} />
+        <ProgressTrack label={`${descriptor.display_name} install`} {...progress} />
       </div>
     );
   }
+  const main = descriptor.install_options.find((option) => option.default) ?? null;
+  const others = descriptor.install_options.filter((option) => !option.default);
+  // Trying again means the same way again.
+  const retry = install.state === 'failed' ? others.find((option) => option.kind === install.source) ?? main : main;
+  const button = (
+    <button
+      type="button"
+      className="btn primary"
+      data-testid="connector-install"
+      disabled={busy}
+      onClick={() => void run(installFrom(descriptor.id, retry))}
+    >
+      {install.state === 'failed' ? 'Try again' : 'Install'}
+    </button>
+  );
   return (
     <>
       {!descriptor.host.qualified && (
@@ -174,20 +227,17 @@ function ConnectorInstallAction({ descriptor, status, busy, run }: Omit<PageProp
       )}
       {install.state === 'failed' && (
         <p className="message error" role="alert" data-testid="connector-install-failed">
-          {stageText(install.stage)} failed: {install.reason}
+          {stageText(install.stage, install.source)} failed: {install.reason}
         </p>
       )}
-      <Tooltip content="Builds it from source on this machine">
-        <button
-          type="button"
-          className="btn primary"
-          data-testid="connector-install"
-          disabled={busy}
-          onClick={() => void run((api) => api.install_connector(descriptor.id))}
-        >
-          {install.state === 'failed' ? 'Try again' : 'Install'}
-        </button>
-      </Tooltip>
+      {retry ? <Tooltip content={installOptionText(retry)}>{button}</Tooltip> : button}
+      <OtherInstalls
+        descriptor={descriptor}
+        options={descriptor.install_options.filter((option) => option !== retry)}
+        busy={busy}
+        run={run}
+      />
+      {status?.previous_install && <GoBack id={descriptor.id} previous={status.previous_install} busy={busy} run={run} />}
     </>
   );
 }
@@ -199,6 +249,7 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
   const stopping = status?.state.state === 'stopping' ? status.state : null;
   const missing = status?.state.state === 'off' ? status.state.missing : [];
   const ring = glyphState(status);
+  const installed = status ? installedBuild(status.install) : null;
   // What is missing and the confirmation code show below the header, so the line stays short.
   const detail = status?.state.state === 'off' || status?.state.state === 'awaiting_confirmation' ? null : state?.detail;
 
@@ -217,7 +268,14 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
         }
         actions={policy && <SharingActions id={id} sharing={policy.sharing} stopping={Boolean(stopping)} busy={busy} run={run} />}
       />
-      <MetaRow descriptor={descriptor} />
+      <MetaRow descriptor={descriptor}>
+        <OtherInstalls
+          descriptor={descriptor}
+          options={descriptor.install_options.filter((option) => !option.default && option.kind !== installed?.source)}
+          busy={busy || status?.install.state === 'installing'}
+          run={run}
+        />
+      </MetaRow>
       <div className="page-notes">
         {refusal && <p className="message error" role="alert" data-testid="connector-refusal">{refusal}</p>}
         {stopping && (
@@ -325,7 +383,98 @@ function DetailsTip({ label, content, testId }: { label: string; content: string
   );
 }
 
-/** The facts strip: the build, the shared models and the calls, live. */
+/** Runs the program the current one replaced again; the current one is then the one to go back to. */
+function GoBack({ id, previous, busy, run }: { id: string; previous: ConnectorBuild; busy: boolean; run: Run }) {
+  return (
+    <Tooltip content={`Runs ${previous.label} again and keeps this one`}>
+      <button
+        type="button"
+        className="btn quiet slim"
+        data-testid="connector-go-back"
+        disabled={busy}
+        onClick={() => void run((api) => api.restore_connector_install(id))}
+      >
+        <Undo2 className="i xs" aria-hidden="true" />
+        Go back
+      </button>
+    </Tooltip>
+  );
+}
+
+/** Where the installed program came from, in sentences. */
+function provenanceText(install: Extract<ConnectorInstall, { state: 'installed' }>): string {
+  switch (install.source) {
+    case 'download':
+      return [
+        install.label,
+        `Downloaded from ${install.url ?? 'its site'}`,
+        `Installed ${formatTime(install.built_at)}`,
+        `SHA-256 ${install.sha256}, as the checksum file on the same site lists it`,
+      ].join('. ');
+    case 'release':
+      return [
+        `Release ${install.git_ref} of ${install.repo}`,
+        install.label,
+        `Commit ${install.commit}`,
+        `Installed ${formatTime(install.built_at)}`,
+        `SHA-256 ${install.sha256}`,
+      ].join('. ');
+    default:
+      return [
+        `${install.source === 'development' ? 'Development build' : install.source} of ${install.repo}`,
+        install.label,
+        `Commit ${install.commit} on ${install.git_ref}`,
+        `Built ${formatTime(install.built_at)} with Go ${install.go_version}`,
+        `SHA-256 ${install.sha256}`,
+      ].join('. ');
+  }
+}
+
+/** A newer or a ready-made program on the connector's site, installed only when asked. */
+function OfferedProgram({ descriptor, installed, busy, run }: {
+  descriptor: ConnectorDescriptor;
+  installed: ConnectorBuild;
+  busy: boolean;
+  run: Run;
+}) {
+  const { offer, error, check } = useConnectorOffer(descriptor.id, installed.sha256);
+  const downloaded = installed.source === 'download';
+  if (error) {
+    return (
+      <p className="message" role="status" data-testid="connector-offer-error">
+        <span>Newer versions could not be looked up: {error}</span>
+        <span className="msg-actions">
+          <button type="button" className="btn quiet slim" disabled={busy} onClick={check}>Check again</button>
+        </span>
+      </p>
+    );
+  }
+  if (!offer || offer.installed) return null;
+  const option = descriptor.install_options.find((candidate) => candidate.source === offer.source) ?? null;
+  const name = offer.version ?? 'A program with no version named';
+  return (
+    <p className="message" role="status" data-testid="connector-offer">
+      <span>
+        {downloaded
+          ? `${name} is available. This one stays until the new one works, and you can go back to it.`
+          : `${name} is available ready-made. Your enrolment stays, and you can go back to this build.`}
+      </span>
+      <span className="msg-actions">
+        <button
+          type="button"
+          className="btn slim"
+          data-testid="connector-offer-install"
+          disabled={busy}
+          onClick={() => void run(installFrom(descriptor.id, option))}
+        >
+          {downloaded ? 'Update' : 'Use the ready-made one'}
+        </button>
+      </span>
+    </p>
+  );
+}
+
+/** The facts strip: the program, the shared models and the calls, live. */
 function LiveFacts({ descriptor, status, busy, run }: {
   descriptor: ConnectorDescriptor;
   status: ConnectorStatus;
@@ -337,24 +486,9 @@ function LiveFacts({ descriptor, status, busy, run }: {
     ...status.policy.served_models.flatMap((model) => (model.shared_as ? [model.shared_as] : [])),
     ...(status.policy.picked_cloud_models ?? []).filter((model) => model.offered).map((model) => model.alias),
   ];
-  const provenance =
-    install.state === 'installed'
-      ? (install.source === 'release'
-          ? [
-              `Release ${install.git_ref} of ${install.repo}`,
-              `Commit ${install.commit}`,
-              `Installed ${formatTime(install.built_at)}`,
-              `SHA-256 ${install.sha256}`,
-            ]
-          : [
-              `${install.source === 'development' ? 'Development build' : install.source} of ${install.repo}`,
-              `Commit ${install.commit} on ${install.git_ref}`,
-              `Built ${formatTime(install.built_at)} with Go ${install.go_version}`,
-              `SHA-256 ${install.sha256}`,
-            ]
-        ).join('. ')
-      : null;
-  const commit = install.state === 'installed' ? install.commit : install.state === 'not_installed' ? null : install.installed_commit ?? null;
+  const installed = installedBuild(install);
+  // A build is renewed by building again; a download only when its site offers another one.
+  const rebuild = descriptor.install_options.find((option) => option.kind === installed?.source && option.kind !== 'download');
   const calls = callTotal(status.session);
 
   return (
@@ -362,31 +496,44 @@ function LiveFacts({ descriptor, status, busy, run }: {
       {install.state === 'failed' && (
         <div className="page-notes">
           <p className="message error" role="alert" data-testid="connector-install-failed">
-            Update failed at {stageText(install.stage).toLowerCase()}: {install.reason}
+            Update failed at {stageText(install.stage, install.source).toLowerCase()}: {install.reason}
           </p>
+        </div>
+      )}
+      {installed && install.state !== 'installing' && (
+        <div className="page-notes">
+          <OfferedProgram descriptor={descriptor} installed={installed} busy={busy} run={run} />
         </div>
       )}
       <dl className="facts" data-testid="connector-status">
         <Fact icon={<Bookmark className="i xs" aria-hidden="true" />} label="Version" testId="connector-version">
-          <span className="mono commit">{commit?.slice(0, 7)}</span>
-          {install.state === 'installed' && <span className="note">{install.git_ref}</span>}
-          {provenance && <DetailsTip label="Build details" content={provenance} testId="connector-provenance" />}
+          <span className="mono">{installed?.label}</span>
+          {install.state === 'installed' && (
+            <DetailsTip label="Build details" content={provenanceText(install)} testId="connector-provenance" />
+          )}
           {install.state === 'installing' ? (
             <ProgressTrack label={`${descriptor.display_name} update`} {...buildProgress(install)} />
           ) : (
-            <Tooltip content="Builds the newest commit; keeps this build if nothing changed">
-              <button
-                type="button"
-                className="btn quiet"
-                style={{ height: 24, padding: '0 6px', color: 'var(--hue)' }}
-                data-testid="connector-update"
-                disabled={busy}
-                onClick={() => void run((api) => api.install_connector(descriptor.id))}
-              >
-                <CircleArrowUp className="i xs" aria-hidden="true" />
-                Update
-              </button>
-            </Tooltip>
+            <span className="fact-actions">
+              {rebuild && (
+                <Tooltip content={rebuild.kind === 'development'
+                  ? 'Builds the newest commit; keeps this build if nothing changed'
+                  : installOptionText(rebuild)}
+                >
+                  <button
+                    type="button"
+                    className="btn quiet slim"
+                    data-testid="connector-update"
+                    disabled={busy}
+                    onClick={() => void run(installFrom(descriptor.id, rebuild))}
+                  >
+                    <CircleArrowUp className="i xs" aria-hidden="true" />
+                    {rebuild.kind === 'development' ? 'Build again' : 'Update'}
+                  </button>
+                </Tooltip>
+              )}
+              {status.previous_install && <GoBack id={descriptor.id} previous={status.previous_install} busy={busy} run={run} />}
+            </span>
           )}
         </Fact>
         <Fact icon={<Share2 className="i xs" aria-hidden="true" />} label="Shared now" testId="connector-shared-served">

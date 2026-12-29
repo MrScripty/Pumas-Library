@@ -171,19 +171,36 @@ its clients are unchanged.
 settings, listener and process; the JSON-RPC methods send it commands and
 read the status it publishes.
 
-- **Install** (`install_connector`) installs the host variant: the first
-  qualified variant that targets the host, in manifest order. A
-  `github_release` variant uses the `release_binary` installer in
+- **Install** (`install_connector`) installs from the `source` it is given,
+  one of the descriptor's `install_options`, or from the host variant's: the
+  first qualified variant that targets the host, in manifest order, else the
+  first untested one. A `direct_download` variant uses the `release_binary`
+  installer in `pumas-app-manager`: it reads the site's checksum file, which
+  names the offered SHA-256 and in a header its version, downloads the
+  program from the same https directory with bounded sizes and times and no
+  redirect to another host, and refuses it unless its SHA-256 matches. If the
+  site changed its files meanwhile it follows once, then says so.
+  `list_connector_versions` answers `offered`: what the site has now and
+  whether that is the installed program. Only that call and an install ask
+  the site; Pumas never updates a connector by itself.
+- **Going back**: a new program replaces the current one only once it has
+  started and answered its version request. The one it replaced stays
+  (`previous_install`), and `restore_connector_install` runs it again.
+  Installs of Pumas 0.9 are read as they are and can be gone back to as well.
+  Pumas keeps its own copy under `connectors/<id>/installs` and never touches
+  one installed outside it.
+- **Other sources.** A `github_release` variant uses the `release_binary` installer in
   `pumas-app-manager`: it lists the releases with the shared GitHub client,
   takes the requested `version` (or the newest full release, else the
   newest prerelease), downloads the variant's `asset`, and installs it only
   when its SHA-256 matches GitHub's digest for it and the source's
   `checksums` file. `list_connector_versions` returns every release,
-  prereleases included, each with the reason it cannot install here. Both
-  installers write the same receipt and layout. A `git_source` variant
+  prereleases included, each with the reason it cannot install here. All
+  of them write the same receipt and layout. A `git_source` variant
   builds with the `source_build` installer: the declared ref is
   listed at its head, that commit is fetched and verified, the host's Go is
-  checked against `go.mod`'s `go` line (never installed), and the build runs
+  checked against `go.mod`'s `go` line (never installed; the refusal names
+  the version the source needs), and the build runs
   with `GOTOOLCHAIN=local`, the declared module proxy only, `GOSUMDB=off` and
   scratch Go directories. The receipt records the source as development.
 - **Enrolment** (`start_connector_enrollment`, `cancel_connector_enrollment`)

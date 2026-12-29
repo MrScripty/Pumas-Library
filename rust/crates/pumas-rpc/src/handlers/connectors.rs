@@ -81,9 +81,18 @@ pub(crate) async fn install_connector(
         &params.connector_id,
         Command::Install {
             version: params.version,
+            source: params.source,
         },
     )
     .await
+}
+
+pub(crate) async fn restore_connector_install(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: ConnectorIdParams = parse_params("restore_connector_install", params)?;
+    run(state, &params.connector_id, Command::RestoreInstall).await
 }
 
 pub(crate) async fn list_connector_versions(

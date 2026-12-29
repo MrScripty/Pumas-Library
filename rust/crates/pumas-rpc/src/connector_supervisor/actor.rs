@@ -3,6 +3,7 @@
 
 use super::child::{self, ChildHandle, ChildMessage, ChildSpec};
 use super::host::{ConnectorHost, ServedModelFact};
+use super::installs::{self, Installer};
 use super::policy::{self, Effective, Pick, StopDelivery};
 use super::{Command, Request};
 use crate::connector_listener::{
@@ -16,10 +17,8 @@ use crate::contract::{
     ConnectorPickedCloudModel, ConnectorPolicyParts, ConnectorState, ConnectorStatus,
     ConnectorStatusParts, ConnectorTokenPlace, ConnectorUsageParts, SetConnectorPolicyParams,
 };
-use pumas_app_manager::release_binary::{self, ReleaseBinarySpec};
-use pumas_app_manager::source_build::{
-    self, BuildStage, GoSourceSpec, HostTools, SourceBuildReceipt,
-};
+use pumas_app_manager::release_binary::{self, direct};
+use pumas_app_manager::source_build::{self, BuildStage, HostTools, SourceBuildReceipt};
 use pumas_library::access::{AccessPolicy, Principal};
 use pumas_library::connectors::events::{BoundedLine, DecodedLine, EventRecord, LineDecoder};
 use pumas_library::connectors::process as connector_process;
@@ -32,7 +31,7 @@ use pumas_library::network::GitHubClient;
 use pumas_library::plugins::connector::{
     CommandName, ConnectorEvent, ConnectorManifest, SecretPersistence,
 };
-use pumas_library::plugins::manifest::{host_variant, InstallerStrategy, Qualification};
+use pumas_library::plugins::manifest::host_variant;
 use pumas_library::secret_store::{
     connector_token_account, generate_ephemeral_key, Secret, SecretKind, SecretStore,
     SecretStoreStatus,
@@ -174,16 +173,23 @@ pub(super) struct Actor {
     unreadable: bool,
     tools: HostTools,
     github: Option<Arc<GitHubClient>>,
+    /// The kind of source the running install comes from.
+    install_source: &'static str,
     /// The stages the running install goes through.
     install_stages: &'static [BuildStage],
+    /// A loopback site in place of the manifest's.
+    #[cfg(test)]
+    download_site: Option<url::Url>,
     /// True once Pumas quits (see [`unless_stopping`]).
     stop: watch::Receiver<bool>,
     settings: ConnectorSettings,
     install: ConnectorInstall,
     executable: Option<PathBuf>,
-    /// The commit of the build that runs, kept while a new build runs or
-    /// after one fails.
-    installed_commit: Option<String>,
+    /// The install that runs, kept while a new one is made or after one
+    /// fails.
+    current: Option<SourceBuildReceipt>,
+    /// The install it replaced, to go back to.
+    previous: Option<SourceBuildReceipt>,
     install_messages: Option<mpsc::UnboundedReceiver<InstallMessage>>,
     /// Set on quit so a running build stops.
     install_cancel: Option<Arc<AtomicBool>>,
@@ -267,12 +273,16 @@ pub(super) fn spawn(
         unreadable: settings_error.is_some(),
         tools: config.tools.clone(),
         github: config.github.clone(),
+        install_source: "",
         install_stages: &BuildStage::ALL,
+        #[cfg(test)]
+        download_site: config.download_site.clone(),
         stop,
         settings,
         install: ConnectorInstall::NotInstalled,
         executable: None,
-        installed_commit: None,
+        current: None,
+        previous: None,
         install_messages: None,
         install_cancel: None,
         stderr_tail: None,
@@ -378,6 +388,7 @@ fn placeholder_status() -> ConnectorStatus {
             missing: Vec::new(),
         },
         install: ConnectorInstall::NotInstalled,
+        previous_install: None,
         enrolment: ConnectorEnrolment::NotEnrolled,
         policy: ConnectorPolicyParts {
             notice_version: String::new(),
@@ -404,6 +415,15 @@ fn placeholder_status() -> ConnectorStatus {
         reconciled: None,
         models_note: None,
     })
+}
+
+/// The wire name of a receipt's kind of source.
+fn source_kind(source: &str) -> &'static str {
+    match source {
+        "download" => "download",
+        "release" => "release",
+        _ => "development",
+    }
 }
 
 /// A build stage's wire name, such as `detect_tools`.
@@ -473,17 +493,28 @@ impl Actor {
             Ok(Some(receipt)) => self.installed(receipt),
             Ok(None) => self.install = ConnectorInstall::NotInstalled,
             Err(reason) => {
+                self.previous = source_build::previous(&self.install_dir());
                 self.install = ConnectorInstall::Failed {
                     stage: "install".into(),
                     reason,
+                    source: None,
                     installed_commit: None,
+                    installed: None,
                 }
             }
         }
     }
 
-    /// The install while `stage` runs, with its place among the build's
-    /// stages and the build that runs meanwhile.
+    /// The commit of the install that runs, for one that has a commit.
+    fn installed_commit(&self) -> Option<String> {
+        self.current
+            .as_ref()
+            .map(|receipt| receipt.commit.clone())
+            .filter(|commit| !commit.is_empty())
+    }
+
+    /// The install while `stage` runs, with its place among the install's
+    /// stages and the program that stays meanwhile.
     fn installing(&self, stage: BuildStage) -> ConnectorInstall {
         let stages = self.install_stages;
         ConnectorInstall::Installing {
@@ -493,22 +524,28 @@ impl Actor {
                 .position(|listed| *listed == stage)
                 .map_or(1, |index| index as u32 + 1),
             steps: stages.len() as u32,
-            installed_commit: self.installed_commit.clone(),
+            source: self.install_source.into(),
+            installed_commit: self.installed_commit(),
+            installed: self.current.as_ref().map(installs::build),
         }
     }
 
     fn installed(&mut self, receipt: SourceBuildReceipt) {
         self.executable = Some(receipt.executable.clone());
-        self.installed_commit = Some(receipt.commit.clone());
+        self.previous = source_build::previous(&self.install_dir());
         self.install = ConnectorInstall::Installed {
-            source: receipt.source,
-            repo: receipt.repo,
-            git_ref: receipt.git_ref,
-            commit: receipt.commit,
-            go_version: receipt.go_version,
-            sha256: receipt.sha256,
-            built_at: receipt.built_at,
+            label: installs::label(&receipt),
+            source: receipt.source.clone(),
+            repo: receipt.repo.clone(),
+            git_ref: receipt.git_ref.clone(),
+            commit: receipt.commit.clone(),
+            go_version: receipt.go_version.clone(),
+            sha256: receipt.sha256.clone(),
+            built_at: receipt.built_at.clone(),
+            version: receipt.version.clone(),
+            url: receipt.url.clone(),
         };
+        self.current = Some(receipt);
     }
 
     async fn run_loop(mut self, mut messages: mpsc::UnboundedReceiver<Message>) {
@@ -683,7 +720,7 @@ impl Actor {
     fn blockers(&self, effective: &Effective) -> Vec<ConnectorBlocker> {
         let mut missing = Vec::new();
         match host_variant(&self.manifest.variants) {
-            Some(variant) if variant.qualification == Qualification::Qualified => {}
+            Some(variant) if variant.qualification.is_offered() => {}
             Some(variant) => missing.push(ConnectorBlocker::new(
                 ConnectorBlockerCode::HostUnsupported,
                 variant
@@ -892,6 +929,7 @@ impl Actor {
             connector_id: self.id.clone(),
             state,
             install: self.install.clone(),
+            previous_install: self.previous.as_ref().map(installs::build),
             enrolment,
             policy: ConnectorPolicyParts {
                 notice_version: self.notice_version(),
@@ -1185,7 +1223,8 @@ impl Actor {
         // A command is a policy change: the status shows what follows it.
         self.keep_stopped = false;
         match command {
-            Command::Install { version } => self.start_install(version),
+            Command::Install { version, source } => self.start_install(version, source),
+            Command::RestoreInstall => self.restore_install(),
             Command::StartEnrollment {
                 invite_code,
                 server,
@@ -1320,43 +1359,47 @@ impl Actor {
         self.save()
     }
 
-    fn start_install(&mut self, version: Option<String>) -> Result<(), String> {
+    /// Refuse while the installed program is in use or being replaced.
+    fn install_can_change(&self) -> Result<(), String> {
         if self.install_messages.is_some() {
             return Err("an install is already running".into());
         }
         if self.run.is_some() || self.enrol.is_some() {
             return Err("stop sharing and any enrolment before installing a new build".into());
         }
-        let variant = host_variant(&self.manifest.variants).ok_or_else(|| {
-            format!(
-                "{} has no variant for this host",
-                self.manifest.display_name
-            )
-        })?;
-        if variant.qualification == Qualification::OutOfScope {
-            return Err(variant
-                .reason
-                .clone()
-                .unwrap_or_else(|| "this host is out of scope".into()));
+        Ok(())
+    }
+
+    fn start_install(
+        &mut self,
+        version: Option<String>,
+        source: Option<String>,
+    ) -> Result<(), String> {
+        self.install_can_change()?;
+        let choice = installs::choose(&self.manifest, source.as_deref())?;
+        if let Some(version) = &version {
+            let refused = |why: String| {
+                Err(format!(
+                    "{} {why}, so {version} cannot be chosen",
+                    self.manifest.display_name
+                ))
+            };
+            match &choice.installer {
+                Installer::Release(_) => {}
+                Installer::Build(spec) => {
+                    return refused(format!(
+                        "is built from the newest {} here and has no versions",
+                        spec.git_ref
+                    ))
+                }
+                Installer::Download(spec) => {
+                    return refused(format!(
+                        "comes from {}, which offers only its newest version",
+                        spec.host()
+                    ))
+                }
+            }
         }
-        let source = variant
-            .source
-            .as_ref()
-            .and_then(|id| {
-                self.manifest
-                    .release
-                    .sources
-                    .iter()
-                    .find(|source| &source.id == id)
-            })
-            .ok_or_else(|| format!("variant {} names no release source", variant.id))?;
-        let entry = self
-            .manifest
-            .release
-            .entry
-            .get(&variant.os)
-            .cloned()
-            .ok_or_else(|| format!("the manifest names no executable for {}", variant.id))?;
         let install_root = self.install_dir();
         let scratch = self.dir.join("build-scratch");
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -1365,96 +1408,138 @@ impl Actor {
         let progress = move |stage| {
             let _ = stages.send(InstallMessage::Stage(stage));
         };
-        if source.installer == InstallerStrategy::ReleaseBinary {
-            let spec = ReleaseBinarySpec::from_variant(source, variant, &entry)?;
-            let github = self.github.clone().ok_or_else(|| {
-                "Pumas could not open its GitHub client, so releases cannot be installed".to_owned()
-            })?;
-            self.install_stages = &release_binary::STAGES;
-            let flag = cancel.clone();
-            tokio::spawn(async move {
-                let result = release_binary::install(
-                    &github,
-                    &spec,
-                    version.as_deref(),
-                    &install_root,
-                    &scratch,
-                    &flag,
-                    progress,
-                )
-                .await;
-                let _ = sender.send(InstallMessage::Done(Box::new(result)));
-            });
-        } else {
-            if let Some(version) = version {
-                return Err(format!(
-                    "{} installs here by building {} from source, which has no versions to \
-                     choose; {version} cannot be installed",
-                    self.manifest.display_name,
-                    source.git_ref.as_deref().unwrap_or("its ref")
-                ));
+        let flag = cancel.clone();
+        let (kind, listed) = (choice.installer.kind(), choice.installer.stages());
+        match choice.installer {
+            Installer::Release(spec) => {
+                let github = self.github.clone().ok_or_else(|| {
+                    "Pumas could not open its GitHub client, so releases cannot be installed"
+                        .to_owned()
+                })?;
+                tokio::spawn(async move {
+                    let result = release_binary::install(
+                        &github,
+                        &spec,
+                        version.as_deref(),
+                        &install_root,
+                        &scratch,
+                        &flag,
+                        progress,
+                    )
+                    .await;
+                    let _ = sender.send(InstallMessage::Done(Box::new(result)));
+                });
             }
-            let spec = GoSourceSpec::from_source(source, &entry)?;
-            let tools = self.tools.clone();
-            self.install_stages = &BuildStage::ALL;
-            let flag = cancel.clone();
-            tokio::task::spawn_blocking(move || {
-                let result = source_build::build_and_install(
-                    &spec,
-                    &tools,
-                    &install_root,
-                    &scratch,
-                    &flag,
-                    progress,
-                );
-                let _ = sender.send(InstallMessage::Done(Box::new(result)));
-            });
+            #[cfg_attr(not(test), allow(unused_mut))]
+            Installer::Download(mut spec) => {
+                #[cfg(test)]
+                if let Some(site) = &self.download_site {
+                    spec.base = site.clone();
+                }
+                tokio::spawn(async move {
+                    let result =
+                        direct::install(&spec, &install_root, &scratch, &flag, progress).await;
+                    let _ = sender.send(InstallMessage::Done(Box::new(result)));
+                });
+            }
+            Installer::Build(spec) => {
+                let tools = self.tools.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = source_build::build_and_install(
+                        &spec,
+                        &tools,
+                        &install_root,
+                        &scratch,
+                        &flag,
+                        progress,
+                    );
+                    let _ = sender.send(InstallMessage::Done(Box::new(result)));
+                });
+            }
         }
-        self.install_messages = Some(receiver);
-        self.install_cancel = Some(cancel);
-        self.install = self.installing(self.install_stages[0]);
+        self.install_began(kind, listed, receiver, cancel);
         Ok(())
     }
 
-    fn on_install_message(&mut self, message: Option<InstallMessage>) {
-        match message {
-            Some(InstallMessage::Stage(stage)) => self.install = self.installing(stage),
-            Some(InstallMessage::Done(done)) => {
-                self.install_messages = None;
-                self.install_cancel = None;
-                match *done {
-                    Ok(receipt) => {
-                        self.held = None;
-                        self.installed(receipt);
+    /// Go back to the install the current one replaced.
+    fn restore_install(&mut self) -> Result<(), String> {
+        self.install_can_change()?;
+        let previous = self
+            .previous
+            .as_ref()
+            .ok_or("there is no earlier install to go back to")?;
+        let kind = source_kind(&previous.source);
+        let install_root = self.install_dir();
+        let version_args = self.manifest.release.version_args.clone();
+        let (sender, receiver) = mpsc::unbounded_channel();
+        // It checks and starts the earlier program, which takes a moment.
+        tokio::task::spawn_blocking(move || {
+            let result =
+                source_build::restore_previous(&install_root, &version_args).map_err(|reason| {
+                    source_build::SourceBuildError {
+                        stage: BuildStage::Install,
+                        reason,
                     }
-                    Err(error) => {
-                        self.read_install_keeping_failure();
-                        self.install = ConnectorInstall::Failed {
-                            stage: stage_name(error.stage),
-                            reason: redact(&error.reason),
-                            installed_commit: self.installed_commit.clone(),
-                        };
-                    }
-                }
-            }
-            None => {
-                self.install_messages = None;
-                self.install_cancel = None;
-                self.install = ConnectorInstall::Failed {
-                    stage: "install".into(),
-                    reason: "the install task ended without a result".into(),
-                    installed_commit: self.installed_commit.clone(),
-                };
-            }
-        }
+                });
+            let _ = sender.send(InstallMessage::Done(Box::new(result)));
+        });
+        self.install_began(
+            kind,
+            &[BuildStage::Install],
+            receiver,
+            Arc::new(AtomicBool::new(false)),
+        );
+        Ok(())
     }
 
-    /// After a failed build the previous install, if any, still runs.
-    fn read_install_keeping_failure(&mut self) {
+    fn install_began(
+        &mut self,
+        kind: &'static str,
+        stages: &'static [BuildStage],
+        messages: mpsc::UnboundedReceiver<InstallMessage>,
+        cancel: Arc<AtomicBool>,
+    ) {
+        self.install_source = kind;
+        self.install_stages = stages;
+        self.install_messages = Some(messages);
+        self.install_cancel = Some(cancel);
+        self.install = self.installing(stages[0]);
+    }
+
+    fn on_install_message(&mut self, message: Option<InstallMessage>) {
+        let failure = match message {
+            Some(InstallMessage::Stage(stage)) => {
+                self.install = self.installing(stage);
+                return;
+            }
+            Some(InstallMessage::Done(done)) => match *done {
+                Ok(receipt) => {
+                    self.install_messages = None;
+                    self.install_cancel = None;
+                    self.held = None;
+                    self.installed(receipt);
+                    return;
+                }
+                Err(error) => error,
+            },
+            None => source_build::SourceBuildError {
+                stage: BuildStage::Install,
+                reason: "the install task ended without a result".into(),
+            },
+        };
+        self.install_messages = None;
+        self.install_cancel = None;
+        // After a failed install the one before it, if any, still runs.
         if let Ok(Some(receipt)) = source_build::installed(&self.install_dir()) {
-            self.executable = Some(receipt.executable);
-            self.installed_commit = Some(receipt.commit);
+            self.installed(receipt);
         }
+        self.install = ConnectorInstall::Failed {
+            stage: stage_name(failure.stage),
+            reason: redact(&failure.reason),
+            source: Some(self.install_source.into()),
+            installed_commit: self.installed_commit(),
+            installed: self.current.as_ref().map(installs::build),
+        };
     }
 
     // ------------------------------------------------------------- enrolment

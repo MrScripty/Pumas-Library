@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
+import type { ConnectorBuild, ConnectorDescriptor, ConnectorInstallOption, ConnectorOffer, ConnectorStatus } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import { SharingPage as Page } from './SharingPage';
 
@@ -11,6 +11,25 @@ function SharingPage(props: Omit<PageProps, 'theme'> & { theme?: PageProps['them
 }
 
 type Network = ConnectorDescriptor['network'];
+
+const READY_MADE: ConnectorInstallOption = {
+  source: 'upstream-download', kind: 'download', default: true, from: 'communitytokens.org', needs: [], qualified: true,
+};
+const FROM_SOURCE: ConnectorInstallOption = {
+  source: 'upstream-main', kind: 'development', default: false, from: 'economyofwisdom/communitytokens.org', needs: ['git', 'go'], qualified: true,
+};
+const COMMIT = '5740cd4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+/** A build Pumas 0.9 made, which was never asked for its version. */
+const BUILD: ConnectorBuild = { source: 'development', label: '5740cd4 (main)', sha256: 'ab'.repeat(32), built_at: '2026-12-17T10:00:00Z' };
+const DOWNLOAD: ConnectorBuild = { source: 'download', label: 'ct-agent 0.1.30 (b786887)', sha256: 'cd'.repeat(32), built_at: '2026-12-28T10:00:00Z' };
+const DOWNLOADED = {
+  state: 'installed' as const, ...DOWNLOAD, version: DOWNLOAD.label, url: 'https://communitytokens.org/dl/ct-agent-linux-amd64',
+  repo: '', git_ref: '', commit: '', go_version: '',
+};
+const OFFER: ConnectorOffer = {
+  source: 'upstream-download', version: 'ct-agent 0.1.31 (c897998)', sha256: 'ef'.repeat(32),
+  url: 'https://communitytokens.org/dl/ct-agent-linux-amd64', installed: false,
+};
 
 function descriptor(
   status: ConnectorStatus | null,
@@ -23,7 +42,8 @@ function descriptor(
     description: 'Share served models with the Community Tokens network.',
     controls: { allow_tools: { default: false }, vouched_only: { default: true }, concurrency: { max: 2 } },
     endpoints: [],
-    host: { qualified: true, variant: 'linux-x86_64' },
+    host: { qualified: true, offered: true, variant: 'linux-x86_64-download' },
+    install_options: [READY_MADE, FROM_SOURCE],
     license: { spdx: 'AGPL-3.0', source: 'https://github.com/economyofwisdom/communitytokens.org' },
     network: {
       id: 'community-tokens',
@@ -53,13 +73,11 @@ function status(overrides: Partial<ConnectorStatus> = {}): ConnectorStatus {
     in_flight: 0,
     install: {
       state: 'installed',
-      source: 'development',
+      ...BUILD,
       repo: 'https://github.com/economyofwisdom/communitytokens.org',
       git_ref: 'main',
-      commit: '5740cd4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      commit: COMMIT,
       go_version: '1.25.1',
-      sha256: 'ab'.repeat(32),
-      built_at: '2026-12-17T10:00:00Z',
     },
     malformed_lines: 0,
     unknown_events: 0,
@@ -106,6 +124,8 @@ function installApi(
       return () => undefined;
     }),
     install_connector: vi.fn(() => ok()),
+    restore_connector_install: vi.fn(() => ok()),
+    list_connector_versions: vi.fn(() => Promise.resolve<unknown>({ success: true, versions: [], reason: null })),
     accept_connector_notice: vi.fn(() => ok()),
     start_connector_enrollment: vi.fn(() => Promise.resolve({ success: false, reason: 'No picked model is being served, so the box cannot enrol yet.' })),
     cancel_connector_enrollment: vi.fn(() => ok()),
@@ -148,55 +168,127 @@ describe('SharingPage: install', () => {
     const { push } = installApi(status({ install: { state: 'not_installed' } }));
     render(<SharingPage libraryModels={models} />);
     await screen.findByTestId('connector-install');
-    push(status({ install: { state: 'installing', stage: 'fetch', step: 3, steps: 6 } }));
-    const bar = screen.getByRole('progressbar', { name: 'Community Tokens build' });
+    push(status({ install: { state: 'installing', source: 'development', stage: 'fetch', step: 3, steps: 6 } }));
+    const bar = screen.getByRole('progressbar', { name: 'Community Tokens install' });
     expect(bar).toHaveAttribute('aria-valuenow', '33');
     expect(bar).toHaveAttribute('aria-valuetext', 'Fetching the source, step 3 of 6');
     expect(screen.getByTestId('connector-install-progress')).toHaveTextContent('Fetching the source · 3 of 6');
     expect(screen.queryByTestId('connector-install')).toBeNull();
     // A stage this build has no words for shows as the backend named it.
-    push(status({ install: { state: 'installing', stage: 'sign_binary', step: 7, steps: 7 } }));
+    push(status({ install: { state: 'installing', source: 'download', stage: 'sign_binary', step: 7, steps: 7 } }));
     expect(screen.getByTestId('connector-install-progress')).toHaveTextContent('Sign binary · 7 of 7');
+    // A ready-made program is downloaded, not built.
+    push(status({ install: { state: 'installing', source: 'download', stage: 'fetch', step: 2, steps: 3 } }));
+    expect(screen.getByTestId('connector-install-progress')).toHaveTextContent('Downloading · 2 of 3');
+  });
+
+  it('installs the ready-made program by default, with no word of git or Go, and builds only when chosen', async () => {
+    const { api } = installApi(status({ install: { state: 'not_installed' } }));
+    render(<SharingPage libraryModels={models} />);
+    const install = await screen.findByTestId('connector-install');
+    expect(install).toHaveAccessibleDescription('Downloads the ready-made program from communitytokens.org');
+    fireEvent.click(install);
+    expect(api.install_connector).toHaveBeenLastCalledWith('community-tokens');
+    const build = screen.getByRole('button', { name: 'Build from source' });
+    expect(build).toHaveAccessibleDescription('Builds it from source on this machine. Needs git and Go');
+    await waitFor(() => expect(build).toBeEnabled());
+    fireEvent.click(build);
+    expect(api.install_connector).toHaveBeenLastCalledWith('community-tokens', undefined, 'upstream-main');
+    // Nothing is asked of the site before there is an install.
+    expect(api.list_connector_versions).not.toHaveBeenCalled();
   });
 
   it('shows a failed install with its stage and reason, and offers to try again', async () => {
-    const { api } = installApi(status({ install: { state: 'failed', stage: 'check_go', reason: 'Go 1.27 or newer is needed; found go1.22.' } }));
+    const { api } = installApi(status({ install: { state: 'failed', source: 'development', stage: 'check_go', reason: 'Go 1.27 or newer is needed; found go1.22.' } }));
     render(<SharingPage libraryModels={models} />);
     expect(await screen.findByTestId('connector-install-failed')).toHaveTextContent('Checking the Go version failed: Go 1.27 or newer is needed; found go1.22.');
     fireEvent.click(screen.getByTestId('connector-install'));
     expect(screen.getByTestId('connector-install')).toHaveTextContent('Try again');
-    expect(api.install_connector).toHaveBeenCalledWith('community-tokens');
+    // The same way again; the ready-made program is the other choice now.
+    expect(api.install_connector).toHaveBeenCalledWith('community-tokens', undefined, 'upstream-main');
+    const other = screen.getByRole('button', { name: 'Install from communitytokens.org' });
+    await waitFor(() => expect(other).toBeEnabled());
+    fireEvent.click(other);
+    expect(api.install_connector).toHaveBeenLastCalledWith('community-tokens');
   });
 
   it('shows the backend reason on a host that is not qualified', async () => {
     installApi(status({ install: { state: 'not_installed' } }), {}, {
-      host: { qualified: false, reason: 'No qualified build for linux-aarch64.' },
+      host: { qualified: false, offered: false, reason: 'No qualified build for linux-aarch64.' },
+      install_options: [],
     });
     render(<SharingPage libraryModels={models} />);
     expect(await screen.findByTestId('connector-host-reason')).toHaveTextContent('No qualified build for linux-aarch64.');
   });
 
-  it('shows the version once installed, its provenance on hover, and updates by installing again', async () => {
+  it('shows a build once installed, its provenance on hover, and builds again when asked', async () => {
     const { api, push } = installApi(status());
     render(<SharingPage libraryModels={models} />);
-    const version = await screen.findByTestId('connector-version');
-    expect(version).toHaveTextContent('5740cd4');
-    expect(version).toHaveTextContent('main');
+    expect(await screen.findByTestId('connector-version')).toHaveTextContent('5740cd4 (main)');
     // The provenance describes a focusable info button, for keyboard and screen reader users.
     const commit = screen.getByRole('button', { name: 'Build details' });
     expect(commit).toHaveAccessibleDescription(/Development build of https:\/\/github\.com\/economyofwisdom\/communitytokens\.org/);
     expect(commit).toHaveAccessibleDescription(new RegExp(`SHA-256 ${'ab'.repeat(32)}`));
     expect(commit).toHaveAccessibleDescription(/Go 1\.25\.1/);
     fireEvent.click(screen.getByTestId('connector-update'));
-    expect(api.install_connector).toHaveBeenCalledWith('community-tokens');
+    expect(api.install_connector).toHaveBeenCalledWith('community-tokens', undefined, 'upstream-main');
     // While the update builds, the page stays and the bar sits in the version cell.
-    push(status({ install: { state: 'installing', stage: 'build', step: 5, steps: 6, installed_commit: '5740cd4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } }));
+    push(status({ install: { state: 'installing', source: 'development', stage: 'build', step: 5, steps: 6, installed_commit: COMMIT, installed: BUILD } }));
     expect(within(screen.getByTestId('connector-version')).getByRole('progressbar', { name: 'Community Tokens update' }))
       .toHaveAttribute('aria-valuenow', '67');
     expect(screen.getByTestId('connector-enrolment')).toBeInTheDocument();
-    push(status({ install: { state: 'failed', stage: 'build', reason: 'go build exited with 1', installed_commit: '5740cd4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } }));
+    push(status({ install: { state: 'failed', source: 'development', stage: 'build', reason: 'go build exited with 1', installed_commit: COMMIT, installed: BUILD } }));
     expect(screen.getByTestId('connector-install-failed')).toHaveTextContent('Update failed at building: go build exited with 1');
-    expect(screen.getByTestId('connector-version')).toHaveTextContent('5740cd4');
+    expect(screen.getByTestId('connector-version')).toHaveTextContent('5740cd4 (main)');
+  });
+
+  it('shows the version of the ready-made program, and offers another one only when the site has it', async () => {
+    const { api, push } = installApi(status({ install: DOWNLOADED }));
+    api.list_connector_versions.mockResolvedValue({ success: true, versions: [], reason: null, offered: { ...OFFER, ...DOWNLOAD, version: DOWNLOAD.label, installed: true } });
+    render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-version')).toHaveTextContent('ct-agent 0.1.30 (b786887)');
+    expect(screen.getByRole('button', { name: 'Build details' }))
+      .toHaveAccessibleDescription(/Downloaded from https:\/\/communitytokens\.org\/dl\/ct-agent-linux-amd64/);
+    await waitFor(() => expect(api.list_connector_versions).toHaveBeenCalledTimes(1));
+    expect(screen.queryByTestId('connector-offer')).toBeNull();
+    expect(screen.queryByTestId('connector-update')).toBeNull();
+    expect(screen.queryByTestId('connector-go-back')).toBeNull();
+
+    // Asked again once another program is installed.
+    api.list_connector_versions.mockResolvedValue({ success: true, versions: [], reason: null, offered: OFFER });
+    push(status({ install: { ...DOWNLOADED, sha256: '12'.repeat(32) }, previous_install: DOWNLOAD }));
+    const offer = await screen.findByTestId('connector-offer');
+    expect(offer).toHaveTextContent('ct-agent 0.1.31 (c897998) is available. This one stays until the new one works');
+    expect(api.install_connector).not.toHaveBeenCalled();
+    fireEvent.click(within(offer).getByRole('button', { name: 'Update' }));
+    expect(api.install_connector).toHaveBeenCalledWith('community-tokens');
+    const back = screen.getByRole('button', { name: 'Go back' });
+    expect(back).toHaveAccessibleDescription('Runs ct-agent 0.1.30 (b786887) again and keeps this one');
+    await waitFor(() => expect(back).toBeEnabled());
+    fireEvent.click(back);
+    expect(api.restore_connector_install).toHaveBeenCalledWith('community-tokens');
+  });
+
+  it('offers the ready-made program to who has a build', async () => {
+    const { api } = installApi(status());
+    api.list_connector_versions.mockResolvedValue({ success: true, versions: [], reason: null, offered: OFFER });
+    render(<SharingPage libraryModels={models} />);
+    const offer = await screen.findByTestId('connector-offer');
+    expect(offer).toHaveTextContent('Your enrolment stays, and you can go back to this build.');
+    fireEvent.click(within(offer).getByRole('button', { name: 'Use the ready-made one' }));
+    expect(api.install_connector).toHaveBeenCalledWith('community-tokens');
+  });
+
+  it('says why newer versions could not be looked up, and looks again when asked', async () => {
+    const { api } = installApi(status({ install: DOWNLOADED }));
+    api.list_connector_versions.mockResolvedValue({ success: false, reason: 'the site answered 503' });
+    render(<SharingPage libraryModels={models} />);
+    const error = await screen.findByTestId('connector-offer-error');
+    expect(error).toHaveTextContent('the site answered 503');
+    api.list_connector_versions.mockResolvedValue({ success: true, versions: [], reason: null, offered: OFFER });
+    fireEvent.click(within(error).getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByTestId('connector-offer')).toBeInTheDocument();
+    expect(screen.queryByTestId('connector-offer-error')).toBeNull();
   });
 });
 

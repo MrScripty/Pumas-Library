@@ -5,8 +5,11 @@
 //! process. JSON-RPC handlers send it commands and read the status it
 //! publishes; nothing else changes its state.
 //!
-//! - **Install** builds a development source with the `source_build`
-//!   installer (`pumas_app_manager::source_build`).
+//! - **Install** takes a ready-made program with the `release_binary`
+//!   installer (`pumas_app_manager::release_binary`) or builds a development
+//!   source with the `source_build` one (`pumas_app_manager::source_build`).
+//!   The program that runs is replaced only once the new one has started and
+//!   answered, and can be gone back to.
 //! - **Enrolment** checks the secret store before the enrolment code is used, runs
 //!   `enroll` against a listener, shows the `confirm` code, and keeps the
 //!   `box_token` of the `enrolled` line only in the secret store (or, if the
@@ -34,6 +37,7 @@
 mod actor;
 mod child;
 mod host;
+mod installs;
 mod policy;
 
 #[cfg(all(test, unix))]
@@ -45,15 +49,16 @@ pub(crate) use host::{AppConnectorHost, ConnectorHost};
 pub(crate) use policy::shared_name;
 
 use crate::contract::{
-    ConnectorCommandOutcome, ConnectorStatus, ConnectorVersionsListing, ConnectorVersionsOutcome,
-    SetConnectorPolicyParams,
+    ConnectorCommandOutcome, ConnectorOffer, ConnectorStatus, ConnectorVersionsListing,
+    ConnectorVersionsOutcome, SetConnectorPolicyParams,
 };
-use pumas_app_manager::release_binary::{self, ReleaseBinarySpec};
+use installs::Installer;
+use pumas_app_manager::release_binary::{self, direct};
 use pumas_app_manager::source_build::HostTools;
 use pumas_library::access::AccessPolicy;
 use pumas_library::network::GitHubClient;
 use pumas_library::plugins::connector::ConnectorManifest;
-use pumas_library::plugins::manifest::{host_variant, InstallerStrategy, Qualification};
+use pumas_library::plugins::manifest::{host_variant, Qualification};
 use pumas_library::plugins::PluginRegistry;
 use pumas_library::secret_store::SecretStore;
 use std::collections::BTreeMap;
@@ -75,14 +80,21 @@ pub(crate) struct SupervisorConfig {
     /// Lists and fetches `release_binary` installs; `None` refuses them
     /// with the reason.
     pub(crate) github: Option<Arc<pumas_library::network::GitHubClient>>,
+    /// A loopback site that stands in for a download source's.
+    #[cfg(test)]
+    pub(crate) download_site: Option<url::Url>,
 }
 
 /// A command to one connector's actor.
 pub(crate) enum Command {
-    /// Install the host variant's build, or release `version` of it.
+    /// Install from `source`, or from the host's default one; release
+    /// `version` of it where it has releases.
     Install {
         version: Option<String>,
+        source: Option<String>,
     },
+    /// Go back to the install the current one replaced.
+    RestoreInstall,
     StartEnrollment {
         invite_code: String,
         server: Option<String>,
@@ -117,6 +129,8 @@ pub(crate) struct ConnectorSupervisor {
     actors: Arc<BTreeMap<String, ActorHandle>>,
     manifests: Arc<BTreeMap<String, ConnectorManifest>>,
     github: Option<Arc<GitHubClient>>,
+    #[cfg(test)]
+    download_site: Option<url::Url>,
     updates: broadcast::Sender<ConnectorStatus>,
 }
 
@@ -151,6 +165,8 @@ impl ConnectorSupervisor {
             actors: Arc::new(actors),
             manifests: Arc::new(manifests),
             github: config.github,
+            #[cfg(test)]
+            download_site: config.download_site,
             updates,
         }
     }
@@ -169,9 +185,10 @@ impl ConnectorSupervisor {
             .map(|actor| actor.status.borrow().clone())
     }
 
-    /// The releases the host variant of `connector_id` can install, from
-    /// the shared GitHub listing (its cache, refreshed when stale or when
-    /// `force_refresh`).
+    /// What the default source of `connector_id` offers on this host: the
+    /// releases of the shared GitHub listing (its cache, refreshed when stale
+    /// or when `force_refresh`), or a download site's newest version, for
+    /// which the site is asked each time.
     pub(crate) async fn versions(
         &self,
         connector_id: &str,
@@ -190,43 +207,63 @@ impl ConnectorSupervisor {
                 success: true,
                 versions: Vec::new(),
                 reason: Some(reason),
+                offered: None,
             })
         };
-        let Some(variant) = host_variant(&manifest.variants) else {
+        if host_variant(&manifest.variants).is_none() {
             return listed(format!(
                 "{} has no variant for this host ({} {})",
                 manifest.display_name,
                 std::env::consts::OS,
                 std::env::consts::ARCH
             ));
-        };
-        let Some(source) = variant.source.as_ref().and_then(|id| {
-            manifest
-                .release
-                .sources
-                .iter()
-                .find(|source| &source.id == id)
-        }) else {
-            return refused(format!("variant {} names no release source", variant.id));
-        };
-        if source.installer != InstallerStrategy::ReleaseBinary {
-            return listed(format!(
-                "{} installs here by building {} of {} from source, which has no versions to \
-                 choose",
-                manifest.display_name,
-                source.git_ref.as_deref().unwrap_or("its ref"),
-                source.repo.as_deref().unwrap_or("its repository")
-            ));
         }
-        let entry = manifest
-            .release
-            .entry
-            .get(&variant.os)
-            .map_or("", String::as_str);
-        let spec = match ReleaseBinarySpec::from_variant(source, variant, entry) {
-            Ok(spec) => spec,
+        let choice = match installs::choose(manifest, None) {
+            Ok(choice) => choice,
             Err(reason) => return refused(reason),
         };
+        let spec = match choice.installer {
+            Installer::Release(spec) => spec,
+            Installer::Build(spec) => {
+                return listed(format!(
+                    "{} installs here by building {} of {} from source, which has no versions to \
+                     choose",
+                    manifest.display_name, spec.git_ref, spec.repo
+                ))
+            }
+            #[cfg_attr(not(test), allow(unused_mut))]
+            Installer::Download(mut spec) => {
+                #[cfg(test)]
+                if let Some(site) = &self.download_site {
+                    spec.base = site.clone();
+                }
+                let offer = match direct::offer(&spec).await {
+                    Ok(offer) => offer,
+                    Err(reason) => return refused(reason),
+                };
+                let status = self.status(connector_id);
+                let installed = status
+                    .as_ref()
+                    .and_then(ConnectorStatus::installed_sha256)
+                    .is_some_and(|sha256| sha256 == offer.sha256);
+                return ConnectorVersionsOutcome::Listed(ConnectorVersionsListing {
+                    success: true,
+                    versions: Vec::new(),
+                    reason: Some(format!(
+                        "{} offers only its newest version, so there are none to choose",
+                        spec.host()
+                    )),
+                    offered: Some(ConnectorOffer {
+                        source: choice.source.id.clone(),
+                        version: offer.version,
+                        sha256: offer.sha256,
+                        url: offer.url,
+                        installed,
+                    }),
+                });
+            }
+        };
+        let variant = choice.variant;
         let Some(github) = &self.github else {
             return refused(
                 "Pumas could not open its GitHub client, so releases cannot be listed".into(),
@@ -261,6 +298,7 @@ impl ConnectorSupervisor {
             success: true,
             versions,
             reason,
+            offered: None,
         })
     }
 

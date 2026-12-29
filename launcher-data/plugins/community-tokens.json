@@ -31,6 +31,15 @@
         "installer": "release_binary",
         "repo": "economyofwisdom/communitytokens.org",
         "checksums": "SHA256SUMS"
+      },
+      {
+        "id": "upstream-download",
+        "kind": "direct_download",
+        "installer": "release_binary",
+        "baseUrl": "https://communitytokens.org/dl/",
+        "checksums": "SHA256SUMS",
+        "versionHeader": "X-CT-Agent-Version",
+        "notices": ["LICENSE", "THIRD_PARTY_NOTICES"]
       }
     ],
     "buildTools": [
@@ -47,9 +56,37 @@
       "linux": "ct-agent",
       "macos": "ct-agent",
       "windows": "ct-agent.exe"
-    }
+    },
+    "versionArgs": ["version"]
   },
   "variants": [
+    {
+      "id": "linux-x86_64-download",
+      "os": "linux",
+      "arch": "x86_64",
+      "source": "upstream-download",
+      "asset": "ct-agent-linux-amd64",
+      "qualification": "qualified",
+      "evidence": "community-tokens-linux-x86_64-download"
+    },
+    {
+      "id": "macos-aarch64-download",
+      "os": "macos",
+      "arch": "aarch64",
+      "source": "upstream-download",
+      "asset": "ct-agent-darwin-arm64",
+      "qualification": "untested",
+      "reason": "The ready-made ct-agent has not been run with Pumas on macOS yet. Pumas's installer and process handling are tested there with a stand-in program"
+    },
+    {
+      "id": "windows-x86_64-download",
+      "os": "windows",
+      "arch": "x86_64",
+      "source": "upstream-download",
+      "asset": "ct-agent-windows-amd64.exe",
+      "qualification": "untested",
+      "reason": "The ready-made ct-agent has not been run with Pumas on Windows yet. Pumas is tested there with a ct-agent built from the same source"
+    },
     {
       "id": "linux-x86_64-release",
       "os": "linux",

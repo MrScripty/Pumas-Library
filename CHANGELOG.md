@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Community Tokens installs from the ready-made program on communitytokens.org,
+  on Linux, macOS and Windows, and no longer needs git or Go. Pumas checks it
+  against the SHA-256 in the site's checksum file, which guards against a broken
+  download but not against a compromised site, because both come from the same
+  server. The Sharing page shows the installed version and says when the site
+  offers another; it changes only when you ask. The program that runs stays until
+  the new one has started and answered, and **Go back** runs it again. A connector
+  that Pumas 0.9 built keeps working and can switch to the ready-made program
+  without enrolling again. Building from source stays possible on Linux. On macOS
+  and Windows the ready-made program has not been run with Pumas yet, and the page
+  says so.
+  ([#501](https://github.com/MrScripty/Pumas-Library/issues/501))
+- For API clients: `install_connector` takes a `source` from the descriptor's new
+  `install_options`, `restore_connector_install` goes back to the previous
+  install, `list_connector_versions` answers `offered` for a download site, and
+  the status names the install that stays (`installed`) and the one to go back to
+  (`previous_install`). Plugin manifests can declare `direct_download` sources,
+  `versionArgs` and `untested` variants.
 - Cloud models can be shared through a connector such as Community Tokens. It is
   off until you choose a model, one at a time, and each provider asks first: the
   prompts of strangers go to it under your account, you pay and answer for them,
@@ -251,6 +269,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Building Community Tokens from source without Go, or with one that is too old,
+  now names the Go version the source needs and points to go.dev. It used to
+  suggest the system's package manager, whose Go can be too old.
+  ([#501](https://github.com/MrScripty/Pumas-Library/issues/501))
 - Several copies of Pumas that mark one drive at the same moment no longer
   replace each other's marker: one at a time reads and writes it.
 - When moving a model back to the main drive stopped half way, background work

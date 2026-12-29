@@ -32,8 +32,8 @@ or its connector section (ADR 0017, section 1), or its remote section
   kind is refused with a reason that names it.
 - Unknown fields are rejected at every level, and cross-field rules are
   checked: every endpoint belongs to a declared task, controls name declared
-  modes, `planned` and `out_of_scope` variants give a reason, `qualified`
-  variants name their evidence record, macOS variants are Apple Silicon only,
+  modes, `untested`, `planned` and `out_of_scope` variants give a reason,
+  `qualified` variants name their evidence record, macOS variants are Apple Silicon only,
   and ids, modes and aliases are unique across plugins.
 - Evidence records are committed in `evidence/<id>.json`. The variants
   qualified before manifests cite `legacy-platform-qualification`, the
@@ -175,10 +175,29 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   digest GitHub publishes for it and the checksum file's line for it. Every
   release is listed, prereleases included (`list_connector_versions`), and
   any of them installs (`install_connector` with a `version`).
+- A connector whose publisher offers ready-made programs on its own site
+  installs from a `direct_download` source, also with the `release_binary`
+  installer. `baseUrl` is the one https directory its files are in: no other
+  host, scheme or port is reached, not even through a redirect. `checksums`
+  names the site's checksum file; `versionHeader` optionally names the
+  response header that says which version the site offers, and `notices` the
+  license files kept beside the program. A variant names its `asset`, as for
+  a release. The checksum file comes from the same site as the program.
+  It catches a broken or half-replaced download. It does not protect
+  against a site that was taken over: whoever can change the program there
+  can change the checksum too. Prefer a `github_release` source where the
+  publisher has one.
+- `release.versionArgs` make the installed program print its version and
+  exit (`["version"]`). Every install then has to start and answer before
+  it replaces the one that runs, and its answer is the version Pumas shows.
+- An `untested` variant is offered and runs like a `qualified` one, and its
+  `reason`, what has not been tested on that platform, is shown before the
+  install. Only a connector may have one.
 - Several variants may target one host. Pumas uses the first `qualified`
-  one, in manifest order, else the first; a connector lists its release
-  variant before a source-build fallback, so the release takes over once
-  its evidence qualifies it.
+  one, in manifest order, else the first `untested` one, else the first. The
+  offered variants of other sources stay the user's choice
+  (`install_connector` with a `source`), so a connector lists its ready-made
+  program before the source build.
 
 ## Remote providers
 

@@ -96,6 +96,19 @@ pub(crate) enum ConnectorBlockerCode {
     Held,
 }
 
+/// One install of the connector's program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorBuild {
+    /// `development`, `release` or `download`.
+    pub(crate) source: String,
+    /// What to call it: the version it answered, or for a program that was
+    /// never asked, its commit and ref.
+    pub(crate) label: String,
+    pub(crate) sha256: String,
+    pub(crate) built_at: String,
+}
+
 /// The connector's install.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -108,15 +121,24 @@ pub(crate) enum ConnectorInstall {
         step: u32,
         /// How many stages the build has.
         steps: u32,
+        /// The kind of source it installs from: `development`, `release` or
+        /// `download`.
+        source: String,
         /// The commit of the build that keeps running meanwhile, when one
-        /// is installed.
+        /// is installed and it has a commit.
         #[serde(skip_serializing_if = "Option::is_none")]
         installed_commit: Option<String>,
+        /// The install that stays until the new one works, when there is
+        /// one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installed: Option<ConnectorBuild>,
     },
     Installed {
         /// `development` for a build from a repository ref, `release` for a
         /// published release (`git_ref` is then its tag and `go_version`
-        /// empty).
+        /// empty), `download` for a ready-made program from the publisher's
+        /// site (`url`; `repo`, `git_ref`, `commit` and `go_version` are
+        /// then empty).
         source: String,
         repo: String,
         git_ref: String,
@@ -124,13 +146,30 @@ pub(crate) enum ConnectorInstall {
         go_version: String,
         sha256: String,
         built_at: String,
+        /// What to call it (see [`ConnectorBuild`]).
+        label: String,
+        /// The version the program answered; absent when Pumas never asked
+        /// it (an install of Pumas 0.9).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        /// Where a download came from.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     Failed {
         stage: String,
         reason: String,
-        /// The commit of the build that still runs, when one is installed.
+        /// The kind of source that failed; absent when the install on disk
+        /// could not be read.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        /// The commit of the build that still runs, when one is installed
+        /// and it has a commit.
         #[serde(skip_serializing_if = "Option::is_none")]
         installed_commit: Option<String>,
+        /// The install that still runs, when there is one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installed: Option<ConnectorBuild>,
     },
 }
 
@@ -355,6 +394,10 @@ pub(crate) struct ConnectorStatus {
     /// The state and its fields, tagged by `state`.
     state: ConnectorState,
     install: ConnectorInstall,
+    /// The install the current one replaced; `restore_connector_install`
+    /// goes back to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_install: Option<ConnectorBuild>,
     enrolment: ConnectorEnrolment,
     policy: ConnectorPolicy,
     /// The listener URL while running (loopback only).
@@ -390,6 +433,7 @@ pub(crate) struct ConnectorStatusParts {
     pub(crate) connector_id: String,
     pub(crate) state: ConnectorState,
     pub(crate) install: ConnectorInstall,
+    pub(crate) previous_install: Option<ConnectorBuild>,
     pub(crate) enrolment: ConnectorEnrolment,
     pub(crate) policy: ConnectorPolicyParts,
     pub(crate) listener: Option<String>,
@@ -462,12 +506,25 @@ impl From<ConnectorUsageParts> for ConnectorUsage {
 }
 
 impl ConnectorStatus {
+    /// The SHA-256 of the program that runs now, if one is installed.
+    pub(crate) fn installed_sha256(&self) -> Option<&str> {
+        match &self.install {
+            ConnectorInstall::NotInstalled => None,
+            ConnectorInstall::Installed { sha256, .. } => Some(sha256),
+            ConnectorInstall::Installing { installed, .. }
+            | ConnectorInstall::Failed { installed, .. } => {
+                installed.as_ref().map(|build| build.sha256.as_str())
+            }
+        }
+    }
+
     pub(crate) fn new(parts: ConnectorStatusParts) -> Self {
         let policy = parts.policy;
         Self {
             connector_id: parts.connector_id,
             state: parts.state,
             install: parts.install,
+            previous_install: parts.previous_install,
             enrolment: parts.enrolment,
             policy: ConnectorPolicy {
                 notice_current: policy
@@ -602,9 +659,11 @@ pub(crate) struct ConnectorIdParams {
     pub(crate) connector_id: String,
 }
 
-/// `install_connector`: install the host variant's build. A variant that
-/// installs from releases takes the release `version` (a tag); without one
-/// it installs the newest full release, else the newest prerelease.
+/// `install_connector`: install from `source`, one of the descriptor's
+/// `install_options`, or from the default one. The install that runs stays
+/// until the new one has started and answered, and can be gone back to. A
+/// source with releases takes the release `version` (a tag); without one it
+/// installs the newest full release, else the newest prerelease.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -612,15 +671,19 @@ pub(crate) struct InstallConnectorParams {
     pub(crate) connector_id: String,
     #[serde(default)]
     pub(crate) version: Option<String>,
+    #[serde(default)]
+    pub(crate) source: Option<String>,
 }
 
-/// `list_connector_versions`: the releases the host variant can install.
+/// `list_connector_versions`: what this host's default source offers now.
+/// Only this call asks the source; Pumas never does by itself.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConnectorVersionsParams {
     pub(crate) connector_id: String,
-    /// Ask GitHub again rather than answer from the cached listing.
+    /// Ask GitHub again rather than answer from the cached listing. A
+    /// download site is always asked.
     #[serde(default)]
     pub(crate) force_refresh: bool,
 }
@@ -643,9 +706,27 @@ pub(crate) struct ConnectorVersionsListing {
     pub(crate) success: bool,
     pub(crate) versions: Vec<pumas_library::models::VersionReleaseInfo>,
     /// Why the host variant is not offered (it is `planned`), or why it has
-    /// no versions to choose (it builds from source); null when its
-    /// releases install here.
+    /// no versions to choose (it builds from source, or its site offers only
+    /// the newest); null when its releases install here.
     pub(crate) reason: Option<String>,
+    /// What a download site offers now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) offered: Option<ConnectorOffer>,
+}
+
+/// The program a download site offers now.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorOffer {
+    /// The source to pass to `install_connector`.
+    pub(crate) source: String,
+    /// The version the site names it, if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) version: Option<String>,
+    pub(crate) sha256: String,
+    pub(crate) url: String,
+    /// Whether it is the program that is installed now, by SHA-256.
+    pub(crate) installed: bool,
 }
 
 /// `get_connector_status`: one connector, or all when absent.

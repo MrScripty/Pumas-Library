@@ -1,17 +1,22 @@
-//! The `release_binary` installer: a connector's executable from a published
-//! GitHub release. The release is listed with Pumas's shared GitHub client
-//! (its cache and offline fallback), the host variant's asset is downloaded
-//! and checked against the SHA-256 GitHub publishes for it, and then each
+//! The `release_binary` installer: a connector's ready-made executable, from
+//! a published GitHub release or, with [`direct`], from the publisher's own
+//! download site.
+//!
+//! A release is listed with Pumas's shared GitHub client (its cache and
+//! offline fallback), the host variant's asset is downloaded and checked
+//! against the SHA-256 GitHub publishes for it, and then each
 //! [`ReleaseCheck`] the source declares runs (the release's checksum file
-//! today; an attestation check can join it). The install uses the receipt and
-//! layout source builds use ([`source_build::publish`]), so the connector
-//! runs either the same way.
+//! today; an attestation check can join it). Both use the receipt and layout
+//! source builds use, so the connector runs any of them the same way.
 
+pub mod direct;
+
+use crate::executable_installs::{hex_lower, publish, NewInstall};
 use crate::source_build::{self, BuildStage, SourceBuildError, SourceBuildReceipt};
 use pumas_library::models::GitHubRelease;
 use pumas_library::network::GitHubClient;
 use pumas_library::plugins::manifest::{
-    InstallerStrategy, ReleaseSource, ReleaseSourceKind, Variant,
+    InstallerStrategy, Release, ReleaseSource, ReleaseSourceKind, Variant,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -36,11 +41,14 @@ pub struct ReleaseBinarySpec {
     pub entry: String,
     /// The checks a downloaded asset must pass besides GitHub's SHA-256.
     pub checks: Vec<ReleaseCheck>,
+    /// Makes the installed executable print its version.
+    pub version_args: Vec<String>,
 }
 
 impl ReleaseBinarySpec {
     /// The spec of `variant`, which installs from `source`.
     pub fn from_variant(
+        release: &Release,
         source: &ReleaseSource,
         variant: &Variant,
         entry: &str,
@@ -71,6 +79,7 @@ impl ReleaseBinarySpec {
             asset,
             entry: entry.to_owned(),
             checks,
+            version_args: release.version_args.clone(),
         })
     }
 
@@ -331,36 +340,50 @@ pub async fn install(
     let _ = std::fs::remove_dir_all(scratch);
     std::fs::create_dir_all(scratch).map_err(io)?;
     let downloaded = scratch.join(&spec.asset);
-    let result = std::fs::write(&downloaded, &binary)
-        .map_err(io)
-        .and_then(|()| {
-            source_build::publish(
-                install_root,
-                &spec.entry,
-                &commit,
-                &downloaded,
-                Some(&sha256),
-                |installed, executable| SourceBuildReceipt {
-                    source: "release".into(),
-                    repo: spec.repo.clone(),
-                    git_ref: tag.clone(),
-                    commit: commit.clone(),
-                    go_version: String::new(),
-                    go_mod_go: None,
-                    asset: Some(spec.asset.clone()),
-                    sha256: installed,
-                    built_at: chrono::Utc::now().to_rfc3339(),
-                    executable,
-                },
-            )
-            .map_err(|reason| fail(BuildStage::Install, reason))
-        });
+    let result = match std::fs::write(&downloaded, &binary) {
+        Ok(()) => {
+            let new = NewInstall {
+                install_root: install_root.to_owned(),
+                id: commit.clone(),
+                entry: spec.entry.clone(),
+                from: downloaded,
+                expected: Some(sha256),
+                version_args: spec.version_args.clone(),
+                notices: Vec::new(),
+            };
+            let (repo, asset) = (spec.repo.clone(), spec.asset.clone());
+            publish_blocking(new, move |staged| SourceBuildReceipt {
+                source: "release".into(),
+                repo,
+                git_ref: tag,
+                commit,
+                go_version: String::new(),
+                go_mod_go: None,
+                asset: Some(asset),
+                url: None,
+                version: staged.version,
+                sha256: staged.sha256,
+                built_at: chrono::Utc::now().to_rfc3339(),
+                executable: staged.executable,
+            })
+            .await
+        }
+        Err(error) => Err(io(error)),
+    };
     let _ = std::fs::remove_dir_all(scratch);
     result
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+/// [`publish`] off the async runtime: it hashes the executable and runs it.
+async fn publish_blocking(
+    new: NewInstall,
+    receipt: impl FnOnce(crate::executable_installs::Staged) -> SourceBuildReceipt + Send + 'static,
+) -> Result<SourceBuildReceipt, SourceBuildError> {
+    tokio::task::spawn_blocking(move || publish(&new, receipt))
+        .await
+        .map_err(|error| format!("the install task ended: {error}"))
+        .and_then(|result| result)
+        .map_err(|reason| fail(BuildStage::Install, reason))
 }
 
 #[cfg(test)]

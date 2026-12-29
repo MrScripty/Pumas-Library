@@ -1012,6 +1012,70 @@ async fn enrolment_is_refused_without_the_notice() {
     assert!(outcome["reason"].as_str().unwrap().contains("notice"));
 }
 
+/// Issue #502: installed, the notice accepted, one chat model served, and
+/// nothing picked or allowed yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn before_enrolling_the_status_says_that_a_request_type_is_missing() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    let blocking = |status: &Value| -> Vec<Value> {
+        let missing = status["state"]["missing"].as_array();
+        missing
+            .into_iter()
+            .flatten()
+            .filter(|blocker| blocker["blocks_enrolment"] == true)
+            .cloned()
+            .collect()
+    };
+    let status = harness
+        .wait("only the request type to be missing", |status| {
+            blocking(status).len() == 1
+        })
+        .await;
+    // Nothing is allowed by itself.
+    assert_eq!(status["policy"]["allowed_endpoints"], json!([]));
+    assert_eq!(status["policy"]["picked_models"], json!([]));
+    assert!(!status["policy"]["served_models"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let reason = "no request type is allowed: turn on at least one under \"Requests\"";
+    assert_eq!(
+        blocking(&status)[0],
+        json!({"code": "no_endpoint_allowed", "reason": reason, "blocks_enrolment": true})
+    );
+    let outcome = harness
+        .command(Command::StartEnrollment {
+            invite_code: "INVITE1".into(),
+            server: Some("http://127.0.0.1:9".into()),
+        })
+        .await;
+    assert_eq!(outcome["success"], false);
+    assert_eq!(
+        outcome["reason"],
+        format!("{reason} (set_connector_policy with allowed_endpoints)")
+    );
+    assert!(
+        !harness.instance().join("enroll.args").exists(),
+        "the invite was not used"
+    );
+
+    // With one allowed the same code enrols. A model need not be picked, and
+    // the status says what follows from that.
+    harness.pick(&[]).await;
+    let status = harness.status();
+    assert_eq!(blocking(&status), Vec::<Value>::new());
+    assert_eq!(
+        status["shared_models_reason"],
+        "no model is picked: this box can enrol, and shares nothing until you pick one"
+    );
+    harness.enrol().await;
+    assert!(harness.status().get("shared_models_reason").is_none());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn enrolment_is_refused_before_the_invite_is_used_without_a_keychain() {
     if !on_this_host() {

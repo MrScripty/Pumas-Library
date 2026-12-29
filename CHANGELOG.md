@@ -269,6 +269,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The Sharing page asks for the models and request types to share before the
+  enrolment form, and says there what is still missing before a code is sent.
+  Enrolling with no request type allowed used to fail with "enrolment needs at
+  least one allowed endpoint (set_connector_policy)", which named no switch on
+  the page. Every request type still starts off.
+  ([#502](https://github.com/MrScripty/Pumas-Library/issues/502))
 - Building Community Tokens from source without Go, or with one that is too old,
   now names the Go version the source needs and points to go.dev. It used to
   suggest the system's package manager, whose Go can be too old.

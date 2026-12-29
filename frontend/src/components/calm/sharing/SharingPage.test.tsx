@@ -338,6 +338,51 @@ describe('SharingPage: notice', () => {
     expect(api.accept_connector_notice).toHaveBeenCalledWith('community-tokens', '2026-12-16');
   });
 
+  // Issue #502: installed, the notice accepted, one model served, nothing picked or allowed.
+  it('asks for models and request types first, and names what is missing before a code is sent', async () => {
+    const reason = 'no request type is allowed: turn on at least one under "Requests"';
+    const note = 'no model is picked: this box can enrol, and shares nothing until you pick one';
+    const base = status();
+    const fresh = (allowed: string[]) => status({
+      policy: { ...base.policy, allowed_endpoints: allowed, picked_models: [], served_models: [{ model_id: 'llm/qwen', endpoints: ['chat'] }] },
+      shared_models_reason: note,
+      state: { state: 'off', missing: [
+        { code: 'sharing_off', reason: 'sharing is off' },
+        { code: 'not_enrolled', reason: 'this box is not enrolled' },
+        ...(allowed.length ? [] : [{ code: 'no_endpoint_allowed' as const, reason, blocks_enrolment: true }]),
+      ] },
+    });
+    const { api, push } = installApi(fresh([]));
+    render(<SharingPage libraryModels={models} />);
+    const enrolment = await screen.findByTestId('connector-enrolment');
+    for (const before of ['connector-models', 'connector-cloud', 'connector-endpoints']) {
+      expect(screen.getByTestId(before).compareDocumentPosition(enrolment)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    // Only what keeps it from enrolling is listed there.
+    const missing = within(enrolment).getByRole('list', { name: 'Before you enrol' });
+    expect(within(missing).getAllByRole('listitem').map((item) => item.textContent)).toEqual([reason]);
+    expect(within(enrolment).getByTestId('connector-enrol-note')).toHaveTextContent(note);
+    expect(screen.getByRole('heading', { name: 'Requests' })).toBeInTheDocument();
+    expect(screen.getByTestId('connector-endpoint-chat')).toHaveAttribute('aria-checked', 'false');
+
+    fireEvent.change(screen.getByTestId('connector-invite-code'), { target: { value: 'INVITE1' } });
+    const enrol = screen.getByTestId('connector-enrol');
+    expect(enrol).toBeDisabled();
+    expect(enrol).toHaveAccessibleDescription(reason);
+    fireEvent.submit(enrol.closest('form') as HTMLFormElement);
+    expect(api.start_connector_enrollment).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('connector-endpoint-chat'));
+    expect(api.set_connector_policy).toHaveBeenCalledWith({ connector_id: 'community-tokens', allowed_endpoints: ['chat'] });
+    push(fresh(['chat']));
+    // The typed code is still there, and no picked model does not keep it from enrolling.
+    expect(screen.queryByTestId('connector-enrol-missing')).toBeNull();
+    expect(screen.getByTestId('connector-enrol-note')).toBeInTheDocument();
+    await waitFor(() => expect(enrol).toBeEnabled());
+    fireEvent.click(enrol);
+    expect(api.start_connector_enrollment).toHaveBeenCalledWith('community-tokens', 'INVITE1', undefined);
+  });
+
   it('hides the notice once its version is accepted', async () => {
     installApi(status());
     render(<SharingPage libraryModels={models} />);

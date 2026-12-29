@@ -63,6 +63,8 @@ const STALE_GRACE: Duration = Duration::from_secs(5);
 /// How often the shared cloud models are looked at again while nothing says
 /// that they changed: a budget resets by the clock, which can also be set.
 const CLOUD_CHECK: Duration = Duration::from_secs(30);
+/// Names the switches as the Sharing page does.
+const NO_REQUEST_TYPE: &str = "no request type is allowed: turn on at least one under \"Requests\"";
 /// What a refused box token needs: the owner's action, in Pumas's terms
 /// (the connector's own wording names its own commands).
 const TOKEN_REFUSED: &str = "the network no longer accepts this box's token; remove the enrolment and enrol again with a new enrolment code";
@@ -745,16 +747,22 @@ impl Actor {
                 "an install is running; the connector starts once it finishes",
             ));
         } else if self.executable.is_none() {
-            missing.push(ConnectorBlocker::new(
-                ConnectorBlockerCode::NotInstalled,
-                format!("{} is not installed", self.manifest.display_name),
-            ));
+            missing.push(
+                ConnectorBlocker::new(
+                    ConnectorBlockerCode::NotInstalled,
+                    format!("{} is not installed", self.manifest.display_name),
+                )
+                .blocking_enrolment(),
+            );
         }
         if !self.notice_accepted() {
-            missing.push(ConnectorBlocker::new(
-                ConnectorBlockerCode::NoticeNotAccepted,
-                "the privacy notice has not been accepted (or it changed since)",
-            ));
+            missing.push(
+                ConnectorBlocker::new(
+                    ConnectorBlockerCode::NoticeNotAccepted,
+                    "the privacy notice has not been accepted (or it changed since)",
+                )
+                .blocking_enrolment(),
+            );
         }
         if !self.settings.sharing {
             missing.push(ConnectorBlocker::new(
@@ -771,10 +779,11 @@ impl Actor {
         // No served model is not a blocker (owner decision 2026-12-17): the
         // connector runs with an empty list, and the status says why.
         if effective.endpoints.is_empty() {
-            missing.push(ConnectorBlocker::new(
-                ConnectorBlockerCode::NoEndpointAllowed,
-                "no endpoint is allowed; allow at least one (an empty list would mean no restriction to the connector)",
-            ));
+            // To the connector an empty list would mean no restriction.
+            missing.push(
+                ConnectorBlocker::new(ConnectorBlockerCode::NoEndpointAllowed, NO_REQUEST_TYPE)
+                    .blocking_enrolment(),
+            );
         }
         if let Some(held) = &self.held {
             missing.push(ConnectorBlocker::new(
@@ -988,7 +997,10 @@ impl Actor {
                                     !shared.is_cloud && shared.served_id == fact.served_id
                                 })
                                 .map(|shared| shared.alias.clone()),
-                            fact.endpoints.iter().map(|endpoint| endpoint.name().to_owned()).collect(),
+                            fact.endpoints
+                                .iter()
+                                .map(|endpoint| endpoint.name().to_owned())
+                                .collect(),
                             fact.slots,
                         )
                     })
@@ -1013,20 +1025,33 @@ impl Actor {
             malformed_lines: self.malformed,
             unknown_events: self.unknown_events,
             reconciled: self.reconciled.clone(),
-            models_note: (self.run.is_some() && !offers_local && !offers_cloud).then(|| {
-                if self.picks.is_empty() {
-                    "sharing runs with no models: no model is picked".to_string()
-                } else if self.picks.iter().all(|pick| pick.is_cloud) {
-                    "sharing runs with no models: no picked cloud model can be offered now"
-                        .to_string()
-                } else {
-                    "sharing runs with no models served yet: no picked model is being served by a profile now".to_string()
-                }
-            }),
+            models_note: self.models_note(offers_local || offers_cloud),
         });
         self.status.send_replace(status.clone());
         let _ = self.updates.send(status.clone());
         status
+    }
+
+    /// Why nothing is shared though the connector runs, or would not be once
+    /// this box is enrolled. Neither keeps it from running or enrolling.
+    fn models_note(&self, offers: bool) -> Option<String> {
+        if self.settings.enrolment.is_none() {
+            return (self.executable.is_some() && self.picks.is_empty()).then(|| {
+                "no model is picked: this box can enrol, and shares nothing until you pick one"
+                    .to_string()
+            });
+        }
+        if offers || self.run.is_none() {
+            return None;
+        }
+        let reason = if self.picks.is_empty() {
+            "sharing runs with no models: no model is picked"
+        } else if self.picks.iter().all(|pick| pick.is_cloud) {
+            "sharing runs with no models: no picked cloud model can be offered now"
+        } else {
+            "sharing runs with no models served yet: no picked model is being served by a profile now"
+        };
+        Some(reason.to_string())
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -1609,9 +1634,9 @@ impl Actor {
         }
         let effective = self.effective();
         if effective.endpoints.is_empty() {
-            return Err(
-                "enrolment needs at least one allowed endpoint (set_connector_policy)".into(),
-            );
+            return Err(format!(
+                "{NO_REQUEST_TYPE} (set_connector_policy with allowed_endpoints)"
+            ));
         }
         let key = generate_ephemeral_key();
         let listener = self.open_listener(&effective, key.clone()).await?;

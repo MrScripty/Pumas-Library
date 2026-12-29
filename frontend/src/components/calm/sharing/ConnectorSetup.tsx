@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Check, ChevronRight, ExternalLink as ExternalLinkIcon } from 'lucide-react';
-import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
+import type { ConnectorBlocker, ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import { ExternalLink } from '../../ui/ExternalLink';
 import type { ConnectorCommand } from '../../../hooks/useConnectors';
 import { disclosureText, formatTime } from './connectorText';
@@ -62,8 +62,8 @@ export function ConnectorNotice({ descriptor, busy, run }: Omit<SectionProps, 's
 const GENERIC_CODE_LABEL = 'Invite code';
 
 /**
- * Enrolment: the code the network issues, then the confirmation code to type
- * on the network's page. The label, the steps and the page that issues the
+ * Enrolment: what the backend still needs first, the code the network issues,
+ * then the confirmation code to type on the network's page. The label, the steps and the page that issues the
  * code come from the connector's descriptor; without them generic wording shows.
  */
 export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionProps) {
@@ -86,6 +86,8 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
         <EnrolForm
           descriptor={descriptor}
           failure={enrolment.state === 'failed' ? enrolment.reason : null}
+          missing={status?.state.state === 'off' ? status.state.missing.filter((blocker) => blocker.blocks_enrolment) : []}
+          note={status?.shared_models_reason ?? null}
           server={server}
           onServer={setServer}
           busy={busy}
@@ -96,9 +98,11 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
   );
 }
 
-function EnrolForm({ descriptor, failure, server, onServer, busy, run }: {
+function EnrolForm({ descriptor, failure, missing, note, server, onServer, busy, run }: {
   descriptor: ConnectorDescriptor;
   failure: string | null;
+  missing: readonly ConnectorBlocker[];
+  note: string | null;
   server: string;
   onServer: (server: string) => void;
   busy: boolean;
@@ -114,10 +118,17 @@ function EnrolForm({ descriptor, failure, server, onServer, busy, run }: {
     <form
       onSubmit={(event) => {
         event.preventDefault();
+        if (missing.length > 0) return;
         void run((api) => api.start_connector_enrollment(id, invite.trim(), server.trim() || undefined));
       }}
     >
       {failure && <p className="message error" role="alert" data-testid="connector-enrol-failed">{failure}</p>}
+      {missing.length > 0 && (
+        <ul id="connector-enrol-missing" className="blockers" aria-label="Before you enrol" data-testid="connector-enrol-missing">
+          {missing.map((blocker) => <li key={blocker.code}>{blocker.reason}</li>)}
+        </ul>
+      )}
+      {note && <p className="note" data-testid="connector-enrol-note">{note}</p>}
       {steps.length > 0 && (
         <ol
           id="connector-enrol-steps"
@@ -147,7 +158,13 @@ function EnrolForm({ descriptor, failure, server, onServer, busy, run }: {
             Get your code
           </ExternalLink>
         )}
-        <button type="submit" className="btn primary" data-testid="connector-enrol" disabled={busy || !invite.trim()}>
+        <button
+          type="submit"
+          className="btn primary"
+          data-testid="connector-enrol"
+          disabled={busy || !invite.trim() || missing.length > 0}
+          aria-describedby={missing.length > 0 ? 'connector-enrol-missing' : undefined}
+        >
           Enrol
         </button>
       </div>

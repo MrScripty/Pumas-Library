@@ -70,6 +70,9 @@ pub(crate) enum ConnectorPauseReason {
 pub(crate) struct ConnectorBlocker {
     code: ConnectorBlockerCode,
     reason: String,
+    /// Enrolling is refused too while this is missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    blocks_enrolment: bool,
 }
 
 impl ConnectorBlocker {
@@ -77,7 +80,13 @@ impl ConnectorBlocker {
         Self {
             code,
             reason: reason.into(),
+            blocks_enrolment: false,
         }
+    }
+
+    pub(crate) fn blocking_enrolment(mut self) -> Self {
+        self.blocks_enrolment = true;
+        self
     }
 }
 
@@ -423,7 +432,8 @@ pub(crate) struct ConnectorStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     reconciled: Option<String>,
     /// Why a running connector shares no model now (it starts with none and
-    /// picks models up as they load).
+    /// picks models up as they load), or before enrolment, what follows from
+    /// having picked none.
     #[serde(skip_serializing_if = "Option::is_none")]
     shared_models_reason: Option<String>,
 }

@@ -14,7 +14,7 @@ import { ProgressTrack } from '../ProgressTrack';
 import { themedImageSrc } from '../engines';
 import type { ResolvedTheme } from '../useThemePreference';
 import { ConnectorEnrolment, ConnectorNotice } from './ConnectorSetup';
-import { ConnectorPolicy } from './ConnectorPolicy';
+import { ConnectorOptions, SharedOffer } from './ConnectorPolicy';
 import { buildProgress, connectorStateText, formatCount, formatTime, installOptionText, stageText, usageLines, callTotal } from './connectorText';
 
 type Run = (command: ConnectorCommand) => Promise<boolean>;
@@ -292,7 +292,8 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
             <span className="note">{formatTime(status.last_error.time)}</span>
           </p>
         )}
-        {status?.shared_models_reason && (
+        {/* Before enrolment it shows at the enrolment form. */}
+        {status?.shared_models_reason && status.state.state !== 'off' && (
           <p className="message warn" role="status" data-testid="connector-shared-models-reason">{status.shared_models_reason}</p>
         )}
         {missing.length > 0 && (
@@ -305,8 +306,9 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
       {policy && (
         <>
           {!policy.notice_current && <ConnectorNotice descriptor={descriptor} busy={busy} run={run} />}
+          <SharedOffer descriptor={descriptor} policy={policy} libraryModels={libraryModels} busy={busy} run={run} />
           <ConnectorEnrolment descriptor={descriptor} status={status} busy={busy} run={run} />
-          <ConnectorPolicy descriptor={descriptor} policy={policy} libraryModels={libraryModels} busy={busy} run={run} />
+          <ConnectorOptions descriptor={descriptor} policy={policy} busy={busy} run={run} />
         </>
       )}
     </article>

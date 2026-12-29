@@ -787,7 +787,10 @@ impl HuggingFaceClient {
             let rests = matches!(state.status, DownloadStatus::Paused | DownloadStatus::Error)
                 && !state.task_registered
                 && !state.pause_flag.load(Ordering::Acquire);
-            if !rests || state.waits_for_volume.as_ref() == Some(&reason) {
+            // One that failed for another reason, or whose cancel did, since.
+            let failed = state.waits_for_volume.is_none()
+                && (state.error.is_some() || state.restored_failure.is_some());
+            if !rests || failed || state.waits_for_volume.as_ref() == Some(&reason) {
                 return;
             }
             tracing::warn!(

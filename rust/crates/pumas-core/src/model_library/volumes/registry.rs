@@ -221,6 +221,13 @@ pub(crate) struct VolumeRegistry {
     mounts: MountSource,
 }
 
+/// Whether a volume's `library` has records or a model.
+fn holds_models(library: &Path) -> bool {
+    library.join(super::INDEX_FILENAME).exists()
+        || (library.exists()
+            && !super::homes::folders(library).is_ok_and(|folders| folders.is_empty()))
+}
+
 fn being_marked(root: &Path) -> VolumeRefusal {
     super::look::drive_in_use(root, &platform_display_path(root))
 }
@@ -1100,7 +1107,7 @@ impl VolumeRegistry {
             match DriveLock::alone(&state, MARKER_PATIENCE) {
                 Ok(lock) => match read_marker(&marker_path(&root)) {
                     // Whoever had it open by itself meanwhile added a model.
-                    Ok(Some(_)) if state.join(super::VOLUME_LIBRARY_DIR).exists() => {
+                    Ok(Some(_)) if holds_models(&state.join(super::VOLUME_LIBRARY_DIR)) => {
                         kept(&"it holds a library");
                     }
                     Ok(Some(marker)) if ours(&marker) => {

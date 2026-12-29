@@ -2238,6 +2238,17 @@ impl ModelLibrary {
             return;
         }
         let _ = std::fs::remove_file(library.join(INDEX_FILENAME));
+        // The folders of a type or family that a stopped attempt left. Only
+        // empty ones can be removed so.
+        for folder in WalkDir::new(&library)
+            .min_depth(1)
+            .contents_first(true)
+            .into_iter()
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_type().is_dir())
+        {
+            let _ = std::fs::remove_dir(folder.path());
+        }
         remove_empty_root(&library);
     }
 }

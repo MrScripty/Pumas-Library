@@ -396,6 +396,25 @@ async fn a_volume_open_alone_is_kept_from_its_library() {
     both_agree(&fixture.library, &root(&fixture), MODEL);
 }
 
+/// Nothing of Pumas keeps an empty drive from another library.
+#[tokio::test]
+async fn an_empty_volume_leaves_no_mark() {
+    let Some((fixture, volume)) = two_models().await else {
+        return;
+    };
+    for model in [MODEL, OTHER] {
+        fixture.library.delete_model(model, false).await.unwrap();
+    }
+    // Of a download that stopped before its folder got its name.
+    std::fs::create_dir_all(volume_library(&root(&fixture)).join("llm/stopped")).unwrap();
+    let removed = fixture.library.unregister_library_volume(&volume).await;
+    assert!(
+        matches!(removed, Ok(UnregisterVolumeOutcome::Unregistered { .. })),
+        "{removed:?}"
+    );
+    assert!(!root(&fixture).join(".pumas-volume").exists());
+}
+
 /// Removing a volume from the list leaves the database that is open elsewhere.
 #[tokio::test]
 async fn an_empty_volume_that_is_open_alone_keeps_its_database() {

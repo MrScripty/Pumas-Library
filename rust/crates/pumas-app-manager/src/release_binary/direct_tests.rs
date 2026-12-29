@@ -61,7 +61,7 @@ impl Fixture {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let (files, log) = (site.clone(), asked.clone());
         let server = tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
+            while let Ok((mut stream, _)) = pumas_library::test_http::accept(&listener).await {
                 let mut request = [0; 8192];
                 let read = stream.read(&mut request).await.unwrap_or(0);
                 let text = String::from_utf8_lossy(&request[..read]).into_owned();

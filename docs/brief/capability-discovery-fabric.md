@@ -1118,6 +1118,11 @@ service pressure
 
 However, Pumas should not become a general workload scheduler.
 
+Ordering the inference requests sent to the gateway, and loading and unloading
+local models to serve them, is part of serving and not workload scheduling. The
+[unified inference gateway](unified-inference-gateway.md#request-scheduling-and-workflow-scheduling)
+brief draws that line.
+
 For Pantograph integration:
 
 ```text

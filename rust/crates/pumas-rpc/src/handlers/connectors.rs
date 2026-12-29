@@ -6,8 +6,8 @@ use crate::connector_supervisor::{Command, ConnectorSupervisor};
 use crate::contract::{
     AcceptConnectorNoticeParams, ConnectorCloudModelsOutcome, ConnectorCommandOutcome,
     ConnectorIdParams, ConnectorStatusOutcome, ConnectorStatusParams, ConnectorVersionsParams,
-    InstallConnectorParams, SetConnectorPolicyParams, SetConnectorSharingParams,
-    StartConnectorEnrollmentParams,
+    InstallConnectorParams, ReadConnectorEnrollmentCodeParams, SetConnectorPolicyParams,
+    SetConnectorSharingParams, StartConnectorEnrollmentParams,
 };
 use crate::server::AppState;
 use axum::extract::State;
@@ -81,9 +81,18 @@ pub(crate) async fn install_connector(
         &params.connector_id,
         Command::Install {
             version: params.version,
+            source: params.source,
         },
     )
     .await
+}
+
+pub(crate) async fn restore_connector_install(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: ConnectorIdParams = parse_params("restore_connector_install", params)?;
+    run(state, &params.connector_id, Command::RestoreInstall).await
 }
 
 pub(crate) async fn list_connector_versions(
@@ -119,6 +128,23 @@ pub(crate) async fn list_connector_cloud_models(
         providers,
         models,
     })?)
+}
+
+/// What the text entered as an enrolment code is, before it is used.
+pub(crate) async fn read_connector_enrollment_code(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: ReadConnectorEnrollmentCodeParams =
+        parse_params("read_connector_enrollment_code", params)?;
+    match supervisor(state) {
+        Ok(supervisor) => Ok(serde_json::to_value(supervisor.read_code(
+            &params.connector_id,
+            &params.invite_code,
+            params.server.as_deref(),
+        ))?),
+        Err(refusal) => answer(*refusal),
+    }
 }
 
 pub(crate) async fn start_connector_enrollment(

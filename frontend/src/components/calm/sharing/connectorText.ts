@@ -1,4 +1,4 @@
-import type { ConnectorState, ConnectorUsage } from '@pumas/desktop-contract';
+import type { ConnectorInstallOption, ConnectorState, ConnectorUsage } from '@pumas/desktop-contract';
 import { codeWords } from '../../../utils/codeWords';
 
 /**
@@ -21,6 +21,14 @@ const STAGE_TEXT: Record<string, string> = {
   install: 'Installing',
 };
 
+/** Stages that mean something else when a ready-made program is installed. */
+const DOWNLOAD_STAGE_TEXT: Record<string, string> = {
+  resolve_ref: 'Finding the newest version',
+  fetch: 'Downloading',
+};
+
+const TOOL_TEXT: Record<string, string> = { go: 'Go' };
+
 /** What a network's operator receives (`network.discloses` in the connector manifest). */
 const DISCLOSURE_TEXT: Record<string, string> = {
   box_name: 'This box’s name',
@@ -39,8 +47,19 @@ const ENDPOINT_TEXT: Record<string, string> = {
   videos: 'Video',
 };
 
-export function stageText(stage: string): string {
-  return STAGE_TEXT[stage] ?? codeWords(stage);
+/** An install stage in words; `source` is the kind of source the backend names. */
+export function stageText(stage: string, source?: string | null): string {
+  const ready = source === 'download' || source === 'release';
+  return (ready ? DOWNLOAD_STAGE_TEXT[stage] : undefined) ?? STAGE_TEXT[stage] ?? codeWords(stage);
+}
+
+/** What an install option does, and the programs it needs here. */
+export function installOptionText(option: ConnectorInstallOption): string {
+  const does = option.kind === 'development'
+    ? 'Builds it from source on this machine'
+    : `Downloads the ready-made program from ${option.from}`;
+  const needs = option.needs.map((tool) => TOOL_TEXT[tool] ?? tool).join(' and ');
+  return needs ? `${does}. Needs ${needs}` : does;
 }
 
 export function disclosureText(code: string): string {
@@ -51,13 +70,13 @@ export function endpointText(endpoint: string): string {
   return ENDPOINT_TEXT[endpoint] ?? codeWords(endpoint);
 }
 
-/** A build's progress bar: the share of stages done, and the stage that runs. */
-export function buildProgress(install: { stage: string; step: number; steps: number }): {
+/** An install's progress bar: the share of stages done, and the stage that runs. */
+export function buildProgress(install: { stage: string; step: number; steps: number; source?: string | null }): {
   percent: number | null;
   text: string;
   valueText: string;
 } {
-  const words = stageText(install.stage);
+  const words = stageText(install.stage, install.source);
   if (!(install.steps > 0) || !(install.step > 0)) {
     return { percent: null, text: words, valueText: words };
   }

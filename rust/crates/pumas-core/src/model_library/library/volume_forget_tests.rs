@@ -135,6 +135,13 @@ fn files_below(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
+/// Whether `text` names `path`. On Windows a model's folder is joined with
+/// `/`, and people are shown `\`.
+fn names(text: &str, path: &Path) -> bool {
+    let plain = |text: &str| text.replace('\\', "/");
+    plain(text).contains(&plain(&crate::platform::platform_display_path(path)))
+}
+
 fn only_folder(dir: &Path) -> PathBuf {
     let folders: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
@@ -479,8 +486,7 @@ async fn a_link_that_a_person_changed_is_not_replaced_by_an_older_copy() {
     let (removed, kept, _) = lost.confirmed().await;
     assert!(removed.is_empty(), "{removed:?}");
     let aside = homes::replaced_dir(lost.library().library_root(), MODEL);
-    let told = crate::platform::platform_display_path(&aside.join(FILES[0]));
-    assert!(kept[0].reason.contains(&told), "{kept:?}");
+    assert!(names(&kept[0].reason, &aside.join(FILES[0])), "{kept:?}");
     let registry = lost.library().volumes.registry();
     assert!(registry.find(&lost.volume).unwrap().is_none());
     assert!(is_link(&place));
@@ -583,12 +589,11 @@ async fn files_copied_back_before_the_drive_was_lost_are_kept() {
             "{when}"
         );
         let report = lost.library().list_library_volumes().await.unwrap();
-        let folder = staging.display().to_string();
         assert!(
             report
                 .issues
                 .iter()
-                .any(|issue| issue.reason.contains(&folder)),
+                .any(|issue| names(&issue.reason, &staging)),
             "{when}: {:?}",
             report.issues
         );
@@ -603,10 +608,7 @@ async fn files_copied_back_before_the_drive_was_lost_are_kept() {
                 .join(&copied)
         };
         let told = if known { &lost.dir } else { &place };
-        assert!(
-            kept[0].reason.contains(&told.display().to_string()),
-            "{when}: {kept:?}"
-        );
+        assert!(names(&kept[0].reason, told), "{when}: {kept:?}");
         assert_eq!(std::fs::read(&place).unwrap(), weights(&name), "{when}");
         assert!(!exists(&lost.dir.join(cut_off)), "{when}");
         lost.assert_forgotten().await;
@@ -1022,8 +1024,7 @@ async fn a_copy_on_its_way_back_from_another_volume_is_kept() {
     lost.unplug().await;
     let (removed, kept, _) = lost.ask().await;
     assert!(removed.is_empty(), "{removed:?}");
-    let place = crate::platform::platform_display_path(&staging);
-    assert!(kept[0].reason.contains(&place), "{kept:?}");
+    assert!(names(&kept[0].reason, &staging), "{kept:?}");
     let copy = std::fs::read(staging.join(FILES[0])).unwrap();
     assert_eq!(copy, b"an older version");
 }

@@ -2136,15 +2136,19 @@ async fn with_files() -> (Setup, std::path::PathBuf) {
     (setup.room_for_one(), root)
 }
 
-/// The model's file is on a drive that is not there.
+/// The model's file is on a drive that is not there. No moment in between has
+/// neither the file nor the link: a model without a file is another matter.
 fn drive_goes(library: &std::path::Path, model: &str) {
     let file = library.join(model).join("model.gguf");
-    std::fs::remove_file(&file).unwrap();
     #[cfg(unix)]
     {
         let drive = library.join("no such drive/.pumas-volume/library");
-        std::os::unix::fs::symlink(drive.join(model).join("model.gguf"), file).unwrap();
+        let link = library.join("link to the drive");
+        std::os::unix::fs::symlink(drive.join(model).join("model.gguf"), &link).unwrap();
+        std::fs::rename(link, file).unwrap();
     }
+    #[cfg(not(unix))]
+    std::fs::remove_file(file).unwrap();
 }
 
 fn told_of_the_drive(got: &Got) {
@@ -2287,6 +2291,36 @@ async fn nobody_waits_for_a_model_whose_drive_goes_meanwhile() {
     ok(runs.await.unwrap());
     assert_eq!(setup.runtime.loads(), [ALPHA]);
     setup.pumas.shut_down().await;
+}
+
+/// The drive goes after the files were found and before the rest is looked at,
+/// for a model that ran before and for one that never did.
+#[tokio::test]
+async fn a_drive_that_goes_between_two_looks_at_the_model_is_named() {
+    for ran in [false, true] {
+        let (setup, library) = with_files().await;
+        if ran {
+            ok(send(setup.chat(BETA)).await);
+            setup.unload(BETA).await;
+        }
+        let drives = setup.scheduler().reads().drives.clone();
+        let of = Of::Model(BETA.into());
+        let before = drives.began(&of);
+        drives.hang(std::slice::from_ref(&of));
+        let asked = tokio::spawn(send(setup.chat(BETA)));
+        soon(async {
+            while drives.began(&of) == before {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            // It has found the files by now, and nobody was told yet.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        })
+        .await;
+        drive_goes(&library, BETA);
+        drives.hang(&[]);
+        told_of_the_drive(&soon(asked).await.unwrap());
+        setup.pumas.shut_down().await;
+    }
 }
 
 /// A profile that is started with the model is a start of the model.

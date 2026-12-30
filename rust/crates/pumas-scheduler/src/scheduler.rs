@@ -171,6 +171,8 @@ pub struct Scheduler {
     pub(crate) held_up: BTreeMap<ServingKey, Vec<ServingKey>>,
     /// Memory that was just given back may not show yet, until then.
     pub(crate) settles_at: Option<Millis>,
+    /// The GPU memory that is to be free then, as far as is known.
+    pub(crate) leaves_free: Option<u64>,
     /// When to look again although nothing happened.
     pub(crate) look_again: Option<Millis>,
 }
@@ -197,6 +199,7 @@ impl Scheduler {
             history: History::default(),
             held_up: BTreeMap::new(),
             settles_at: None,
+            leaves_free: None,
             look_again: None,
         }
     }
@@ -524,6 +527,8 @@ impl Scheduler {
         };
         match next {
             Some(Next::Load(plan, free)) => {
+                // Before and after its load tells what it holds.
+                let free = self.free_after_unloads(now, free);
                 self.settles_at = None;
                 self.claim(&plan.key);
                 self.goes_first(&plan.key);

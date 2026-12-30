@@ -160,7 +160,9 @@ impl Scheduler {
         let first = first.find(|waiting| {
             let models = self.held_up.get(&waiting.request.plan.key);
             models.is_some_and(|all| {
-                all.contains(key) && !all.iter().any(|key| self.stays_anyway(now, key))
+                // One that has gone already is in nobody's way.
+                let mut there = all.iter().filter(|key| self.is_loaded(key));
+                all.contains(key) && !there.any(|key| self.stays_anyway(now, key))
             })
         });
         first.map(|waiting| &waiting.request.plan.key)

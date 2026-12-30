@@ -107,8 +107,11 @@ impl Scheduler {
                     let mut held = others.clone();
                     // Those that were to go before too, or it would wait for one
                     // and then another without end.
-                    let before = self.held_up.get(&key).into_iter().flatten();
-                    held.extend(before.filter(|key| self.is_in_use(now, key)).cloned());
+                    for key in self.held_up.get(&key).into_iter().flatten() {
+                        if !held.contains(key) && self.is_in_use(now, key) {
+                            held.push(key.clone());
+                        }
+                    }
                     held_up.insert(key, held);
                     // One that waits for something else keeps nobody waiting.
                     if !others.iter().any(|key| self.stays_anyway(now, key)) {
@@ -162,12 +165,9 @@ impl Scheduler {
                 gpu: None,
                 system: None,
                 ..
-            } => match there {
-                Memory {
-                    gpu: None,
-                    system: None,
-                } => there,
-                _ => return true,
+            } => Memory {
+                gpu: there.gpu.map(|_| 0),
+                system: there.system.map(|_| 0),
             },
             // None of one kind means that it needs none of that.
             Needs {

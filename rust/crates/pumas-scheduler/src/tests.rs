@@ -2580,6 +2580,14 @@ fn what_a_load_takes_from_the_one_before_it() {
         &none,
         free(None, None)
     ));
+    let for_a_profile = plan("x", needs(None, None, false));
+    assert!(!check(
+        for_a_profile,
+        &ms,
+        load(needs(None, None, false)),
+        &none,
+        there
+    ));
     assert!(
         !check(
             first(),
@@ -2861,4 +2869,67 @@ fn pauses_are_measured_from_idle_to_the_next_request() {
     pc.leave(first);
     pc.leave(second);
     assert!(waits(pc));
+}
+
+/// The first of them to go must not let everybody back onto the other one.
+#[test]
+fn what_is_held_back_stays_so_until_all_have_gone() {
+    for late in [0, 2 * SECOND] {
+        let models = [model("m", 10), model("n", 10), model("x", 22)];
+        let (mut pc, uses) = in_use(&["m", "n"], &models);
+        pc.frees_after = late;
+        let urgent = pc.ask_as(owner(), "x", Priority::Interactive);
+        let waits = pc.ask(key("steady"), "n");
+        uses.into_iter().for_each(|id| pc.leave(id));
+        while !pc.ended.contains_key(&urgent) {
+            assert!(!pc.runs(&key("steady"), "n", 0), "{late}, at {}", pc.now);
+            assert!(!pc.ended.contains_key(&waits), "{late}, at {}", pc.now);
+            assert!(pc.now < 3 * MINUTE);
+            pc.pass(SECOND / 2);
+        }
+        pc.ran_at(urgent);
+        assert_eq!(pc.unloads, ["m", "n"]);
+    }
+}
+
+#[test]
+fn what_a_request_waits_for_is_named_once() {
+    let (mut pc, _) = in_use(&["m"], &[model("m", 20), model("x", 20)]);
+    pc.ask(key("one"), "x");
+    let m = pc.model("m").plan.key.clone();
+    for _ in 0..5 {
+        pc.pass(SECOND);
+        pc.drive();
+        let waiting = pc.scheduler.status(pc.now).waiting;
+        assert_eq!(waiting[0].waiting_for, WaitingFor::InUse(vec![m.clone()]));
+    }
+}
+
+/// A model that can lie in RAM in part is measured by the free memory before and
+/// after its load. What the one before it held comes free only during that.
+#[test]
+fn memory_that_shows_late_counts_for_the_next_model() {
+    let mut spills = model("x", 8);
+    spills.plan.needs.spills = true;
+    let models = [model("m", 12), spills, model("w", 22)];
+    let mut pc = idle(&["m"], &models);
+    pc.others = 2 * GIB;
+    pc.system = Some(64 * GIB);
+    pc.frees_after = 3 * SECOND;
+    // It goes because nobody uses it.
+    let mut soon = settings();
+    soon.unload_idle_after = Some(MINUTE);
+    pc.scheduler.set_settings(soon);
+    pc.drive();
+    pc.pass(2 * SECOND);
+    assert_eq!(pc.unloads, ["m"]);
+    pc.scheduler.set_settings(settings());
+    let x = pc.ask(key("one"), "x");
+    assert_eq!(pc.loads, ["m", "x"], "there is room already");
+    pc.pass(MINUTE);
+    pc.leave(x);
+    pc.pass(MINUTE);
+    let w = pc.ask(key("two"), "w");
+    pc.pass(MINUTE);
+    pc.ran_at(w);
 }

@@ -400,6 +400,19 @@ impl Setup {
             .await
     }
 
+    /// Until the loaded model takes no more requests of normal priority. Before
+    /// the scheduler has looked, one that comes runs at once.
+    async fn until_it_makes_way(&self, model: &str) {
+        let key = ServingKey::new(model, "router");
+        let scheduler = self.scheduler();
+        soon(async {
+            while !scheduler.holds_back(&key, Priority::Normal) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    }
+
     async fn unload(&self, model: &str) {
         let answer = self.stop(model, "router").await;
         assert_eq!(answer["unloaded"], true, "{answer}");
@@ -2141,7 +2154,7 @@ async fn a_model_that_went_with_its_drive_away_is_refused_soon() {
 /// It is not being unloaded yet, but takes nobody, because it makes way.
 #[tokio::test]
 async fn a_model_that_makes_way_with_its_drive_away_may_stay() {
-    for stays in [true, false] {
+    for end in ["stays", "goes", "is stopped by the owner"] {
         let (setup, library) = with_files().await;
         setup.runtime.lets_answer.send_replace(false);
         let first = tokio::spawn(send(setup.chat(ALPHA)));
@@ -2150,21 +2163,25 @@ async fn a_model_that_makes_way_with_its_drive_away_may_stay() {
             .await;
         let urgent = setup.chat(BETA).header(PRIORITY_HEADER, "interactive");
         let urgent = tokio::spawn(send(urgent));
-        setup.until_waiting(1).await;
+        setup.until_it_makes_way(ALPHA).await;
         drive_goes(&library, ALPHA);
         let asked = tokio::spawn(send(setup.chat(ALPHA)));
         setup.until_waiting(2).await;
-        if stays {
+        match end {
             // Whoever needed the memory leaves.
-            urgent.abort();
-            setup.until_waiting(0).await;
+            "stays" => {
+                urgent.abort();
+                setup.until_waiting(0).await;
+            }
+            "goes" => {}
+            _ => setup.unload(ALPHA).await,
         }
         setup.runtime.lets_answer.send_replace(true);
         ok(soon(first).await.unwrap());
         let got = soon(asked).await.unwrap();
-        match stays {
-            true => ok(got),
-            false => {
+        match end {
+            "stays" => ok(got),
+            _ => {
                 told_of_the_drive(&got);
                 ok(soon(urgent).await.unwrap());
             }
@@ -2354,7 +2371,7 @@ async fn a_name_means_the_loaded_model_while_it_makes_way() {
         .await;
     let urgent = setup.chat(BETA).header(PRIORITY_HEADER, "interactive");
     let urgent = tokio::spawn(send(urgent));
-    setup.until_waiting(1).await;
+    setup.until_it_makes_way(ALPHA).await;
     let named = tokio::spawn(send(setup.chat("quick")));
     let queue = setup.until_waiting(2).await;
     assert_eq!(queue["waiting"][1]["model_id"], ALPHA);
@@ -2381,7 +2398,7 @@ async fn a_request_that_matters_more_gets_its_model_first() {
     setup.until(in_use).await;
     let urgent = setup.chat(BETA).header(PRIORITY_HEADER, "interactive");
     let urgent = tokio::spawn(send(urgent));
-    setup.until_waiting(1).await;
+    setup.until_it_makes_way(ALPHA).await;
     let normal = setup.chat(ALPHA).bearer_auth(&key);
     let normal = normal.header(PRIORITY_HEADER, "interactive");
     let normal = tokio::spawn(send(normal));

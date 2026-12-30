@@ -255,7 +255,7 @@ async fn a_volume_of_another_library_is_added_with_its_records() {
     let Some((mut fixture, volume)) = two_models().await else {
         return;
     };
-    let second = super::volume_test_fixture::fixture().await;
+    let mut second = super::volume_test_fixture::fixture().await;
     let add = |library: ModelLibrary, take_over| {
         let drive = fixture.drive.clone();
         async move {
@@ -276,10 +276,11 @@ async fn a_volume_of_another_library_is_added_with_its_records() {
     // On another computer, a person confirms it.
     let hidden = fixture.library_root.with_file_name("library-elsewhere");
     let downloads = fixture.downloads.clone();
-    drop(std::mem::replace(
+    close(std::mem::replace(
         &mut fixture.library,
         second.library.clone(),
-    ));
+    ))
+    .await;
     std::fs::rename(&fixture.library_root, &hidden).unwrap();
     match add(second.library.clone(), false).await {
         RegisterVolumeOutcome::Refused { code, reason } => {
@@ -340,6 +341,8 @@ async fn a_volume_of_another_library_is_added_with_its_records() {
         matches!(&refused, RegisterVolumeOutcome::Refused { code, .. } if *code == VolumeRefusalCode::MarkerConflict),
         "the second library still uses it: {refused:?}"
     );
+    fixture.library = first.clone();
+    close(std::mem::replace(&mut second.library, first.clone())).await;
     std::fs::rename(
         &second.library_root,
         second.library_root.with_file_name("gone"),
@@ -564,6 +567,7 @@ async fn small_files_that_do_not_fit_are_not_copied() {
         .unwrap()
         .set_len(free * 2)
         .unwrap();
+    close(fixture.library).await;
     std::fs::remove_dir_all(&fixture.library_root).unwrap();
     let second = super::volume_test_fixture::fixture().await;
     second
@@ -691,6 +695,7 @@ async fn a_strangers_drive_that_leads_elsewhere_is_refused() {
             refusal.reason
         );
         // Its library is not on this computer.
+        close(fixture.library).await;
         std::fs::remove_dir_all(&fixture.library_root).unwrap();
         let second = super::volume_test_fixture::fixture().await;
         let outcome = second
@@ -724,6 +729,7 @@ async fn an_unfinished_download_on_the_drive_is_kept() {
     note(&alone, MODEL, "alone").await;
     drop(alone);
 
+    close(fixture.library).await;
     std::fs::remove_dir_all(&fixture.library_root).unwrap();
     let second = super::volume_test_fixture::fixture().await;
     let outcome = second

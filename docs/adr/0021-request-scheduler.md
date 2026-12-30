@@ -159,9 +159,10 @@ immediately before the runtime is told to unload. Until then the unload is only 
 plan: a request that arrives runs on the model, and the plan is dropped. From then
 on no new request runs on it: it waits, and has the model loaded again. One that may
 not cause loads waits for the end of the unload, which the runtime can refuse, and
-runs if the model stayed. If the owner starts a model during its unload, the start
-waits for the unload to end, so that it is not undone. While the owner starts a
-model, nothing is loaded or unloaded on demand.
+runs if the model stayed. It takes no place in the queue, and with
+`X-Pumas-Load: never` it does not wait at all. If the owner starts a model during its
+unload, the start waits for the unload to end, so that it is not undone. While the
+owner starts a model, nothing is loaded or unloaded on demand.
 
 A request is in flight until its answer has been delivered or its client has left.
 Work that goes on after the client left does not keep a model loaded: Pumas cancels

@@ -1663,11 +1663,7 @@ fn while_the_owner_starts_a_model_nothing_else_is_loaded_or_unloaded() {
 /// runtimes say at once.
 #[test]
 fn two_busy_runtimes_are_not_asked_in_turns_without_a_pause() {
-    for (busy, each_once) in [
-        (UnloadOutcome::InUse, vec!["a", "b"]),
-        // The memory of the first may show late.
-        (UnloadOutcome::NotThere, vec!["a"]),
-    ] {
+    for busy in [UnloadOutcome::InUse, UnloadOutcome::NotThere] {
         let models = [model("a", 10), model("b", 10), model("c", 12)];
         let mut pc = after_using(settings(), 24, &models, &["a", "b"]);
         let (now, memory, seen) = (pc.now, pc.memory(), pc.look());
@@ -1685,9 +1681,31 @@ fn two_busy_runtimes_are_not_asked_in_turns_without_a_pause() {
                 rules.unload_ended(now, busy.clone());
             }
         }
-        assert_eq!(asked, each_once);
+        assert_eq!(asked, ["a", "b"]);
         assert!(rules.wake_at().unwrap() <= now + 2 * LOOK_AGAIN);
     }
+}
+
+/// A model that cannot be reached now keeps nobody from loading another one that
+/// fits, and an idle one is not asked again at once.
+#[test]
+fn a_model_that_cannot_be_reached_holds_up_nobody_else() {
+    let models = [model("a", 20), model("b", 20), model("c", 2)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    pc.unload_outcomes = vec![UnloadOutcome::NotThere; 100];
+    pc.ask(owner(), "b");
+    pc.pass(2 * SECOND);
+    let asked = pc.now;
+    let c = pc.ask(owner(), "c");
+    pc.pass(MINUTE);
+    assert!(pc.ran_at(c) <= asked + 23 * SECOND, "{}", pc.ran_at(c));
+
+    let mut idle = settings();
+    idle.unload_idle_after = Some(5 * MINUTE);
+    let mut pc = after_using(idle, 24, &models, &["a"]);
+    pc.unload_outcomes = vec![UnloadOutcome::NotThere; 100];
+    pc.pass(12 * MINUTE);
+    assert_eq!(pc.unloads, ["a", "a"]);
 }
 
 #[test]

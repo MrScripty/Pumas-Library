@@ -2009,12 +2009,15 @@ async fn a_model_that_stays_after_all_answers_those_who_cannot_load_it() {
     })
     .await;
     let with_key = tokio::spawn(send(setup.chat(ALPHA).bearer_auth(&key)));
-    let never = tokio::spawn(send(setup.chat(ALPHA).header(LOAD_HEADER, "never")));
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!with_key.is_finished() && !never.is_finished());
+    // One that wants no wait is answered now, and one that waits a second then.
+    let never = send(setup.chat(ALPHA).header(LOAD_HEADER, "never")).await;
+    assert_eq!(never.0, StatusCode::NOT_FOUND, "{}", never.2);
+    let short = setup.chat(ALPHA).header(MAX_WAIT_HEADER, "1");
+    let short = send(short.bearer_auth(&key)).await;
+    assert_eq!(short.code(), "access_denied", "{}", short.2);
+    assert!(!with_key.is_finished());
     setup.runtime.lets_unload.send_replace(true);
     ok(with_key.await.unwrap());
-    ok(never.await.unwrap());
     waits.await.unwrap();
     assert_eq!(setup.runtime.loads(), [ALPHA]);
     setup.pumas.shut_down().await;

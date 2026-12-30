@@ -902,24 +902,44 @@ impl RequestScheduler {
     }
 
     /// A request found this model while the scheduler unloads it. One that can
-    /// have it loaded again waits for that. For any other, wait for the end of the
-    /// unload, which its runtime may refuse. Whether to look for the model again.
+    /// have it loaded again waits for that, and one that wants no wait is answered
+    /// now. For any other, wait for the end of the unload, which its runtime may
+    /// refuse. Whether to look for the model again.
     pub(crate) async fn may_have_stayed(&self, caller: &Caller, model: &ServedModelStatus) -> bool {
-        let hints = caller
-            .open_record()
-            .and_then(|record| record.slot().hints());
-        let settings = self.settings_in_use();
-        let loads = hints.as_ref().is_some_and(|hints| hints.may_load)
-            && settings.is_some_and(|settings| may_load(&settings, caller));
-        if loads {
+        let Some(record) = caller.open_record() else {
             return false;
+        };
+        let slot = record.slot();
+        let hints = slot.hints();
+        if let Some(hints) = &hints {
+            let settings = self.settings_in_use();
+            if !hints.may_load || settings.is_some_and(|settings| may_load(&settings, caller)) {
+                return false;
+            }
         }
-        let longest = self.core().rules.settings().max_wait;
-        let own = hints.and_then(|hints| hints.max_wait).unwrap_or(longest);
-        let longest = std::time::Duration::from_millis(own.min(longest));
+        let (own, disconnect) = match hints {
+            Some(hints) => (hints.max_wait, hints.disconnect),
+            None => (None, None),
+        };
         let key = key_of(model);
-        let ended = tokio::time::timeout(longest, self.unload_ended(&key));
-        ended.await.unwrap_or(false)
+        let longest = self.core().rules.settings().max_wait;
+        let longest = own.map_or(longest, |own| own.min(longest));
+        let until =
+            self.0.began + std::time::Duration::from_millis(slot.stays_until(self.now() + longest));
+        let gone = async {
+            match disconnect {
+                Some(disconnect) => disconnect.disconnected().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            stays = self.unload_ended(&key) => stays,
+            () = tokio::time::sleep_until(until) => false,
+            () = gone => {
+                record.stopped();
+                false
+            }
+        }
     }
 
     /// A model was started with these settings, by whomever.

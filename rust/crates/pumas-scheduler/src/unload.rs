@@ -367,18 +367,18 @@ impl Scheduler {
                 self.settles_at = Some(now + SETTLING);
                 Vec::new()
             }
-            UnloadOutcome::InUse => {
+            UnloadOutcome::NotThere if !self.is_loaded(&key) => {
+                // Its memory can show late.
+                self.settles_at = Some(now + SETTLING);
+                Vec::new()
+            }
+            // One that is still loaded cannot be reached now. Another may go.
+            UnloadOutcome::InUse | UnloadOutcome::NotThere => {
                 self.last_used.insert(key.clone(), now);
                 self.in_use_until.insert(key, now + 2 * LOOK_AGAIN);
                 Vec::new()
             }
             UnloadOutcome::Withdrawn => Vec::new(),
-            UnloadOutcome::NotThere => {
-                // What is served says otherwise, or its memory shows late.
-                self.in_use_until.insert(key, now + 2 * LOOK_AGAIN);
-                self.settles_at = Some(now + SETTLING);
-                Vec::new()
-            }
             UnloadOutcome::InVain(why) => {
                 let UnloadReason::MakesRoomFor(waiting) = reason else {
                     return Vec::new();

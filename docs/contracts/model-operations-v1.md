@@ -140,7 +140,8 @@ also lists the models that ran before, with `"loaded": false`.
 
 A response to a request that waited has `X-Pumas-Waited-Ms`, and
 `X-Pumas-Loaded: true` when a load was what it waited for. Nothing is sent before
-the wait is over, also for a stream.
+the wait is over, also for a stream. A request that may not cause a load waits only
+while its model is being unloaded, and runs if the model stays after all.
 
 | Code | Status | Meaning |
 | --- | --- | --- |

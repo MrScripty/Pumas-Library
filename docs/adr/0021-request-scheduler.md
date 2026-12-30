@@ -287,7 +287,8 @@ rule that nothing changes while it is off decides. *To change:* drop the conditi
 and when one settles. The scheduler counts nothing itself. A request that waits
 holds no money. When some comes free, those that wait try again one after the
 other, in the order of D17; one that finds too little keeps its place, and has not
-had its turn. After every wait its grant for what it asks, its price and the
+had its turn. One that gets no answer from the keychain keeps the next one waiting
+for some seconds only. After every wait its grant for what it asks, its price and the
 provider are looked at again. One whose cost would never fit is refused at once. A
 request with a high worst case can be passed by cheaper ones as long as they leave
 too little for it, for its own waiting time at most: which budgets two requests

@@ -338,10 +338,9 @@ impl RequestScheduler {
     /// try for what is left of the money.
     pub(crate) fn sent_to_cloud(&self, record: &RequestRecord) {
         if let Some(id) = record.slot().turn() {
-            let now = self.now();
             let mut core = self.core();
-            core.rules.sent(now, id);
-            core.cloud_goes_on(now);
+            core.rules.sent(id);
+            core.cloud_goes_on(self.now());
         }
     }
 
@@ -362,6 +361,7 @@ impl RequestScheduler {
     /// How long a provider asked to be left alone, for a preview.
     pub(super) fn provider_wait(model: &DiscoveredRemoteModel) -> Option<Millis> {
         let at = closed_until(model)?;
-        Some((at - Utc::now()).num_milliseconds().max(0) as Millis)
+        // Both clocks are read in whole milliseconds, and it must not end early.
+        Some((at - Utc::now()).num_milliseconds().max(0) as Millis + 2)
     }
 }

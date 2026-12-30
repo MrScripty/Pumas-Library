@@ -18,8 +18,8 @@ use url::Url;
 
 use super::catalog::LIFECYCLE_RETIRED;
 use super::service::{
-    api_headers, api_url, retry_text, time_text, DiscoveredRemoteModel, Key, Provider, ProviderState,
-    ProviderStatus, RemoteProviders,
+    api_headers, api_url, retry_text, time_text, DiscoveredRemoteModel, Key, Provider,
+    ProviderState, ProviderStatus, RemoteProviders,
 };
 use super::transport::{failed, retry_at};
 use crate::plugins::remote_provider::{ErrorState, RemoteProviderManifest, RequestErrorCode};

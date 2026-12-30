@@ -2,7 +2,7 @@
 //! for the provider, for the owner's limit there, or for money that running
 //! requests hold. It never waits for a local model or for another provider.
 
-use crate::order::{turn, Served};
+use crate::order::{turn, LastRan, Served};
 use crate::request::{
     Caller, Millis, Priority, Refusal, RefusalCode, RequestId, ServingKey, Who, Why,
 };
@@ -48,12 +48,18 @@ struct CloudWaiting {
     overtaken: u32,
 }
 
-/// One that waited, and has not said yet that it was sent.
+/// One that had its turn, and has not said yet that it was sent.
 #[derive(Debug, Clone)]
 struct Trying {
     request: CloudRequest,
+    since: Millis,
+    waited: bool,
     overtaken: u32,
 }
+
+/// How long one that tries for money keeps the others from it. It may have to
+/// wait for the keychain, which can ask the owner something.
+const PAYS_WITHIN: Millis = 5_000;
 
 #[derive(Debug, Default, Clone)]
 struct Provider {
@@ -130,6 +136,22 @@ impl Cloud {
         self.waiting.retain(|waiting| waiting.id != id);
         self.trying.remove(&id);
     }
+
+    /// When the provider last had one of the caller. One that tries counts for as
+    /// long as it does.
+    fn last_ran(&self, provider: &str, caller: &Caller) -> LastRan {
+        let state = self.providers.get(provider);
+        let mut last = state.map_or_else(LastRan::default, |state| state.served.last(caller));
+        for Trying { request, since, .. } in self.trying.values() {
+            if request.key.profile == provider && request.caller.who == caller.who {
+                last.caller = last.caller.max(Some(*since));
+                if request.caller == *caller {
+                    last.app = last.app.max(Some(*since));
+                }
+            }
+        }
+        last
+    }
 }
 
 /// A provider that is used, or asked to be left alone.
@@ -157,11 +179,11 @@ impl Scheduler {
     }
 
     /// Whether a request for the provider can go now without passing anyone who
-    /// waits for the same.
+    /// waits for the same. Those that wait for money do not wait for the provider.
     fn may_go_to(&self, now: Millis, provider: &str) -> bool {
         let mut waiting = self.cloud.waiting.iter();
         let is_ahead =
-            |other: &CloudRequest| other.key.profile == provider && !self.cloud.lacks_money(other);
+            |other: &CloudRequest| other.key.profile == provider && other.money.is_none();
         !waiting.any(|other| is_ahead(&other.request))
             && self
                 .cloud
@@ -210,13 +232,12 @@ impl Scheduler {
         let tried = request.former.and_then(|former| {
             let tried = self.cloud.trying.remove(&former);
             self.cloud.leave(former);
-            tried
+            tried.filter(|tried| tried.waited)
         });
         let provider = &request.key.profile;
         if request.money.is_none() && self.may_go_to(now, provider) {
             let id = self.next_id();
-            self.runs_at(provider, id);
-            self.was_served(now, id, &request);
+            self.tries(now, id, request, tried.map(|tried| tried.overtaken));
             return Ok(CloudTurn::Runs(id));
         }
         let deadline = self.deadline(request.arrived, request.max_wait);
@@ -250,21 +271,17 @@ impl Scheduler {
         state.or_default().running.insert(id);
     }
 
-    /// Its caller had a turn, and it went ahead of those that came before it.
-    fn was_served(&mut self, now: Millis, id: RequestId, request: &CloudRequest) {
-        let provider = &request.key.profile;
-        let state = self.cloud.providers.entry(provider.clone()).or_default();
-        // Here, because nothing is decided while nobody waits.
-        let longest = self.settings.max_wait;
-        state.served.forget_before(now.saturating_sub(longest));
-        state.served.ran(now, &request.caller);
-        for passed in &mut self.cloud.waiting {
-            if passed.request.key.profile == *provider
-                && (passed.request.arrived, passed.id) < (request.arrived, id)
-            {
-                passed.overtaken += 1;
-            }
-        }
+    /// It may go, if it has all it needs. `overtaken` is None for one that did not
+    /// wait.
+    fn tries(&mut self, now: Millis, id: RequestId, request: CloudRequest, overtaken: Option<u32>) {
+        self.runs_at(&request.key.profile, id);
+        let trying = Trying {
+            request,
+            since: now,
+            waited: overtaken.is_some(),
+            overtaken: overtaken.unwrap_or_default(),
+        };
+        self.cloud.trying.insert(id, trying);
     }
 
     /// Money that running requests held may have come free. `count` rises each
@@ -274,11 +291,22 @@ impl Scheduler {
         self.cloud.money = self.cloud.money.max(count);
     }
 
-    /// The request has all it needs and goes to its provider.
-    pub fn sent(&mut self, now: Millis, id: RequestId) {
-        if let Some(Trying { request, .. }) = self.cloud.trying.remove(&id) {
-            if request.money.is_some() {
-                self.was_served(now, id, &request);
+    /// The request has all it needs and goes to its provider. That was its
+    /// caller's turn, and it went ahead of those that came before it.
+    pub fn sent(&mut self, id: RequestId) {
+        let Some(Trying { request, since, .. }) = self.cloud.trying.remove(&id) else {
+            return;
+        };
+        let state = self.cloud.providers.entry(request.key.profile.clone());
+        let served = &mut state.or_default().served;
+        // Here, because nothing is decided while nobody waits.
+        served.forget_before(since.saturating_sub(self.settings.max_wait));
+        served.ran(since, &request.caller);
+        for passed in &mut self.cloud.waiting {
+            if passed.request.key.profile == request.key.profile
+                && (passed.request.arrived, passed.id) < (request.arrived, id)
+            {
+                passed.overtaken += 1;
             }
         }
     }
@@ -329,13 +357,8 @@ impl Scheduler {
                 overtaken,
                 ..
             } = waiting;
-            self.runs_at(&request.key.profile, id);
-            // A try that finds too little money is no turn.
-            if request.money.is_none() {
-                self.was_served(now, id, &request);
-            }
             decisions.push(Decision::Admit(id, request.key.clone()));
-            self.cloud.trying.insert(id, Trying { request, overtaken });
+            self.tries(now, id, request, Some(overtaken));
         }
         decisions
     }
@@ -344,7 +367,9 @@ impl Scheduler {
     fn next_for_cloud(&self, now: Millis) -> Option<usize> {
         // The next one would only race it for the same money.
         let mut trying = self.cloud.trying.values();
-        let one_pays = trying.any(|trying| trying.request.money.is_some());
+        let one_pays = trying.any(|trying| {
+            trying.request.money.is_some() && now < trying.since.saturating_add(PAYS_WITHIN)
+        });
         let waiting = self.cloud.waiting.iter().enumerate();
         let can_go = waiting.filter(|(_, waiting)| {
             let provider = &waiting.request.key.profile;
@@ -366,13 +391,12 @@ impl Scheduler {
             ..
         } = &waiting.request;
         let is_due = waiting.overtaken >= self.settings.may_go_ahead;
-        let state = self.cloud.providers.get(&key.profile);
-        let served = state.map(|state| &state.served);
+        let last_ran = self.cloud.last_ran(&key.profile, caller);
         let its = |other: &CloudWaiting| {
             other.request.caller.who == caller.who && other.request.key.profile == key.profile
         };
         let first = self.cloud.waiting.iter().position(its);
-        turn(is_due, *priority, served, caller, first)
+        turn(is_due, *priority, last_ran, first)
     }
 
     /// When to decide again for this request if nothing happens before.
@@ -380,7 +404,11 @@ impl Scheduler {
         let waiting = self.cloud.waiting.iter().find(|waiting| waiting.id == id)?;
         let state = self.cloud.providers.get(&waiting.request.key.profile);
         let opens = state.and_then(|state| state.closed_until(now));
-        Some(opens.map_or(waiting.deadline, |at| at.min(waiting.deadline)))
+        // Another one may be trying for the money.
+        let can_pay = waiting.request.money.is_some() && !self.cloud.lacks_money(&waiting.request);
+        let next_try = can_pay.then(|| now.saturating_add(PAYS_WITHIN));
+        let wakes = [opens, next_try].into_iter().flatten().min();
+        Some(wakes.map_or(waiting.deadline, |at| at.min(waiting.deadline)))
     }
 
     /// The cloud requests that wait, in the order of their turns.

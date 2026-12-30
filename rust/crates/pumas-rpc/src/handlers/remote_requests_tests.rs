@@ -2084,6 +2084,14 @@ async fn a_preview_tells_the_cost_and_the_wait_of_a_cloud_model() {
     assert!(pumas.api.posted().is_empty(), "nothing is asked for it");
     pumas.api.answers_with(asked_to_wait("90"));
     pumas.ask(chat(&pumas.id)).await;
-    let closed = preview(json!({})).await["cloud"]["closed_ms"].as_u64();
-    assert!((80_000..=91_000).contains(&closed.unwrap()), "{closed:?}");
+    let answer = preview(json!({})).await;
+    let closed = answer["cloud"]["closed_ms"].as_u64();
+    assert!((80_000..=91_002).contains(&closed.unwrap()), "{closed:?}");
+    assert_eq!(answer["refusal"], Value::Null, "it can wait that long");
+    let scheduler = &pumas.state.request_scheduler;
+    let mut settings = scheduler.state(scheduler.owners_queue(), Ok(())).settings;
+    settings.max_wait_seconds = 60;
+    scheduler.set(None, Some(settings)).unwrap();
+    let refusal = preview(json!({})).await["refusal"].clone();
+    assert_eq!(refusal["code"], "rate_limited", "{refusal}");
 }

@@ -5,6 +5,12 @@ use crate::scheduler::{Running, Scheduler, Waiting};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct LastRan {
+    pub(crate) caller: Option<Millis>,
+    pub(crate) app: Option<Millis>,
+}
+
 /// When a request of each last ran, on what they take turns for.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Served {
@@ -14,8 +20,18 @@ pub(crate) struct Served {
 
 impl Served {
     pub(crate) fn ran(&mut self, now: Millis, caller: &Caller) {
-        self.callers.insert(caller.who.clone(), now);
-        self.apps.insert(caller.clone(), now);
+        let who = self.callers.entry(caller.who.clone()).or_default();
+        *who = now.max(*who);
+        let app = self.apps.entry(caller.clone()).or_default();
+        *app = now.max(*app);
+    }
+
+    /// When one of the caller last ran, and one of its app.
+    pub(crate) fn last(&self, caller: &Caller) -> LastRan {
+        LastRan {
+            caller: self.callers.get(&caller.who).copied(),
+            app: self.apps.get(caller).copied(),
+        }
     }
 
     /// Forget whom everyone who waits now arrived after.
@@ -37,18 +53,10 @@ impl Served {
 pub(crate) fn turn(
     is_due: bool,
     priority: Priority,
-    served: Option<&Served>,
-    caller: &Caller,
+    last_ran: LastRan,
     first: Option<usize>,
 ) -> impl Ord + use<> {
-    let last = (!is_due).then(|| {
-        (
-            Reverse(priority),
-            served.and_then(|served| served.callers.get(&caller.who).copied()),
-            first,
-            served.and_then(|served| served.apps.get(caller).copied()),
-        )
-    });
+    let last = (!is_due).then_some((Reverse(priority), last_ran.caller, first, last_ran.app));
     (!is_due, last)
 }
 
@@ -220,10 +228,10 @@ impl Scheduler {
             let Request {
                 caller, priority, ..
             } = &waiting.request;
-            let served = Some(&self.history.served);
+            let last_ran = self.history.served.last(caller);
             let its = |other: &Waiting| other.request.caller.who == caller.who;
             let first = self.waiting.iter().position(its);
-            turn(self.is_due(waiting), *priority, served, caller, first)
+            turn(self.is_due(waiting), *priority, last_ran, first)
         });
         turns
     }

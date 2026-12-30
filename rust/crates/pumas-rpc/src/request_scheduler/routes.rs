@@ -188,10 +188,15 @@ pub(crate) async fn handle_preview(
         }
         Ok(Meant::Cloud(model)) => {
             let key = ServingKey::new(&model.entry.model.id, &model.provider_id);
+            let pause = RequestScheduler::provider_wait(&model);
+            let longest = scheduler
+                .settings_in_use()
+                .map(|settings| u64::from(settings.chosen().max_wait_seconds) * 1000);
+            let may_wait = longest.is_some_and(|most| pause.is_none_or(|pause| pause < most));
             return Json(SchedulePreview {
                 cloud: Some(cloud_preview(&state, &model, &named)),
                 waiting: scheduler.waiting_at(&model.provider_id, &caller),
-                refusal: remote_requests::unavailable_now(&model, &caller, scheduler.is_on()).map(
+                refusal: remote_requests::unavailable_now(&model, &caller, may_wait).map(
                     |refusal| PreviewRefusal {
                         code: refusal.code,
                         message: refusal.message,

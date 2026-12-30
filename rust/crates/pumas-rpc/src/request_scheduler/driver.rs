@@ -174,6 +174,11 @@ impl Questions {
             .min()
     }
 
+    /// What was said of this model before a check that got no answer counts no more.
+    fn ask_anew(&mut self, key: &ServingKey) {
+        self.answered.remove(&Question::Loadable(key.clone()));
+    }
+
     /// Take in an answer, unless what is loaded changed since it was asked. Then
     /// it is asked anew.
     pub(super) fn answered(
@@ -373,6 +378,11 @@ pub(crate) async fn drive(state: Arc<AppState>) {
                             core.rules.load_ended(now, outcome, free)
                         }
                         Ended::Unload(outcome) => {
+                            if let (UnloadOutcome::Withdrawn, Some((_, UnloadReason::MakesRoomFor(next)))) =
+                                (&outcome, &core.unloading)
+                            {
+                                questions.ask_anew(next);
+                            }
                             core.unload_ended(&outcome);
                             core.rules.unload_ended(now, outcome)
                         }

@@ -2475,6 +2475,43 @@ async fn a_slow_drive_does_not_keep_a_model_from_being_loaded() {
     setup.pumas.shut_down().await;
 }
 
+/// The drive hangs just when another model is to be unloaded. That is given up
+/// once, and not tried again and again, and then the other models go on.
+#[tokio::test]
+async fn a_drive_that_hangs_before_an_unload_holds_the_others_up_once() {
+    let setup = Setup::prepared(async |api| add_model(api, GAMMA)).await;
+    setup.set(json!({"enabled": true})).await;
+    let setup = setup.room_for_one();
+    ok(send(setup.chat(ALPHA)).await);
+    let drives = setup.scheduler().reads().drives.clone();
+    let takes = |time| *lock(&drives.takes) = Duration::from_millis(time);
+    // Long enough to see that the check runs.
+    takes(400);
+    let hangs = tokio::spawn(send_within(Duration::from_secs(60), setup.chat(BETA)));
+    let ended = soon(async {
+        loop {
+            {
+                let core = setup.scheduler().core();
+                if core.unloading.is_some() {
+                    return core.ended;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    drives.hang(&[Of::Model(BETA.into())]);
+    takes(0);
+    ok(send_within(Duration::from_secs(30), setup.chat(GAMMA)).await);
+    assert_eq!(setup.runtime.unloads(), [ALPHA]);
+    assert_eq!(setup.runtime.loads(), [ALPHA, GAMMA]);
+    let ended = setup.scheduler().core().ended - ended;
+    assert!(ended <= 3, "given up, unloaded and loaded, not {ended}");
+    drives.hang(&[]);
+    ok(hangs.await.unwrap());
+    setup.pumas.shut_down().await;
+}
+
 /// An answer from before a load ended is asked for anew and refuses nobody.
 #[tokio::test]
 async fn an_answer_from_before_a_load_ended_refuses_nobody() {

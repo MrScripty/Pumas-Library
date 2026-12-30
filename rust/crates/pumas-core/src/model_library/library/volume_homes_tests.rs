@@ -1234,36 +1234,125 @@ async fn a_weight_replaced_in_the_moment_of_the_journal_is_kept() {
     }
 }
 
-/// The same while the move still runs, before it has looked at the files, and
-/// for an older file that a person puts there. The right file is not refused
-/// for its time.
+/// The first version is still on the drive, and `content` on the main drive.
+async fn both_versions_stay(homed: &mut Homed, content: &[u8], case: &str) {
+    for when in ["after the move", "after a restart"] {
+        let (main, home) = (homed.dir.join(FILES[0]), homed.home().join(FILES[0]));
+        assert_eq!(std::fs::read(main).unwrap(), content, "{case}, {when}");
+        let first = std::fs::read(home).ok();
+        assert_eq!(first, Some(weights(FILES[0])), "{case}, {when}");
+        restart(&mut homed.fixture).await;
+    }
+}
+
+/// The same while the move still runs, before it has looked at the files. An
+/// older file may be put there too, or a whole folder, which only the time of
+/// the folder tells. The right file is not refused for its time.
 #[tokio::test]
 async fn a_running_move_back_reads_a_weight_that_may_be_another() {
-    for (replaced, older) in [(false, false), (true, false), (true, true)] {
-        let homed = Homed::new().await;
-        let (library, main) = (homed.library().clone(), homed.dir.join(FILES[0]));
-        let (home, answer) = (homed.home(), Arc::new(StdMutex::new(None)));
-        let told = Arc::clone(&answer);
+    for case in ["the same", "another", "an older one", "an older folder"] {
+        let mut homed = Homed::new().await;
+        let (library, dir) = (homed.library().clone(), homed.dir.clone());
+        let content = vec![7; weights(FILES[0]).len()];
+        let older = homed.fixture.drive.with_file_name("older");
+        std::fs::create_dir_all(older.join("sub")).unwrap();
+        std::fs::copy(dir.join(METADATA), older.join(METADATA)).unwrap();
+        put_weight(&older.join(FILES[0]), &content);
+        put_weight(&older.join(FILES[1]), &weights(FILES[1]));
+        let other = content.clone();
         *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
-            if step == "move back: home listed" {
-                let content = vec![7; weights(FILES[0]).len()];
-                if older {
-                    put_weight(&main, &content);
-                } else {
-                    if replaced {
+            let main = dir.join(FILES[0]);
+            match case {
+                _ if step != "move back: files switched" => {}
+                "an older one" => put_weight(&main, &other),
+                "an older folder" => {
+                    std::fs::rename(&dir, older.with_file_name("first")).unwrap();
+                    std::fs::rename(&older, &dir).unwrap();
+                }
+                _ => {
+                    if case == "another" {
                         std::fs::remove_file(&main).unwrap();
-                        std::fs::write(&main, &content).unwrap();
+                        std::fs::write(&main, &other).unwrap();
                     }
                     write_journal_with(&library, &main);
                 }
-                let journal = library.volumes.journals.list().unwrap().remove(0);
-                *lock(&told) = Some(library.require_moved_back(&journal, &home).is_ok());
             }
         }));
-        move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
         *lock(&homed.library().volumes.at_step) = None;
-        assert_eq!(*lock(&answer), Some(!replaced), "{replaced}, {older}");
+        if case == "the same" {
+            assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+            assert!(!homed.home().exists());
+        } else {
+            both_versions_stay(&mut homed, &content, case).await;
+        }
     }
+}
+
+/// A weight is replaced after the move put it in place, or after recovery read
+/// it, and before the journal says that all are there. The journal is newer
+/// than the other version then.
+#[tokio::test]
+async fn a_weight_replaced_before_the_journal_is_written_is_kept() {
+    for recovered in [false, true] {
+        let mut homed = Homed::new().await;
+        let content = vec![7; weights(FILES[0]).len()];
+        if recovered {
+            homed
+                .library()
+                .set_volume_crash_point(Some((JournalPhase::Switching, 1)));
+            let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+            assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+        }
+        let (main, other) = (homed.dir.join(FILES[0]), content.clone());
+        let replaced = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&replaced);
+        *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "move back: files in place" && !done.swap(true, Ordering::AcqRel) {
+                put_weight(&main, &other);
+                // Or the journal has the same time, which is told apart.
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }));
+        if recovered {
+            homed.library().recover_volume_moves().await.unwrap();
+        } else {
+            move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        }
+        *lock(&homed.library().volumes.at_step) = None;
+        assert!(replaced.load(Ordering::Acquire));
+        both_versions_stay(&mut homed, &content, &format!("recovered: {recovered}")).await;
+    }
+}
+
+/// Pumas itself writes nothing into the folder of a model between the journal
+/// and its look at the weights. It would read all of them again.
+#[tokio::test]
+async fn a_move_back_leaves_the_folder_alone_before_it_looks_at_the_weights() {
+    let homed = Homed::new().await;
+    let (library, dir) = (homed.library().clone(), homed.dir.clone());
+    let times = Arc::new(StdMutex::new(Vec::new()));
+    let seen = Arc::clone(&times);
+    *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+        // Before and after that look.
+        if ["move back: files switched", "move back: home listed"].contains(&step) {
+            let journal = library.volumes.journals.list().unwrap().remove(0);
+            let folders = dir
+                .join("sub")
+                .ancestors()
+                .take_while(|folder| *folder != library.library_root())
+                .map(|folder| library.volumes.journals.changed(&journal, folder).unwrap())
+                .collect::<Vec<_>>();
+            lock(&seen).push(folders);
+        }
+    }));
+    let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+    *lock(&homed.library().volumes.at_step) = None;
+    assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    let times = lock(&times);
+    assert_eq!(times.len(), 2);
+    let later = times.iter().flatten().any(|time| time.is_gt());
+    assert!(!later, "{times:?}");
 }
 
 /// A file is put into the folder of a model in the moment in which its
@@ -1282,7 +1371,15 @@ async fn a_file_as_old_as_the_deletion_is_kept() {
                     std::fs::write(&place, "mine").unwrap();
                     write_journal_with(&library, &place);
                 } else {
-                    write_journal_with(&library, &home.join(METADATA));
+                    // Without the details of the model, which are not compared.
+                    let there = ModelFiles::read(&home).unwrap().regular;
+                    assert!(there.contains_key(Path::new(FILES[0])));
+                    let last = there
+                        .keys()
+                        .map(|file| home.join(file))
+                        .max_by_key(|file| newest_time(&library, file))
+                        .unwrap();
+                    write_journal_with(&library, &last);
                 }
             }
         }));

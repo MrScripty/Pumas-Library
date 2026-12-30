@@ -2677,6 +2677,7 @@ impl ModelLibrary {
             self.discard_unswitched(&journal);
             return MoveEnd::Failed(code, reason);
         }
+        let mut in_place = AsRead::default();
         for (index, file) in journal.files.iter().enumerate() {
             if self.volumes.crashes_at(JournalPhase::Switching, index) {
                 return MoveEnd::Interrupted("simulated crash".into());
@@ -2702,13 +2703,19 @@ impl ModelLibrary {
             }
             let renamed = std::fs::rename(staging.join(&file.relative), &path)
                 .map_err(|error| PumasError::io_with_path(error, &path))
-                .and_then(|()| path.parent().map_or(Ok(()), sync_dir));
+                .and_then(|()| {
+                    in_place.written(path.clone());
+                    path.parent().map_or(Ok(()), sync_dir)
+                });
             if let Err(error) = renamed {
                 return MoveEnd::Interrupted(format!(
                     "switching {} failed ({error}); recovery finishes the move",
                     file.relative.display()
                 ));
             }
+        }
+        if let Err(error) = self.require_still_in_place(&journal, &in_place) {
+            return MoveEnd::Interrupted(error.to_string());
         }
         entry.set_phase(ModelMovePhase::Cleaning);
         journal.phase = JournalPhase::Cleaning;
@@ -3229,8 +3236,10 @@ impl ModelLibrary {
     /// knows. It is read when a person may have put another one there.
     fn is_the_file_of(&self, journal: &MoveJournal, file: &ManifestFile, path: &Path) -> bool {
         let journals = &self.volumes.journals;
-        // A move that still runs put it there just now.
-        let just_now = self.volumes.running_move(&journal.model_id).is_some()
+        // Only Unix tells when a file, or its folder, was put there. Elsewhere,
+        // a move that still runs put it there just now.
+        let just_now = cfg!(not(unix))
+            && self.volumes.running_move(&journal.model_id).is_some()
             && journals.changed(journal, path) == Some(cmp::Ordering::Less);
         just_now
             || journals.untouched_since(journal, path)
@@ -3811,10 +3820,19 @@ impl ModelLibrary {
         Ok(())
     }
 
+    /// Fail when a file that a move back put in place, or found there, is
+    /// another one now. The journal that is written next is newer than all of
+    /// them, so afterwards no time tells.
+    fn require_still_in_place(&self, journal: &MoveJournal, in_place: &AsRead) -> Result<()> {
+        self.volumes.stop("move back: files in place")?;
+        in_place.require_unchanged(&journal.copy_dir(), std::iter::empty())
+    }
+
     /// Complete a switch to the primary volume: every staged, verified copy
     /// replaces its link.
     fn roll_forward_back(&self, journal: &MoveJournal) -> Result<()> {
         let staging = self.volumes.journals.primary_staging(&journal.move_id);
+        let mut seen = AsRead::default();
         for file in &journal.files {
             let staged = staging.join(&file.relative);
             let path = journal.model_dir.join(&file.relative);
@@ -3835,11 +3853,14 @@ impl ModelLibrary {
                 }
                 std::fs::rename(&staged, &path)
                     .map_err(|error| PumasError::io_with_path(error, &path))?;
+                seen.written(path.clone());
                 if let Some(parent) = path.parent() {
                     sync_dir(parent)?;
                 }
                 continue;
             }
+            // Before it is read, which can take long.
+            seen.written(path.clone());
             let in_place = std::fs::symlink_metadata(&path)
                 .is_ok_and(|metadata| metadata.is_file() && metadata.len() == file.size)
                 // Reserved in its full size by a copy that did not finish?
@@ -3852,7 +3873,7 @@ impl ModelLibrary {
                 )));
             }
         }
-        Ok(())
+        self.require_still_in_place(journal, &seen)
     }
 
     /// Whether a volume is at another place than recorded, or links into it

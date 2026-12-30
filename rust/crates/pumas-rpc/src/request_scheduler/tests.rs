@@ -1318,6 +1318,7 @@ async fn the_owners_limits_hold() {
         .await;
     let first = tokio::spawn(send(setup.chat(ALPHA)));
     setup.until_waiting(1).await;
+    setup.runtime.until_asked().await;
     let got = send(setup.chat(ALPHA)).await;
     assert_eq!(got.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(got.code(), "queue_full");
@@ -1330,6 +1331,7 @@ async fn the_owners_limits_hold() {
     assert!(got.reason().contains("turned request scheduling off"));
     setup.runtime.holds_loads(false);
     setup.until(|queue| queue["loading"].is_null()).await;
+    assert!(lock(&setup.runtime.loaded).contains(ALPHA), "it went on");
 
     // Memory that is to stay free is never planned with.
     setup.set(json!({"enabled": true})).await;

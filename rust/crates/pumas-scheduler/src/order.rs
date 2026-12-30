@@ -1,7 +1,7 @@
 //! Whose turn it is, and when a loaded model makes way for another.
 
 use crate::request::{Caller, LoadPlan, Millis, Priority, RequestId, ServingKey, Who};
-use crate::scheduler::{Scheduler, Waiting};
+use crate::scheduler::{Running, Scheduler, Waiting};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
@@ -56,7 +56,7 @@ impl Scheduler {
     pub(crate) fn asks_for(&mut self, now: Millis, key: &ServingKey) {
         let mut waiting = self.waiting.iter();
         if waiting.any(|other| other.request.is_for(key))
-            || self.running.values().any(|(used, _)| used == key)
+            || self.running.values().any(|running| running.key == *key)
         {
             return;
         }
@@ -100,8 +100,12 @@ impl Scheduler {
                 waiting.overtaken += 1;
             }
         }
-        let who = caller.map(|caller| caller.who.clone());
-        self.running.insert(id, (key.clone(), who));
+        let running = Running {
+            key: key.clone(),
+            whose: caller.map(|caller| caller.who.clone()),
+            since: now,
+        };
+        self.running.insert(id, running);
     }
 
     /// So many went ahead of it that it is its turn, whatever its priority.
@@ -109,30 +113,67 @@ impl Scheduler {
         waiting.overtaken >= self.settings.may_go_ahead
     }
 
+    /// For whom this waiting request may not have its model, which is loaded.
+    pub(crate) fn waits_for_way(
+        &self,
+        now: Millis,
+        key: &ServingKey,
+        waiting: &Waiting,
+    ) -> Option<&ServingKey> {
+        match self.is_due(waiting) {
+            // Only those whose turn came before go first.
+            true => {
+                let mut before = self.waiting.iter();
+                let before = before.by_ref().take_while(|other| other.id != waiting.id);
+                self.needs_it_first(now, key, before.filter(|other| self.is_due(other)))
+            }
+            false => self.makes_way_for(now, key, waiting.request.priority),
+        }
+    }
+
     /// For whom a loaded model takes no more requests of this priority, so that
     /// it can go once it is idle.
-    pub(crate) fn makes_way_for(
+    fn makes_way_for(
         &self,
         now: Millis,
         key: &ServingKey,
         priority: Priority,
     ) -> Option<&ServingKey> {
-        let leased = |key: &ServingKey| {
-            let mut leases = self.leases.values();
-            leases.any(|lease| lease.key == *key && lease.until > now)
-        };
         // While something is loaded, nobody can go on but on what is there. So
         // only one whose turn it is keeps others out then.
         let unloads = self.unloading.as_ref().map(|unloading| &unloading.key);
         let loads = self.loading.is_some() || !self.others_are_idle(unloads);
-        let first = self.waiting.iter().find(|waiting| {
+        let first = self.waiting.iter().filter(|waiting| {
             let matters_more = !loads && waiting.request.priority > priority;
-            let goes_first = self.is_due(waiting) || matters_more;
+            self.is_due(waiting) || matters_more
+        });
+        self.needs_it_first(now, key, first)
+    }
+
+    /// The first of these that gets on sooner if this model takes no requests.
+    fn needs_it_first<'a>(
+        &self,
+        now: Millis,
+        key: &ServingKey,
+        mut first: impl Iterator<Item = &'a Waiting>,
+    ) -> Option<&'a ServingKey> {
+        let first = first.find(|waiting| {
             let models = self.held_up.get(&waiting.request.plan.key);
-            // While a lease is in the way, keeping others out would not help.
-            goes_first && models.is_some_and(|all| all.contains(key) && !all.iter().any(leased))
+            models.is_some_and(|all| {
+                all.contains(key) && !all.iter().any(|key| self.stays_anyway(now, key))
+            })
         });
         first.map(|waiting| &waiting.request.plan.key)
+    }
+
+    /// Whether a model stays even if it takes no more requests: it is leased, is
+    /// not to be unloaded, or works for somebody whom Pumas does not know.
+    pub(crate) fn stays_anyway(&self, now: Millis, key: &ServingKey) -> bool {
+        self.is_leased(now, key)
+            || self.is_used_by_others(now, key)
+            || self
+                .protection(now, key)
+                .is_some_and(|because| !because.passes())
     }
 
     /// Whether a request of this priority has to wait although the model is
@@ -143,7 +184,8 @@ impl Scheduler {
 
     /// Those who wait, in the order of their turns: who was overtaken too often;
     /// then the highest priority, the caller served longest ago, and first come
-    /// first served. An app only takes turns with other apps of its caller.
+    /// first served. An app only takes turns with other apps of its caller, so
+    /// among callers served at the same time their first requests count.
     pub(crate) fn turns(&self) -> Vec<&Waiting> {
         let History {
             served,
@@ -156,9 +198,11 @@ impl Scheduler {
             let is_due = self.is_due(waiting);
             let caller = &waiting.request.caller;
             let turn = (!is_due).then(|| {
+                let its = |other: &Waiting| other.request.caller.who == caller.who;
                 (
                     Reverse(waiting.request.priority),
                     served.get(&caller.who).copied(),
+                    self.waiting.iter().position(its),
                     served_apps.get(caller).copied(),
                 )
             });

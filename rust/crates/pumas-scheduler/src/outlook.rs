@@ -3,7 +3,7 @@
 
 use crate::request::{LoadPlan, Memory, Millis, Needs, ServingKey, Why};
 use crate::scheduler::{Scheduler, LOOK_AGAIN};
-use crate::unload::{Room, UnloadReason};
+use crate::unload::{Protection, Room, UnloadReason};
 use std::collections::BTreeMap;
 
 /// What to do next, once nothing is loaded or unloaded any more.
@@ -14,7 +14,6 @@ pub(crate) enum Next {
 }
 
 /// What becomes of the models that wait to be loaded.
-#[derive(Default)]
 pub(crate) struct Outlook {
     /// The loaded models that have to go for each of them. None: that cannot be
     /// told now.
@@ -25,6 +24,18 @@ pub(crate) struct Outlook {
     pub(crate) look_again: Option<Millis>,
 }
 
+impl Default for Outlook {
+    /// None waits.
+    fn default() -> Self {
+        Self {
+            held_up: Some(BTreeMap::new()),
+            next: None,
+            never: Vec::new(),
+            look_again: None,
+        }
+    }
+}
+
 impl Outlook {
     fn look_again_at(&mut self, at: Millis) {
         self.look_again = Some(self.look_again.map_or(at, |other| other.min(at)));
@@ -32,20 +43,11 @@ impl Outlook {
 }
 
 /// A model that waits until others can go.
-struct Ahead {
-    plan: LoadPlan,
-    is_due: bool,
+pub(crate) struct Ahead {
+    pub(crate) plan: LoadPlan,
+    pub(crate) is_due: bool,
     /// All that have to go for it.
-    others: Vec<ServingKey>,
-}
-
-/// Less of it, if it is known how much there is. None: how much less is not.
-fn without(free: Option<u64>, taken: Option<u64>) -> Option<Option<u64>> {
-    match (free, taken) {
-        (None, _) => Some(None),
-        (Some(_), None) => None,
-        (Some(free), Some(taken)) => Some(Some(free.saturating_sub(taken))),
-    }
+    pub(crate) others: Vec<ServingKey>,
 }
 
 impl Scheduler {
@@ -66,15 +68,15 @@ impl Scheduler {
                     if outlook.next.is_none() {
                         outlook.look_again_at(now + LOOK_AGAIN);
                     }
+                    outlook.held_up = None;
                     return outlook;
                 }
                 // Who waits until others can go keeps nobody from loading a
                 // model for which there is room, until it is that one's turn.
-                room @ (Room::Enough | Room::Spills) => {
-                    let fits = room == Room::Enough;
+                Room::Enough | Room::Spills => {
                     let mut due = ahead.iter().filter(|other| other.is_due);
                     if outlook.next.is_none()
-                        && !due.any(|other| !fits || self.delays(other, &plan, &[], free))
+                        && !due.any(|other| self.delays(other, &plan, &[], free))
                     {
                         outlook.next = Some(Next::Load(plan, free));
                     }
@@ -102,8 +104,16 @@ impl Scheduler {
                     // With the idle ones: if they took requests meanwhile,
                     // several models would hardly ever all be idle at once.
                     let others: Vec<_> = used.into_iter().chain(idle).collect();
-                    held_up.insert(key, others.clone());
-                    ahead.push(waits(others));
+                    let mut held = others.clone();
+                    // Those that were to go before too, or it would wait for one
+                    // and then another without end.
+                    let before = self.held_up.get(&key).into_iter().flatten();
+                    held.extend(before.filter(|key| self.is_in_use(now, key)).cloned());
+                    held_up.insert(key, held);
+                    // One that waits for something else keeps nobody waiting.
+                    if !others.iter().any(|key| self.stays_anyway(now, key)) {
+                        ahead.push(waits(others));
+                    }
                 }
                 Room::Never(why) => outlook.never.push((key, why)),
             }
@@ -112,9 +122,22 @@ impl Scheduler {
         outlook
     }
 
+    /// Whether it is loaded, and keeping requests out lets it go.
+    fn is_in_use(&self, now: Millis, key: &ServingKey) -> bool {
+        self.is_loaded(key)
+            && self.protection(now, key) == Some(Protection::InUse)
+            && !self.stays_anyway(now, key)
+    }
+
     /// Whether a model that waits longer would find less room than it was to
     /// have, if this one were loaded in place of these.
-    fn delays(&self, first: &Ahead, load: &LoadPlan, unload: &[ServingKey], free: Memory) -> bool {
+    pub(crate) fn delays(
+        &self,
+        first: &Ahead,
+        load: &LoadPlan,
+        unload: &[ServingKey],
+        free: Memory,
+    ) -> bool {
         if first.others.iter().any(|key| unload.contains(key)) {
             return true;
         }
@@ -129,14 +152,41 @@ impl Scheduler {
         };
         let given_back = self.given_back(load, &loaded(unload));
         let add = |free: Option<u64>, back: u64| Some(free?.saturating_add(back));
-        let Needs { gpu, system, .. } = load.needs;
-        // A model whose needs are not known in one kind can take any of it.
-        let gpu = without(add(free.gpu, given_back.0), gpu);
-        let system = without(add(free.system, given_back.1), system.or(Some(0)));
-        let (Some(gpu), Some(system)) = (gpu, system) else {
-            return true;
+        let there = Memory {
+            gpu: add(free.gpu, given_back.0),
+            system: add(free.system, given_back.1),
         };
-        let less = Memory { gpu, system };
+        let less = match load.needs {
+            // It can take any of it.
+            Needs {
+                gpu: None,
+                system: None,
+                ..
+            } => match there {
+                Memory {
+                    gpu: None,
+                    system: None,
+                } => there,
+                _ => return true,
+            },
+            // None of one kind means that it needs none of that.
+            Needs {
+                gpu,
+                system,
+                spills,
+            } => {
+                let gpu = gpu.unwrap_or(0);
+                let beyond = match there.gpu {
+                    Some(there) if spills => gpu.saturating_sub(there),
+                    _ => 0,
+                };
+                let system = system.unwrap_or(0).saturating_add(beyond);
+                Memory {
+                    gpu: there.gpu.map(|there| there.saturating_sub(gpu)),
+                    system: there.system.map(|there| there.saturating_sub(system)),
+                }
+            }
+        };
         let gone = loaded(&first.others);
         // On the GPU alone or in both memories, whichever it waits for.
         [false, first.plan.needs.spills].into_iter().any(|spills| {

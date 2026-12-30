@@ -5,9 +5,10 @@ use crate::request::{
 };
 use crate::scheduler::{Decision, LoadedModel, Observation, Scheduler, LOOK_AGAIN};
 use serde::Serialize;
+use std::cmp::Reverse;
 
 /// The longest that memory a model gave back can take to show as free.
-const SETTLING: Millis = 5000;
+pub(crate) const SETTLING: Millis = 5000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
@@ -37,7 +38,7 @@ pub enum Protection {
 
 impl Protection {
     /// It ends without the owner changing anything.
-    fn passes(self) -> bool {
+    pub(crate) fn passes(self) -> bool {
         matches!(self, Self::InUse | Self::Leased)
     }
 
@@ -132,22 +133,33 @@ impl Scheduler {
 
     pub(crate) fn protection(&self, now: Millis, key: &ServingKey) -> Option<Protection> {
         let settings = &self.settings;
-        let seen_in_use = self.in_use_until.get(key).is_some_and(|until| now < *until);
         if settings.pinned.contains(&key.model) {
             Some(Protection::Pinned)
         } else if !settings.unload_all && !self.is_ours(key) {
             Some(Protection::StartedByOwner)
-        } else if seen_in_use || self.running.values().any(|(used, _)| used == key) {
+        } else if self.is_used_by_others(now, key) || self.used_since(key).is_some() {
             Some(Protection::InUse)
-        } else if self
-            .leases
-            .values()
-            .any(|lease| lease.key == *key && lease.until > now)
-        {
+        } else if self.is_leased(now, key) {
             Some(Protection::Leased)
         } else {
             None
         }
+    }
+
+    pub(crate) fn is_leased(&self, now: Millis, key: &ServingKey) -> bool {
+        let mut leases = self.leases.values();
+        leases.any(|lease| lease.key == *key && lease.until > now)
+    }
+
+    /// Whether its runtime said a moment ago that it works, for whomever.
+    pub(crate) fn is_used_by_others(&self, now: Millis, key: &ServingKey) -> bool {
+        self.in_use_until.get(key).is_some_and(|until| now < *until)
+    }
+
+    /// Since when the oldest request on the model runs.
+    fn used_since(&self, key: &ServingKey) -> Option<Millis> {
+        let its = self.running.values().filter(|running| running.key == *key);
+        its.map(|running| running.since).min()
     }
 
     /// Whether there is room for the model, or which others have to go. Nothing
@@ -164,7 +176,10 @@ impl Scheduler {
             let worth_it = match &room {
                 Room::Enough | Room::After(_) => true,
                 Room::WhenFree { used, .. } => {
-                    let in_use = |key| self.protection(now, key) == Some(Protection::InUse);
+                    let in_use = |key| {
+                        self.protection(now, key) == Some(Protection::InUse)
+                            && !self.is_leased(now, key)
+                    };
                     self.waits_for_gpu_until(&plan.key)
                         .is_none_or(|until| now < until)
                         && used.iter().all(in_use)
@@ -202,16 +217,17 @@ impl Scheduler {
         }
         let must_go = going.len();
         let mut shortage = self.shortage(plan, free, &going);
-        // Least recently used first. Those in use come later, because they end
-        // sooner than a lease, whose app can renew it.
+        // Idle ones first, least recently used before others. Then those in use:
+        // what began a moment ago is likely over sooner than what runs for long.
+        // A lease comes last, because its app can renew it.
         others.sort_by_key(|model| {
-            let used = self.last_used.get(&model.key).copied();
-            let later = match protection(model) {
-                None => 0,
-                Some(Protection::InUse) => 1,
-                Some(_) => 2,
-            };
-            (later, used)
+            let key = &model.key;
+            let used = self.last_used.get(key).copied();
+            match protection(model) {
+                None => (0, None, used),
+                _ if self.stays_anyway(now, key) => (2, None, used),
+                Some(_) => (1, self.used_since(key).map(Reverse), used),
+            }
         });
         for model in &others {
             if shortage.is_none() {
@@ -418,8 +434,7 @@ impl Scheduler {
                 };
                 let model = waiting.model.clone();
                 let why = Why::NotLoadable { model, reason: why };
-                let refusal = Refusal::new(RefusalCode::NotLoadable, why);
-                self.refuse_all(&refusal, |other| other.request.plan.key == waiting)
+                self.refuse_load(&waiting, Refusal::new(RefusalCode::NotLoadable, why))
             }
             UnloadOutcome::Failed(why) => {
                 // An idle model is tried again after it was idle as long again.

@@ -1,7 +1,7 @@
 //! What the scheduler shows of itself.
 
-use crate::request::{Caller, Millis, Priority, Request, RequestId, ServingKey, Who};
-use crate::scheduler::Scheduler;
+use crate::request::{Caller, Millis, Priority, RequestId, ServingKey, Who};
+use crate::scheduler::{Scheduler, Waiting};
 use crate::unload::{Lease, LeaseId, Protection, UnloadReason};
 
 /// Why a request waits.
@@ -73,8 +73,8 @@ impl Scheduler {
     pub fn status(&self, now: Millis) -> QueueStatus {
         let loaded = self.observed.loaded.iter().map(|model| {
             let key = &model.key;
-            let running = self.running.values().filter(|(used, _)| used == key);
-            let requests: Vec<_> = running.map(|(_, whose)| whose.clone()).collect();
+            let running = self.running.values().filter(|running| running.key == *key);
+            let requests: Vec<_> = running.map(|running| running.whose.clone()).collect();
             let since = match requests.is_empty() {
                 true => self.last_used.get(key).copied().unwrap_or(now),
                 false => now,
@@ -97,7 +97,7 @@ impl Scheduler {
                     key: waiting.request.plan.key.clone(),
                     waited: now.saturating_sub(waiting.request.arrived),
                     left: waiting.deadline.saturating_sub(now),
-                    waiting_for: self.waiting_for(now, &waiting.request),
+                    waiting_for: self.waiting_for(now, waiting),
                     priority: waiting.request.priority,
                 })
                 .collect(),
@@ -122,11 +122,12 @@ impl Scheduler {
         }
     }
 
-    fn waiting_for(&self, now: Millis, request: &Request) -> WaitingFor {
+    fn waiting_for(&self, now: Millis, waiting: &Waiting) -> WaitingFor {
+        let request = &waiting.request;
         let mut loaded = self.observed.loaded.iter().map(|model| &model.key);
         let first = loaded
             .find(|key| request.is_for(key))
-            .and_then(|key| self.makes_way_for(now, key, request.priority));
+            .and_then(|key| self.waits_for_way(now, key, waiting));
         if let Some(first) = first {
             return WaitingFor::MakesWay(first.clone());
         }

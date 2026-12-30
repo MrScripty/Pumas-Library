@@ -161,12 +161,13 @@ All of this is asked again, with a new look at the memory and at what is served,
 immediately before the runtime is told to unload. Until then the unload is only a
 plan: a request that arrives runs on the model, and the plan is dropped. From then
 on no new request runs on it: it waits, and has the model loaded again. One that
-cannot have that, because it may not cause loads or because the drive of the model is
-away, waits for the end of the unload, which the runtime can refuse. It runs if the
-model stayed, and otherwise is refused with that reason. It takes no place in the
-queue, and with `X-Pumas-Load: never` it does not wait at all. If the owner starts a model during its
-unload, the start waits for the unload to end, so that it is not undone. While the
-owner starts a model, nothing is loaded or unloaded on demand.
+cannot have that, because it may not cause loads or because the drive of the model
+is away, waits for the end of the unload, which the runtime can refuse. It runs if
+the model stayed, and otherwise is refused with that reason. It takes no place in
+the queue, and with `X-Pumas-Load: never` it does not wait at all. If the owner
+starts a model during its unload, the start waits for the unload to end, so that
+it is not undone. While the owner starts a model, nothing is loaded or unloaded on
+demand.
 
 A request is in flight until its answer has been delivered or its client has left.
 Work that goes on after the client left does not keep a model loaded: Pumas cancels
@@ -224,27 +225,32 @@ flight or leases stand in the way, it waits.
 **D17. Turns.** Highest priority first, then the caller served longest ago, then
 first come first served. A caller is the owner or an endpoint key. The apps that a
 caller names with `X-Pumas-App` take turns among themselves, so a label alone
-never gives more than the caller has.
+never gives more than the caller has. Of callers served at the same moment, the one
+whose waiting request came first goes first.
 
 **D18. Switching.** Requests for a loaded model may go ahead of one that needs its
 memory, eight times by default; then it is that request's turn whatever its
-priority. From then on new requests for the loaded model wait too, so that it
-falls idle. If several models have to go, that holds for each of them, also for one
-that is idle already; otherwise they would hardly ever all be idle at once. They
-also wait at once when they matter less than the request that needs the memory,
-except while something else is loaded, because nothing could go on then. A model
-that has to go is chosen anew each time something changes, a leased one last. After
-the loaded model falls idle, the switch waits only if that model's requests have
-been following each other faster than it takes to load it again, and no longer than
-that load took, and only if they matter as much as the request that waits. Both
-times are measured. While a lease is in the way, nobody is held back, because that
-would not help.
+priority, and it makes way for nobody who came later. From then on new requests
+for the loaded model wait too, so that it falls idle. If several models have to
+go, that holds for each of them, also for one that is idle already; otherwise they
+would hardly ever all be idle at once. They also wait at once when they matter
+less than the request that needs the memory, except while something else is
+loaded, because nothing could go on then. A model that has to go is chosen anew
+each time something changes, a leased one last. After the loaded model falls idle,
+the switch waits only if that model's requests have been following each other
+faster than it takes to load it again, and no longer than that load took, and only
+if they matter as much as the request that waits. Both times are measured. While a
+lease, a pin or somebody who uses the runtime without Pumas is in the way, nobody
+is held back or waits behind that request, because that would not help. If one of
+several models in use would do, the one whose requests began last goes, and what
+was held back for a request once is held back until it gets on, so that it does
+not wait for one model and then for another without end.
 
-A model for which there is room is loaded although others wait before it, unless one
-of them has its turn and would then lack the memory. In the same way a model that
-needs only others to go than those before it does not wait for them. A call through a
-connector, and one that does not want to wait, is refused by a model that makes way,
-as by one that is not loaded.
+A model for which there is room is loaded although others wait before it, unless
+one of them has its turn and would then lack the memory. In the same way a model
+that needs only others to go than those before it does not wait for them. A call
+through a connector, and one that does not want to wait, is refused by a model
+that makes way, as by one that is not loaded.
 *To change:* the count is a setting.
 
 **D19. Priority.** An endpoint key gets at most `normal`, unless the owner allows

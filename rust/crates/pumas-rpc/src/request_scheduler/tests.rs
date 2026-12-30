@@ -2138,6 +2138,41 @@ async fn a_model_that_went_with_its_drive_away_is_refused_soon() {
     }
 }
 
+/// It is not being unloaded yet, but takes nobody, because it makes way.
+#[tokio::test]
+async fn a_model_that_makes_way_with_its_drive_away_may_stay() {
+    for stays in [true, false] {
+        let (setup, library) = with_files().await;
+        setup.runtime.lets_answer.send_replace(false);
+        let first = tokio::spawn(send(setup.chat(ALPHA)));
+        setup
+            .until(|queue| row(queue, ALPHA).is_some_and(|row| row["requests"] == 1))
+            .await;
+        let urgent = setup.chat(BETA).header(PRIORITY_HEADER, "interactive");
+        let urgent = tokio::spawn(send(urgent));
+        setup.until_waiting(1).await;
+        drive_goes(&library, ALPHA);
+        let asked = tokio::spawn(send(setup.chat(ALPHA)));
+        setup.until_waiting(2).await;
+        if stays {
+            // Whoever needed the memory leaves.
+            urgent.abort();
+            setup.until_waiting(0).await;
+        }
+        setup.runtime.lets_answer.send_replace(true);
+        ok(soon(first).await.unwrap());
+        let got = soon(asked).await.unwrap();
+        match stays {
+            true => ok(got),
+            false => {
+                told_of_the_drive(&got);
+                ok(soon(urgent).await.unwrap());
+            }
+        }
+        setup.pumas.shut_down().await;
+    }
+}
+
 /// Nothing tells of the drive, and the model that is in the way stays in use.
 #[tokio::test]
 async fn nobody_waits_for_a_model_whose_drive_goes_meanwhile() {

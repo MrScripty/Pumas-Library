@@ -122,13 +122,16 @@ enum Named {
     Several,
     /// Somebody started it, or its start is not settled.
     Started(Box<ServedModelStatus>),
-    Library {
-        model_id: String,
-        /// How it is started again.
-        start: Option<Box<ServeModelRequest>>,
-        /// It is loaded, and takes nobody, so that it can go for another.
-        leaves: bool,
-    },
+    Library(Meant),
+}
+
+/// A model of the library.
+struct Meant {
+    model_id: String,
+    /// How it is started again.
+    start: Option<Box<ServeModelRequest>>,
+    /// It is loaded, and takes nobody, so that it can go for another.
+    leaves: bool,
 }
 
 /// `going`: set to the model that is meant, if it is being unloaded.
@@ -194,11 +197,11 @@ async fn named(
     // goes, it is loaded again the way it was.
     if let Some(row) = leaves {
         return Ok(match may_use(&row.model_id) {
-            true => Named::Library {
+            true => Named::Library(Meant {
                 model_id: row.model_id.clone(),
                 start: Some(Box::new(started_as(scheduler, &row))),
                 leaves: true,
-            },
+            }),
             false => Named::Nothing,
         });
     }
@@ -245,11 +248,11 @@ async fn named(
                     config: run.config,
                 })
             });
-            Named::Library {
+            Named::Library(Meant {
                 model_id,
                 start,
                 leaves: false,
-            }
+            })
         }
         _ => Named::Several,
     })
@@ -299,19 +302,17 @@ async fn plan_now(
                 }))
             }
         }),
-        Named::Library { leaves: true, .. } if !may_load(settings, caller) => {
+        Named::Library(Meant { leaves: true, .. }) if !may_load(settings, caller) => {
             Ok(Planned::Refused(ScheduleRefusal::new(
                 ErrorCode::AccessDenied,
                 format!("{model} is making way for another model, and this endpoint key may not have it loaded again. The owner of this Pumas can allow it"),
             )))
         }
-        Named::Library {
-            model_id, start, ..
-        } => {
-            let start = start.map(|start| *start);
-            plan_library(
-                scheduler, state, settings, asked, &profiles, model_id, start,
-            )
+        Named::Library(meant) => {
+            // One that only makes way may stay after all, so the request waits
+            // for that. Whether it can be loaded is asked again once it is gone.
+            let may_stay = meant.leaves && going.is_none();
+            plan_library(scheduler, state, settings, asked, &profiles, meant, may_stay)
             .await
         }
     }
@@ -365,9 +366,12 @@ async fn plan_library(
     settings: &Settings,
     asked: Asked<'_>,
     profiles: &RuntimeProfilesSnapshot,
-    model_id: String,
-    recorded: Option<ServeModelRequest>,
+    meant: Meant,
+    may_stay: bool,
 ) -> pumas_library::Result<Planned> {
+    let Meant {
+        model_id, start, ..
+    } = meant;
     let Asked { caller, model, .. } = asked;
     let refused = |refusal| Ok(Planned::Refused(refusal));
     if let Some(refusal) = may_not_load(settings, caller, model) {
@@ -390,15 +394,20 @@ async fn plan_library(
             ),
         }));
     }
-    if let Some(reason) = state.api.model_files_unavailable(&model_id).await? {
-        return refused(unavailable(format!(
+    let cannot_be_loaded = |reason: String| {
+        refused(unavailable(format!(
             "{model} cannot be loaded: {}",
             told(caller, &reason)
-        )));
+        )))
+    };
+    if !may_stay {
+        if let Some(reason) = state.api.model_files_unavailable(&model_id).await? {
+            return cannot_be_loaded(reason);
+        }
     }
-    let profile_is_free = recorded.is_none() && asked.profile.is_none();
-    let request = match recorded {
-        Some(request) => request,
+    let profile_is_free = start.is_none() && asked.profile.is_none();
+    let request = match start {
+        Some(request) => *request,
         None => {
             let profile = asked.profile.map(RuntimeProfileId::parse).transpose();
             let Ok(profile) = profile else {
@@ -406,12 +415,7 @@ async fn plan_library(
             };
             match computed(state, profiles, &model_id, profile.as_ref()).await? {
                 Ok(request) => request,
-                Err(reason) => {
-                    return refused(unavailable(format!(
-                        "{model} cannot be loaded: {}",
-                        told(caller, &reason)
-                    )))
-                }
+                Err(reason) => return cannot_be_loaded(reason),
             }
         }
     };
@@ -424,11 +428,10 @@ async fn plan_library(
             ),
         ));
     }
-    if let Some(reason) = start_refusal(state, &request).await? {
-        return refused(unavailable(format!(
-            "{model} cannot be loaded: {}",
-            told(caller, &reason)
-        )));
+    if !may_stay {
+        if let Some(reason) = start_refusal(state, &request).await? {
+            return cannot_be_loaded(reason);
+        }
     }
     Ok(Planned::Load(Box::new(Load {
         plan: load_plan(scheduler, state, profiles, &request).await,

@@ -540,6 +540,7 @@ impl RequestScheduler {
             .then(|| state.owner_activity.enter());
         let policy = state.api.access_policy().ok();
         let key = plan.key.clone();
+        let its = who.clone();
         let request = Request {
             caller: pumas_scheduler::Caller {
                 who: who.clone(),
@@ -589,6 +590,11 @@ impl RequestScheduler {
             // From here on, dropping it is leaving.
             Ok(id) => slot.set_turn(slot::Turn::new(self.clone(), id, key)),
             Err(refusal) => return refuse(None, refusal),
+        }
+        // The owner can have taken the leave to go first away while the request
+        // was planned, when it did not wait yet.
+        if self.priority_of(slot, asked.caller) < priority {
+            self.core().rules.lower_priority(&its, Priority::Normal);
         }
         self.0.changed.notify_one();
 

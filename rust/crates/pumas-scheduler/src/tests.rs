@@ -3,7 +3,10 @@
 use super::*;
 use crate::request::Why;
 use crate::scheduler::LOOK_AGAIN;
+use crate::unload::SETTLING;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod random;
 
 const SECOND: Millis = 1000;
 const MINUTE: Millis = 60 * SECOND;
@@ -2072,17 +2075,18 @@ fn in_use(names: &[&str], models: &[Model]) -> (Computer, Vec<RequestId>) {
 
 #[test]
 fn a_model_that_stays_after_all_is_no_longer_held_back() {
-    // Either would do. The one that is held back at first is used longer.
+    // Either would do. The one that is held back at first is used longer than
+    // expected: the other one's request began before.
     let models = ["m", "n", "x"].map(|name| model(name, 10));
     let (mut pc, uses) = in_use(&["m", "n"], &models);
     let urgent = pc.ask_as(owner(), "x", Priority::Interactive);
-    assert!(!pc.runs(&key("other"), "m", 0));
-    pc.leave(uses[1]);
-    assert_eq!(pc.unloads, ["n"]);
-    assert!(pc.runs(&key("other"), "m", 0), "during the unload");
+    assert!(!pc.runs(&key("other"), "n", 0));
+    pc.leave(uses[0]);
+    assert_eq!(pc.unloads, ["m"]);
+    assert!(pc.runs(&key("other"), "n", 0), "during the unload");
     pc.pass(5 * SECOND);
     assert_eq!(pc.loads, ["m", "n", "x"]);
-    assert!(pc.runs(&key("other"), "m", 0), "during the load");
+    assert!(pc.runs(&key("other"), "n", 0), "during the load");
     pc.pass(MINUTE);
     pc.ran_at(urgent);
 
@@ -2104,10 +2108,10 @@ fn nobody_sleeps_while_the_model_can_be_used() {
     let models = ["m", "n", "x"].map(|name| model(name, 10));
     let (mut pc, uses) = in_use(&["m", "n"], &models);
     pc.ask_as(owner(), "x", Priority::Interactive);
-    let held = pc.ask(key("two"), "m");
+    let held = pc.ask(key("two"), "n");
     assert!(!pc.ended.contains_key(&held));
-    pc.leave(uses[1]);
-    assert_eq!(pc.unloads, ["n"]);
+    pc.leave(uses[0]);
+    assert_eq!(pc.unloads, ["m"]);
     assert_eq!(pc.ran_at(held), pc.now);
 }
 
@@ -2312,4 +2316,549 @@ fn whoever_was_held_back_goes_on_when_the_other_gives_up() {
     assert!(pc.ended.contains_key(&held_back));
     assert_eq!(pc.loads, ["a"]);
     pc.leave(first);
+}
+
+/// Runs in RAM only.
+fn in_ram(name: &str, gib: u64) -> Model {
+    let mut model = model(name, 0);
+    model.plan.needs = Needs {
+        gpu: None,
+        system: Some(gib * GIB),
+        spills: false,
+    };
+    model
+}
+
+/// Models that were used and are idle, on a GPU of 24.
+fn idle(names: &[&str], models: &[Model]) -> Computer {
+    let (mut pc, uses) = in_use(names, models);
+    uses.into_iter().for_each(|id| pc.leave(id));
+    pc.pass(MINUTE);
+    pc
+}
+
+impl Computer {
+    fn leases(&mut self, name: &str) {
+        let key = self.model(name).plan.key.clone();
+        let lease = self.scheduler.lease(self.now, owner(), key, None, true);
+        lease.unwrap();
+        self.drive();
+    }
+
+    /// So often that it is the turn of whoever waits for its memory.
+    fn runs_eight_times(&mut self, name: &str) {
+        for _ in 0..8 {
+            assert!(self.runs(&owner(), name, 0));
+        }
+    }
+}
+
+#[test]
+fn who_waits_for_a_lease_keeps_nobody_waiting() {
+    // It needs both, and the other one only the idle one.
+    let models = [
+        model("m", 10),
+        model("n", 10),
+        model("x", 22),
+        model("w", 10),
+    ];
+    let mut pc = idle(&["m", "n"], &models);
+    pc.leases("m");
+    let x = pc.ask(key("one"), "x");
+    let asked = pc.now;
+    let w = pc.ask(key("two"), "w");
+    pc.pass(MINUTE);
+    // The other one's memory could have shown late.
+    assert_eq!(pc.ran_at(w), asked + 21 * SECOND + SETTLING);
+    assert!(!pc.ended.contains_key(&x));
+
+    // Its turn has come, and the other one fits as it is.
+    let models = [model("m", 14), model("x", 20), model("s", 5)];
+    let mut pc = idle(&["m"], &models);
+    pc.leases("m");
+    pc.ask(key("one"), "x");
+    pc.runs_eight_times("m");
+    let asked = pc.now;
+    let s = pc.ask(key("two"), "s");
+    pc.pass(MINUTE);
+    assert_eq!(pc.ran_at(s), asked + 20 * SECOND);
+}
+
+#[test]
+fn a_model_in_ram_does_not_wait_for_one_on_the_gpu() {
+    let models = [model("m", 20), model("x", 20), in_ram("c", 1)];
+    let (mut pc, _) = in_use(&["m"], &models);
+    pc.system = Some(64 * GIB);
+    pc.ask(key("one"), "x");
+    pc.runs_eight_times("m");
+    let asked = pc.now;
+    let c = pc.ask(key("two"), "c");
+    pc.pass(MINUTE);
+    assert_eq!(pc.ran_at(c), asked + 20 * SECOND);
+}
+
+/// Either would do. The requests on one follow each other without a pause, and
+/// the other one works at one for long.
+#[test]
+fn a_long_answer_and_a_steady_stream_do_not_keep_a_model_out_together() {
+    for (stream, long, leased) in [("m", "n", ""), ("n", "m", ""), ("n", "m", "m")] {
+        let models = ["m", "n", "x"].map(|name| model(name, 10));
+        let (mut pc, uses) = in_use(&["m", "n"], &models);
+        if !leased.is_empty() {
+            pc.leases(leased);
+        }
+        let mut last = uses[usize::from(stream == "n")];
+        let urgent = pc.ask_as(key("one"), "x", Priority::Interactive);
+        let stream = pc.model(stream).plan.key.clone();
+        let asked = pc.now;
+        while !pc.ended.contains_key(&urgent) {
+            assert!(pc.now < asked + MINUTE, "{long} answers, {leased} leased");
+            // The next one begins before the last one ends.
+            pc.pass(SECOND);
+            let caller = key("steady");
+            let next = (pc.loaded.contains_key(&stream)).then(|| {
+                pc.scheduler
+                    .run(pc.now, &stream, Some(&caller), Priority::Normal)
+            });
+            pc.pass(SECOND);
+            pc.leave(last);
+            last = next.flatten().unwrap_or(last);
+        }
+        pc.ran_at(urgent);
+    }
+}
+
+#[test]
+fn the_name_of_an_app_puts_nobody_ahead_of_another_caller() {
+    for app in [None, Some("new".to_owned())] {
+        let models = ["a", "b", "c"].map(|name| model(name, 20));
+        let mut pc = Computer::new(24, &models);
+        // Served at the same time.
+        pc.ask(owner(), "a");
+        pc.ask(key("k"), "a");
+        pc.pass(20 * SECOND);
+        let first = pc.ask(owner(), "b");
+        pc.ask(Caller { app, ..key("k") }, "c");
+        assert_eq!(pc.scheduler.status(pc.now).waiting[0].id, first);
+    }
+}
+
+/// Its runtime works for somebody whom Pumas does not know, and says so.
+#[test]
+fn nobody_waits_for_a_model_that_others_use_without_pumas() {
+    let mut pc = idle(&["m"], &[model("m", 20), model("x", 20)]);
+    pc.unload_outcomes = vec![UnloadOutcome::InUse; 100];
+    pc.ask_as(key("one"), "x", Priority::Interactive);
+    pc.pass(SECOND / 2);
+    let asked = pc.now;
+    let own = pc.ask(owner(), "m");
+    pc.pass(MINUTE);
+    assert!(pc.ran_at(own) <= asked + 2 * SECOND);
+}
+
+#[test]
+fn a_pinned_model_makes_way_for_nobody() {
+    let models = [model("m", 14), model("x", 14), model("y", 4).loads_in(HOUR)];
+    let (mut pc, uses) = in_use(&["m"], &models);
+    pc.ask(key("one"), "x");
+    pc.ask(key("one"), "y");
+    assert_eq!((0..20).take_while(|_| pc.runs(&owner(), "m", 0)).count(), 7);
+    pc.leave(uses[0]);
+    assert!(!pc.runs(&owner(), "m", 0));
+    let mut pinned = settings();
+    pinned.pinned.insert("m".into());
+    pc.scheduler.set_settings(pinned);
+    assert!(pc.runs(&owner(), "m", 0));
+}
+
+#[test]
+fn whose_turn_it_is_makes_way_for_nobody_who_came_later() {
+    let small = |i| model(&format!("small {i}"), 1).loads_in(SECOND);
+    let mut models = vec![model("a", 8), model("b", 8), model("x", 20)];
+    models.extend((0..8).map(small));
+    let (mut pc, uses) = in_use(&["a", "b"], &models);
+    pc.leave(uses[0]);
+    let first = pc.ask_as(key("one"), "x", Priority::Interactive);
+    let waits = pc.ask(owner(), "a");
+    for i in 0..8 {
+        let id = pc.ask_as(key("two"), &format!("small {i}"), Priority::Interactive);
+        pc.pass(SECOND);
+        pc.leave(id);
+    }
+    assert!(!pc.ended.contains_key(&waits), "it came later than x");
+    pc.ask_as(key("three"), "x", Priority::Interactive);
+    pc.leave(first);
+    assert_eq!(pc.ran_at(waits), pc.now);
+}
+
+#[test]
+fn who_can_use_the_model_elsewhere_is_not_refused_with_its_load() {
+    let mut models = vec![model("a", 10), model("b", 20)];
+    let mut elsewhere = model("a", 10);
+    elsewhere.plan.key.profile = "another".into();
+    let (mut pc, _) = in_use(&["a"], &models);
+    pc.ask_as(owner(), "b", Priority::Interactive);
+    models.push(elsewhere.clone());
+    let ids = [true, false].map(|any_profile| {
+        let request = Request {
+            any_profile,
+            ..request_of(&elsewhere, pc.now)
+        };
+        pc.scheduler.arrive(pc.now, request).unwrap()
+    });
+    let refused = pc
+        .scheduler
+        .cannot_load(&elsewhere.plan.key, "its drive is away".into());
+    let [Decision::Refuse(id, _)] = &refused[..] else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(*id, ids[1]);
+}
+
+/// Whether loading this now takes what the one before it waits for.
+#[test]
+fn what_a_load_takes_from_the_one_before_it() {
+    let needs = |gpu: Option<u64>, system: Option<u64>, spills| Needs {
+        gpu: gpu.map(|gib| gib * GIB),
+        system: system.map(|gib| gib * GIB),
+        spills,
+    };
+    let plan = |name: &str, needs| {
+        let mut plan = model(name, 0).plan;
+        plan.needs = needs;
+        plan
+    };
+    let free = |gpu: Option<u64>, system: Option<u64>| Memory {
+        gpu: gpu.map(|gib| gib * GIB),
+        system: system.map(|gib| gib * GIB),
+    };
+    // Two that are loaded, with 10 each.
+    let pc = idle(&["m", "n"], &[model("m", 10), model("n", 10)]);
+    let [m, n] = ["m", "n"].map(|name| pc.model(name).plan.key.clone());
+    let there = free(Some(4), Some(16));
+    let on_gpu = |gib| needs(Some(gib), None, false);
+    let check =
+        |first: LoadPlan, others: &[ServingKey], load: LoadPlan, unload: &[ServingKey], free| {
+            let ahead = crate::outlook::Ahead {
+                plan: first,
+                is_due: true,
+                others: others.to_vec(),
+            };
+            pc.scheduler.delays(&ahead, &load, unload, free)
+        };
+    let (ms, ns, none) = ([m], [n], []);
+    let first = || plan("x", on_gpu(12));
+    let load = |needs| plan("w", needs);
+    assert!(
+        check(first(), &ms, load(on_gpu(3)), &none, there),
+        "14 are to come, 11 are left"
+    );
+    assert!(
+        !check(first(), &ms, load(on_gpu(2)), &none, there),
+        "12 are left"
+    );
+    assert!(
+        !check(first(), &ms, load(on_gpu(12)), &ns, there),
+        "in place of the other one"
+    );
+    assert!(
+        check(first(), &ms, load(on_gpu(13)), &ns, there),
+        "and of some that is free"
+    );
+    assert!(
+        check(first(), &ms, load(on_gpu(1)), &ms, there),
+        "it was to have that memory"
+    );
+    assert!(
+        check(first(), &ms, load(needs(None, None, false)), &none, there),
+        "not known"
+    );
+    assert!(!check(
+        first(),
+        &ms,
+        load(needs(None, None, false)),
+        &none,
+        free(None, None)
+    ));
+    assert!(
+        !check(
+            first(),
+            &ms,
+            load(needs(None, Some(9), false)),
+            &none,
+            there
+        ),
+        "RAM only"
+    );
+    let in_ram = || plan("x", needs(None, Some(12), false));
+    assert!(check(
+        in_ram(),
+        &ms,
+        load(needs(None, Some(5), false)),
+        &none,
+        there
+    ));
+    assert!(!check(
+        in_ram(),
+        &ms,
+        load(needs(None, Some(4), false)),
+        &none,
+        there
+    ));
+    // Of 9, 4 go to the GPU and 5 into RAM.
+    assert!(check(
+        in_ram(),
+        &ms,
+        load(needs(Some(9), None, true)),
+        &none,
+        there
+    ));
+    assert!(!check(
+        in_ram(),
+        &ms,
+        load(needs(Some(8), None, true)),
+        &none,
+        there
+    ));
+    let in_both = |gib| plan("x", needs(Some(gib), None, true));
+    assert!(
+        check(in_both(12), &ms, load(on_gpu(3)), &none, there),
+        "it would not fit on the GPU"
+    );
+    assert!(
+        !check(in_both(20), &ms, load(on_gpu(3)), &none, there),
+        "it did not before"
+    );
+    assert!(
+        check(in_both(30), &ms, load(on_gpu(1)), &none, there),
+        "nor in both"
+    );
+    let mut whole = load(on_gpu(1));
+    whole.key.profile = first().key.profile;
+    assert!(!check(first(), &ms, whole.clone(), &none, there));
+    whole.takes_whole_profile = true;
+    assert!(
+        check(first(), &ms, whole, &none, there),
+        "it would fill the profile"
+    );
+}
+
+/// Either would do, and both are in use without a pause.
+#[test]
+fn two_steady_streams_do_not_keep_a_model_out_together() {
+    let models = ["m", "n", "x"].map(|name| model(name, 10));
+    let (mut pc, uses) = in_use(&["m", "n"], &models);
+    uses.into_iter().for_each(|id| pc.leave(id));
+    let streams = ["m", "n"].map(|name| pc.model(name).plan.key.clone());
+    let mut running: Vec<(RequestId, Millis)> = Vec::new();
+    let mut urgent = None;
+    for tick in 0..100 {
+        // Each takes a request every two seconds and works at it for three.
+        let stream = &streams[tick % 2];
+        if pc.loaded.contains_key(stream) {
+            let caller = key("steady");
+            let run = pc
+                .scheduler
+                .run(pc.now, stream, Some(&caller), Priority::Normal);
+            running.extend(run.map(|id| (id, pc.now + 3 * SECOND)));
+            pc.drive();
+        }
+        if tick == 10 {
+            urgent = Some(pc.ask_as(owner(), "x", Priority::Interactive));
+        }
+        pc.pass(SECOND);
+        let now = pc.now;
+        for (id, _) in running.extract_if(.., |(_, until)| *until <= now) {
+            pc.leave(id);
+        }
+    }
+    // The first of them to end its work goes: 3 s, the unload and the load.
+    assert!(pc.ran_at(urgent.unwrap()) <= pc.now - 90 * SECOND + 25 * SECOND);
+}
+
+/// It waits for one that works, and with that needs one that is idle.
+#[test]
+fn nobody_takes_what_the_one_before_him_waits_for() {
+    let models = [
+        model("m", 10),
+        model("n", 10),
+        model("x", 20),
+        model("w", 10),
+    ];
+    let (mut pc, uses) = in_use(&["m", "n"], &models);
+    pc.leave(uses[1]);
+    pc.pass(MINUTE);
+    let first = pc.ask(key("one"), "x");
+    let second = pc.ask(key("two"), "w");
+    pc.pass(MINUTE);
+    assert_eq!(pc.loads, ["m", "n"]);
+    pc.leave(uses[0]);
+    pc.pass(MINUTE);
+    pc.ran_at(first);
+    pc.leave(first);
+    pc.pass(MINUTE);
+    pc.ran_at(second);
+}
+
+/// It waits a moment, because more requests are expected on the model that has to
+/// go. With the memory that is free as well it has room then.
+#[test]
+fn nobody_takes_it_while_more_requests_are_expected() {
+    let models = [
+        model("n", 12),
+        model("m", 8),
+        model("x", 12),
+        model("w", 16),
+    ];
+    let mut pc = Computer::new(24, &models);
+    for name in ["n", "m"] {
+        let id = pc.ask(owner(), name);
+        pc.pass(20 * SECOND);
+        pc.leave(id);
+    }
+    pc.pass(SECOND);
+    assert!(pc.runs(&owner(), "m", SECOND));
+    assert!(pc.runs(&owner(), "n", SECOND));
+    let first = pc.ask(key("one"), "x");
+    let second = pc.ask(key("two"), "w");
+    assert!(pc.unloads.is_empty(), "{:?}", pc.unloads);
+    pc.pass(MINUTE);
+    pc.ran_at(first);
+    pc.leave(first);
+    pc.pass(MINUTE);
+    assert!(pc.ran_at(first) < pc.ran_at(second));
+}
+
+/// In the same moment one model is no longer needed by the first, begins to
+/// work again for the second, and would have to go for the third.
+#[test]
+fn a_model_does_not_go_for_one_when_it_has_just_begun_to_work_for_another() {
+    let models = [
+        model("n", 4),
+        model("k", 12),
+        model("m", 8),
+        model("x", 12),
+        model("y", 4),
+    ];
+    let mut pc = Computer::new(24, &models);
+    let ids = ["n", "k"].map(|name| {
+        let id = pc.ask(owner(), name);
+        pc.pass(20 * SECOND);
+        id
+    });
+    ids.into_iter().for_each(|id| pc.leave(id));
+    let long = pc.ask(owner(), "m");
+    pc.pass(20 * SECOND);
+    let k = pc.model("k").plan.key.clone();
+    // Its requests follow each other fast.
+    for _ in 0..4 {
+        assert!(pc.runs(&owner(), "k", 0));
+        pc.pass(SECOND);
+    }
+    let last = pc
+        .scheduler
+        .run(pc.now, &k, Some(&owner()), Priority::Normal);
+    pc.pass(SECOND);
+    // What the other one works at began later.
+    let m = pc.model("m").plan.key.clone();
+    pc.scheduler
+        .run(pc.now, &m, Some(&owner()), Priority::Normal);
+    pc.leave(long);
+    pc.ask(key("one"), "x");
+    let works = pc.ask_as(key("two"), "n", Priority::Background);
+    pc.ask_as(key("three"), "y", Priority::Background);
+    assert!(!pc.ended.contains_key(&works), "it makes way");
+    pc.leave(last.unwrap());
+    assert_eq!(pc.ran_at(works), pc.now);
+    assert!(pc.unloads.is_empty(), "{:?}", pc.unloads);
+}
+
+#[test]
+fn what_somebody_works_at_is_not_still_to_load() {
+    let a = model("a", 10).plan.key;
+    let still = |observed: Observation| {
+        let mut pc = Computer::new(24, &[model("a", 10)]);
+        let request = request_of(pc.model("a"), 0);
+        pc.scheduler.arrive(0, request).unwrap();
+        pc.scheduler.observe(0, observed);
+        pc.scheduler.still_to_load()
+    };
+    let none = Observation::default();
+    let is = || vec![a.clone()];
+    assert_eq!(still(none.clone()), is());
+    let changed = |change: fn(&mut Observation, Vec<ServingKey>)| {
+        let mut observed = none.clone();
+        change(&mut observed, is());
+        still(observed)
+    };
+    assert!(changed(|seen, a| seen.loading = a).is_empty());
+    assert!(changed(|seen, a| seen.unloading = a).is_empty());
+    assert!(changed(|seen, a| seen.uncertain = a).is_empty());
+
+    let mut pc = Computer::new(24, &[model("a", 10)]);
+    pc.ask(owner(), "a");
+    pc.scheduler.observe(0, none);
+    assert!(pc.scheduler.still_to_load().is_empty(), "its own load");
+
+    let mut pc = idle(&["a"], &[model("a", 20), model("b", 20)]);
+    let b = pc.model("b").plan.key.clone();
+    pc.ask(owner(), "b");
+    let request = request_of(pc.model("a"), pc.now);
+    pc.scheduler.arrive(pc.now, request).unwrap();
+    pc.scheduler.observe(pc.now, Observation::default());
+    assert_eq!(pc.scheduler.still_to_load(), [b], "its own unload");
+}
+
+/// How soon requests follow each other says whether a switch waits for more.
+#[test]
+fn pauses_are_measured_from_idle_to_the_next_request() {
+    let used = || {
+        let mut pc = two_that_exclude_each_other();
+        let first = pc.ask(owner(), "a");
+        pc.pass(20 * SECOND);
+        pc.leave(first);
+        pc
+    };
+    let waits = |mut pc: Computer| {
+        let before = pc.unloads.len();
+        pc.ask(key("other"), "b");
+        pc.unloads.len() == before
+    };
+    // The usual one counts, not the last one alone.
+    let mut pc = used();
+    for pause in [SECOND, 30 * SECOND] {
+        pc.pass(pause);
+        pc.runs(&owner(), "a", SECOND);
+    }
+    assert!(waits(pc));
+
+    // One that comes while another one runs follows no pause.
+    let mut pc = used();
+    pc.pass(MINUTE);
+    let a = pc.model("a").plan.key.clone();
+    let caller = owner();
+    let long = pc
+        .scheduler
+        .run(pc.now, &a, Some(&caller), Priority::Normal);
+    for _ in 0..10 {
+        pc.runs(&owner(), "a", 0);
+    }
+    pc.leave(long.unwrap());
+    assert!(!waits(pc));
+
+    // Nor does one that comes while another one waits.
+    let mut pc = used();
+    pc.pass(SECOND);
+    assert!(pc.runs(&owner(), "a", 0));
+    let other = pc.ask(key("other"), "b");
+    pc.pass(20 * SECOND);
+    assert_eq!(pc.unloads, ["a"]);
+    let first = pc.ask(owner(), "a");
+    pc.pass(MINUTE);
+    let second = pc.ask(owner(), "a");
+    pc.leave(other);
+    pc.pass(MINUTE);
+    pc.leave(first);
+    pc.leave(second);
+    assert!(waits(pc));
 }

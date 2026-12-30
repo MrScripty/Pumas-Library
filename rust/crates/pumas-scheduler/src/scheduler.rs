@@ -89,6 +89,14 @@ pub enum Decision {
     SampleMemory,
 }
 
+/// A request that runs. `whose` is none for a call through a connector.
+#[derive(Debug, Clone)]
+pub(crate) struct Running {
+    pub(crate) key: ServingKey,
+    pub(crate) whose: Option<Who>,
+    pub(crate) since: Millis,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Waiting {
     pub(crate) id: RequestId,
@@ -133,7 +141,7 @@ pub struct Scheduler {
     /// In the order they arrived.
     pub(crate) waiting: Vec<Waiting>,
     /// On which model, and whose. A call through a connector is nobody's.
-    pub(crate) running: BTreeMap<RequestId, (ServingKey, Option<Who>)>,
+    pub(crate) running: BTreeMap<RequestId, Running>,
     pub(crate) observed: Observation,
     pub(crate) loading: Option<Loading>,
     /// Loads that ended without anyone knowing how, until the model is seen
@@ -221,7 +229,7 @@ impl Scheduler {
         caller: Option<&Caller>,
         priority: Priority,
     ) -> Option<RequestId> {
-        if self.is_going(key) || self.makes_way_for(now, key, priority).is_some() {
+        if self.is_going(key) || self.makes_way(now, key, priority) {
             return None;
         }
         let id = self.next_id();
@@ -289,7 +297,7 @@ impl Scheduler {
 
     /// The request ended, or its caller left. A load that runs for it goes on.
     pub fn leave(&mut self, now: Millis, id: RequestId) {
-        if let Some((key, _)) = self.running.remove(&id) {
+        if let Some(Running { key, .. }) = self.running.remove(&id) {
             self.last_used.insert(key.clone(), now);
             self.history.ended(now, key);
         }
@@ -484,43 +492,39 @@ impl Scheduler {
     /// is looked at anew first, and who was held back for nothing runs.
     fn make_room_and_load(&mut self, now: Millis, decisions: &mut Vec<Decision>) {
         let next = loop {
-            if self.to_load().is_empty() {
-                self.held_up.clear();
-                self.admit_loaded(now, decisions);
-                return;
-            }
-            let Some(free) = self.free else {
-                decisions.push(Decision::SampleMemory);
-                return;
+            let outlook = match (self.to_load().is_empty(), self.free) {
+                (true, _) => Outlook::default(),
+                (false, Some(free)) => self.outlook(now, free),
+                (false, None) => {
+                    decisions.push(Decision::SampleMemory);
+                    return;
+                }
             };
             let Outlook {
                 held_up,
                 next,
                 never,
                 look_again,
-            } = self.outlook(now, free);
+            } = outlook;
             if let Some(at) = look_again {
                 self.look_again_at(at);
             }
             if let Some(held_up) = held_up {
                 self.held_up = held_up;
             }
-            let is_over = never.is_empty();
             for (key, why) in never {
                 decisions.extend(self.does_not_fit(&key, why));
             }
             let before = self.waiting.len();
             self.admit_loaded(now, decisions);
-            // Whoever runs or left now changes what has to go.
-            if is_over && self.waiting.len() == before {
+            // Whoever runs now changes what has to go.
+            if self.waiting.len() == before {
                 break next;
             }
         };
         match next {
             Some(Next::Load(plan, free)) => {
                 self.settles_at = None;
-                // It has its memory now, so nothing goes for it any more.
-                self.held_up.remove(&plan.key);
                 self.claim(&plan.key);
                 self.goes_first(&plan.key);
                 self.loading = Some(Loading {
@@ -581,7 +585,8 @@ impl Scheduler {
 
     fn admit_loaded(&mut self, now: Millis, decisions: &mut Vec<Decision>) {
         let mut place = 0;
-        while let Some(Waiting { id, request, .. }) = self.waiting.get(place) {
+        while let Some(waiting) = self.waiting.get(place) {
+            let Waiting { id, request, .. } = waiting;
             let loaded = || {
                 let keys = self.observed.loaded.iter().map(|model| &model.key);
                 keys.filter(|key| !self.is_going(key))
@@ -589,8 +594,7 @@ impl Scheduler {
             let serving = loaded()
                 .find(|key| **key == request.plan.key)
                 .or_else(|| loaded().find(|key| request.is_for(key)));
-            let serving =
-                serving.filter(|key| self.makes_way_for(now, key, request.priority).is_none());
+            let serving = serving.filter(|key| self.waits_for_way(now, key, waiting).is_none());
             let Some(serving) = serving.cloned() else {
                 place += 1;
                 continue;
@@ -653,8 +657,22 @@ impl Scheduler {
     }
 
     pub(crate) fn does_not_fit(&mut self, key: &ServingKey, why: Why) -> Vec<Decision> {
-        let refusal = Refusal::new(RefusalCode::ModelDoesNotFit, why);
-        self.refuse_all(&refusal, |waiting| waiting.request.plan.key == *key)
+        self.refuse_load(key, Refusal::new(RefusalCode::ModelDoesNotFit, why))
+    }
+
+    /// This load is not to be. Whoever may use the model where it is loaded waits
+    /// for that one.
+    pub(crate) fn refuse_load(&mut self, key: &ServingKey, refusal: Refusal) -> Vec<Decision> {
+        let loaded: Vec<_> = self
+            .observed
+            .loaded
+            .iter()
+            .map(|model| model.key.clone())
+            .collect();
+        self.refuse_all(&refusal, |waiting| {
+            let request = &waiting.request;
+            request.plan.key == *key && !loaded.iter().any(|key| request.is_for(key))
+        })
     }
 
     /// The models that requests wait for and that still have to be loaded: not
@@ -681,7 +699,7 @@ impl Scheduler {
         }
         let model = key.model.clone();
         let refusal = Refusal::new(RefusalCode::NotLoadable, Why::NotLoadable { model, reason });
-        self.refuse_all(&refusal, |waiting| waiting.request.plan.key == *key)
+        self.refuse_load(key, refusal)
     }
 
     /// The requests of this caller go no further ahead than this any more.

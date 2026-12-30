@@ -1314,7 +1314,7 @@ async fn source_bundle_rpc_https_complete_pins_totals_cancellation_and_redaction
 
 #[cfg(all(target_os = "linux", not(feature = "inference-plugins")))]
 #[path = "../../../pumas-core/tests/integration/support/reopen.rs"]
-mod reopen;
+pub(super) mod reopen;
 
 #[cfg(all(target_os = "linux", not(feature = "inference-plugins")))]
 #[tokio::test]

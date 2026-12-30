@@ -1,13 +1,14 @@
 //! Which model makes room for another, and what keeps one loaded.
 
 use crate::request::{
-    Caller, LoadPlan, Memory, Millis, Needs, Refusal, RefusalCode, Request, ServingKey, Why,
+    Caller, LoadPlan, Memory, Millis, Refusal, RefusalCode, Request, ServingKey, Why,
 };
 use crate::scheduler::{Decision, LoadedModel, Observation, Scheduler, LOOK_AGAIN};
 use serde::Serialize;
+use std::cmp::Reverse;
 
 /// The longest that memory a model gave back can take to show as free.
-const SETTLING: Millis = 5000;
+pub(crate) const SETTLING: Millis = 5000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
@@ -37,7 +38,7 @@ pub enum Protection {
 
 impl Protection {
     /// It ends without the owner changing anything.
-    fn passes(self) -> bool {
+    pub(crate) fn passes(self) -> bool {
         matches!(self, Self::InUse | Self::Leased)
     }
 
@@ -96,8 +97,11 @@ pub(crate) enum Room {
     Spills,
     /// Once these are unloaded, in this order.
     After(Vec<ServingKey>),
-    /// Once these are no longer in use or leased.
-    WhenFree(Vec<ServingKey>),
+    /// Once those in use or leased no longer are. The idle ones have to go too.
+    WhenFree {
+        used: Vec<ServingKey>,
+        idle: Vec<ServingKey>,
+    },
     Never(Why),
 }
 
@@ -129,36 +133,60 @@ impl Scheduler {
 
     pub(crate) fn protection(&self, now: Millis, key: &ServingKey) -> Option<Protection> {
         let settings = &self.settings;
-        let seen_in_use = self.in_use_until.get(key).is_some_and(|until| now < *until);
         if settings.pinned.contains(&key.model) {
             Some(Protection::Pinned)
         } else if !settings.unload_all && !self.is_ours(key) {
             Some(Protection::StartedByOwner)
-        } else if seen_in_use || self.running.values().any(|(used, _)| used == key) {
+        } else if self.is_used_by_others(now, key) || self.used_since(key).is_some() {
             Some(Protection::InUse)
-        } else if self
-            .leases
-            .values()
-            .any(|lease| lease.key == *key && lease.until > now)
-        {
+        } else if self.is_leased(now, key) {
             Some(Protection::Leased)
         } else {
             None
         }
     }
 
+    pub(crate) fn is_leased(&self, now: Millis, key: &ServingKey) -> bool {
+        let mut leases = self.leases.values();
+        leases.any(|lease| lease.key == *key && lease.until > now)
+    }
+
+    /// Whether its runtime said a moment ago that it works, for whomever.
+    pub(crate) fn is_used_by_others(&self, now: Millis, key: &ServingKey) -> bool {
+        self.in_use_until.get(key).is_some_and(|until| now < *until)
+    }
+
+    /// Since when the oldest request on the model runs.
+    fn used_since(&self, key: &ServingKey) -> Option<Millis> {
+        let its = self.running.values().filter(|running| running.key == *key);
+        its.map(|running| running.since).min()
+    }
+
     /// Whether there is room for the model, or which others have to go. Nothing
     /// has to go unless the model fits then.
     ///
     /// One that can lie partly in system memory runs many times slower there, so
-    /// unused models make room for all of it on the GPU. When they cannot, it
-    /// takes what there is of both, and waits for nobody.
+    /// unused models make room for all of it on the GPU, and for a while it waits
+    /// for those in use. When they cannot, it takes what there is of both.
     pub(crate) fn room(&self, now: Millis, plan: &LoadPlan, free: Memory) -> Room {
         if plan.needs.spills {
             let mut on_gpu = plan.clone();
             on_gpu.needs.spills = false;
             let room = self.room_as_planned(now, &on_gpu, free);
-            if matches!(room, Room::Enough | Room::After(_)) {
+            let worth_it = match &room {
+                Room::Enough | Room::After(_) => true,
+                Room::WhenFree { used, .. } => {
+                    let in_use = |key| {
+                        self.protection(now, key) == Some(Protection::InUse)
+                            && !self.is_leased(now, key)
+                    };
+                    self.waits_for_gpu_until(&plan.key)
+                        .is_none_or(|until| now < until)
+                        && used.iter().all(in_use)
+                }
+                _ => false,
+            };
+            if worth_it {
                 return room;
             }
         }
@@ -189,10 +217,17 @@ impl Scheduler {
         }
         let must_go = going.len();
         let mut shortage = self.shortage(plan, free, &going);
-        // Least recently used first; those that are in use now come last.
+        // Idle ones first, least recently used before others. Then those in use:
+        // what began a moment ago is likely over sooner than what runs for long.
+        // A lease comes last, because its app can renew it.
         others.sort_by_key(|model| {
-            let used = self.last_used.get(&model.key).copied();
-            (protection(model).is_some(), used)
+            let key = &model.key;
+            let used = self.last_used.get(key).copied();
+            match protection(model) {
+                None => (0, None, used),
+                _ if self.stays_anyway(now, key) => (2, None, used),
+                Some(_) => (1, self.used_since(key).map(Reverse), used),
+            }
         });
         for model in &others {
             if shortage.is_none() {
@@ -231,7 +266,10 @@ impl Scheduler {
             .into_iter()
             .partition(|model| protection(model).is_some());
         match (busy.is_empty(), idle.is_empty()) {
-            (false, _) => Room::WhenFree(keys(&busy)),
+            (false, _) => Room::WhenFree {
+                used: keys(&busy),
+                idle: keys(&idle),
+            },
             (true, false) => Room::After(keys(&idle)),
             (true, true) => Room::Enough,
         }
@@ -240,19 +278,15 @@ impl Scheduler {
     /// Why the model does not fit in the memory that is free, once these models
     /// have gone. What is not known does not stand in the way: the runtime
     /// decides then.
-    fn shortage(&self, plan: &LoadPlan, free: Memory, gone: &[&LoadedModel]) -> Option<Why> {
+    pub(crate) fn shortage(
+        &self,
+        plan: &LoadPlan,
+        free: Memory,
+        gone: &[&LoadedModel],
+    ) -> Option<Why> {
         let LoadPlan { key, needs, .. } = plan;
         let keep = self.settings.keep_free;
-        let given_back = |of: fn(&Needs) -> Option<u64>| {
-            gone.iter()
-                .map(|model| self.ours.get(&model.key).unwrap_or(&model.holds))
-                // Of a model that could lie in either memory, it is not known
-                // how much of one it gives back.
-                .filter(|holds| needs.spills || !holds.spills)
-                .fold(0, |sum: u64, holds| {
-                    sum.saturating_add(of(holds).unwrap_or(0))
-                })
-        };
+        let (gpu_back, system_back) = self.given_back(plan, gone);
         // What is free, what comes free, and what is to stay free. That is kept
         // of its own memory: none is held back in the RAM because the GPU has
         // less than is to stay free there.
@@ -261,8 +295,8 @@ impl Scheduler {
             let keep = keep.unwrap_or(0).min(free.saturating_add(back));
             Some((free, back, keep))
         };
-        let gpu = of(free.gpu, given_back(|holds| holds.gpu), keep.gpu);
-        let system = of(free.system, given_back(|holds| holds.system), keep.system);
+        let gpu = of(free.gpu, gpu_back, keep.gpu);
+        let system = of(free.system, system_back, keep.system);
         let kinds = if needs.spills {
             let both = gpu.zip(system).map(|(gpu, system)| {
                 (
@@ -287,6 +321,21 @@ impl Scheduler {
                 keep_free,
                 kept: Vec::new(),
             })
+        })
+    }
+
+    /// The memory that these give back for the plan, on the GPU and in RAM.
+    pub(crate) fn given_back(&self, plan: &LoadPlan, gone: &[&LoadedModel]) -> (u64, u64) {
+        let holds = gone.iter();
+        let holds = holds.map(|model| self.ours.get(&model.key).unwrap_or(&model.holds));
+        // Of a model that could lie in either memory, it is not known how much
+        // of one it gives back.
+        let holds = holds.filter(|holds| plan.needs.spills || !holds.spills);
+        holds.fold((0, 0), |(gpu, system): (u64, u64), holds| {
+            (
+                gpu.saturating_add(holds.gpu.unwrap_or(0)),
+                system.saturating_add(holds.system.unwrap_or(0)),
+            )
         })
     }
 
@@ -344,10 +393,12 @@ impl Scheduler {
                 };
                 let mut requests = self.waiting.iter().map(|waiting| &waiting.request);
                 let needs_it = requests.find(|other| other.plan.key == *next && !loaded(other));
-                needs_it.is_some_and(|request| {
-                    let room = self.room(now, &request.plan, free);
-                    matches!(room, Room::After(keys) if keys.contains(key))
-                })
+                needs_it
+                    .filter(|_| !self.observed.measuring)
+                    .is_some_and(|request| {
+                        let room = self.room(now, &request.plan, free);
+                        matches!(room, Room::After(keys) if keys.contains(key))
+                    })
             }
             UnloadReason::Idle => self.idle().any(|(at, idle)| at <= now && idle == key),
         }
@@ -385,8 +436,7 @@ impl Scheduler {
                 };
                 let model = waiting.model.clone();
                 let why = Why::NotLoadable { model, reason: why };
-                let refusal = Refusal::new(RefusalCode::NotLoadable, why);
-                self.refuse_all(&refusal, |other| other.request.plan.key == waiting)
+                self.refuse_load(&waiting, Refusal::new(RefusalCode::NotLoadable, why))
             }
             UnloadOutcome::Failed(why) => {
                 // An idle model is tried again after it was idle as long again.
@@ -432,7 +482,8 @@ impl Scheduler {
 
     /// Keep a model for so long, at most as long as the owner allows. `loaded`
     /// says whether the latest look shows it so, which the scheduler may not have
-    /// been told of while it had nothing to do. The same app asking again for the same model renews its lease.
+    /// been told of while it had nothing to do. The same app asking again for the
+    /// same model renews its lease.
     pub fn lease(
         &mut self,
         now: Millis,
@@ -521,8 +572,8 @@ impl Scheduler {
                 unloads,
                 ..Preview::default()
             },
-            Room::WhenFree(waits_for) => Preview {
-                waits_for,
+            Room::WhenFree { used, .. } => Preview {
+                waits_for: used,
                 ..Preview::default()
             },
             Room::Never(why) => Preview {

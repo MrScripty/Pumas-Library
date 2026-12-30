@@ -10,6 +10,7 @@
 
 mod driver;
 mod plan;
+mod reads;
 mod routes;
 mod settings;
 mod slot;
@@ -23,7 +24,8 @@ pub(crate) use routes::{
     handle_cancel, handle_lease, handle_preview, handle_release, handle_status,
 };
 pub(crate) use slot::{
-    FromNetwork, Hints, Slot, LOADED_HEADER, LOAD_HEADER, MAX_WAIT_HEADER, WAITED_HEADER,
+    FromNetwork, Hints, Slot, LOADED_HEADER, LOAD_HEADER, MAX_WAIT_HEADER, PRIORITY_HEADER,
+    WAITED_HEADER,
 };
 
 use crate::access::Caller;
@@ -35,6 +37,7 @@ use crate::contract::{
 };
 use crate::handlers::{ask_router, RouterWord};
 use crate::provider_clients::LlamaModelState;
+use crate::request_record::RequestRecord;
 use crate::saved_file::SavedFile;
 use crate::server::AppState;
 use plan::{Load, Planned};
@@ -45,9 +48,10 @@ use pumas_library::models::{
 };
 use pumas_library::OpenAiGatewayEndpoint;
 use pumas_scheduler::{
-    LeaseId, LoadOutcome, Millis, Needs, Refusal, RefusalCode, Request, RequestId, Scheduler,
-    ServingKey, UnloadOutcome, UnloadReason, WaitingFor, Who,
+    LeaseId, LoadOutcome, Millis, Needs, Priority, Refusal, RefusalCode, Request, RequestId,
+    Scheduler, ServingKey, UnloadOutcome, UnloadReason, WaitingFor, Who,
 };
+use reads::Reads;
 use settings::{Runs, Settings};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -90,12 +94,17 @@ enum Answer {
     Admitted {
         loaded: bool,
         serving: ServingKey,
+        /// The one it had in the end, which the owner can have lowered.
+        priority: Priority,
     },
     Refused(Refusal),
     /// It lost the permission it had when it began to wait.
     Denied(String),
     Cancelled(&'static str),
 }
+
+/// What a drive that hangs looks like from here.
+const NO_ANSWER: &str = "a drive or the graphics driver may hang";
 
 /// What is kept of a waiting request beside the rules.
 struct Waiter {
@@ -111,6 +120,7 @@ struct Waiter {
     endpoint: Option<OpenAiGatewayEndpoint>,
     /// The scheduler loaded its model while it waited.
     loaded: bool,
+    priority: Priority,
     answer: oneshot::Sender<Answer>,
 }
 
@@ -129,6 +139,14 @@ pub(crate) struct Core {
     unloading: Option<(ServingKey, UnloadReason)>,
     /// How many of its loads and unloads ended.
     ended: u64,
+    /// How often what is loaded changed, or a load or unload ended. An answer
+    /// about a model from before that is of no use.
+    round: u64,
+    /// What was loaded at the last look.
+    loaded: BTreeSet<ServingKey>,
+    /// What the loaded models hold that somebody else started, for as long as
+    /// they are served.
+    holds: HashMap<ServingKey, driver::Holds>,
     /// What it loaded and unloaded last, latest first.
     changes: VecDeque<Change>,
     /// Pumas is quitting: nobody waits any more.
@@ -164,8 +182,17 @@ impl Core {
         });
     }
 
+    /// The requests of this caller go no further ahead than this any more.
+    fn lower_priority(&mut self, who: &Who, at_most: Priority) {
+        self.rules.lower_priority(who, at_most);
+        for waiter in self.waiters.values_mut().filter(|it| it.who == *who) {
+            waiter.priority = waiter.priority.min(at_most);
+        }
+    }
+
     fn load_ended(&mut self, outcome: &LoadOutcome) {
         self.ended += 1;
+        self.round += 1;
         let Some(key) = self.loading.take() else {
             return;
         };
@@ -180,6 +207,11 @@ impl Core {
 
     fn unload_ended(&mut self, outcome: &UnloadOutcome) {
         self.ended += 1;
+        // One that was not begun changed nothing, so what was answered since counts.
+        self.round += match outcome {
+            UnloadOutcome::InUse | UnloadOutcome::Withdrawn | UnloadOutcome::InVain(_) => 0,
+            UnloadOutcome::Unloaded | UnloadOutcome::NotThere | UnloadOutcome::Failed(_) => 1,
+        };
         let Some((key, reason)) = self.unloading.take() else {
             return;
         };
@@ -202,6 +234,9 @@ impl Core {
 
 struct Inner {
     core: Mutex<Core>,
+    reads: Reads,
+    /// What a loaded model holds was found out.
+    measured: Notify,
     settings: Mutex<SavedFile<Settings>>,
     runs: Mutex<SavedFile<Runs>>,
     /// The driver has something to do.
@@ -239,6 +274,10 @@ pub(crate) fn outcome_unknown(model: &ServedModelStatus) -> bool {
 
 fn key_of(model: &ServedModelStatus) -> ServingKey {
     ServingKey::new(&model.model_id, model.profile_id.as_str())
+}
+
+fn app_of(hints: &Hints) -> Option<String> {
+    hints.app.as_ref().map(|app| app.as_str().to_owned())
 }
 
 /// The rules' name for a caller whose requests may wait.
@@ -292,6 +331,15 @@ fn sees(caller: &Caller, policy: Option<&AccessPolicy>, model: &str) -> bool {
     caller.is_owner() || policy.is_some_and(|policy| caller.decide(policy, model, &[]).is_allowed())
 }
 
+/// Why a loaded model takes no new request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeepsOut {
+    /// It is being unloaded, which its runtime may refuse.
+    Goes,
+    /// It makes way for another model once it is idle.
+    MakesWay,
+}
+
 impl RequestScheduler {
     pub(crate) fn open(metadata_dir: &Path) -> Self {
         let settings = SavedFile::<Settings>::open(metadata_dir);
@@ -314,9 +362,14 @@ impl RequestScheduler {
                 may_load: current.may_load(),
                 unloading: None,
                 ended: 0,
+                round: 0,
+                loaded: BTreeSet::new(),
+                holds: HashMap::new(),
                 changes: VecDeque::new(),
                 closed: false,
             }),
+            reads: Reads::default(),
+            measured: Notify::new(),
             settings: Mutex::new(settings),
             runs: Mutex::new(runs),
             changed: Notify::new(),
@@ -335,6 +388,10 @@ impl RequestScheduler {
 
     fn core(&self) -> MutexGuard<'_, Core> {
         lock(&self.0.core)
+    }
+
+    fn reads(&self) -> &Reads {
+        &self.0.reads
     }
 
     fn runs(&self) -> MutexGuard<'_, SavedFile<Runs>> {
@@ -356,23 +413,67 @@ impl RequestScheduler {
     }
 
     /// The request runs on this served model. Counted whether or not scheduling
-    /// is on, so that it is right when it is turned on. False when the model is
-    /// being unloaded, so nothing new may run on it.
+    /// is on, so that it is right when it is turned on. False when nothing new may
+    /// run on the model: it is being unloaded, or makes way for another one.
     pub(crate) fn runs_on(&self, slot: &Slot, caller: &Caller, model: &ServedModelStatus) -> bool {
         let key = key_of(model);
         if slot.counts_for(&key) {
             return true;
         }
-        let Some(id) = self.core().rules.run(key.clone(), who(caller)) else {
+        let its = who(caller).map(|who| pumas_scheduler::Caller {
+            who,
+            app: slot.hints().and_then(|hints| app_of(&hints)),
+        });
+        let priority = self.priority_of(slot, caller);
+        let now = self.now();
+        let Some(id) = (self.core().rules).run(now, &key, its.as_ref(), priority) else {
             return false;
         };
+        if self.settings_in_use().is_some() {
+            slot.has_priority(priority);
+        }
         slot.set_turn(slot::Turn::new(self.clone(), id, key));
         true
+    }
+
+    /// Whether a request of this priority has to wait although the model is
+    /// loaded: it is being unloaded, or makes way for another one.
+    fn holds_back(&self, key: &ServingKey, priority: Priority) -> bool {
+        self.keeps_out(key, priority).is_some()
+    }
+
+    fn keeps_out(&self, key: &ServingKey, priority: Priority) -> Option<KeepsOut> {
+        let now = self.now();
+        let core = self.core();
+        match core.rules.is_going(key) {
+            true => Some(KeepsOut::Goes),
+            false => core
+                .rules
+                .makes_way(now, key, priority)
+                .then_some(KeepsOut::MakesWay),
+        }
     }
 
     /// Whether the scheduler unloads this model now.
     fn unloads(&self, key: &ServingKey) -> bool {
         self.core().rules.is_going(key)
+    }
+
+    /// What the request asks for, as far as its caller may have it.
+    fn priority_of(&self, slot: &Slot, caller: &Caller) -> Priority {
+        let asked = slot.hints().and_then(|hints| hints.priority);
+        let asked = asked.unwrap_or_default();
+        let may_be_interactive = match caller.principal() {
+            Principal::Owner => true,
+            Principal::EndpointKey(id) => lock(&self.0.settings)
+                .current()
+                .is_ok_and(|settings| settings.interactive_keys.contains(id)),
+            _ => false,
+        };
+        match may_be_interactive {
+            true => asked,
+            false => asked.min(Priority::Normal),
+        }
     }
 
     /// What is served changed, and nobody else tells of it.
@@ -428,10 +529,12 @@ impl RequestScheduler {
         if !hints.may_load {
             return Ok(Waited::NotScheduled);
         }
+        let priority = self.priority_of(slot, asked.caller);
+        slot.has_priority(priority);
         let arrived = self.now();
         let mut in_memory = false;
         let mut failed_before = false;
-        let mut planned = plan::plan(self, state, &settings, asked).await?;
+        let mut planned = self.plan(state, &settings, asked, &record).await?;
         if let Planned::Load(load) = &planned {
             let key = load.plan.key.clone();
             if load.unknown || self.core().rules.is_unsettled(&key) {
@@ -439,14 +542,14 @@ impl RequestScheduler {
                 match ask_router(state, &load.start, false).await {
                     Ok(RouterWord::Model(LlamaModelState::Unloaded) | RouterWord::Gone) => {
                         self.core().rules.settled(&key);
-                        planned = plan::plan(self, state, &settings, asked).await?;
+                        planned = self.plan(state, &settings, asked, &record).await?;
                     }
                     // It has its memory already, or is taking it. So it is loaded
                     // there and nowhere else, unless that is done by now.
                     Ok(RouterWord::Model(_)) => {
                         in_memory = true;
                         failed_before = !load.unknown;
-                        let again = plan::plan(self, state, &settings, asked).await?;
+                        let again = self.plan(state, &settings, asked, &record).await?;
                         if matches!(again, Planned::Served) {
                             planned = again;
                         }
@@ -479,10 +582,11 @@ impl RequestScheduler {
             .then(|| state.owner_activity.enter());
         let policy = state.api.access_policy().ok();
         let key = plan.key.clone();
+        let its = who.clone();
         let request = Request {
             caller: pumas_scheduler::Caller {
                 who: who.clone(),
-                app: hints.app.as_ref().map(|app| app.as_str().to_owned()),
+                app: app_of(&hints),
             },
             plan,
             max_wait: hints.max_wait,
@@ -493,6 +597,7 @@ impl RequestScheduler {
             takes_over: in_memory,
             failed_before,
             any_profile: asked.profile.is_none(),
+            priority,
         };
         let (answer, answered) = oneshot::channel();
         let entered = {
@@ -514,6 +619,7 @@ impl RequestScheduler {
                             start,
                             profile_is_free,
                             endpoint: asked.endpoint,
+                            priority,
                             answer,
                         };
                         core.waiters.insert(id, waiter);
@@ -527,6 +633,11 @@ impl RequestScheduler {
             // From here on, dropping it is leaving.
             Ok(id) => slot.set_turn(slot::Turn::new(self.clone(), id, key)),
             Err(refusal) => return refuse(None, refusal),
+        }
+        // The owner can have taken the leave to go first away while the request
+        // was planned, when it did not wait yet.
+        if self.priority_of(slot, asked.caller) < priority {
+            self.core().lower_priority(&its, Priority::Normal);
         }
         self.0.changed.notify_one();
 
@@ -545,7 +656,12 @@ impl RequestScheduler {
         };
         let waited = self.now().saturating_sub(arrived);
         match answer {
-            Answer::Admitted { loaded, serving } => {
+            Answer::Admitted {
+                loaded,
+                serving,
+                priority,
+            } => {
+                slot.has_priority(priority);
                 slot.admitted(waited, loaded, serving);
                 Ok(Waited::Admitted)
             }
@@ -639,6 +755,7 @@ impl RequestScheduler {
                     profile_id: waiting.key.profile,
                     waited_ms: waiting.waited,
                     left_ms: waiting.left,
+                    priority: waiting.priority.into(),
                     reason: match waiting.waiting_for {
                         WaitingFor::ItsModel => "its model is being loaded".to_owned(),
                         WaitingFor::AnotherLoad(key) => {
@@ -648,6 +765,19 @@ impl RequestScheduler {
                         WaitingFor::InUse(keys) => {
                             let names: Vec<_> = keys.iter().map(name).collect();
                             format!("it needs the memory of {}, in use now", names.join(", "))
+                        }
+                        WaitingFor::ExpectsMore(keys) => {
+                            let names: Vec<_> = keys.iter().map(name).collect();
+                            format!(
+                                "it needs the memory of {}, for which more requests are expected",
+                                names.join(", ")
+                            )
+                        }
+                        WaitingFor::MakesWay(key) => {
+                            format!("its model makes way for {} first", name(&key))
+                        }
+                        WaitingFor::NoAnswer => {
+                            format!("whether its model can be loaded gets no answer; {NO_ANSWER}")
                         }
                         WaitingFor::ItsTurn => "it is next".to_owned(),
                     },
@@ -777,6 +907,7 @@ impl RequestScheduler {
             settings: settings.chosen(),
             most_places: settings::MOST_PLACES,
             keys_that_load: settings.keys_that_load.into_iter().collect(),
+            interactive_keys: settings.interactive_keys.into_iter().collect(),
             pinned_models: settings.pinned_models.into_iter().collect(),
             queue,
             model_runs,
@@ -785,12 +916,19 @@ impl RequestScheduler {
 
     /// A key that is gone holds nothing back for itself.
     pub(crate) fn forget_key(&self, key: &str) {
-        let knows = |settings: &Settings| settings.keys_that_load.contains(key);
+        let knows = |settings: &Settings| {
+            settings.keys_that_load.contains(key) || settings.interactive_keys.contains(key)
+        };
         if !lock(&self.0.settings).current().is_ok_and(knows) {
             return;
         }
-        if let Err(reason) = self.set_key_may_load(key.to_owned(), false) {
-            tracing::warn!("A revoked key is still among those that may load: {reason}");
+        let forgotten = self.change(|settings| {
+            settings.keys_that_load.remove(key);
+            settings.interactive_keys.remove(key);
+            Ok(())
+        });
+        if let Err(reason) = forgotten {
+            tracing::warn!("A revoked key is still in the scheduler's settings: {reason}");
         }
     }
 
@@ -858,6 +996,23 @@ impl RequestScheduler {
         })
     }
 
+    pub(crate) fn set_key_may_be_interactive(&self, key: String, may: bool) -> Result<(), String> {
+        let who = Who::Key(key.clone());
+        self.change(|settings| {
+            match may {
+                true => settings.interactive_keys.insert(key),
+                false => settings.interactive_keys.remove(&key),
+            };
+            Ok(())
+        })?;
+        if !may {
+            // Also for those that wait already.
+            self.core().lower_priority(&who, Priority::Normal);
+            self.0.changed.notify_one();
+        }
+        Ok(())
+    }
+
     pub(crate) fn set_model_pinned(&self, model: String, pinned: bool) -> Result<(), String> {
         self.change(|settings| {
             match pinned {
@@ -901,15 +1056,91 @@ impl RequestScheduler {
         }
     }
 
-    /// A request found this model while the scheduler unloads it. One that can
-    /// have it loaded again waits for that, and one that wants no wait is answered
-    /// now. For any other, wait for the end of the unload, which its runtime may
-    /// refuse. Whether to look for the model again.
+    /// What can be done for a request. While the model it means is being unloaded
+    /// and cannot be loaded again, for whatever reason, that is only known when
+    /// the unload ends: its runtime may refuse it.
+    async fn plan(
+        &self,
+        state: &AppState,
+        settings: &Settings,
+        asked: Asked<'_>,
+        record: &RequestRecord,
+    ) -> pumas_library::Result<Planned> {
+        loop {
+            let plan::Plan { planned, going } = tokio::select! {
+                biased;
+                plan = plan::plan(self, state, settings, asked) => plan?,
+                refusal = self.no_plan(state, record, asked.model) => {
+                    return Ok(Planned::Refused(refusal))
+                }
+            };
+            match (&planned, going) {
+                (Planned::Refused(_) | Planned::NotOurs, Some(key))
+                    if self.outlasts_unload(record, &key).await => {}
+                _ => return Ok(planned),
+            }
+        }
+    }
+
+    /// Why it is over for a request before anybody knows how to load its model, as
+    /// when its drive gives no answer.
+    async fn no_plan(
+        &self,
+        state: &AppState,
+        record: &RequestRecord,
+        model: &str,
+    ) -> ScheduleRefusal {
+        let (until, gone) = self.stays(record.slot());
+        // A plan takes a moment, also for one that wants no wait.
+        let until = until.max(Instant::now() + driver::SILENT_AFTER);
+        let reason = tokio::select! {
+            () = tokio::time::sleep_until(until) => {
+                let reason = format!("whether {model} can be loaded got no answer; {NO_ANSWER}");
+                return ScheduleRefusal {
+                    retry_after: Some(5_000),
+                    ..ScheduleRefusal::new(ErrorCode::WaitExpired, reason)
+                };
+            }
+            () = state.shutdown_request.clone().requested() => QUITTING,
+            () = gone => "the caller left while the request waited",
+        };
+        record.stopped();
+        ScheduleRefusal::new(ErrorCode::Cancelled, reason)
+    }
+
+    /// Until when a request may wait in all, and the end of its client.
+    fn stays(&self, slot: &Slot) -> (Instant, impl std::future::Future<Output = ()>) {
+        let (own, disconnect) = match slot.hints() {
+            Some(hints) => (hints.max_wait, hints.disconnect),
+            None => (None, None),
+        };
+        let longest = self.core().rules.settings().max_wait;
+        let longest = own.map_or(longest, |own| own.min(longest));
+        let until = slot.stays_until(self.now() + longest);
+        let until = self.0.began + std::time::Duration::from_millis(until);
+        let gone = async {
+            match disconnect {
+                Some(disconnect) => disconnect.disconnected().await,
+                None => std::future::pending().await,
+            }
+        };
+        (until, gone)
+    }
+
+    /// A request found this model while the scheduler unloads it. One that may
+    /// have it loaded again goes on to [`RequestScheduler::wait`], and one that
+    /// wants no wait is answered now. For any other, wait for the end of the
+    /// unload. Whether to look for the model again.
     pub(crate) async fn may_have_stayed(&self, caller: &Caller, model: &ServedModelStatus) -> bool {
         let Some(record) = caller.open_record() else {
             return false;
         };
         let slot = record.slot();
+        let key = key_of(model);
+        // For how long it makes way for others is not known.
+        if !self.unloads(&key) && self.holds_back(&key, self.priority_of(slot, caller)) {
+            return false;
+        }
         let hints = slot.hints();
         if let Some(hints) = &hints {
             let settings = self.settings_in_use();
@@ -917,23 +1148,16 @@ impl RequestScheduler {
                 return false;
             }
         }
-        let (own, disconnect) = match hints {
-            Some(hints) => (hints.max_wait, hints.disconnect),
-            None => (None, None),
-        };
-        let key = key_of(model);
-        let longest = self.core().rules.settings().max_wait;
-        let longest = own.map_or(longest, |own| own.min(longest));
-        let until =
-            self.0.began + std::time::Duration::from_millis(slot.stays_until(self.now() + longest));
-        let gone = async {
-            match disconnect {
-                Some(disconnect) => disconnect.disconnected().await,
-                None => std::future::pending().await,
-            }
-        };
+        self.outlasts_unload(&record, &key).await
+    }
+
+    /// Wait for the end of an unload as long as the request may, without a place
+    /// in the queue. False when its time is over, its client left or Pumas quits
+    /// before that.
+    async fn outlasts_unload(&self, record: &RequestRecord, key: &ServingKey) -> bool {
+        let (until, gone) = self.stays(record.slot());
         tokio::select! {
-            stays = self.unload_ended(&key) => stays,
+            ended = self.unload_ended(key) => ended,
             () = tokio::time::sleep_until(until) => false,
             () = gone => {
                 record.stopped();

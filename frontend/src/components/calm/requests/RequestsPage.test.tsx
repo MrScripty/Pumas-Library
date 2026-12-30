@@ -6,7 +6,7 @@ import type { RequestSchedulerState } from '../../../types/api-access';
 import { RequestsPage } from './RequestsPage';
 
 const GIB = 1024 ** 3;
-const SETTINGS = { max_wait_seconds: 600, places: 47, keep_free_gpu_bytes: 0, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: null, longest_lease_seconds: 900 };
+const SETTINGS = { max_wait_seconds: 600, places: 47, keep_free_gpu_bytes: 0, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: null, longest_lease_seconds: 900, may_go_ahead: 8 };
 const RUN = {
   model_id: 'llm/acme/alpha', profile_id: 'router', provider: 'llama_cpp' as const, model_alias: 'quick',
   device_mode: 'auto' as const, context_size: 8192, started_at: '2026-12-29T10:00:00Z', load_ms: 95_000,
@@ -14,7 +14,7 @@ const RUN = {
 
 function off(more: Partial<RequestSchedulerState> = {}): RequestSchedulerState {
   return {
-    enabled: false, problem: null, settings: SETTINGS, most_places: 47, keys_that_load: [],
+    enabled: false, problem: null, settings: SETTINGS, most_places: 47, keys_that_load: [], interactive_keys: [],
     pinned_models: [], queue: { waiting: [], loading: null, unloading: null, loaded: [], leases: [], changes: [] }, model_runs: [], ...more,
   };
 }
@@ -31,8 +31,8 @@ const busy = off({
     leases: [{ id: 9, caller: 'owner', app: 'Notes', model_id: 'llm/acme/beta', profile_id: 'router', left_ms: 60_000 }],
     changes: [{ at: '2026-12-29T10:00:00Z', change: 'unloaded', model_id: 'llm/acme/gone', profile_id: 'router', reason: 'it makes room for llm/acme/beta' }],
     waiting: [
-      { id: 4, caller: 'owner', app: null, group: null, model_id: 'llm/acme/alpha', profile_id: 'router', waited_ms: 12_000, left_ms: 588_000, reason: 'its model is being loaded' },
-      { id: 5, caller: 'endpoint_key:k1', app: 'Notes', group: 'Night', model_id: 'llm/acme/gone', profile_id: 'router', waited_ms: 3_000, left_ms: 597_000, reason: 'llm/acme/alpha is being loaded first' },
+      { id: 4, caller: 'owner', app: null, group: null, model_id: 'llm/acme/alpha', profile_id: 'router', waited_ms: 12_000, left_ms: 588_000, priority: 'normal', reason: 'its model is being loaded' },
+      { id: 5, caller: 'endpoint_key:k1', app: 'Notes', group: 'Night', model_id: 'llm/acme/gone', profile_id: 'router', waited_ms: 3_000, left_ms: 597_000, priority: 'background', reason: 'llm/acme/alpha is being loaded first' },
     ],
   },
 });
@@ -52,6 +52,7 @@ function open(scheduler: RequestSchedulerState, next = scheduler, reason: string
     get_request_scheduler: vi.fn(() => Promise.resolve({ success: true, reason: null, scheduler })),
     set_request_scheduler: answer,
     set_key_may_load: vi.fn(answer),
+    set_key_may_be_interactive: vi.fn(answer),
     cancel_waiting_request: vi.fn(answer),
     forget_model_run: vi.fn(answer),
     unserve_model: vi.fn(() => Promise.resolve({ success: true, unloaded: reason === null, error: reason })),
@@ -101,17 +102,19 @@ describe('RequestsPage', () => {
     expect(screen.getByRole('listitem', { name: 'llm/acme/old is loaded' })).toHaveTextContent('Not used for 2 min 5 s');
     // A model that is not in the library shows by its id.
     const waiting = await screen.findByRole('listitem', { name: 'Laptop waits for llm/acme/gone' });
-    expect(waiting).toHaveTextContent('Laptop · Notes · Night · Alpha is being loaded first');
+    expect(waiting).toHaveTextContent('Laptop · Notes · Night · lets others go first · Alpha is being loaded first');
     await user.click(within(waiting).getByRole('button', { name: 'Cancel the request of Laptop' }));
     expect(api.cancel_waiting_request).toHaveBeenCalledWith(5);
   });
 
   it('lets a key have models loaded, and leaves out revoked ones', async () => {
     const { api, user } = open(off({ enabled: true }));
-    const key = await screen.findByRole('switch', { name: /Laptop/ });
+    const load = within(await screen.findByTestId('requests-keys'));
     expect(screen.queryByRole('switch', { name: /Old/ })).not.toBeInTheDocument();
-    await user.click(key);
+    await user.click(load.getByRole('switch', { name: /Laptop/ }));
     expect(api.set_key_may_load).toHaveBeenCalledWith('k1', true);
+    await user.click(within(screen.getByTestId('requests-first')).getByRole('switch', { name: /Laptop/ }));
+    expect(api.set_key_may_be_interactive).toHaveBeenCalledWith('k1', true);
   });
 
   it('saves all limits together, and shows the reason when they are refused', async () => {
@@ -127,10 +130,24 @@ describe('RequestsPage', () => {
     await user.type(screen.getByRole('spinbutton', { name: 'Unload when not used for (minutes)' }), '30');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(api.set_request_scheduler).toHaveBeenCalledWith({
-      settings: { max_wait_seconds: 150, places: 47, keep_free_gpu_bytes: 4 * GIB, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: 1800, longest_lease_seconds: 900 },
+      settings: { max_wait_seconds: 150, places: 47, keep_free_gpu_bytes: 4 * GIB, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: 1800, longest_lease_seconds: 900, may_go_ahead: 8 },
     });
     expect(await screen.findByTestId('requests-refusal')).toHaveTextContent('from 1 to 47');
     expect(wait).toHaveValue(2.5);
+  });
+
+  it('shows at most two decimals, and keeps what nobody changed exactly', async () => {
+    const settings = { ...SETTINGS, max_wait_seconds: 20, unload_idle_seconds: 100, longest_lease_seconds: 1000, keep_free_gpu_bytes: 1_234_567_890 };
+    const { api, user } = open(off({ enabled: true, settings }));
+    expect(await screen.findByRole('spinbutton', { name: 'Longest wait (minutes)' })).toHaveValue(0.33);
+    expect(screen.getByRole('spinbutton', { name: 'Unload when not used for (minutes)' })).toHaveValue(1.67);
+    expect(screen.getByRole('spinbutton', { name: 'An app can keep a model for (minutes)' })).toHaveValue(16.67);
+    expect(screen.getByRole('spinbutton', { name: 'Keep free on the GPU (GB)' })).toHaveValue(1.15);
+    const places = screen.getByRole('spinbutton', { name: 'Requests that may wait' });
+    await user.clear(places);
+    await user.type(places, '9');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(api.set_request_scheduler).toHaveBeenCalledWith({ settings: { ...settings, places: 9 } });
   });
 
   it('keeps a model loaded, ends a lease, and says what was unloaded', async () => {

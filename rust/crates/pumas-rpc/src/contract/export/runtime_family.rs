@@ -24,7 +24,7 @@ use super::super::{
     ModelLease, ModelRun, NetworkAddress, NetworkCertificate, NetworkEndpointOutcome,
     NetworkEndpointSettings, NetworkEndpointStatus, NetworkExample, NetworkFirewallAdvice,
     OperationStatusOutcome, PluginsOutcome, Protection, Reach, RemoteCatalogOutcome,
-    RemoteProviderOutcome, RemoteProvidersOutcome, RequestSchedulerOutcome,
+    RemoteProviderOutcome, RemoteProvidersOutcome, RequestPriority, RequestSchedulerOutcome,
     RequestSchedulerSettings, RequestSchedulerState, RuntimeProfileStopOutcome, SchedulerQueue,
     UnloadingModel, UsageReportOutcome, UsageSettingsOutcome, WaitingRequest,
 };
@@ -812,8 +812,10 @@ fn request_scheduler_fixtures() -> Value {
         unload_all: true,
         unload_idle_seconds: Some(1_800),
         longest_lease_seconds: 900,
+        may_go_ahead: 8,
     };
-    let caller = |caller, label: Option<&str>| WaitingRequest {
+    let caller = |caller, label: Option<&str>, priority| WaitingRequest {
+        priority,
         id: 7,
         caller,
         app: label.map(str::to_owned),
@@ -830,13 +832,16 @@ fn request_scheduler_fixtures() -> Value {
         settings: settings.clone(),
         most_places: 47,
         keys_that_load: vec!["0123456789abcdef".into()],
+        interactive_keys: vec!["0123456789abcdef".into()],
         pinned_models: vec!["llm/example/other".into()],
         queue: SchedulerQueue {
             waiting: vec![
-                caller(Principal::Owner, None),
+                caller(Principal::Owner, None, RequestPriority::Interactive),
+                caller(Principal::Owner, None, RequestPriority::Normal),
                 caller(
                     Principal::EndpointKey("0123456789abcdef".into()),
                     Some("fixture"),
+                    RequestPriority::Background,
                 ),
             ],
             loading: Some(LoadingModel {
@@ -908,6 +913,7 @@ fn request_scheduler_fixtures() -> Value {
         settings,
         most_places: 47,
         keys_that_load: Vec::new(),
+        interactive_keys: Vec::new(),
         pinned_models: Vec::new(),
         queue: SchedulerQueue::default(),
         model_runs: Vec::new(),

@@ -1,7 +1,7 @@
 //! What the scheduler shows of itself.
 
-use crate::request::{Caller, Millis, Request, RequestId, ServingKey, Who};
-use crate::scheduler::Scheduler;
+use crate::request::{Caller, Millis, Priority, RequestId, ServingKey, Who};
+use crate::scheduler::{Scheduler, Waiting};
 use crate::unload::{Lease, LeaseId, Protection, UnloadReason};
 
 /// Why a request waits.
@@ -13,8 +13,16 @@ pub enum WaitingFor {
     AnotherLoad(ServingKey),
     /// This model is being unloaded, for it or for one before it.
     Unload(ServingKey),
-    /// These models are in use or leased, and it needs their memory.
+    /// These models are in use or leased, or expect more requests, and it needs
+    /// their memory.
     InUse(Vec<ServingKey>),
+    /// These have to go first. They are idle, but more requests for them are
+    /// expected any moment.
+    ExpectsMore(Vec<ServingKey>),
+    /// Its model is loaded, and makes way for this one first.
+    MakesWay(ServingKey),
+    /// Whether its model can be loaded gets no answer, as when a drive hangs.
+    NoAnswer,
     /// The next decision.
     ItsTurn,
 }
@@ -28,6 +36,7 @@ pub struct WaitingStatus {
     /// How much longer it may wait.
     pub left: Millis,
     pub waiting_for: WaitingFor,
+    pub priority: Priority,
 }
 
 /// A model that runs.
@@ -66,8 +75,8 @@ impl Scheduler {
     pub fn status(&self, now: Millis) -> QueueStatus {
         let loaded = self.observed.loaded.iter().map(|model| {
             let key = &model.key;
-            let running = self.running.values().filter(|(used, _)| used == key);
-            let requests: Vec<_> = running.map(|(_, whose)| whose.clone()).collect();
+            let running = self.running.values().filter(|running| running.key == *key);
+            let requests: Vec<_> = running.map(|running| running.whose.clone()).collect();
             let since = match requests.is_empty() {
                 true => self.last_used.get(key).copied().unwrap_or(now),
                 false => now,
@@ -82,15 +91,16 @@ impl Scheduler {
         });
         QueueStatus {
             waiting: self
-                .waiting
-                .iter()
+                .turns()
+                .into_iter()
                 .map(|waiting| WaitingStatus {
                     id: waiting.id,
                     caller: waiting.request.caller.clone(),
                     key: waiting.request.plan.key.clone(),
                     waited: now.saturating_sub(waiting.request.arrived),
                     left: waiting.deadline.saturating_sub(now),
-                    waiting_for: self.waiting_for(&waiting.request),
+                    waiting_for: self.waiting_for(now, waiting),
+                    priority: waiting.request.priority,
                 })
                 .collect(),
             loading: self.loading.as_ref().map(|loading| ActivityStatus {
@@ -114,17 +124,33 @@ impl Scheduler {
         }
     }
 
-    fn waiting_for(&self, request: &Request) -> WaitingFor {
+    fn waiting_for(&self, now: Millis, waiting: &Waiting) -> WaitingFor {
+        let request = &waiting.request;
+        let mut loaded = self.observed.loaded.iter().map(|model| &model.key);
+        let first = loaded
+            .find(|key| request.is_for(key))
+            .and_then(|key| self.waits_for_way(now, key, waiting));
+        if let Some(first) = first {
+            return WaitingFor::MakesWay(first.clone());
+        }
         let own = self.loading.iter().map(|loading| &loading.plan.key);
         let mut loads = own.chain(&self.observed.loading);
         match &self.loading {
             _ if loads.any(|key| request.is_for(key)) => WaitingFor::ItsModel,
+            _ if self.silent.contains(&request.plan.key) => WaitingFor::NoAnswer,
             Some(loading) => WaitingFor::AnotherLoad(loading.plan.key.clone()),
             None => match (self.observed.loading.first(), &self.unloading) {
                 (Some(other), _) => WaitingFor::AnotherLoad(other.clone()),
                 (None, Some(unloading)) => WaitingFor::Unload(unloading.key.clone()),
                 (None, None) => match self.held_up.get(&request.plan.key) {
-                    Some(used) => WaitingFor::InUse(used.clone()),
+                    Some(all) => {
+                        let used = |key: &&ServingKey| self.protection(now, key).is_some();
+                        let used: Vec<_> = all.iter().filter(used).cloned().collect();
+                        match used.is_empty() {
+                            true => WaitingFor::ExpectsMore(all.clone()),
+                            false => WaitingFor::InUse(used),
+                        }
+                    }
                     None => WaitingFor::ItsTurn,
                 },
             },

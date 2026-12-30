@@ -16,6 +16,9 @@ const LONGEST_LEASE_SECONDS: u32 = 15 * 60;
 /// for model lists and for models that are loaded.
 pub(super) const MOST_PLACES: u32 = (INFERENCE_IN_FLIGHT / 2) as u32;
 
+/// How many requests go ahead of one that needs a loaded model to go.
+const MAY_GO_AHEAD: u32 = 8;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Settings {
@@ -35,6 +38,9 @@ pub(super) struct Settings {
     /// The endpoint keys that may have models loaded.
     #[serde(default)]
     pub(super) keys_that_load: BTreeSet<String>,
+    /// The endpoint keys whose requests may be interactive.
+    #[serde(default)]
+    pub(super) interactive_keys: BTreeSet<String>,
     /// Models that are never unloaded, by library id.
     #[serde(default)]
     pub(super) pinned_models: BTreeSet<String>,
@@ -47,6 +53,9 @@ pub(super) struct Settings {
     /// Absent: the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     longest_lease_seconds: Option<u32>,
+    /// Absent: the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    may_go_ahead: Option<u32>,
 }
 
 /// Half of what the network listener admits, in all and of one key: a request
@@ -64,10 +73,12 @@ impl Default for Settings {
             keep_free_gpu_bytes: 0,
             keep_free_system_bytes: 0,
             keys_that_load: BTreeSet::new(),
+            interactive_keys: BTreeSet::new(),
             pinned_models: BTreeSet::new(),
             unload_all: false,
             unload_idle_seconds: None,
             longest_lease_seconds: None,
+            may_go_ahead: None,
         }
     }
 }
@@ -93,6 +104,7 @@ impl Settings {
             unload_all: self.unload_all,
             unload_idle_seconds: self.unload_idle_seconds,
             longest_lease_seconds: self.longest_lease_seconds.unwrap_or(LONGEST_LEASE_SECONDS),
+            may_go_ahead: self.may_go_ahead.unwrap_or(MAY_GO_AHEAD),
         }
     }
 
@@ -109,6 +121,7 @@ impl Settings {
             return Err("these times must be at least one second".into());
         }
         self.unload_all = chosen.unload_all;
+        self.may_go_ahead = (chosen.may_go_ahead != MAY_GO_AHEAD).then_some(chosen.may_go_ahead);
         self.unload_idle_seconds = chosen.unload_idle_seconds;
         self.longest_lease_seconds = (chosen.longest_lease_seconds != LONGEST_LEASE_SECONDS)
             .then_some(chosen.longest_lease_seconds);
@@ -150,6 +163,7 @@ impl Settings {
                 .filter(|_| self.enabled)
                 .map(|seconds| u64::from(seconds) * 1000),
             longest_lease: u64::from(chosen.longest_lease_seconds) * 1000,
+            may_go_ahead: chosen.may_go_ahead,
         }
     }
 }

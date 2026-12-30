@@ -136,12 +136,23 @@ also lists the models that ran before, with `"loaded": false`.
 | Header | Meaning |
 | --- | --- |
 | `X-Pumas-Max-Wait: 90` | wait at most so many seconds, less than the owner allows |
-| `X-Pumas-Load: never` | do not wait; answer as if loading on demand were off |
+| `X-Pumas-Load: never` | do not wait: a model that is not loaded, is being unloaded or makes way for another one (see below) is refused at once |
+| `X-Pumas-Priority: interactive` | somebody waits for the answer. Also `normal`, the default, and `background`, which lets others go first. An endpoint key gets at most `normal` unless the owner allows it more; the response names the one that was used |
 
 A response to a request that waited has `X-Pumas-Waited-Ms`, and
 `X-Pumas-Loaded: true` when a load was what it waited for. Nothing is sent before
-the wait is over, also for a stream. A request that may not cause a load waits only
-while its model is being unloaded, and runs if the model stays after all.
+the wait is over, also for a stream. A request whose model cannot be loaded for it,
+because it may not cause a load or the model's drive is away, waits only while the
+model is being unloaded, and runs if the model stays after all. When the drive is
+away and the model only makes way for another one (see below), the request waits its
+turn, and is refused with that reason once the model is gone.
+
+Waiting requests take turns: the highest priority first, then the caller that was
+served longest ago, then in the order they came. `X-Pumas-App` tells the apps of
+one caller apart. A request can also have to wait for a model that is loaded, when
+that one makes way for a model that others have waited for long enough, or that a
+higher priority asks for. An endpoint key that may not have models loaded is
+refused then (`access_denied`).
 
 | Code | Status | Meaning |
 | --- | --- | --- |

@@ -1,7 +1,7 @@
 //! What a request asks for, and why it may be refused.
 
 use crate::unload::Protection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Milliseconds on the owner's own clock, which never goes back.
 pub type Millis = u64;
@@ -78,6 +78,19 @@ pub struct Caller {
     pub app: Option<String>,
 }
 
+/// How much a request matters to whoever sent it.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    Background,
+    #[default]
+    Normal,
+    /// Somebody sits in front of it.
+    Interactive,
+}
+
 /// What loading a model takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadPlan {
@@ -112,6 +125,7 @@ pub struct Request {
     pub failed_before: bool,
     /// It named no runtime profile, so the model may run on any.
     pub any_profile: bool,
+    pub priority: Priority,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

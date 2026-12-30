@@ -4,7 +4,8 @@ use super::shared::parse_params;
 use crate::access::Caller;
 use crate::contract::{
     CancelWaitingRequestParams, EndModelLeaseParams, ForgetModelRunParams, RequestSchedulerOutcome,
-    SetKeyMayLoadParams, SetModelPinnedParams, SetRequestSchedulerParams,
+    SetKeyMayBeInteractiveParams, SetKeyMayLoadParams, SetModelPinnedParams,
+    SetRequestSchedulerParams,
 };
 use crate::server::AppState;
 use pumas_scheduler::{LeaseId, RequestId};
@@ -57,12 +58,34 @@ pub(crate) async fn set_key_may_load(
     params: &Value,
 ) -> pumas_library::Result<Value> {
     let SetKeyMayLoadParams { key_id, may_load } = parse_params("set_key_may_load", params)?;
-    let keys = state.api.access_policy()?.snapshot().keys;
-    let changed = match keys.iter().any(|key| key.id == key_id) {
+    let changed = match is_key(state, &key_id)? {
         true => state.request_scheduler.set_key_may_load(key_id, may_load),
-        false => Err("there is no such endpoint key".to_owned()),
+        false => Err(NO_SUCH_KEY.to_owned()),
     };
     outcome(state, changed).await
+}
+
+pub(crate) async fn set_key_may_be_interactive(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let SetKeyMayBeInteractiveParams {
+        key_id,
+        may_be_interactive,
+    } = parse_params("set_key_may_be_interactive", params)?;
+    let scheduler = &state.request_scheduler;
+    let changed = match is_key(state, &key_id)? {
+        true => scheduler.set_key_may_be_interactive(key_id, may_be_interactive),
+        false => Err(NO_SUCH_KEY.to_owned()),
+    };
+    outcome(state, changed).await
+}
+
+const NO_SUCH_KEY: &str = "there is no such endpoint key";
+
+fn is_key(state: &AppState, id: &str) -> pumas_library::Result<bool> {
+    let keys = state.api.access_policy()?.snapshot().keys;
+    Ok(keys.iter().any(|key| key.id == id))
 }
 
 pub(crate) async fn cancel_waiting_request(

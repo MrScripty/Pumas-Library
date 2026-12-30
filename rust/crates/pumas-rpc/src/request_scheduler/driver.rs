@@ -1,7 +1,8 @@
 //! The one task that carries out what the rules decide. While nobody waits it
 //! does nothing but sleep.
 
-use super::plan::{self, needs, request_of, takes_whole_profile, without_leave};
+use super::plan::{self, request_of, takes_whole_profile, without_leave};
+use super::reads::Of;
 use super::{key_of, outcome_unknown, Answer, Core, RequestScheduler, QUITTING};
 use crate::access::Caller;
 use crate::handlers::RouterWord;
@@ -14,10 +15,10 @@ use pumas_library::models::{
     UnserveModelRequest, UnserveModelResponse,
 };
 use pumas_scheduler::{
-    Decision, LoadOutcome, LoadedModel, Memory, Millis, Needs, Observation, Scheduler, ServingKey,
-    UnloadOutcome, UnloadReason, Who,
+    Decision, LoadOutcome, LoadPlan, LoadedModel, Memory, Millis, Needs, Observation, Scheduler,
+    ServingKey, UnloadOutcome, UnloadReason, Who,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +27,220 @@ use tokio::task::JoinSet;
 /// How long to wait for what is served, or the free memory. Both are read in a
 /// moment.
 const READ_LIMIT: Duration = Duration::from_secs(10);
+/// How long the check before an unload may take on a drive that is slow. Nothing
+/// else is loaded meanwhile.
+const CHECK_LIMIT: Duration = Duration::from_secs(30);
+
+/// How often to ask whether the models that requests wait for can still be
+/// loaded. Nobody tells of a drive that goes away.
+const CHECK_EVERY: Millis = 5_000;
+
+/// How long a question about a model's files may take, before the model is left
+/// aside until the answer. A drive answers in a moment.
+pub(super) const SILENT_AFTER: Duration = Duration::from_secs(2);
+
+/// What is asked about the models that requests wait for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Question {
+    /// Whether it can be loaded still.
+    Loadable(ServingKey),
+    /// Whether there is another way for it, since another model took the runtime
+    /// profile that Pumas chose.
+    Elsewhere(ServingKey),
+}
+
+impl Question {
+    fn key(&self) -> &ServingKey {
+        match self {
+            Self::Loadable(key) | Self::Elsewhere(key) => key,
+        }
+    }
+}
+
+pub(super) enum Reply {
+    /// Why it cannot be loaded any more.
+    Loadable(Option<String>),
+    Elsewhere(Option<Box<(LoadPlan, ServeModelRequest)>>),
+}
+
+struct Open {
+    asked: Millis,
+    /// There was no answer in time.
+    is_silent: bool,
+}
+
+/// The questions that wait for an answer, and what is answered. The driver never
+/// waits for one: a drive can hang.
+#[derive(Default)]
+pub(super) struct Questions {
+    pub(super) running: JoinSet<(Question, u64, Reply)>,
+    /// One is not asked again before its answer.
+    open: BTreeMap<Question, Open>,
+    /// Those that were answered since what is loaded changed last.
+    answered: BTreeSet<Question>,
+    round: u64,
+    /// When to ask all of them again.
+    pub(super) next: Millis,
+}
+
+impl Questions {
+    fn ask(
+        &mut self,
+        now: Millis,
+        question: Question,
+        reply: impl Future<Output = Reply> + Send + 'static,
+    ) {
+        if self.open.contains_key(&question) {
+            return;
+        }
+        let (asked, is_silent) = (now, false);
+        self.open
+            .insert(question.clone(), Open { asked, is_silent });
+        let round = self.round;
+        self.running
+            .spawn(async move { (question, round, reply.await) });
+    }
+
+    /// Ask what is not known, or not any more, and tell the rules which models
+    /// have to wait for that.
+    pub(super) fn go_on(&mut self, scheduler: &RequestScheduler, state: &Arc<AppState>) {
+        let now = scheduler.now();
+        let mut guard = scheduler.core();
+        let core = &mut *guard;
+        if self.round != core.round {
+            self.round = core.round;
+            self.answered.clear();
+        }
+        let again = now >= self.next;
+        if again {
+            self.next = now + CHECK_EVERY;
+        }
+        let mut asked = BTreeSet::new();
+        for id in core.rules.crowded_out() {
+            let waiter = core.waiters.get(&id).filter(|it| it.profile_is_free);
+            let Some(waiter) = waiter else { continue };
+            let question = Question::Elsewhere(waiter.key.clone());
+            let is_new = !self.answered.contains(&question);
+            if is_new {
+                asked.insert(waiter.key.clone());
+            }
+            if is_new || again {
+                let (state, model) = (state.clone(), waiter.key.model.clone());
+                self.ask(now, question, async move {
+                    let plan = plan::elsewhere(&state.request_scheduler, &state, &model);
+                    let plan = known("another way to load a model", plan.await);
+                    Reply::Elsewhere(plan.flatten().map(Box::new))
+                });
+            }
+        }
+        for key in core.rules.still_to_load() {
+            let mut waiters = core.waiters.values();
+            let Some(waiter) = waiters.find(|waiter| waiter.key == key) else {
+                continue;
+            };
+            let question = Question::Loadable(key.clone());
+            let is_new = !self.answered.contains(&question);
+            // It is asked for before that unload anyway, one after the other.
+            let is_asked = core.unloading.as_ref().is_some_and(
+                |(_, reason)| matches!(reason, UnloadReason::MakesRoomFor(next) if *next == key),
+            );
+            if is_new {
+                asked.insert(key);
+            }
+            if is_new || again && !is_asked {
+                let (state, start) = (state.clone(), waiter.start.clone());
+                self.ask(now, question, async move {
+                    let reason = plan::not_loadable(&state, &start).await;
+                    Reply::Loadable(known("whether a model can be loaded", reason).flatten())
+                });
+            }
+        }
+        let mut silent = BTreeSet::new();
+        for (question, open) in &mut self.open {
+            open.is_silent |= now >= open.asked + SILENT_AFTER.as_millis() as Millis;
+            if open.is_silent {
+                silent.insert(question.key().clone());
+            }
+        }
+        core.rules.set_unanswered(&asked - &silent, silent);
+    }
+
+    /// When to go on if nothing happens before.
+    fn wake_at(&self, scheduler: &RequestScheduler) -> Option<Millis> {
+        let still = scheduler.core().rules.still_to_load();
+        let open = self.open.values().filter(|open| !open.is_silent);
+        open.map(|open| open.asked + SILENT_AFTER.as_millis() as Millis)
+            .chain((!still.is_empty()).then_some(self.next))
+            .min()
+    }
+
+    /// What was said of this model before a check that got no answer counts no more.
+    fn ask_anew(&mut self, key: &ServingKey) {
+        self.answered.remove(&Question::Loadable(key.clone()));
+    }
+
+    /// Take in an answer, unless what is loaded changed since it was asked. Then
+    /// it is asked anew.
+    pub(super) fn answered(
+        &mut self,
+        state: &AppState,
+        scheduler: &RequestScheduler,
+        reply: (Question, u64, Reply),
+    ) {
+        let (question, round, reply) = reply;
+        self.open.remove(&question);
+        let mut core = scheduler.core();
+        if round != core.round {
+            return;
+        }
+        match (&question, reply) {
+            (Question::Loadable(key), Reply::Loadable(Some(reason))) => {
+                let decisions = core.rules.cannot_load(key, reason);
+                core.carry_out(decisions);
+            }
+            (Question::Elsewhere(key), Reply::Elsewhere(Some(found))) => {
+                let (plan, start) = *found;
+                // With no free profile, the one that is taken is the answer again.
+                let is_another = plan.key != *key;
+                let mut moved = false;
+                for id in core.rules.crowded_out() {
+                    let waiter = core.waiters.get_mut(&id).filter(|waiter| {
+                        waiter.key == *key
+                            && waiter.profile_is_free
+                            && plan::answers(state, &start, waiter.endpoint)
+                    });
+                    if let Some(waiter) = waiter {
+                        waiter.key = plan.key.clone();
+                        waiter.start = start.clone();
+                        core.rules.plan_again(id, plan.clone());
+                        moved |= is_another;
+                    }
+                }
+                // Who comes for the same after these is asked for as well.
+                if moved {
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.answered.insert(question);
+    }
+}
+
+/// What was read. That it cannot be read is no reason to refuse anybody.
+fn known<T>(what: &str, read: pumas_library::Result<T>) -> Option<T> {
+    read.map_err(|error| tracing::warn!(%error, "The scheduler cannot read {what}"))
+        .ok()
+}
+
+/// What a loaded model holds that somebody else started, once that is read.
+pub(super) struct Holds {
+    start: ServeModelRequest,
+    asked: Millis,
+    needs: Option<Needs>,
+    /// When to read it again, because it could not be read.
+    again: Option<Millis>,
+}
 
 /// What the driver does beside deciding, one at a time.
 pub(super) enum Task {
@@ -57,6 +272,7 @@ pub(crate) async fn drive(state: Arc<AppState>) {
         .ok()
         .map(|policy| policy.subscribe());
     let mut work = JoinSet::new();
+    let mut questions = Questions::default();
     loop {
         let busy = scheduler.is_busy();
         let wake = match busy {
@@ -68,9 +284,11 @@ pub(crate) async fn drive(state: Arc<AppState>) {
                 }
                 let seen = tokio::select! {
                     () = &mut shutdown => break,
-                    seen = decide(&scheduler, &state, &mut work) => seen,
+                    seen = decide(&scheduler, &state, &mut work, &mut questions) => seen,
                 };
+                let ask_at = questions.wake_at(&scheduler);
                 let wake = scheduler.core().rules.wake_at();
+                let wake = wake.into_iter().chain(ask_at).min();
                 match seen {
                     true => wake,
                     // Look again soon, not at once: what else is due stays due.
@@ -120,6 +338,16 @@ pub(crate) async fn drive(state: Arc<AppState>) {
             // Lagging behind also says that something changed. It cannot close
             // while the state is held.
             _ = served.recv(), if watches => {}
+            Some(reply) = questions.running.join_next() => {
+                match reply {
+                    Ok(reply) => questions.answered(&state, &scheduler, reply),
+                    Err(error) => {
+                        tracing::warn!(%error, "A question of the scheduler broke off");
+                        // Which one is not told, so all are asked again.
+                        questions.open.clear();
+                    }
+                }
+            }
             Some(ended) = work.join_next() => {
                 let ended = ended.unwrap_or_else(|error| {
                     let reason = format!("it broke off: {error}");
@@ -150,6 +378,11 @@ pub(crate) async fn drive(state: Arc<AppState>) {
                             core.rules.load_ended(now, outcome, free)
                         }
                         Ended::Unload(outcome) => {
+                            if let (UnloadOutcome::Withdrawn, Some((_, UnloadReason::MakesRoomFor(next)))) =
+                                (&outcome, &core.unloading)
+                            {
+                                questions.ask_anew(next);
+                            }
                             core.unload_ended(&outcome);
                             core.rules.unload_ended(now, outcome)
                         }
@@ -172,13 +405,16 @@ async fn decide(
     scheduler: &RequestScheduler,
     state: &Arc<AppState>,
     work: &mut JoinSet<Ended>,
+    questions: &mut Questions,
 ) -> bool {
     let policy = state.api.access_policy().ok();
     loop {
         // Each time: reading the memory takes a moment, in which somebody may
         // have started a model.
         let seen = observe(scheduler, state).await;
-        plan_again(scheduler, state).await;
+        if seen {
+            questions.go_on(scheduler, state);
+        }
         let (sample, task) = {
             // Decided and done at once. A request that leaves in between would
             // take along how to start the model that was decided on.
@@ -232,38 +468,19 @@ pub(super) async fn in_time<T>(
     }
 }
 
-/// Plan the requests anew whose runtime profile was taken by another model since
-/// they arrived, where Pumas chose that profile.
-async fn plan_again(scheduler: &RequestScheduler, state: &AppState) {
-    let crowded_out: Vec<_> = {
-        let core = scheduler.core();
-        let waiters = core.rules.crowded_out().into_iter();
-        waiters
-            .filter_map(|id| Some((id, core.waiters.get(&id)?)))
-            .filter(|(_, waiter)| waiter.profile_is_free)
-            .map(|(id, waiter)| (id, waiter.key.model.clone(), waiter.endpoint))
-            .collect()
-    };
-    for (id, model, endpoint) in crowded_out {
-        let plan = plan::elsewhere(scheduler, state, &model, endpoint);
-        if let Some(Some((plan, start))) = in_time("another way to load a model", plan).await {
-            let mut core = scheduler.core();
-            if let Some(waiter) = core.waiters.get_mut(&id) {
-                waiter.key = plan.key.clone();
-                waiter.start = start;
-                core.rules.plan_again(id, plan);
-            }
-        }
-    }
-}
-
 /// The memory that is free at this moment.
 pub(super) async fn free_memory(state: &AppState) -> Memory {
     #[cfg(test)]
     if let Some(memory) = super::lock(&state.request_scheduler.0.memory).as_ref() {
         return memory();
     }
-    let free = in_time("the free memory", state.api.sample_free_memory()).await;
+    let reads = state.request_scheduler.reads();
+    if reads.hangs(&Of::Memory, READ_LIMIT) {
+        return Memory::default();
+    }
+    let api = state.api.clone();
+    let sample = reads.read(Of::Memory, async move { api.sample_free_memory().await });
+    let free = in_time("the free memory", sample).await;
     // Not known, so the runtime decides whether a model fits.
     free.map_or_else(Memory::default, |free| Memory {
         gpu: free.vram_free_bytes,
@@ -286,6 +503,13 @@ async fn observe(scheduler: &RequestScheduler, state: &AppState) -> bool {
     let now = scheduler.now();
     let mut core = scheduler.core();
     core.saw_processes(processes);
+    let loaded = observed.loaded.iter().map(|model| model.key.clone());
+    let loaded: BTreeSet<_> = loaded.collect();
+    if core.loaded != loaded {
+        core.holds.retain(|key, _| loaded.contains(key));
+        core.loaded = loaded;
+        core.round += 1;
+    }
     core.rules.observe(now, observed);
     true
 }
@@ -297,9 +521,16 @@ pub(crate) async fn view<T>(
     state: &AppState,
     shows: impl FnOnce(&mut Core, Scheduler) -> T,
 ) -> T {
+    let until = tokio::time::Instant::now() + SILENT_AFTER;
     loop {
         let ended = scheduler.core().ended;
+        let measured = scheduler.0.measured.notified();
         let look = look(scheduler, state).await;
+        if look.as_ref().is_some_and(|look| look.observed.measuring)
+            && tokio::time::timeout_at(until, measured).await.is_ok()
+        {
+            continue;
+        }
         #[cfg(test)]
         scheduler.0.views.pass().await;
         let now = scheduler.now();
@@ -378,9 +609,9 @@ async fn look(scheduler: &RequestScheduler, state: &AppState) -> Option<Look> {
                 // Of interest only for one that may be unloaded.
                 holds: match scheduler.may_unload(&key) {
                     true => {
-                        let request = request_of(model, None);
-                        let holds = async { Ok(needs(state, &request).await) };
-                        let holds = in_time("what a model holds", holds).await;
+                        let start = request_of(model, None);
+                        let holds = scheduler.what_it_holds(state, &key, start);
+                        observed.measuring |= holds.is_none();
                         holds.unwrap_or_default()
                     }
                     false => Needs::default(),
@@ -413,7 +644,18 @@ async fn unload(
 ) -> UnloadOutcome {
     // Its drive may have gone, or its files, while it waited.
     if let Some(next) = next {
-        let reason = plan::not_loadable(state, next).await;
+        // A slow drive may take several reads that long, one after the other.
+        let of = Of::Model(next.model_id.clone());
+        let hangs = async {
+            while !state.request_scheduler.reads().hangs(&of, READ_LIMIT) {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        };
+        let reason = tokio::select! {
+            reason = plan::not_loadable(state, next) => reason,
+            _ = hangs => return UnloadOutcome::Withdrawn,
+            _ = tokio::time::sleep(CHECK_LIMIT) => return UnloadOutcome::Withdrawn,
+        };
         if let Some(reason) = reason.unwrap_or_else(|error| Some(error.to_string())) {
             return UnloadOutcome::InVain(reason);
         }
@@ -615,6 +857,57 @@ impl RequestScheduler {
         let settings = core.rules.settings();
         settings.unload_all && !settings.pinned.contains(&key.model)
     }
+
+    /// What a loaded model holds. It is read once for as long as the model is
+    /// served, and nobody waits here: None until it is known. When that takes too
+    /// long, it counts as unknown.
+    fn what_it_holds(
+        &self,
+        state: &AppState,
+        key: &ServingKey,
+        start: ServeModelRequest,
+    ) -> Option<Needs> {
+        let now = self.now();
+        let mut core = self.core();
+        let known = core.holds.get_mut(key);
+        let needs = match known.filter(|holds| holds.start == start) {
+            // What was said for want of an answer counts until there is one.
+            Some(holds) if holds.again.is_some_and(|again| now >= again) => {
+                holds.again = None;
+                holds.needs
+            }
+            Some(holds) => {
+                let gives_up = now >= holds.asked + READ_LIMIT.as_millis() as Millis;
+                return holds.needs.or(gives_up.then(Needs::default));
+            }
+            None => {
+                let holds = Holds {
+                    start: start.clone(),
+                    asked: now,
+                    needs: None,
+                    again: None,
+                };
+                core.holds.insert(key.clone(), holds);
+                None
+            }
+        };
+        drop(core);
+        let (scheduler, api, key) = (self.clone(), state.api.clone(), key.clone());
+        tokio::spawn(async move {
+            let needs = plan::read_needs(&scheduler, &api, &start).await;
+            let again = needs.is_none().then(|| scheduler.now() + CHECK_EVERY);
+            let mut core = scheduler.core();
+            let holds = core.holds.get_mut(&key);
+            if let Some(holds) = holds.filter(|holds| holds.start == start) {
+                holds.needs = Some(needs.unwrap_or_default());
+                holds.again = again;
+            }
+            drop(core);
+            scheduler.0.measured.notify_waiters();
+            scheduler.0.changed.notify_one();
+        });
+        needs
+    }
 }
 
 /// End the leases of keys that may no longer use the model, or may no longer
@@ -677,7 +970,12 @@ impl Core {
                 Decision::Admit(id, serving) => {
                     if let Some(waiter) = self.waiters.remove(&id) {
                         let loaded = waiter.loaded && waiter.key == serving;
-                        let _ = waiter.answer.send(Answer::Admitted { loaded, serving });
+                        let priority = waiter.priority;
+                        let _ = waiter.answer.send(Answer::Admitted {
+                            loaded,
+                            serving,
+                            priority,
+                        });
                     }
                 }
                 Decision::Refuse(id, refusal) => {

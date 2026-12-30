@@ -2,7 +2,9 @@
 //! end of a wait, what a request would take, and leases.
 
 use super::plan::{plan, Planned};
-use super::{driver, may_load, refusal_for, sees, who, Asked, RequestScheduler, ScheduleRefusal};
+use super::{
+    driver, may_load, refusal_for, sees, who, Asked, RequestScheduler, ScheduleRefusal, NO_ANSWER,
+};
 use crate::access::{refusal, Caller};
 use crate::contract::model_operations::ErrorCode;
 use crate::contract::{NamedModel, PreviewRefusal, SchedulePreview, SchedulerStatus};
@@ -95,7 +97,16 @@ async fn meant(
         profile: named.profile.as_deref(),
         endpoint: None,
     };
-    Ok(match plan(scheduler, state, &settings, asked).await? {
+    let plan = plan(scheduler, state, &settings, asked);
+    let Ok(plan) = tokio::time::timeout(driver::SILENT_AFTER, plan).await else {
+        let reason = format!(
+            "whether {} can be loaded gets no answer; {NO_ANSWER}",
+            named.model
+        );
+        let code = ErrorCode::CapabilityUnavailable;
+        return Ok(Err(ScheduleRefusal::new(code, reason)));
+    };
+    Ok(match plan?.planned {
         Planned::Load(load) => Ok(Meant::Loadable(Box::new(load.plan))),
         Planned::Refused(refusal) => Err(refusal),
         // It was loaded meanwhile, or its caller may not use it. Whether there

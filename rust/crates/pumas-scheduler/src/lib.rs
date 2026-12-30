@@ -19,6 +19,8 @@
 //!    else. Who only wants to show something uses a clone.
 //! 3. Decide again at [`Scheduler::wake_at`] if nothing happened before.
 
+mod order;
+mod outlook;
 mod request;
 mod scheduler;
 mod status;
@@ -27,8 +29,8 @@ mod tests;
 mod unload;
 
 pub use request::{
-    Caller, LoadPlan, Memory, Millis, Needs, Refusal, RefusalCode, Request, RequestId, ServingKey,
-    Who,
+    Caller, LoadPlan, Memory, Millis, Needs, Priority, Refusal, RefusalCode, Request, RequestId,
+    ServingKey, Who,
 };
 pub use scheduler::{Decision, LoadOutcome, LoadedModel, Observation, Scheduler, Settings};
 pub use status::{ActivityStatus, LoadedStatus, QueueStatus, WaitingFor, WaitingStatus};

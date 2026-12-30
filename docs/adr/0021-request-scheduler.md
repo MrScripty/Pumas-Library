@@ -147,22 +147,29 @@ somebody who did not come through Pumas is left alone.
 
 A model that can lie partly in RAM, as those of llama.cpp do with automatic
 settings, runs many times slower there. So unused models make room for all of it
-on the GPU, also when RAM would have room. If they cannot, it takes what there is
-of both and waits for nobody. What such a model gives back is measured by the free
-memory before and after its load, because llama.cpp makes the context as long as
-fits and so often fills the GPU. If another program took memory in that time, too
-much is expected back. After an unload the memory is therefore looked at again
-before anything else happens. *To change:* prefer RAM to a switch, in one place.
+on the GPU, also when RAM would have room. For those in use it waits, by the turns
+of D17 and D18, for half the time its request may wait; a switch takes seconds,
+and a model in RAM stays slow. If there is still no room, or a lease, a pin or the
+owner's own model is in the way, it takes what there is of both. What such a model
+gives back is measured by the free memory before and after its load, because
+llama.cpp makes the context as long as fits and so often fills the GPU. If another
+program took memory in that time, too much is expected back. After an unload the
+memory is therefore looked at again before anything else happens. What an unload
+gave back can show late, so such a model loads some seconds after it, also when
+there is room. *To change:*
+prefer RAM to a switch, in one place.
 
 All of this is asked again, with a new look at the memory and at what is served,
 immediately before the runtime is told to unload. Until then the unload is only a
 plan: a request that arrives runs on the model, and the plan is dropped. From then
-on no new request runs on it: it waits, and has the model loaded again. One that may
-not cause loads waits for the end of the unload, which the runtime can refuse, and
-runs if the model stayed. It takes no place in the queue, and with
-`X-Pumas-Load: never` it does not wait at all. If the owner starts a model during its
-unload, the start waits for the unload to end, so that it is not undone. While the
-owner starts a model, nothing is loaded or unloaded on demand.
+on no new request runs on it: it waits, and has the model loaded again. One that
+cannot have that, because it may not cause loads or because the drive of the model
+is away, waits for the end of the unload, which the runtime can refuse. It runs if
+the model stayed, and otherwise is refused with that reason. It takes no place in
+the queue, and with `X-Pumas-Load: never` it does not wait at all. If the owner
+starts a model during its unload, the start waits for the unload to end, so that
+it is not undone. While the owner starts a model, nothing is loaded or unloaded on
+demand.
 
 A request is in flight until its answer has been delivered or its client has left.
 Work that goes on after the client left does not keep a model loaded: Pumas cancels
@@ -218,14 +225,34 @@ not fit even if every model that may be unloaded were gone. If only requests in
 flight or leases stand in the way, it waits.
 
 **D17. Turns.** Highest priority first, then the caller served longest ago, then
-first come first served. A caller is the owner or an endpoint key, and within it
-the `X-Pumas-App` label. A label alone never gives more than the caller has.
+first come first served. A caller is the owner or an endpoint key. The apps that a
+caller names with `X-Pumas-App` take turns among themselves, so a label alone
+never gives more than the caller has. Of callers served at the same moment, the one
+whose waiting request came first goes first.
 
 **D18. Switching.** Requests for a loaded model may go ahead of one that needs its
 memory, eight times by default; then it is that request's turn whatever its
-priority. After the loaded model falls idle, the switch waits only if that model's
-requests have been following each other faster than it takes to load it again, and
-no longer than that load took. Both times are measured.
+priority, and it makes way for nobody who came later. From then on new requests
+for the loaded model wait too, so that it falls idle. If several models have to
+go, that holds for each of them, also for one that is idle already; otherwise they
+would hardly ever all be idle at once. They also wait at once when they matter
+less than the request that needs the memory, except while something else is
+loaded, because nothing could go on then. A model that has to go is chosen anew
+each time something changes, a leased one last. After the loaded model falls idle,
+the switch waits only if that model's requests have been following each other
+faster than it takes to load it again, and no longer than that load took, and only
+if they matter as much as the request that waits. Both times are measured. While a
+lease, a pin or somebody who uses the runtime without Pumas is in the way, nobody
+is held back or waits behind that request, because that would not help. If one of
+several models in use would do, the one whose requests began last goes, and what
+was held back for a request once is held back until it gets on, so that it does
+not wait for one model and then for another without end.
+
+A model for which there is room is loaded although others wait before it, unless
+one of them has its turn and would then lack the memory. In the same way a model
+that needs only others to go than those before it does not wait for them. A call
+through a connector, and one that does not want to wait, is refused by a model
+that makes way, as by one that is not loaded.
 *To change:* the count is a setting.
 
 **D19. Priority.** An endpoint key gets at most `normal`, unless the owner allows
@@ -300,6 +327,15 @@ one driver that observes, asks and carries out, and the place where requests wai
 Only the driver tells the rules what is served, one look after the other, so that
 no older look can take back what is known since. The status, the preview and the
 page answer from a copy of the rules with a look of their own.
+
+The driver never waits for a model's files, because a drive can hang. It asks, and
+decides on. Until the answer comes nothing is loaded or unloaded for that model,
+and after two seconds the others go on without it. An answer from before a load
+or unload ended counts for nothing. A time limit does not end the read itself, so
+there is one read at a time of each model's files, and one of the free memory, on
+threads of their own. Just before an unload it is asked once more whether the next
+model can be loaded. Nothing else is loaded meanwhile, for ten seconds when the
+drive hangs just then, and for at most thirty when it is slow.
 
 A restart loses the queue: its clients lose their connection too. Nothing that
 was waiting or loading is taken up again.

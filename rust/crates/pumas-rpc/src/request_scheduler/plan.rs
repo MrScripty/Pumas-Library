@@ -1,8 +1,10 @@
 //! Which library model a request means that no served model has the name of,
 //! and how to load it. Every refusal here comes before anything is loaded.
 
+use super::driver::SILENT_AFTER;
+use super::reads::Of;
 use super::settings::{Run, Runs, Settings};
-use super::{told, RequestScheduler, ScheduleRefusal};
+use super::{told, RequestScheduler, ScheduleRefusal, NO_ANSWER};
 use crate::access::{capability_names, Caller};
 use crate::contract::model_operations::{Capability, ErrorCode};
 use crate::server::AppState;
@@ -13,8 +15,11 @@ use pumas_library::models::{
     ServedModelStatus,
 };
 use pumas_library::serving::ProfileChoice;
-use pumas_library::{OpenAiGatewayEndpoint, ProviderRegistry, ProviderUnloadBehavior, ServingTask};
+use pumas_library::{
+    OpenAiGatewayEndpoint, ProviderRegistry, ProviderUnloadBehavior, PumasApi, ServingTask,
+};
 use pumas_scheduler::{LoadPlan, Needs, ServingKey};
+use std::sync::Arc;
 
 /// What a request asks for.
 #[derive(Clone, Copy)]
@@ -26,6 +31,14 @@ pub(crate) struct Asked<'a> {
     pub(crate) profile: Option<&'a str>,
     /// The OpenAI endpoint it came to, when the operation has one.
     pub(crate) endpoint: Option<OpenAiGatewayEndpoint>,
+}
+
+/// What the scheduler can do for a request.
+pub(super) struct Plan {
+    pub(super) planned: Planned,
+    /// The model it means is loaded, and being unloaded this moment. It may stay
+    /// after all.
+    pub(super) going: Option<ServingKey>,
 }
 
 pub(super) enum Planned {
@@ -94,6 +107,15 @@ pub(super) fn request_of(model: &ServedModelStatus, run: Option<&Run>) -> ServeM
     }
 }
 
+/// The same, with the last start there as it is recorded.
+fn started_as(scheduler: &RequestScheduler, row: &ServedModelStatus) -> ServeModelRequest {
+    let runs = scheduler.runs();
+    let runs = runs.current().map(Runs::all).unwrap_or_default();
+    let run = (runs.iter())
+        .find(|run| run.model_id == row.model_id && run.config.profile_id == row.profile_id);
+    request_of(row, run)
+}
+
 fn unavailable(reason: impl Into<String>) -> ScheduleRefusal {
     ScheduleRefusal::new(ErrorCode::CapabilityUnavailable, reason)
 }
@@ -105,19 +127,32 @@ enum Named {
     Several,
     /// Somebody started it, or its start is not settled.
     Started(Box<ServedModelStatus>),
-    Library {
-        model_id: String,
-        run: Option<Box<Run>>,
-    },
+    Library(Meant),
 }
 
+/// A model of the library.
+struct Meant {
+    model_id: String,
+    /// How it is started again.
+    start: Option<Box<ServeModelRequest>>,
+    /// It is loaded, and takes nobody, so that it can go for another.
+    leaves: bool,
+}
+
+/// `going`: set to the model that is meant, if it is being unloaded.
 async fn named(
     scheduler: &RequestScheduler,
     state: &AppState,
     policy: &AccessPolicy,
     profiles: &RuntimeProfilesSnapshot,
     asked: Asked<'_>,
+    going: &mut Option<ServingKey>,
 ) -> pumas_library::Result<Named> {
+    let priority = asked
+        .caller
+        .open_record()
+        .map(|record| scheduler.priority_of(record.slot(), asked.caller))
+        .unwrap_or_default();
     let Asked {
         caller,
         operation,
@@ -126,21 +161,54 @@ async fn named(
         ..
     } = asked;
     let may_use = |id: &str| caller.decide(policy, id, operation).is_allowed();
+    let ended = scheduler.core().ended;
     let served = state.api.get_serving_status().await?.snapshot.served_models;
     let mut unsettled = None;
+    let mut leaves = None;
+    let mut is_served = false;
+    *going = None;
     for row in served.into_iter().filter(|row| {
         (row.model_id == model || row.model_alias.as_deref() == Some(model))
             && profile.is_none_or(|profile| row.profile_id.as_str() == profile)
     }) {
         match row.load_state {
-            // It is loaded again the way it was before.
-            ServedModelLoadState::Loaded if scheduler.unloads(&super::key_of(&row)) => {}
-            ServedModelLoadState::Loaded => return Ok(Named::Served),
+            ServedModelLoadState::Loaded => {
+                let key = super::key_of(&row);
+                match scheduler.keeps_out(&key, priority) {
+                    None => is_served = true,
+                    // It takes nobody now.
+                    Some(why) => {
+                        if why == super::KeepsOut::Goes && may_use(&row.model_id) {
+                            *going = Some(key);
+                        }
+                        leaves = Some(row);
+                    }
+                }
+            }
             ServedModelLoadState::Failed if !super::outcome_unknown(&row) => {}
             // It is on its way out, so its next start is a new one.
             ServedModelLoadState::Unloading | ServedModelLoadState::Unloaded => {}
             _ => unsettled = Some(row),
         }
+    }
+    if scheduler.core().ended != ended {
+        // What was read may be from before an unload that ended.
+        return Box::pin(named(scheduler, state, policy, profiles, asked, going)).await;
+    }
+    if is_served {
+        return Ok(Named::Served);
+    }
+    // A loaded model is meant, whatever else ran by that name before. If it
+    // goes, it is loaded again the way it was.
+    if let Some(row) = leaves {
+        return Ok(match may_use(&row.model_id) {
+            true => Named::Library(Meant {
+                model_id: row.model_id.clone(),
+                start: Some(Box::new(started_as(scheduler, &row))),
+                leaves: true,
+            }),
+            false => Named::Nothing,
+        });
     }
     if let Some(row) = unsettled {
         return Ok(match may_use(&row.model_id) {
@@ -148,7 +216,6 @@ async fn named(
             false => Named::Nothing,
         });
     }
-    let library = state.api.model_library();
     let runs: Vec<Run> = scheduler
         .runs()
         .current()
@@ -165,13 +232,13 @@ async fn named(
     let mut found: Vec<(String, Option<Run>)> = Vec::new();
     for run in runs {
         // One of a model that was deleted since is of no use.
-        if library.get_model(&run.model_id).await?.is_some() {
+        if is_in_library(state, &run.model_id).await? {
             found.push((run.model_id.clone(), Some(run)));
         }
     }
     if !found.iter().any(|(id, _)| id == model)
         && may_use(model)
-        && library.get_model(model).await?.is_some()
+        && is_in_library(state, model).await?
     {
         found.push((model.to_owned(), None));
     }
@@ -179,8 +246,17 @@ async fn named(
         0 => Named::Nothing,
         1 => {
             let (model_id, run) = found.remove(0);
-            let run = run.map(Box::new);
-            Named::Library { model_id, run }
+            let start = run.map(|run| {
+                Box::new(ServeModelRequest {
+                    model_id: run.model_id,
+                    config: run.config,
+                })
+            });
+            Named::Library(Meant {
+                model_id,
+                start,
+                leaves: false,
+            })
         }
         _ => Named::Several,
     })
@@ -192,11 +268,23 @@ pub(super) async fn plan(
     state: &AppState,
     settings: &Settings,
     asked: Asked<'_>,
+) -> pumas_library::Result<Plan> {
+    let mut going = None;
+    let planned = plan_now(scheduler, state, settings, asked, &mut going).await?;
+    Ok(Plan { planned, going })
+}
+
+async fn plan_now(
+    scheduler: &RequestScheduler,
+    state: &AppState,
+    settings: &Settings,
+    asked: Asked<'_>,
+    going: &mut Option<ServingKey>,
 ) -> pumas_library::Result<Planned> {
     let Asked { caller, model, .. } = asked;
     let policy = state.api.access_policy()?;
     let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
-    match named(scheduler, state, &policy, &profiles, asked).await? {
+    match named(scheduler, state, &policy, &profiles, asked, going).await? {
         Named::Nothing => Ok(Planned::NotOurs),
         Named::Served => Ok(Planned::Served),
         Named::Several => Ok(Planned::Refused(ScheduleRefusal::new(
@@ -208,14 +296,7 @@ pub(super) async fn plan(
         Named::Started(row) => Ok(match may_not_load(settings, caller, model) {
             Some(refusal) => Planned::Refused(refusal),
             None => {
-                let start = {
-                    let runs = scheduler.runs();
-                    let runs = runs.current().map(Runs::all).unwrap_or_default();
-                    let run = runs.iter().find(|run| {
-                        run.model_id == row.model_id && run.config.profile_id == row.profile_id
-                    });
-                    request_of(&row, run)
-                };
+                let start = started_as(scheduler, &row);
                 Planned::Load(Box::new(Load {
                     plan: load_plan(scheduler, state, &profiles, &start).await,
                     start,
@@ -225,14 +306,17 @@ pub(super) async fn plan(
                 }))
             }
         }),
-        Named::Library { model_id, run } => {
-            let recorded = run.map(|run| ServeModelRequest {
-                model_id: run.model_id,
-                config: run.config,
-            });
-            plan_library(
-                scheduler, state, settings, asked, &profiles, model_id, recorded,
-            )
+        Named::Library(Meant { leaves: true, .. }) if !may_load(settings, caller) => {
+            Ok(Planned::Refused(ScheduleRefusal::new(
+                ErrorCode::AccessDenied,
+                format!("{model} is making way for another model, and this endpoint key may not have it loaded again. The owner of this Pumas can allow it"),
+            )))
+        }
+        Named::Library(meant) => {
+            // One that only makes way may stay after all, so the request waits
+            // for that. Whether it can be loaded is asked again once it is gone.
+            let may_stay = meant.leaves && going.is_none();
+            plan_library(scheduler, state, settings, asked, &profiles, meant, may_stay)
             .await
         }
     }
@@ -286,18 +370,21 @@ async fn plan_library(
     settings: &Settings,
     asked: Asked<'_>,
     profiles: &RuntimeProfilesSnapshot,
-    model_id: String,
-    recorded: Option<ServeModelRequest>,
+    meant: Meant,
+    may_stay: bool,
 ) -> pumas_library::Result<Planned> {
+    let Meant {
+        model_id, start, ..
+    } = meant;
     let Asked { caller, model, .. } = asked;
     let refused = |refusal| Ok(Planned::Refused(refusal));
     if let Some(refusal) = may_not_load(settings, caller, model) {
         return refused(refusal);
     }
-    if cannot_do(
-        &state.api.model_serving_tasks(&model_id).await?,
-        asked.operation,
-    ) {
+    let (api, id) = (state.api.clone(), model_id.clone());
+    let tasks = async move { api.model_serving_tasks(&id).await };
+    let tasks = scheduler.reads().read(Of::Entry(model_id.clone()), tasks);
+    if cannot_do(&tasks.await?, asked.operation) {
         return refused(ScheduleRefusal::new(
             ErrorCode::InvalidRequest,
             format!("{model} is a text model, which does not do this"),
@@ -311,15 +398,20 @@ async fn plan_library(
             ),
         }));
     }
-    if let Some(reason) = state.api.model_files_unavailable(&model_id).await? {
-        return refused(unavailable(format!(
+    let cannot_be_loaded = |reason: String| {
+        refused(unavailable(format!(
             "{model} cannot be loaded: {}",
             told(caller, &reason)
-        )));
+        )))
+    };
+    if !may_stay {
+        if let Some(reason) = files_unavailable(state, &model_id).await? {
+            return cannot_be_loaded(reason);
+        }
     }
-    let profile_is_free = recorded.is_none() && asked.profile.is_none();
-    let request = match recorded {
-        Some(request) => request,
+    let profile_is_free = start.is_none() && asked.profile.is_none();
+    let request = match start {
+        Some(request) => *request,
         None => {
             let profile = asked.profile.map(RuntimeProfileId::parse).transpose();
             let Ok(profile) = profile else {
@@ -327,12 +419,7 @@ async fn plan_library(
             };
             match computed(state, profiles, &model_id, profile.as_ref()).await? {
                 Ok(request) => request,
-                Err(reason) => {
-                    return refused(unavailable(format!(
-                        "{model} cannot be loaded: {}",
-                        told(caller, &reason)
-                    )))
-                }
+                Err(reason) => return cannot_be_loaded(reason),
             }
         }
     };
@@ -345,11 +432,10 @@ async fn plan_library(
             ),
         ));
     }
-    if let Some(reason) = start_refusal(state, &request).await? {
-        return refused(unavailable(format!(
-            "{model} cannot be loaded: {}",
-            told(caller, &reason)
-        )));
+    if !may_stay {
+        if let Some(reason) = start_refusal(state, &request).await? {
+            return cannot_be_loaded(reason);
+        }
     }
     Ok(Planned::Load(Box::new(Load {
         plan: load_plan(scheduler, state, profiles, &request).await,
@@ -370,30 +456,36 @@ async fn computed(
     let served = state.api.get_serving_status().await?.snapshot.served_models;
     // Unloading costs the next request for that model a load, so a profile that
     // another model fills is the last choice.
-    let full = |id: &RuntimeProfileId| {
-        served.iter().any(|row| {
-            row.profile_id == *id
-                && !matches!(
-                    row.load_state,
-                    ServedModelLoadState::Unloaded | ServedModelLoadState::Failed
-                )
-                && takes_whole_profile(&state.provider_registry, profiles, row.provider, id)
-        })
+    let full = served.into_iter().filter(|row| {
+        let id = &row.profile_id;
+        !matches!(
+            row.load_state,
+            ServedModelLoadState::Unloaded | ServedModelLoadState::Failed
+        ) && takes_whole_profile(&state.provider_registry, profiles, row.provider, id)
+    });
+    let full: Vec<_> = full.map(|row| row.profile_id).collect();
+    let (api, model, profile) = (state.api.clone(), model_id.to_owned(), profile.cloned());
+    let choice = async move {
+        let full = |id: &RuntimeProfileId| full.contains(id);
+        api.computed_serving_config(&model, profile.as_ref(), full)
+            .await
     };
-    let choice = state.api.computed_serving_config(model_id, profile, full);
-    Ok(match choice.await? {
-        ProfileChoice::Config(config) => {
-            let request = ServeModelRequest {
-                model_id: model_id.to_owned(),
-                config: *config,
-            };
-            Ok(crate::handlers::request_with_effective_gateway_alias(state, request).await?)
-        }
-        ProfileChoice::None(reason) => Err(reason),
-    })
+    let reads = state.request_scheduler.reads();
+    Ok(
+        match reads.read(Of::Model(model_id.to_owned()), choice).await? {
+            ProfileChoice::Config(config) => {
+                let request = ServeModelRequest {
+                    model_id: model_id.to_owned(),
+                    config: *config,
+                };
+                Ok(crate::handlers::request_with_effective_gateway_alias(state, request).await?)
+            }
+            ProfileChoice::None(reason) => Err(reason),
+        },
+    )
 }
 
-fn answers(
+pub(super) fn answers(
     state: &AppState,
     request: &ServeModelRequest,
     endpoint: Option<OpenAiGatewayEndpoint>,
@@ -408,18 +500,17 @@ fn answers(
 }
 
 /// Another way to load a model whose runtime profile was taken by another one
-/// while the request waited, when there is one.
+/// while requests waited, when there is one.
 pub(super) async fn elsewhere(
     scheduler: &RequestScheduler,
     state: &AppState,
     model_id: &str,
-    endpoint: Option<OpenAiGatewayEndpoint>,
 ) -> pumas_library::Result<Option<(LoadPlan, ServeModelRequest)>> {
     let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
     let Ok(request) = computed(state, &profiles, model_id, None).await? else {
         return Ok(None);
     };
-    if !answers(state, &request, endpoint) || start_refusal(state, &request).await?.is_some() {
+    if start_refusal(state, &request).await?.is_some() {
         return Ok(None);
     }
     let plan = load_plan(scheduler, state, &profiles, &request).await;
@@ -432,10 +523,10 @@ async fn start_refusal(
     state: &AppState,
     request: &ServeModelRequest,
 ) -> pumas_library::Result<Option<String>> {
-    let checked = state
-        .api
-        .validate_model_serving_config(request.clone())
-        .await?;
+    let (api, start) = (state.api.clone(), request.clone());
+    let check = async move { api.validate_model_serving_config(start).await };
+    let of = Of::Model(request.model_id.clone());
+    let checked = state.request_scheduler.reads().read(of, check).await?;
     Ok(checked
         .errors
         .into_iter()
@@ -443,30 +534,62 @@ async fn start_refusal(
         .map(|error| error.message))
 }
 
+async fn is_in_library(state: &AppState, model_id: &str) -> pumas_library::Result<bool> {
+    let (library, model) = (state.api.model_library().clone(), model_id.to_owned());
+    let entry = async move { Ok(library.get_model(&model).await?.is_some()) };
+    let of = Of::Entry(model_id.to_owned());
+    state.request_scheduler.reads().read(of, entry).await
+}
+
+async fn files_unavailable(
+    state: &AppState,
+    model_id: &str,
+) -> pumas_library::Result<Option<String>> {
+    let (api, model) = (state.api.clone(), model_id.to_owned());
+    let check = async move { api.model_files_unavailable(&model).await };
+    let of = Of::Model(model_id.to_owned());
+    state.request_scheduler.reads().read(of, check).await
+}
+
 /// Why the model cannot be loaded like this now, memory aside.
 pub(super) async fn not_loadable(
     state: &AppState,
     request: &ServeModelRequest,
 ) -> pumas_library::Result<Option<String>> {
-    Ok(
-        match state.api.model_files_unavailable(&request.model_id).await? {
-            Some(reason) => Some(reason),
-            None => start_refusal(state, request).await?,
-        },
-    )
+    Ok(match files_unavailable(state, &request.model_id).await? {
+        Some(reason) => Some(reason),
+        None => start_refusal(state, request).await?,
+    })
 }
 
 /// What the model is expected to take, started like this.
-pub(super) async fn needs(state: &AppState, request: &ServeModelRequest) -> Needs {
-    match state.api.estimate_load(request).await {
-        Ok(needs) => Needs {
+async fn needs(
+    scheduler: &RequestScheduler,
+    api: &Arc<PumasApi>,
+    request: &ServeModelRequest,
+) -> Needs {
+    let needs = read_needs(scheduler, api, request).await;
+    needs.unwrap_or_default()
+}
+
+/// The same. None when it cannot be read.
+pub(super) async fn read_needs(
+    scheduler: &RequestScheduler,
+    api: &Arc<PumasApi>,
+    request: &ServeModelRequest,
+) -> Option<Needs> {
+    let (api, start) = (api.clone(), request.clone());
+    let estimate = async move { api.estimate_load(&start).await };
+    let of = Of::Model(request.model_id.clone());
+    match scheduler.reads().read(of, estimate).await {
+        Ok(needs) => Some(Needs {
             gpu: needs.gpu_bytes,
             system: needs.system_bytes,
             spills: needs.spills,
-        },
+        }),
         Err(error) => {
             tracing::warn!(%error, model = %request.model_id, "What a load needs is not known");
-            Needs::default()
+            None
         }
     }
 }
@@ -488,7 +611,7 @@ async fn load_plan(
     });
     LoadPlan {
         key: ServingKey::new(&request.model_id, config.profile_id.as_str()),
-        needs: needs(state, request).await,
+        needs: needs(scheduler, &state.api, request).await,
         takes_whole_profile: takes_whole_profile(
             &state.provider_registry,
             profiles,
@@ -545,15 +668,6 @@ pub(crate) async fn unloaded_models(
     let mut models = Vec::new();
     for run in &runs {
         let model_id = &run.model_id;
-        if state
-            .api
-            .model_library()
-            .get_model(model_id)
-            .await?
-            .is_none()
-        {
-            continue;
-        }
         let alias = run.config.model_alias.as_ref().filter(|alias| {
             // One that means two models names neither.
             let same = |run: &&Run| run.config.model_alias.as_ref() == Some(*alias);
@@ -563,14 +677,30 @@ pub(crate) async fn unloaded_models(
             model_id: model_id.clone(),
             config: run.config.clone(),
         };
-        let unavailable = not_loadable(state, &request).await?;
-        models.push(UnloadedModel {
-            name: alias.unwrap_or(model_id).clone(),
-            profile_id: run.config.profile_id.as_str().to_owned(),
-            provider: run.config.provider,
-            context_size: run.config.context_size,
-            unavailable: unavailable.map(|reason| told(caller, &reason)),
+        models.push(async move {
+            let answer = async {
+                match is_in_library(state, model_id).await? {
+                    true => not_loadable(state, &request).await.map(Some),
+                    false => Ok(None),
+                }
+            };
+            let unavailable = match tokio::time::timeout(SILENT_AFTER, answer).await {
+                Ok(answer) => match answer? {
+                    Some(unavailable) => unavailable,
+                    None => return pumas_library::Result::Ok(None),
+                },
+                Err(_) => Some(NO_ANSWER.to_owned()),
+            };
+            Ok(Some(UnloadedModel {
+                name: alias.unwrap_or(model_id).clone(),
+                profile_id: run.config.profile_id.as_str().to_owned(),
+                provider: run.config.provider,
+                context_size: run.config.context_size,
+                unavailable: unavailable.map(|reason| told(caller, &reason)),
+            }))
         });
     }
-    Ok(models)
+    // Together, so that a drive that hangs holds the list up only once.
+    let models = futures::future::try_join_all(models).await?;
+    Ok(models.into_iter().flatten().collect())
 }

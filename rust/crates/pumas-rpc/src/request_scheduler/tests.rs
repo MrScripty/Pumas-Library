@@ -2,6 +2,7 @@
 //! a llama.cpp router "someone else runs": it loads and answers as a real one
 //! does, when the test lets it.
 
+use super::reads::Of;
 use super::*;
 use crate::access::tests::{chat, one, typed, Pumas};
 use crate::access::unkeyed_tests::catalogue;
@@ -15,12 +16,14 @@ use pumas_library::PumasApi;
 use pumas_scheduler::Decision;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 use tokio::sync::watch;
 
 const ALPHA: &str = "llm/acme/alpha";
 const BETA: &str = "llm/acme/beta";
+/// Only in the library of the tests that add it.
+const GAMMA: &str = "llm/acme/gamma";
 const LIMIT: Duration = Duration::from_secs(20);
 
 async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
@@ -86,6 +89,40 @@ impl Gate {
     }
 }
 
+/// The drives of a test: which reads get no answer, and how many began.
+#[derive(Default)]
+pub(super) struct Drives {
+    hanging: watch::Sender<Vec<Of>>,
+    began: Mutex<HashMap<Of, usize>>,
+    /// How long every read of files takes.
+    takes: Mutex<Duration>,
+}
+
+impl Drives {
+    pub(super) fn begins(&self, of: &Of) {
+        *super::lock(&self.began).entry(of.clone()).or_default() += 1;
+    }
+
+    pub(super) async fn answers(&self, of: &Of) {
+        let takes = *super::lock(&self.takes);
+        if matches!(of, Of::Model(_)) && !takes.is_zero() {
+            tokio::time::sleep(takes).await;
+        }
+        let mut hanging = self.hanging.subscribe();
+        // A test that fails must still end.
+        let answer = hanging.wait_for(|hanging| !hanging.contains(of));
+        let _ = tokio::time::timeout(Duration::from_secs(60), answer).await;
+    }
+
+    pub(super) fn hang(&self, of: &[Of]) {
+        self.hanging.send_replace(of.to_vec());
+    }
+
+    pub(super) fn began(&self, of: &Of) -> usize {
+        super::lock(&self.began).get(of).copied().unwrap_or(0)
+    }
+}
+
 pub(super) type FreeMemory = Box<dyn Fn() -> pumas_scheduler::Memory + Send + Sync>;
 /// What each model takes, as the library says.
 const MIB: u64 = 1 << 20;
@@ -122,7 +159,7 @@ impl Runtime {
                         };
                         json!({"id": id, "status": {"value": value}})
                     };
-                    axum::Json(json!({"data": [row(ALPHA), row(BETA)]})).into_response()
+                    axum::Json(json!({"data": [row(ALPHA), row(BETA), row(GAMMA)]})).into_response()
                 }),
             )
             .route(
@@ -219,18 +256,22 @@ use axum::response::IntoResponse;
 
 /// Two library models that are not loaded, and the profile that can run them.
 async fn library_of(api: &PumasApi, endpoint: &str) {
-    let library = api.model_library();
     for id in [ALPHA, BETA] {
-        let directory = library.library_root().join(id);
-        std::fs::create_dir_all(&directory).unwrap();
-        // A GGUF v3 header with no tensors and no keys.
-        let mut gguf = b"GGUF".to_vec();
-        gguf.extend(3u32.to_le_bytes());
-        gguf.extend([0u8; 16]);
-        std::fs::write(directory.join("model.gguf"), gguf).unwrap();
-        catalogue(library, id, "text-generation");
+        add_model(api, id);
     }
     add_router(api, "router", endpoint).await;
+}
+
+fn add_model(api: &PumasApi, id: &str) {
+    let library = api.model_library();
+    let directory = library.library_root().join(id);
+    std::fs::create_dir_all(&directory).unwrap();
+    // A GGUF v3 header with no tensors and no keys.
+    let mut gguf = b"GGUF".to_vec();
+    gguf.extend(3u32.to_le_bytes());
+    gguf.extend([0u8; 16]);
+    std::fs::write(directory.join("model.gguf"), gguf).unwrap();
+    catalogue(library, id, "text-generation");
 }
 
 /// A runtime profile whose router someone else runs.
@@ -354,7 +395,8 @@ impl Setup {
             };
             let params = json!({"key_id": id, "may_load": true});
             let answer = self.pumas.rpc("set_key_may_load", params).await;
-            assert_eq!(answer["scheduler"]["keys_that_load"], json!([id]));
+            let keys = answer["scheduler"]["keys_that_load"].as_array().unwrap();
+            assert!(keys.contains(&json!(id)));
         }
         key
     }
@@ -399,6 +441,19 @@ impl Setup {
             .await
     }
 
+    /// Until the loaded model takes no more requests of normal priority. Before
+    /// the scheduler has looked, one that comes runs at once.
+    async fn until_it_makes_way(&self, model: &str) {
+        let key = ServingKey::new(model, "router");
+        let scheduler = self.scheduler();
+        soon(async {
+            while !scheduler.holds_back(&key, Priority::Normal) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    }
+
     async fn unload(&self, model: &str) {
         let answer = self.stop(model, "router").await;
         assert_eq!(answer["unloaded"], true, "{answer}");
@@ -424,7 +479,12 @@ fn ok(got: Got) {
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Got {
-    let response = soon(request.send()).await.unwrap();
+    send_within(LIMIT, request).await
+}
+
+async fn send_within(limit: Duration, request: reqwest::RequestBuilder) -> Got {
+    let response = tokio::time::timeout(limit, request.send()).await;
+    let response = response.expect("in time").unwrap();
     let (status, headers) = (response.status(), response.headers().clone());
     let body = response.text().await.unwrap();
     Got(
@@ -1085,20 +1145,14 @@ async fn a_wait_ends_in_time_while_what_is_served_cannot_be_read() {
     setup.pumas.shut_down().await;
 }
 
-/// The last one who waits leaves after its load was decided on and before it
-/// began. The next request still has its model loaded.
-#[test]
-fn a_load_that_nobody_begins_holds_up_nobody() {
-    let root = tempfile::TempDir::new().unwrap();
-    let scheduler = RequestScheduler::open(root.path());
-    let mut core = scheduler.core();
-    let request = || Request {
+fn request_of(model: &str) -> Request {
+    Request {
         caller: pumas_scheduler::Caller {
             who: Who::Owner,
             app: None,
         },
         plan: pumas_scheduler::LoadPlan {
-            key: ServingKey::new(ALPHA, "router"),
+            key: ServingKey::new(model, "router"),
             needs: Needs::default(),
             takes_whole_profile: false,
             usual_time: None,
@@ -1110,7 +1164,18 @@ fn a_load_that_nobody_begins_holds_up_nobody() {
         takes_over: false,
         failed_before: false,
         any_profile: true,
-    };
+        priority: Priority::Normal,
+    }
+}
+
+/// The last one who waits leaves after its load was decided on and before it
+/// began. The next request still has its model loaded.
+#[test]
+fn a_load_that_nobody_begins_holds_up_nobody() {
+    let root = tempfile::TempDir::new().unwrap();
+    let scheduler = RequestScheduler::open(root.path());
+    let mut core = scheduler.core();
+    let request = || request_of(ALPHA);
     for _ in 0..2 {
         let id = core.rules.arrive(0, request()).unwrap();
         core.rules.memory_sampled(Default::default());
@@ -1414,7 +1479,9 @@ async fn a_key_is_told_only_of_its_own_running_requests() {
     let scheduler = setup.pumas.server.request_scheduler.as_ref().unwrap();
     let key = ServingKey::new(ALPHA, "router");
     for caller in [&owner, &laptop, &laptop, &shared] {
-        let runs = scheduler.core().rules.run(key.clone(), who(caller));
+        let its = who(caller).map(|who| pumas_scheduler::Caller { who, app: None });
+        let (now, rules) = (scheduler.now(), &mut scheduler.core().rules);
+        let runs = rules.run(now, &key, its.as_ref(), Priority::Normal);
         assert!(runs.is_some());
     }
     let requests = |caller: &Caller| {
@@ -1587,8 +1654,13 @@ async fn an_unload_is_not_begun_when_something_speaks_against_it_by_then() {
         (
             |scheduler| {
                 let key = ServingKey::new(ALPHA, "router");
-                let who = Some(Who::Key("other".into()));
-                assert!(scheduler.core().rules.run(key, who).is_some());
+                let caller = pumas_scheduler::Caller {
+                    who: Who::Key("other".into()),
+                    app: None,
+                };
+                let (now, rules) = (scheduler.now(), &mut scheduler.core().rules);
+                let runs = rules.run(now, &key, Some(&caller), Priority::Normal);
+                assert!(runs.is_some());
             },
             "wait_expired",
         ),
@@ -2023,6 +2095,170 @@ async fn a_model_that_stays_after_all_answers_those_who_cannot_load_it() {
     setup.pumas.shut_down().await;
 }
 
+/// On, with memory for one model, and where the files of each are.
+async fn with_files() -> (Setup, std::path::PathBuf) {
+    let mut root = std::path::PathBuf::new();
+    let setup = Setup::prepared(async |api| {
+        root = api.model_library().library_root().to_path_buf();
+    })
+    .await;
+    setup.set(json!({"enabled": true})).await;
+    (setup.room_for_one(), root)
+}
+
+/// The model's file is on a drive that is not there.
+fn drive_goes(library: &std::path::Path, model: &str) {
+    let file = library.join(model).join("model.gguf");
+    std::fs::remove_file(&file).unwrap();
+    #[cfg(unix)]
+    {
+        let drive = library.join("no such drive/.pumas-volume/library");
+        std::os::unix::fs::symlink(drive.join(model).join("model.gguf"), file).unwrap();
+    }
+}
+
+fn told_of_the_drive(got: &Got) {
+    assert_eq!(got.code(), "capability_unavailable", "{}", got.2);
+    let reason = got.reason();
+    assert!(reason.contains("cannot be loaded"), "{reason}");
+    if cfg!(unix) {
+        assert!(reason.contains("no such drive"), "{reason}");
+    }
+}
+
+/// The drive of a loaded model goes, before the request for it arrives or while
+/// it waits to have the model loaded again, and the model is being unloaded.
+async fn drive_goes_during_the_unload(idle: bool, stays: bool, queued: bool) {
+    let (setup, library) = with_files().await;
+    ok(send(setup.chat(ALPHA)).await);
+    setup.runtime.lets_unload.send_replace(false);
+    setup.runtime.keeps_loading.send_replace(stays);
+    let other = if idle {
+        let after = |settings: &mut Value| settings["unload_idle_seconds"] = json!(1);
+        setup.settings(after).await;
+        None
+    } else {
+        Some(tokio::spawn(send(setup.chat(BETA))))
+    };
+    soon(async {
+        while setup.runtime.unloads().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    if !queued {
+        drive_goes(&library, ALPHA);
+        // Nobody waits longer than it wants to.
+        let never = send(setup.chat(ALPHA).header(LOAD_HEADER, "never")).await;
+        assert_eq!(never.0, StatusCode::NOT_FOUND, "{}", never.2);
+        told_of_the_drive(&send(setup.chat(ALPHA).header(MAX_WAIT_HEADER, "1")).await);
+    }
+    let asked = tokio::spawn(send(setup.chat(ALPHA)));
+    if queued {
+        setup.until_waiting(1 + usize::from(!idle)).await;
+        drive_goes(&library, ALPHA);
+    } else {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let queue = setup.state().await["queue"].clone();
+        let waiting = queue["waiting"].as_array().unwrap().len();
+        assert_eq!(waiting, usize::from(!idle), "it takes no place");
+    }
+    assert!(!asked.is_finished());
+    setup.runtime.lets_unload.send_replace(true);
+    // Its own time would be ten minutes.
+    let got = soon(asked).await.unwrap();
+    match stays {
+        true => ok(got),
+        false => told_of_the_drive(&got),
+    }
+    if let Some(other) = other {
+        let other = soon(other).await.unwrap();
+        match stays {
+            true => assert_eq!(other.code(), "model_does_not_fit", "{}", other.2),
+            false => ok(other),
+        }
+    }
+    let loads = setup.runtime.loads();
+    assert_eq!(loads.iter().filter(|model| *model == ALPHA).count(), 1);
+    setup.pumas.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_model_that_stays_answers_although_its_drive_is_away() {
+    for idle in [false, true] {
+        for queued in [false, true] {
+            drive_goes_during_the_unload(idle, true, queued).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_went_with_its_drive_away_is_refused_soon() {
+    for idle in [false, true] {
+        for queued in [false, true] {
+            drive_goes_during_the_unload(idle, false, queued).await;
+        }
+    }
+}
+
+/// It is not being unloaded yet, but takes nobody, because it makes way.
+#[tokio::test]
+async fn a_model_that_makes_way_with_its_drive_away_may_stay() {
+    for end in ["stays", "goes", "is stopped by the owner"] {
+        let (setup, library) = with_files().await;
+        setup.runtime.lets_answer.send_replace(false);
+        let first = tokio::spawn(send(setup.chat(ALPHA)));
+        setup
+            .until(|queue| row(queue, ALPHA).is_some_and(|row| row["requests"] == 1))
+            .await;
+        let urgent = setup.chat(BETA).header(PRIORITY_HEADER, "interactive");
+        let urgent = tokio::spawn(send(urgent));
+        setup.until_it_makes_way(ALPHA).await;
+        drive_goes(&library, ALPHA);
+        let asked = tokio::spawn(send(setup.chat(ALPHA)));
+        setup.until_waiting(2).await;
+        match end {
+            // Whoever needed the memory leaves.
+            "stays" => {
+                urgent.abort();
+                setup.until_waiting(0).await;
+            }
+            "goes" => {}
+            _ => setup.unload(ALPHA).await,
+        }
+        setup.runtime.lets_answer.send_replace(true);
+        ok(soon(first).await.unwrap());
+        let got = soon(asked).await.unwrap();
+        match end {
+            "stays" => ok(got),
+            _ => {
+                told_of_the_drive(&got);
+                ok(soon(urgent).await.unwrap());
+            }
+        }
+        setup.pumas.shut_down().await;
+    }
+}
+
+/// Nothing tells of the drive, and the model that is in the way stays in use.
+#[tokio::test]
+async fn nobody_waits_for_a_model_whose_drive_goes_meanwhile() {
+    let (setup, library) = with_files().await;
+    setup.runtime.lets_answer.send_replace(false);
+    let runs = tokio::spawn(send(setup.chat(ALPHA)));
+    setup
+        .until(|queue| row(queue, ALPHA).is_some_and(|row| row["requests"] == 1))
+        .await;
+    let waits = tokio::spawn(send(setup.chat(BETA)));
+    setup.until_waiting(1).await;
+    drive_goes(&library, BETA);
+    told_of_the_drive(&soon(waits).await.unwrap());
+    setup.runtime.lets_answer.send_replace(true);
+    ok(runs.await.unwrap());
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
 /// A profile that is started with the model is a start of the model.
 #[tokio::test]
 async fn a_model_the_owner_starts_with_its_profile_is_the_owners() {
@@ -2064,5 +2300,531 @@ async fn a_model_whose_runtime_restarts_stays_the_schedulers() {
     ok(waits.await.unwrap());
     assert_eq!(setup.runtime.unloads(), [ALPHA, ALPHA], "and not refused");
     drop(state);
+    setup.pumas.shut_down().await;
+}
+
+/// Whoever sends many requests under many names has one turn like the others.
+#[tokio::test]
+async fn turns_go_to_callers_and_not_to_the_apps_they_name() {
+    let setup = Setup::on().await;
+    let greedy = setup.key(&[ALPHA, BETA], true).await;
+    let modest = setup.key(&[ALPHA, BETA], true).await;
+    // It had a turn, under a name that it does not use again.
+    ok(send(
+        setup
+            .chat(ALPHA)
+            .bearer_auth(&greedy)
+            .header("x-pumas-app", "Zero"),
+    )
+    .await);
+    setup.runtime.holds_loads(true);
+    let mut waits = Vec::new();
+    for app in ["One", "Two", "Three"] {
+        let request = setup.chat(BETA).bearer_auth(&greedy);
+        waits.push(tokio::spawn(send(request.header("x-pumas-app", app))));
+        setup.until_waiting(waits.len()).await;
+    }
+    waits.push(tokio::spawn(send(setup.chat(BETA).bearer_auth(&modest))));
+    let queue = setup.until_waiting(4).await;
+    let waiting = queue["waiting"].as_array().unwrap().iter();
+    let apps: Vec<_> = waiting.map(|row| row["app"].as_str()).collect();
+    assert_eq!(apps, [None, Some("One"), Some("Two"), Some("Three")]);
+    setup.runtime.holds_loads(false);
+    for wait in waits {
+        ok(wait.await.unwrap());
+    }
+    setup.pumas.shut_down().await;
+}
+
+/// The owner's leave decides, whatever the key asks for, and also for a request
+/// that waits already.
+#[tokio::test]
+async fn a_key_goes_first_only_while_the_owner_allows_it() {
+    let setup = Setup::on().await;
+    let key = setup.key(&[BETA], true).await;
+    let id = setup.state().await["keys_that_load"][0].clone();
+    let allow = async |may: bool| {
+        let change = json!({"key_id": id, "may_be_interactive": may});
+        let answer = setup.pumas.rpc("set_key_may_be_interactive", change);
+        assert_eq!(answer.await["success"], true);
+    };
+    let callers = |queue: &Value| -> Vec<String> {
+        let waiting = queue["waiting"].as_array().unwrap().iter();
+        waiting
+            .map(|row| {
+                row["caller"]
+                    .as_str()
+                    .unwrap()
+                    .split(':')
+                    .next()
+                    .unwrap()
+                    .into()
+            })
+            .collect()
+    };
+    let urgent = || {
+        let request = setup.chat(BETA).bearer_auth(&key);
+        send(request.header(PRIORITY_HEADER, "interactive"))
+    };
+    setup.runtime.holds_loads(true);
+    let first = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.until_waiting(1).await;
+    let without = tokio::spawn(urgent());
+    let queue = setup.until_waiting(2).await;
+    assert_eq!(callers(&queue), ["owner", "endpoint_key"]);
+    allow(true).await;
+    let with = tokio::spawn(urgent());
+    let queue = setup.until_waiting(3).await;
+    assert_eq!(callers(&queue), ["endpoint_key", "owner", "endpoint_key"]);
+    allow(false).await;
+    let queue = setup.state().await["queue"].clone();
+    assert_eq!(callers(&queue), ["owner", "endpoint_key", "endpoint_key"]);
+    // It counts for new requests only, and the answer names what was used.
+    allow(true).await;
+    setup.runtime.holds_loads(false);
+    ok(first.await.unwrap());
+    for got in [without.await.unwrap(), with.await.unwrap()] {
+        assert_eq!(got.header(PRIORITY_HEADER), Some("normal"));
+        ok(got);
+    }
+    // What nobody uses is not told either.
+    setup.set(json!({"enabled": false})).await;
+    let got = urgent().await;
+    assert_eq!(got.header(PRIORITY_HEADER), None);
+    ok(got);
+    setup.pumas.shut_down().await;
+}
+
+/// One drive gives no answer. That is the business of its own model only, and is
+/// not tried again and again.
+#[tokio::test]
+async fn a_drive_that_hangs_holds_up_only_its_own_model() {
+    let setup = Setup::prepared(async |api| add_model(api, GAMMA)).await;
+    setup.set(json!({"enabled": true})).await;
+    let drives = setup.scheduler().reads().drives.clone();
+    let of = Of::Model(BETA.into());
+    setup.runtime.holds_loads(true);
+    let first = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.runtime.until_asked().await;
+    let began = std::time::Instant::now();
+    let queued = tokio::spawn(send(setup.chat(BETA).header(MAX_WAIT_HEADER, "14")));
+    setup.until_waiting(2).await;
+    // Its first check is over by then.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drives.hang(std::slice::from_ref(&of));
+    let before = drives.began(&of);
+    // It is asked again and gets no answer.
+    soon(async {
+        while drives.began(&of) == before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+
+    // The end of a load is taken in at once.
+    let ended = std::time::Instant::now();
+    setup.runtime.holds_loads(false);
+    ok(soon(first).await.unwrap());
+    assert!(
+        ended.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        ended.elapsed()
+    );
+    // Another model is loaded and answers.
+    ok(soon(send(setup.chat(GAMMA))).await);
+    assert_eq!(setup.runtime.loads(), [ALPHA, GAMMA]);
+    let queue = setup.until_waiting(1).await;
+    let reason = queue["waiting"][0]["reason"].as_str().unwrap();
+    assert!(reason.contains("gets no answer"), "{reason}");
+    // So does the list of models, and a request for the model itself ends in time.
+    let listed = soon(send(setup.request(Method::GET, "/v1/models"))).await;
+    ok(listed);
+    let asked = std::time::Instant::now();
+    let late = soon(send(setup.chat(BETA).header(MAX_WAIT_HEADER, "3"))).await;
+    assert_eq!(late.code(), "wait_expired", "{}", late.2);
+    assert!(
+        (2900..4500).contains(&asked.elapsed().as_millis()),
+        "{:?}",
+        asked.elapsed()
+    );
+    let late = soon(queued).await.unwrap();
+    assert_eq!(late.code(), "wait_expired", "{}", late.2);
+    assert!(
+        (13_900..15_500).contains(&began.elapsed().as_millis()),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(drives.began(&of), before + 1, "however long it lasts");
+
+    // It is as before once the drive answers.
+    drives.hang(&[]);
+    ok(soon(send(setup.chat(BETA))).await);
+    setup.pumas.shut_down().await;
+}
+
+/// A drive that takes its time is no drive that hangs.
+#[tokio::test]
+async fn a_slow_drive_does_not_keep_a_model_from_being_loaded() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    let drives = setup.scheduler().reads().drives.clone();
+    // Each question is two reads, so it is silent for a while.
+    *lock(&drives.takes) = Duration::from_millis(1100);
+    ok(send_within(Duration::from_secs(60), setup.chat(BETA)).await);
+    assert_eq!(setup.runtime.unloads(), [ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+/// The drive hangs just when another model is to be unloaded. That is given up
+/// once, and not tried again and again, and then the other models go on.
+#[tokio::test]
+async fn a_drive_that_hangs_before_an_unload_holds_the_others_up_once() {
+    let setup = Setup::prepared(async |api| add_model(api, GAMMA)).await;
+    setup.set(json!({"enabled": true})).await;
+    let setup = setup.room_for_one();
+    ok(send(setup.chat(ALPHA)).await);
+    let drives = setup.scheduler().reads().drives.clone();
+    let takes = |time| *lock(&drives.takes) = Duration::from_millis(time);
+    // Long enough to see that the check runs.
+    takes(400);
+    let hangs = tokio::spawn(send_within(Duration::from_secs(60), setup.chat(BETA)));
+    let ended = soon(async {
+        loop {
+            {
+                let core = setup.scheduler().core();
+                if core.unloading.is_some() {
+                    return core.ended;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    drives.hang(&[Of::Model(BETA.into())]);
+    takes(0);
+    ok(send_within(Duration::from_secs(30), setup.chat(GAMMA)).await);
+    assert_eq!(setup.runtime.unloads(), [ALPHA]);
+    assert_eq!(setup.runtime.loads(), [ALPHA, GAMMA]);
+    let ended = setup.scheduler().core().ended - ended;
+    assert!(ended <= 3, "given up, unloaded and loaded, not {ended}");
+    drives.hang(&[]);
+    ok(hangs.await.unwrap());
+    setup.pumas.shut_down().await;
+}
+
+/// An answer from before a load ended is asked for anew and refuses nobody.
+#[tokio::test]
+async fn an_answer_from_before_a_load_ended_refuses_nobody() {
+    let (setup, library) = with_files().await;
+    let drives = setup.scheduler().reads().drives.clone();
+    let of = Of::Model(BETA.into());
+    setup.runtime.holds_loads(true);
+    let first = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.runtime.until_asked().await;
+    let queued = tokio::spawn(send(setup.chat(BETA)));
+    setup.until_waiting(2).await;
+    // Its first check is over by then.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drives.hang(std::slice::from_ref(&of));
+    let before = drives.began(&of);
+    let file = library.join(BETA).join("model.gguf");
+    let saved = std::fs::read(&file).unwrap();
+    drive_goes(&library, BETA);
+    soon(async {
+        while drives.began(&of) == before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // It has read by now that they are gone.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    })
+    .await;
+    // It is back before the answer comes.
+    let _ = std::fs::remove_file(&file);
+    std::fs::write(&file, saved).unwrap();
+    setup.runtime.holds_loads(false);
+    ok(soon(first).await.unwrap());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drives.hang(&[]);
+    ok(soon(queued).await.unwrap());
+    setup.pumas.shut_down().await;
+}
+
+/// A scheduler without a driver, to see what one would do. A request waits for a
+/// model whose profile is taken by another one.
+fn without_a_driver() -> (
+    RequestScheduler,
+    pumas_scheduler::RequestId,
+    tokio::sync::oneshot::Receiver<Answer>,
+) {
+    let root = tempfile::TempDir::new().unwrap();
+    let scheduler = RequestScheduler::open(root.path());
+    let key = ServingKey::new(BETA, "router");
+    let (id, answered) = {
+        let mut core = scheduler.core();
+        let mut request = request_of(BETA);
+        request.plan.takes_whole_profile = true;
+        let id = core.rules.arrive(0, request).unwrap();
+        let taken = pumas_scheduler::LoadedModel {
+            key: ServingKey::new(ALPHA, "router"),
+            takes_whole_profile: true,
+            holds: Needs::default(),
+        };
+        core.rules.observe(
+            0,
+            pumas_scheduler::Observation {
+                loaded: vec![taken],
+                ..Default::default()
+            },
+        );
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let start = serde_json::from_value(json!({"model_id": BETA, "config": {
+            "provider": "llama_cpp", "profile_id": "router", "device_mode": "cpu",
+            "keep_loaded": true}}));
+        core.waiters.insert(
+            id,
+            Waiter {
+                who: Who::Owner,
+                operation: Vec::new(),
+                group: None,
+                key,
+                start: start.unwrap(),
+                profile_is_free: true,
+                endpoint: None,
+                loaded: false,
+                priority: Priority::Normal,
+                answer,
+            },
+        );
+        (id, answered)
+    };
+    (scheduler, id, answered)
+}
+
+/// The same for another way to load a model, once another one took the runtime
+/// profile that Pumas chose.
+#[tokio::test]
+async fn another_way_to_load_a_model_is_looked_for_once_while_its_drive_hangs() {
+    let setup = Setup::on().await;
+    let state = lock(&setup.scheduler().0.state).upgrade().unwrap();
+    let drives = setup.scheduler().reads().drives.clone();
+    let of = Of::Model(BETA.into());
+    drives.hang(std::slice::from_ref(&of));
+    let (scheduler, id, _answered) = without_a_driver();
+    let free = pumas_scheduler::Memory::default();
+    let waits_for = || {
+        let status = scheduler.core().rules.status(scheduler.now());
+        status.waiting[0].waiting_for.clone()
+    };
+    let mut questions = super::driver::Questions::default();
+    for _ in 0..3 {
+        // However often it is due.
+        questions.next = 0;
+        questions.go_on(&scheduler, &state);
+        {
+            let mut core = scheduler.core();
+            core.rules.memory_sampled(free);
+            let now = scheduler.now();
+            assert_eq!(core.rules.decide(now), [], "it is not known yet");
+        }
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+    }
+    questions.go_on(&scheduler, &state);
+    assert_eq!(waits_for(), WaitingFor::NoAnswer);
+    assert_eq!(drives.began(&of), 1, "one read, for both questions");
+    drives.hang(&[]);
+    for _ in 0..2 {
+        let reply = soon(questions.running.join_next()).await.unwrap().unwrap();
+        questions.answered(&state, &scheduler, reply);
+    }
+    questions.go_on(&scheduler, &state);
+    assert_ne!(waits_for(), WaitingFor::NoAnswer);
+    assert!(scheduler.core().waiters.contains_key(&id));
+    drop(state);
+    setup.pumas.shut_down().await;
+}
+
+/// The only profile for a model is taken. That is the answer, and it is not asked
+/// again at once, or nothing would ever be unloaded for the model.
+#[tokio::test]
+async fn that_there_is_no_other_way_to_load_a_model_is_an_answer() {
+    use super::driver::{Question, Questions, Reply};
+    let setup = Setup::on().await;
+    let state = lock(&setup.scheduler().0.state).upgrade().unwrap();
+    setup
+        .scheduler()
+        .reads()
+        .drives
+        .hang(&[Of::Model(BETA.into())]);
+    let (scheduler, id, _answered) = without_a_driver();
+    let mut questions = Questions::default();
+    questions.go_on(&scheduler, &state);
+    assert_eq!(
+        questions.running.len(),
+        2,
+        "that, and whether it can be loaded"
+    );
+    let (key, start, round) = {
+        let core = scheduler.core();
+        let waiter = &core.waiters[&id];
+        (waiter.key.clone(), waiter.start.clone(), core.round)
+    };
+    let mut plan = request_of(BETA).plan;
+    (plan.key, plan.takes_whole_profile) = (key.clone(), true);
+    let same = Reply::Elsewhere(Some(Box::new((plan, start))));
+    let replies = [
+        (Question::Elsewhere(key.clone()), round, same),
+        (Question::Loadable(key), round, Reply::Loadable(None)),
+    ];
+    for reply in replies {
+        questions.answered(&state, &scheduler, reply);
+    }
+    questions.go_on(&scheduler, &state);
+    assert_eq!(questions.running.len(), 2, "nothing is asked again");
+    assert_eq!(scheduler.core().rules.crowded_out(), [id]);
+    drop(state);
+    setup.scheduler().reads().drives.hang(&[]);
+    setup.pumas.shut_down().await;
+}
+
+/// A graphics driver that hangs is asked once, and then the runtime decides
+/// whether a model fits.
+#[tokio::test]
+async fn a_graphics_driver_that_hangs_is_waited_for_once() {
+    let setup = Setup::on().await;
+    let drives = setup.scheduler().reads().drives.clone();
+    drives.hang(&[Of::Memory]);
+    let asked = std::time::Instant::now();
+    ok(soon(send(setup.chat(ALPHA))).await);
+    let once = asked.elapsed();
+    assert!(once >= Duration::from_secs(9), "{once:?}");
+    let asked = std::time::Instant::now();
+    ok(soon(send(setup.chat(BETA))).await);
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(drives.began(&Of::Memory), 1);
+    drives.hang(&[]);
+    setup.pumas.shut_down().await;
+}
+
+/// The same for what the owner started and Pumas may unload.
+#[tokio::test]
+async fn nothing_that_hangs_is_read_twice() {
+    let setup = Setup::with_room_for_one().await;
+    // These run elsewhere, where they cannot be unloaded.
+    for other in ["llm/acme/writer", "embedding/acme/vectors"] {
+        let pin = json!({"model_id": other, "pinned": true});
+        setup.pumas.rpc("set_model_pinned", pin).await;
+    }
+    setup
+        .settings(|settings| settings["unload_all"] = json!(true))
+        .await;
+    assert_eq!(setup.start(ALPHA, "router").await["loaded"], true);
+    let drives = setup.scheduler().reads().drives.clone();
+    let of = Of::Model(ALPHA.into());
+    drives.hang(std::slice::from_ref(&of));
+    let before = drives.began(&of);
+    // What it holds is not known, so nothing is refused for want of memory yet.
+    let waits = tokio::spawn(send(setup.chat(BETA).header(MAX_WAIT_HEADER, "4")));
+    setup.until_waiting(1).await;
+    // Others go on: this one is loaded.
+    ok(soon(send(setup.chat(ALPHA))).await);
+    let got = soon(waits).await.unwrap();
+    assert_eq!(got.code(), "wait_expired", "{}", got.2);
+    assert_eq!(drives.began(&of), before + 1);
+    drives.hang(&[]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Known now, it is not read again for each look.
+    let known = drives.began(&of);
+    for _ in 0..5 {
+        setup.state().await;
+    }
+    assert_eq!(drives.began(&of), known);
+    ok(soon(send(setup.chat(BETA))).await);
+    assert_eq!(setup.runtime.unloads(), [ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+/// Its name means the loaded model, also while that takes nobody, and not
+/// another one that went by it before.
+#[tokio::test]
+async fn a_name_means_the_loaded_model_while_it_makes_way() {
+    let setup = Setup::with_room_for_one().await;
+    let quick = |model: &str| {
+        let config = json!({"provider": "llama_cpp", "profile_id": "router",
+            "device_mode": "cpu", "keep_loaded": true, "model_alias": "quick"});
+        json!({"model_id": model, "config": config})
+    };
+    let ran = async |model: &str| {
+        let run = serde_json::from_value(quick(model)).unwrap();
+        let scheduler = setup.scheduler();
+        scheduler.record_run(run, Duration::from_secs(1)).await;
+    };
+    ran(ALPHA).await;
+    ok(send(setup.chat("quick")).await);
+    ran("llm/acme/writer").await;
+    // How it was started is forgotten too.
+    let forget = json!({"model_id": ALPHA, "profile_id": "router"});
+    setup.pumas.rpc("forget_model_run", forget).await;
+    setup.runtime.lets_answer.send_replace(false);
+    let first = tokio::spawn(send(setup.chat("quick")));
+    setup
+        .until(|queue| row(queue, ALPHA).is_some_and(|row| row["requests"] == 1))
+        .await;
+    let urgent = setup.chat(BETA).header(PRIORITY_HEADER, "interactive");
+    let urgent = tokio::spawn(send(urgent));
+    setup.until_it_makes_way(ALPHA).await;
+    let named = tokio::spawn(send(setup.chat("quick")));
+    let queue = setup.until_waiting(2).await;
+    assert_eq!(queue["waiting"][1]["model_id"], ALPHA);
+    setup.runtime.lets_answer.send_replace(true);
+    for got in [first, urgent, named] {
+        ok(got.await.unwrap());
+    }
+    assert_eq!(setup.runtime.loads(), [ALPHA, BETA, ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+/// The model in use makes way for the one that matters more, and then for
+/// whom it held back.
+#[tokio::test]
+async fn a_request_that_matters_more_gets_its_model_first() {
+    let setup = Setup::with_room_for_one().await;
+    let key = setup.key(&[ALPHA, BETA], true).await;
+    setup.runtime.lets_answer.send_replace(false);
+    let first = tokio::spawn(send(setup.chat(ALPHA)));
+    let in_use = |queue: &Value| {
+        let rows = queue["loaded"].as_array().unwrap();
+        (rows.iter()).any(|row| row["model_id"] == ALPHA && row["requests"] == 1)
+    };
+    setup.until(in_use).await;
+    let urgent = setup.chat(BETA).header(PRIORITY_HEADER, "interactive");
+    let urgent = tokio::spawn(send(urgent));
+    setup.until_it_makes_way(ALPHA).await;
+    let normal = setup.chat(ALPHA).bearer_auth(&key);
+    let normal = normal.header(PRIORITY_HEADER, "interactive");
+    let normal = tokio::spawn(send(normal));
+    let queue = setup.until_waiting(2).await;
+    assert_eq!(queue["waiting"][0]["model_id"], BETA);
+    assert_eq!(queue["waiting"][0]["priority"], "interactive");
+    // A key does not go first without the owner's leave.
+    assert_eq!(queue["waiting"][1]["priority"], "normal");
+    let reason = queue["waiting"][1]["reason"].as_str().unwrap();
+    assert_eq!(reason, format!("its model makes way for {BETA} first"));
+    let other = setup.key(&[ALPHA], false).await;
+    let refused = send(setup.chat(ALPHA).bearer_auth(&other)).await;
+    assert_eq!(refused.code(), "access_denied", "{}", refused.2);
+    let reason = refused.reason();
+    assert!(reason.contains("making way for another model"), "{reason}");
+    setup.runtime.lets_answer.send_replace(true);
+    ok(first.await.unwrap());
+    let (urgent, normal) = (urgent.await.unwrap(), normal.await.unwrap());
+    assert_eq!(urgent.header(PRIORITY_HEADER), Some("interactive"));
+    assert_eq!(normal.header(PRIORITY_HEADER), Some("normal"));
+    ok(urgent);
+    ok(normal);
+    assert_eq!(setup.runtime.loads(), [ALPHA, BETA, ALPHA]);
     setup.pumas.shut_down().await;
 }

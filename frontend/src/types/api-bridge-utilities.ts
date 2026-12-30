@@ -182,6 +182,8 @@ export interface DesktopBridgeUtilityAPI {
   get_request_scheduler(): Promise<RequestSchedulerResponse>;
   /** Each field present replaces that setting. */
   set_request_scheduler(change: SetRequestSchedulerRequest): Promise<RequestSchedulerResponse>;
+  /** Whether requests with an endpoint key may go first when they ask for it. */
+  set_key_may_be_interactive(keyId: string, may: boolean): Promise<RequestSchedulerResponse>;
   /** Whether requests with an endpoint key may have models loaded. */
   set_key_may_load(keyId: string, mayLoad: boolean): Promise<RequestSchedulerResponse>;
   cancel_waiting_request(id: number): Promise<RequestSchedulerResponse>;

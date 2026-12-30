@@ -311,6 +311,7 @@ has the headers, refusals and routes for clients. The owner's side is JSON-RPC:
 - `set_request_scheduler`: `enabled`, and `settings` (longest wait, requests that
   may wait, memory to keep free).
 - `set_key_may_load`: whether requests with an endpoint key may cause loads.
+- `set_key_may_be_interactive`: whether they may go ahead of normal ones.
 - `cancel_waiting_request` and `forget_model_run`.
 
 Settings are in `request_scheduler.json` and the runs in `model_runs.json`, in the

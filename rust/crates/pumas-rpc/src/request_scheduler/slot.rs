@@ -153,6 +153,8 @@ struct State {
     refusal: Option<ScheduleRefusal>,
     /// Until when it may wait for the end of an unload.
     stays_until: Option<Millis>,
+    /// When it first asked to go to its cloud provider.
+    arrived: Option<Millis>,
     /// The priority it has, once it was used.
     priority: Option<Priority>,
 }
@@ -193,6 +195,11 @@ impl Slot {
         *self.state().stays_until.get_or_insert(at_most)
     }
 
+    /// What the request has, or had, a turn as.
+    pub(super) fn turn(&self) -> Option<RequestId> {
+        self.state().turn.as_ref().map(|turn| turn.id)
+    }
+
     pub(super) fn has_waited(&self) -> bool {
         self.state().waited.is_some()
     }
@@ -222,6 +229,16 @@ impl Slot {
             turn.key = serving.clone();
         }
         state.admitted = Some(serving);
+    }
+
+    /// When it first arrived, `now` if that is this moment.
+    pub(super) fn arrived_at(&self, now: Millis) -> Millis {
+        *self.state().arrived.get_or_insert(now)
+    }
+
+    /// Its cloud provider can have it, after it waited so long in all.
+    pub(super) fn waited_for_cloud(&self, waited: Millis) {
+        self.state().waited = Some((waited, false));
     }
 
     /// The serving the request waited for. It may go by another name than the

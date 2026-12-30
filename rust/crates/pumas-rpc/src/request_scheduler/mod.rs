@@ -8,6 +8,7 @@
 //! and only one that would be refused because its model is not loaded comes
 //! here.
 
+mod cloud;
 mod driver;
 mod plan;
 mod reads;
@@ -32,7 +33,7 @@ use crate::access::Caller;
 use crate::contract::model_operations::ErrorCode;
 use crate::contract::{
     LoadedModel, LoadingModel, ModelChange, ModelChangeKind, ModelLease, ModelRun, Protection,
-    RequestSchedulerSettings, RequestSchedulerState, SchedulerQueue, UnloadingModel,
+    ProviderQueue, RequestSchedulerSettings, RequestSchedulerState, SchedulerQueue, UnloadingModel,
     WaitingRequest,
 };
 use crate::handlers::{ask_router, RouterWord};
@@ -127,6 +128,9 @@ struct Waiter {
 pub(crate) struct Core {
     rules: Scheduler,
     waiters: HashMap<RequestId, Waiter>,
+    cloud_waiters: HashMap<RequestId, cloud::CloudWaiter>,
+    /// The names of the cloud providers that requests went to, by id.
+    provider_names: HashMap<String, String>,
     /// The model the driver loads now.
     loading: Option<ServingKey>,
     /// The process of each runtime profile when it was last looked at.
@@ -186,6 +190,9 @@ impl Core {
     fn lower_priority(&mut self, who: &Who, at_most: Priority) {
         self.rules.lower_priority(who, at_most);
         for waiter in self.waiters.values_mut().filter(|it| it.who == *who) {
+            waiter.priority = waiter.priority.min(at_most);
+        }
+        for waiter in self.cloud_waiters.values_mut().filter(|it| it.who == *who) {
             waiter.priority = waiter.priority.min(at_most);
         }
     }
@@ -317,6 +324,7 @@ fn refusal_for(
         RefusalCode::ModelDoesNotFit => ErrorCode::ModelDoesNotFit,
         RefusalCode::LoadFailed => ErrorCode::LoadFailed,
         RefusalCode::LoadOutcomeUnknown => ErrorCode::LoadOutcomeUnknown,
+        RefusalCode::RateLimited => ErrorCode::RateLimited,
         RefusalCode::NotLoadable | RefusalCode::NotLoaded => ErrorCode::CapabilityUnavailable,
     };
     let sees = |model: &str| sees(caller, policy, model);
@@ -356,6 +364,8 @@ impl RequestScheduler {
             core: Mutex::new(Core {
                 rules,
                 waiters: HashMap::new(),
+                cloud_waiters: HashMap::new(),
+                provider_names: HashMap::new(),
                 loading: None,
                 processes: HashMap::new(),
                 left_unknown: HashMap::new(),
@@ -476,6 +486,14 @@ impl RequestScheduler {
         }
     }
 
+    /// Have a request that waits with this priority wait with what its caller
+    /// may have now.
+    fn lower_if_not_allowed(&self, slot: &Slot, caller: &Caller, priority: Priority) {
+        if let Some(who) = who(caller).filter(|_| self.priority_of(slot, caller) < priority) {
+            self.core().lower_priority(&who, Priority::Normal);
+        }
+    }
+
     /// What is served changed, and nobody else tells of it.
     pub(crate) fn look_again(&self) {
         self.0.changed.notify_one();
@@ -486,7 +504,9 @@ impl RequestScheduler {
         let now = self.now();
         let mut core = self.core();
         core.waiters.remove(&id);
+        core.cloud_waiters.remove(&id);
         core.rules.leave(now, id);
+        core.cloud_goes_on(now);
         drop(core);
         self.0.changed.notify_one();
     }
@@ -582,7 +602,6 @@ impl RequestScheduler {
             .then(|| state.owner_activity.enter());
         let policy = state.api.access_policy().ok();
         let key = plan.key.clone();
-        let its = who.clone();
         let request = Request {
             caller: pumas_scheduler::Caller {
                 who: who.clone(),
@@ -636,9 +655,7 @@ impl RequestScheduler {
         }
         // The owner can have taken the leave to go first away while the request
         // was planned, when it did not wait yet.
-        if self.priority_of(slot, asked.caller) < priority {
-            self.core().lower_priority(&its, Priority::Normal);
-        }
+        self.lower_if_not_allowed(slot, asked.caller, priority);
         self.0.changed.notify_one();
 
         let gone = async {
@@ -687,21 +704,24 @@ impl RequestScheduler {
     pub(crate) fn cancel(&self, id: RequestId, caller: &Caller) -> bool {
         let now = self.now();
         let mut core = self.core();
-        let its_own = core
-            .waiters
-            .get(&id)
-            .is_some_and(|waiter| caller.is_owner() || who(caller).as_ref() == Some(&waiter.who));
-        let Some(waiter) = its_own.then(|| core.waiters.remove(&id)).flatten() else {
+        let its_own = |of: &Who| caller.is_owner() || who(caller).as_ref() == Some(of);
+        let local = core.waiters.get(&id).is_some_and(|it| its_own(&it.who));
+        let cloud = core.cloud_waiters.get(&id);
+        let cloud = cloud.is_some_and(|it| its_own(&it.who));
+        let answer = match (local, cloud) {
+            (true, _) => core.waiters.remove(&id).map(|waiter| waiter.answer),
+            (_, true) => core.cloud_waiters.remove(&id).map(|waiter| waiter.answer),
+            _ => None,
+        };
+        let Some(answer) = answer else {
             return false;
         };
         core.rules.leave(now, id);
         drop(core);
-        let _ = waiter
-            .answer
-            .send(Answer::Cancelled(match caller.is_owner() {
-                true => "the owner of this Pumas cancelled the request while it waited",
-                false => "the request was cancelled while it waited",
-            }));
+        let _ = answer.send(Answer::Cancelled(match caller.is_owner() {
+            true => "the owner of this Pumas cancelled the request while it waited",
+            false => "the request was cancelled while it waited",
+        }));
         self.0.changed.notify_one();
         true
     }
@@ -710,10 +730,21 @@ impl RequestScheduler {
         let now = self.now();
         let mut core = self.core();
         core.closed |= close;
-        for (id, waiter) in std::mem::take(&mut core.waiters) {
+        let local = std::mem::take(&mut core.waiters).into_iter();
+        let cloud = std::mem::take(&mut core.cloud_waiters).into_iter();
+        let answers = local
+            .map(|(id, waiter)| (id, waiter.answer))
+            .chain(cloud.map(|(id, waiter)| (id, waiter.answer)));
+        for (id, answer) in answers {
             core.rules.leave(now, id);
-            let _ = waiter.answer.send(Answer::Cancelled(reason));
+            let _ = answer.send(Answer::Cancelled(reason));
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owners_queue(&self) -> SchedulerQueue {
+        let core = self.core();
+        self.queue(&core, &core.rules, &Caller::owner(), None)
     }
 
     /// The queue as `caller` may see it: the owner all of it, a key its own
@@ -731,6 +762,7 @@ impl RequestScheduler {
             true => key.model.clone(),
             false => "another model".to_owned(),
         };
+        let provider_name = |id: String| core.provider_names.get(&id).cloned().unwrap_or(id);
         let unload_reason = |reason: &UnloadReason| match reason {
             UnloadReason::MakesRoomFor(key) => format!("it makes room for {}", name(key)),
             UnloadReason::Idle => "no request used it for a while".to_owned(),
@@ -750,7 +782,10 @@ impl RequestScheduler {
                     group: core
                         .waiters
                         .get(&waiting.id)
-                        .and_then(|waiter| waiter.group.clone()),
+                        .map(|waiter| &waiter.group)
+                        .or_else(|| Some(&core.cloud_waiters.get(&waiting.id)?.group))
+                        .cloned()
+                        .flatten(),
                     model_id: waiting.key.model,
                     profile_id: waiting.key.profile,
                     waited_ms: waiting.waited,
@@ -778,6 +813,23 @@ impl RequestScheduler {
                         }
                         WaitingFor::NoAnswer => {
                             format!("whether its model can be loaded gets no answer; {NO_ANSWER}")
+                        }
+                        WaitingFor::ProviderOpens { provider, left } => format!(
+                            "{} asked Pumas to wait for {} s more",
+                            provider_name(provider),
+                            left.div_ceil(1000)
+                        ),
+                        WaitingFor::ProviderLimit { provider, limit } => {
+                            // How much is asked of it is the owner's to know.
+                            let run = match caller.is_owner().then_some(limit) {
+                                Some(1) => "1 request runs".to_owned(),
+                                Some(limit) => format!("{limit} requests run"),
+                                None => "requests run".to_owned(),
+                            };
+                            format!("{run} at {}, as many as may", provider_name(provider))
+                        }
+                        WaitingFor::Money => {
+                            "running requests hold what is left of a budget".to_owned()
                         }
                         WaitingFor::ItsTurn => "it is next".to_owned(),
                     },
@@ -826,6 +878,16 @@ impl RequestScheduler {
                 .into_iter()
                 .filter(|(_, lease)| its_own(&lease.caller))
                 .map(|(id, lease)| self.lease_shown(id, lease))
+                .collect(),
+            // How much is asked of a provider is the owner's to know.
+            providers: (status.providers.into_iter())
+                .filter(|_| caller.is_owner())
+                .map(|provider| ProviderQueue {
+                    provider_id: provider.provider,
+                    running: provider.running as u32,
+                    limit: provider.limit.map(|limit| limit as u32),
+                    closed_ms: provider.closed_for,
+                })
                 .collect(),
             changes: core
                 .changes
@@ -959,6 +1021,8 @@ impl RequestScheduler {
                 Who::Owner => true,
                 Who::Key(key) => may_load.as_ref().is_some_and(|keys| keys.contains(key)),
             });
+            // A limit may have gone.
+            core.cloud_goes_on(self.now());
             drop(core);
             settings
         };

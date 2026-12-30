@@ -228,6 +228,11 @@ pub(crate) trait Adapter: Send + Sync {
     fn signs_tool_calls(&self) -> bool {
         false
     }
+    /// Whether the provider can keep a prompt that nobody asked it to keep, and
+    /// charge for that.
+    fn unasked_cache_writes(&self) -> CacheWrites {
+        CacheWrites::None
+    }
     /// `Err` is why the request cannot be sent, for its caller.
     fn call(&self, asked: Asked<'_>) -> Result<Call, String>;
     fn answer(

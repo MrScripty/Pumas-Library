@@ -1,3 +1,4 @@
+use crate::cloud::Cloud;
 use crate::order::History;
 use crate::outlook::{Next, Outlook};
 use crate::request::{
@@ -15,8 +16,10 @@ pub struct Settings {
     pub max_wait: Millis,
     /// How many requests may wait at once.
     pub places: usize,
-    /// How many of them one caller may have.
+    /// How many of them one endpoint key may have.
     pub places_per_caller: usize,
+    /// How many of them the owner may have.
+    pub places_of_owner: usize,
     /// The same for requests from the network, which count in both.
     pub network_places: usize,
     pub network_places_per_caller: usize,
@@ -32,6 +35,9 @@ pub struct Settings {
     pub longest_lease: Millis,
     /// How many requests may go ahead of one that needs a loaded model to go.
     pub may_go_ahead: u32,
+    /// How many requests may run at once at a cloud provider, by its id. None is
+    /// said for one without a limit.
+    pub provider_limits: BTreeMap<String, usize>,
 }
 
 /// A model that runs now.
@@ -133,7 +139,7 @@ impl Loading {
 pub(crate) const LOOK_AGAIN: Millis = 500;
 
 /// The least a client is told to wait before it asks again.
-const SOON: Millis = 1000;
+pub(crate) const SOON: Millis = 1000;
 
 /// A clone answers what the scheduler would show or decide, without changing it.
 #[derive(Debug, Clone)]
@@ -168,6 +174,7 @@ pub struct Scheduler {
     /// then.
     pub(crate) in_use_until: BTreeMap<ServingKey, Millis>,
     pub(crate) history: History,
+    pub(crate) cloud: Cloud,
     /// The loaded models that have to go for each model that waits, while one of
     /// them is in use or expects more requests.
     pub(crate) held_up: BTreeMap<ServingKey, Vec<ServingKey>>,
@@ -201,6 +208,7 @@ impl Scheduler {
             start_ended: 0,
             in_use_until: BTreeMap::new(),
             history: History::default(),
+            cloud: Cloud::default(),
             held_up: BTreeMap::new(),
             settles_at: None,
             look_again: None,
@@ -222,7 +230,7 @@ impl Scheduler {
         self.last_id
     }
 
-    fn next_id(&mut self) -> RequestId {
+    pub(crate) fn next_id(&mut self) -> RequestId {
         RequestId(self.next_number())
     }
 
@@ -249,40 +257,8 @@ impl Scheduler {
     /// A request for a model that is not loaded. It waits, unless there is no
     /// place for it.
     pub fn arrive(&mut self, now: Millis, request: Request) -> Result<RequestId, Refusal> {
-        let max_wait = request.max_wait.map_or(self.settings.max_wait, |own| {
-            own.min(self.settings.max_wait)
-        });
-        let deadline = request.arrived.saturating_add(max_wait);
-        let its_own = |other: &&Waiting| other.request.caller.who == request.caller.who;
-        let from_network = |other: &&Waiting| other.request.from_network;
-        let waiting = self.waiting.iter();
-        let mut counts = vec![(
-            waiting.clone().count(),
-            self.settings.places,
-            waiting.clone().filter(its_own).count(),
-            self.settings.places_per_caller,
-        )];
-        if request.from_network {
-            let waiting = waiting.filter(from_network);
-            counts.push((
-                waiting.clone().count(),
-                self.settings.network_places,
-                waiting.filter(its_own).count(),
-                self.settings.network_places_per_caller,
-            ));
-        }
-        let full = counts
-            .into_iter()
-            .find_map(|(waiting, places, own, per_caller)| {
-                if waiting >= places {
-                    Some(Why::NoPlace { waiting })
-                } else if own >= per_caller {
-                    Some(Why::NoPlaceForCaller { waiting: own })
-                } else {
-                    None
-                }
-            });
-        if let Some(why) = full {
+        let deadline = self.deadline(request.arrived, request.max_wait);
+        if let Some(why) = self.no_place(&request.caller.who, request.from_network) {
             let again = self.soon(now);
             return Err(Refusal::new(RefusalCode::QueueFull, why).retry_after(again));
         }
@@ -303,6 +279,47 @@ impl Scheduler {
         Ok(id)
     }
 
+    /// Until when a request may wait.
+    pub(crate) fn deadline(&self, arrived: Millis, own: Option<Millis>) -> Millis {
+        let longest = self.settings.max_wait;
+        arrived.saturating_add(own.map_or(longest, |own| own.min(longest)))
+    }
+
+    /// Why there is no place for one more request to wait, for a local model or
+    /// a cloud one: they share the places.
+    pub(crate) fn no_place(&self, who: &Who, from_network: bool) -> Option<Why> {
+        let settings = &self.settings;
+        let local = self.waiting.iter().map(|waiting| {
+            let request = &waiting.request;
+            (&request.caller.who, request.from_network)
+        });
+        let waiting = local.chain(self.cloud.who_waits());
+        let full = |places, per_caller, only_network: bool| {
+            let counted = waiting
+                .clone()
+                .filter(|(_, network)| *network || !only_network);
+            let own = counted.clone().filter(|(other, _)| *other == who).count();
+            let waiting = counted.count();
+            if waiting >= places {
+                Some(Why::NoPlace { waiting })
+            } else if own >= per_caller {
+                Some(Why::NoPlaceForCaller { waiting: own })
+            } else {
+                None
+            }
+        };
+        let per_caller = match who {
+            Who::Owner => settings.places_of_owner,
+            Who::Key(_) => settings.places_per_caller,
+        };
+        full(settings.places, per_caller, false).or_else(|| {
+            let per_caller = settings.network_places_per_caller;
+            from_network
+                .then(|| full(settings.network_places, per_caller, true))
+                .flatten()
+        })
+    }
+
     /// The request ended, or its caller left. A load that runs for it goes on.
     pub fn leave(&mut self, now: Millis, id: RequestId) {
         if let Some(Running { key, .. }) = self.running.remove(&id) {
@@ -310,6 +327,7 @@ impl Scheduler {
             self.history.ended(now, key);
         }
         self.waiting.retain(|waiting| waiting.id != id);
+        self.cloud.leave(id);
     }
 
     /// What is served now. The looks have to be told in the order they were
@@ -317,7 +335,11 @@ impl Scheduler {
     /// older one would take back what is known since.
     pub fn observe(&mut self, now: Millis, observed: Observation) {
         let stays = |key: &ServingKey| {
-            observed.loaded.iter().any(|model| model.key == *key) || observed.loading.contains(key)
+            observed.loaded.iter().any(|model| model.key == *key)
+                || observed.loading.contains(key)
+                // It can stay after all.
+                || observed.unloading.contains(key)
+                || observed.uncertain.contains(key)
         };
         self.ours.retain(|key, _| stays(key));
         self.last_used.retain(|key, _| stays(key));
@@ -459,7 +481,9 @@ impl Scheduler {
     pub fn decide(&mut self, now: Millis) -> Vec<Decision> {
         let mut decisions = self.refuse_late(now);
         let longest = self.settings.max_wait;
-        self.history.forget_before(now.saturating_sub(longest));
+        self.history
+            .served
+            .forget_before(now.saturating_sub(longest));
         self.admit_loaded(now, &mut decisions);
         self.refuse_uncertain(&mut decisions);
         self.refuse_joined(&mut decisions);
@@ -726,6 +750,7 @@ impl Scheduler {
         for request in waiting.filter(|request| request.caller.who == *who) {
             request.priority = request.priority.min(at_most);
         }
+        self.cloud.lower_priority(who, at_most);
     }
 
     /// The requests whose runtime profile is taken by another model.

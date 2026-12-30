@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, SubsecRound, Utc};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -507,6 +507,15 @@ pub(super) struct KeyPlace {
 
 pub(super) fn time_text(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// When a provider can be asked again, never before the time it said.
+pub(super) fn retry_text(time: DateTime<Utc>) -> String {
+    let whole = time.trunc_subsecs(0);
+    time_text(match whole < time {
+        true => whole + chrono::TimeDelta::seconds(1),
+        false => whole,
+    })
 }
 
 pub(super) fn now_text() -> String {
@@ -1742,7 +1751,7 @@ fn status_of(manifest: &RemoteProviderManifest, reply: &Reply) -> ProviderStatus
         retry_at: reply
             .retry_at
             .filter(|_| state == ProviderState::RateLimited)
-            .map(time_text),
+            .map(retry_text),
         observed_at: now_text(),
     }
 }

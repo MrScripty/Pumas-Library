@@ -171,6 +171,13 @@ starts a model during its unload, the start waits for the unload to end, so that
 it is not undone. While the owner starts a model, nothing is loaded or unloaded on
 demand.
 
+An unload is over when the model is gone. A llama.cpp router accepts one at once,
+calls the model loaded until its process has ended, and would load it again for a
+request that arrives meanwhile. So Pumas asks the router until the model is gone,
+for up to 15 seconds, and only then looks at the memory. A model that stays is
+loaded as before and stays whose it was, and the reason is told. This goes on when
+the client that asked for the unload has left.
+
 A request is in flight until its answer has been delivered or its client has left.
 Work that goes on after the client left does not keep a model loaded: Pumas cancels
 it, and nobody gets its result. stable-diffusion.cpp is told to cancel the job.
@@ -268,8 +275,15 @@ changing anything.
 ### Cloud
 
 **D21. Requests at once for each provider:** no limit by default, because
-providers do not state one that Pumas could read. Their 429 answers are obeyed.
-The owner can set a limit.
+providers do not state how many may run at once. Their 429 answers are obeyed.
+The owner can set a limit. A request waits until the time a provider gave, when
+that is within its own time, and is refused at once otherwise. The wait follows
+the provider: another key ends it, a longer pause than the request may wait
+refuses it, and so does a provider that is turned off. One that was sent
+already is never sent again. A call through a connector does not wait, and counts
+in the limit; one that would break it is refused. Turns are taken for each
+provider by itself, by the rules of D17, and a request for one never waits for
+another or for a local load. Waiting requests share the places of D14.
 
 **D22. Gateway capacity.** While scheduling is on, a quarter of the generations
 that run at once is kept for local models and a quarter for cloud models. The rest
@@ -277,7 +291,15 @@ goes to whoever comes first. The brief wanted this with scheduling off too; the
 rule that nothing changes while it is off decides. *To change:* drop the condition.
 
 **D23. Money.** The ledger says whether a budget is only held by running requests,
-and when one settles. The scheduler counts nothing itself.
+and when one settles. The scheduler counts nothing itself. A request that waits
+holds no money. When some comes free, those that wait try again one after the
+other, in the order of D17; one that finds too little keeps its place, and has not
+had its turn. One that gets no answer from the keychain keeps the next one waiting
+for some seconds only. After every wait its grant for what it asks, its price and the
+provider are looked at again. One whose cost would never fit is refused at once. A
+request with a high worst case can be passed by cheaper ones as long as they leave
+too little for it, for its own waiting time at most: which budgets two requests
+share is for the ledger to know.
 
 ### API
 

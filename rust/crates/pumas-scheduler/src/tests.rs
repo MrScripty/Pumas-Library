@@ -13,10 +13,11 @@ const MINUTE: Millis = 60 * SECOND;
 const HOUR: Millis = 60 * MINUTE;
 const GIB: u64 = 1 << 30;
 
-fn settings() -> Settings {
+pub(crate) fn settings() -> Settings {
     Settings {
         max_wait: 10 * MINUTE,
         places: 6,
+        places_of_owner: 4,
         places_per_caller: 3,
         network_places: 2,
         network_places_per_caller: 1,
@@ -25,18 +26,19 @@ fn settings() -> Settings {
         unload_all: false,
         unload_idle_after: None,
         may_go_ahead: 8,
+        provider_limits: BTreeMap::new(),
         longest_lease: 15 * MINUTE,
     }
 }
 
-fn owner() -> Caller {
+pub(crate) fn owner() -> Caller {
     Caller {
         who: Who::Owner,
         app: None,
     }
 }
 
-fn key(id: &str) -> Caller {
+pub(crate) fn key(id: &str) -> Caller {
     Caller {
         who: Who::Key(id.into()),
         app: None,
@@ -332,7 +334,7 @@ impl Computer {
 }
 
 /// What the owner is told.
-fn reason(refusal: &Refusal) -> String {
+pub(crate) fn reason(refusal: &Refusal) -> String {
     refusal.why.text(|_| true, str::to_owned)
 }
 
@@ -953,6 +955,61 @@ fn a_load_of_somebody_else_stays_theirs_when_a_request_goes_on_with_it() {
 }
 
 #[test]
+fn a_wait_is_told_as_long_as_it_was() {
+    let told = |waited, ran| {
+        let why = Why::WaitedTooLong {
+            model: "a".into(),
+            waited,
+            loading: Some(("a".into(), ran)),
+        };
+        why.text(|_| true, str::to_owned)
+    };
+    let text = told(2_001, 1_002);
+    assert!(text.starts_with("waited 2 seconds for a, which"), "{text}");
+    assert!(text.contains("loading for 1 second and"), "{text}");
+    assert!(told(90_010, 300).starts_with("waited 1 min 30 s for a"));
+    assert!(told(90_010, 300).contains("loading for less than a second and"));
+}
+
+/// An unload by hand can fail, and nothing may be known of a router for a while.
+#[test]
+fn a_model_that_is_not_seen_as_loaded_for_a_while_stays_its_own() {
+    let key = request_for("a").plan.key;
+    let keys = || vec![key.clone()];
+    for meanwhile in [
+        Observation {
+            unloading: keys(),
+            ..Observation::default()
+        },
+        Observation {
+            uncertain: keys(),
+            ..Observation::default()
+        },
+    ] {
+        let mut scheduler = Scheduler::new(settings());
+        scheduler.arrive(0, request_for("a")).unwrap();
+        scheduler.decide(0);
+        scheduler.memory_sampled(Memory::default());
+        let decided = scheduler.decide(0);
+        assert!(matches!(&decided[..], [Decision::Load(_)]), "{decided:?}");
+        scheduler.load_ended(0, LoadOutcome::Loaded, Memory::default());
+        scheduler.observe(0, meanwhile);
+        assert!(!scheduler.is_loaded(&key));
+        let loaded = LoadedModel {
+            key: key.clone(),
+            takes_whole_profile: false,
+            holds: Needs::default(),
+        };
+        let loaded = Observation {
+            loaded: vec![loaded],
+            ..Observation::default()
+        };
+        scheduler.observe(0, loaded);
+        assert!(scheduler.status(0).loaded[0].ours);
+    }
+}
+
+#[test]
 fn nothing_is_unloaded_for_a_model_that_cannot_be_loaded_any_more() {
     let models = [model("a", 20), model("b", 20)];
     let mut pc = after_using(settings(), 24, &models, &["a"]);
@@ -1473,7 +1530,7 @@ fn what_stays_free_on_the_gpu_is_not_held_back_in_the_ram() {
 }
 
 /// A request for `name`, planned on its own profile.
-fn request_for(name: &str) -> Request {
+pub(crate) fn request_for(name: &str) -> Request {
     Request {
         caller: owner(),
         plan: model(name, 1).plan,
@@ -2167,7 +2224,7 @@ fn who_ran_long_ago_is_forgotten_although_nobody_waits() {
         let id = pc.scheduler.run(now, &a, Some(&caller), Priority::Normal);
         pc.scheduler.leave(now, id.unwrap());
     }
-    assert!(pc.scheduler.history.callers() <= 12);
+    assert!(pc.scheduler.history.served.callers() <= 12);
 }
 
 #[test]

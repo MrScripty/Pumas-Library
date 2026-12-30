@@ -229,7 +229,7 @@ async fn controlled_stream_body(
         shutdown: crate::server::ShutdownRequest::default(),
         session_stop,
         engine: None,
-        _permit: permits.clone().try_acquire_owned().unwrap(),
+        _permit: permits.clone().try_acquire_owned().unwrap().into(),
     };
     let body = gateway_stream::progressive_response(response, lifetime, max_bytes, None, caller)
         .into_body();
@@ -421,4 +421,19 @@ async fn generation_missing_managed_session_fails_before_wire_effect() {
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(pumas_library::test_http::nobody_connected(&listener).await);
+}
+
+#[test]
+fn each_kind_of_generation_leaves_places_to_the_other() {
+    use gateway_stream::{Runs, Shares};
+    let shares = Arc::new(Shares::default());
+    let slow: Vec<_> = (0..48)
+        .map(|_| shares.enter(Runs::InCloud, Some(48)).unwrap())
+        .collect();
+    assert!(shares.enter(Runs::InCloud, Some(48)).is_none());
+    assert!(shares.enter(Runs::Here, Some(48)).is_some());
+    // Without scheduling only the number of all counts.
+    assert!(shares.enter(Runs::InCloud, None).is_some());
+    drop(slow);
+    assert!(shares.enter(Runs::InCloud, Some(1)).is_some());
 }

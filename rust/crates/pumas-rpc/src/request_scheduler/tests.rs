@@ -9,14 +9,16 @@ use crate::access::unkeyed_tests::catalogue;
 use crate::network_listener::tests::Network;
 use pumas_library::access::{GrantRequest, ModelSelector};
 use pumas_library::models::{
-    RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeManagementMode,
-    RuntimeProfileConfig, RuntimeProfileId, RuntimeProviderId, RuntimeProviderMode,
+    ModelServeError, ModelServeErrorCode, RuntimeDeviceMode, RuntimeEndpointUrl,
+    RuntimeLifecycleState, RuntimeManagementMode, RuntimeProfileConfig, RuntimeProfileId,
+    RuntimeProviderId, RuntimeProviderMode, ServedModelLoadState, ServedModelStatus,
 };
 use pumas_library::PumasApi;
 use pumas_scheduler::Decision;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -36,6 +38,8 @@ struct Runtime {
     lets_load: watch::Sender<bool>,
     /// Unloads end only while this is true.
     lets_unload: watch::Sender<bool>,
+    /// It accepts unloads, and calls the model loaded until this is false.
+    lingers: watch::Sender<bool>,
     /// Answers are given only while this is true.
     lets_answer: watch::Sender<bool>,
     /// Why the next loads fail.
@@ -53,6 +57,8 @@ struct Runtime {
     /// Every load it was asked for, in order.
     loads: Mutex<Vec<String>>,
     unloads: Mutex<Vec<String>>,
+    /// How many requests reached it.
+    asked: AtomicUsize,
 }
 
 /// Holds those who come by, when the test closes it.
@@ -132,6 +138,7 @@ impl Runtime {
         let runtime = Arc::new(Self {
             lets_load: watch::Sender::new(true),
             lets_unload: watch::Sender::new(true),
+            lingers: watch::Sender::new(false),
             lets_answer: watch::Sender::new(true),
             fails: Mutex::default(),
             hangs_up: watch::Sender::new(false),
@@ -142,6 +149,7 @@ impl Runtime {
             keeps_loading: watch::Sender::new(false),
             loads: Mutex::default(),
             unloads: Mutex::default(),
+            asked: AtomicUsize::new(0),
         });
         let app = axum::Router::new()
             .route(
@@ -202,8 +210,17 @@ impl Runtime {
                         if *runtime.keeps_loading.borrow() {
                             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
                         }
-                        lock(&runtime.loaded).remove(model);
                         lock(&runtime.loading).remove(model);
+                        if *runtime.lingers.borrow() {
+                            let (runtime, model) = (runtime.clone(), model.to_owned());
+                            tokio::spawn(async move {
+                                let mut lingers = runtime.lingers.subscribe();
+                                lingers.wait_for(|lingers| !lingers).await.unwrap();
+                                lock(&runtime.loaded).remove(&model);
+                            });
+                        } else {
+                            lock(&runtime.loaded).remove(model);
+                        }
                         axum::Json(json!({"success": true})).into_response()
                     },
                 ),
@@ -211,6 +228,7 @@ impl Runtime {
             .route(
                 "/v1/chat/completions",
                 axum::routing::post(async |State(runtime): State<Arc<Self>>| {
+                    runtime.asked.fetch_add(1, Ordering::SeqCst);
                     let mut gate = runtime.lets_answer.subscribe();
                     gate.wait_for(|open| *open).await.unwrap();
                     axum::Json(json!({
@@ -244,6 +262,16 @@ impl Runtime {
 
     fn unloads(&self) -> Vec<String> {
         lock(&self.unloads).clone()
+    }
+
+    /// Until it was told to unload something.
+    async fn until_told_to_unload(&self) {
+        soon(async {
+            while self.unloads().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
     }
 
     fn holds_loads(&self, holds: bool) {
@@ -1290,6 +1318,7 @@ async fn the_owners_limits_hold() {
         .await;
     let first = tokio::spawn(send(setup.chat(ALPHA)));
     setup.until_waiting(1).await;
+    setup.runtime.until_asked().await;
     let got = send(setup.chat(ALPHA)).await;
     assert_eq!(got.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(got.code(), "queue_full");
@@ -1302,6 +1331,7 @@ async fn the_owners_limits_hold() {
     assert!(got.reason().contains("turned request scheduling off"));
     setup.runtime.holds_loads(false);
     setup.until(|queue| queue["loading"].is_null()).await;
+    assert!(lock(&setup.runtime.loaded).contains(ALPHA), "it went on");
 
     // Memory that is to stay free is never planned with.
     setup.set(json!({"enabled": true})).await;
@@ -2826,5 +2856,260 @@ async fn a_request_that_matters_more_gets_its_model_first() {
     ok(urgent);
     ok(normal);
     assert_eq!(setup.runtime.loads(), [ALPHA, BETA, ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+fn app(setup: &Setup) -> Arc<AppState> {
+    lock(&setup.scheduler().0.state).upgrade().unwrap()
+}
+
+/// What the list says of the model.
+async fn state_of(setup: &Setup, model: &str) -> Option<ServedModelLoadState> {
+    let served = app(setup).api.get_serving_status().await.unwrap();
+    let mut served = served.snapshot.served_models.into_iter();
+    served
+        .find(|row| row.model_id == model)
+        .map(|row| row.load_state)
+}
+
+/// A router accepts an unload at once, and has the model until its process ended.
+#[tokio::test]
+async fn a_model_is_unloaded_only_when_its_router_says_so() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    setup.runtime.lingers.send_replace(true);
+    let waits = tokio::spawn(send(setup.chat(BETA)));
+    setup.runtime.until_told_to_unload().await;
+    // It is asked for again meanwhile, which the router would load it for.
+    let asks = tokio::spawn(send(setup.chat(ALPHA)));
+    let queue = setup.until_waiting(2).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(queue["unloading"]["model_id"], ALPHA, "{queue}");
+    let queue = setup.state().await["queue"].clone();
+    assert_eq!(queue["unloading"]["model_id"], ALPHA, "{queue}");
+    assert_eq!(setup.runtime.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
+    setup.runtime.lingers.send_replace(false);
+    ok(waits.await.unwrap());
+    ok(asks.await.unwrap());
+    assert_eq!(setup.runtime.loads(), [ALPHA, BETA, ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+/// One that its router does not let go of is loaded as before, and stays whose it
+/// was.
+#[tokio::test]
+async fn a_model_that_its_router_keeps_is_still_shown_as_loaded() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    setup.runtime.lingers.send_replace(true);
+    let got = send(setup.chat(BETA)).await;
+    assert_eq!(got.code(), "model_does_not_fit", "{}", got.2);
+    let reason = "llama.cpp router still has the model loaded";
+    assert!(got.reason().contains(reason), "{}", got.reason());
+    // The same when the owner asks.
+    let answer = setup.stop(ALPHA, "router").await;
+    assert_eq!(answer["unloaded"], false, "{answer}");
+    assert!(answer["error"].as_str().unwrap().contains(reason));
+    let told = &answer["snapshot"]["served_models"][0]["load_state"];
+    assert_eq!(told, "loaded", "{answer}");
+    let queue = setup.state().await["queue"].clone();
+    let shown = row(&queue, ALPHA).unwrap();
+    assert_eq!(shown["by_scheduler"], true, "{queue}");
+    assert_eq!(shown["kept"], Value::Null, "{queue}");
+    assert_eq!(
+        state_of(&setup, ALPHA).await,
+        Some(ServedModelLoadState::Loaded)
+    );
+    ok(send(setup.chat(ALPHA)).await);
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
+    // So it makes room once it can.
+    setup.runtime.lingers.send_replace(false);
+    lock(&setup.runtime.loaded).insert(ALPHA.into());
+    ok(send(setup.chat(BETA)).await);
+    setup.pumas.shut_down().await;
+}
+
+/// The scheduler knows nothing of an unload by hand, on or off.
+#[tokio::test]
+async fn no_request_goes_to_a_model_that_is_unloaded_by_hand() {
+    for on in [false, true] {
+        let setup = Setup::off().await;
+        setup.start(ALPHA, "router").await;
+        setup.set(json!({"enabled": on})).await;
+        setup.runtime.lingers.send_replace(true);
+        let unload = setup.unload(ALPHA);
+        let asks = async {
+            setup.runtime.until_told_to_unload().await;
+            assert_eq!(
+                state_of(&setup, ALPHA).await,
+                Some(ServedModelLoadState::Unloading)
+            );
+            let asks = tokio::spawn(send(setup.chat(ALPHA)));
+            if on {
+                setup.until_waiting(1).await;
+            } else {
+                assert_eq!(asks.await.unwrap().0, StatusCode::NOT_FOUND);
+                assert_eq!(setup.runtime.asked.load(Ordering::SeqCst), 0);
+                setup.runtime.lingers.send_replace(false);
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert_eq!(setup.runtime.asked.load(Ordering::SeqCst), 0);
+            setup.runtime.lingers.send_replace(false);
+            Some(asks)
+        };
+        let ((), asks) = tokio::join!(unload, asks);
+        match asks {
+            // It is loaded again for the one that waited.
+            Some(asks) => ok(asks.await.unwrap()),
+            None => assert_eq!(state_of(&setup, ALPHA).await, None),
+        }
+        setup.pumas.shut_down().await;
+    }
+}
+
+/// The client that asked for the unload hangs up as soon as the router accepted
+/// it. The listener owns the call, so its end is still waited for, and no request
+/// has the model loaded again.
+#[tokio::test]
+async fn an_unload_goes_on_when_its_caller_leaves() {
+    for on in [false, true] {
+        let setup = Setup::off().await;
+        setup.start(ALPHA, "router").await;
+        setup.set(json!({"enabled": on})).await;
+        setup.runtime.lingers.send_replace(true);
+        tokio::select! {
+            answer = setup.stop(ALPHA, "router") => panic!("{answer}"),
+            () = setup.runtime.until_told_to_unload() => {}
+        }
+        // Time to notice that the client is gone, and for some more questions.
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let state = state_of(&setup, ALPHA).await;
+            assert_eq!(state, Some(ServedModelLoadState::Unloading));
+        }
+        // A second unload does not get in the way of the first.
+        let answer = setup.stop(ALPHA, "router").await;
+        assert_eq!(answer["unloaded"], false, "{answer}");
+        assert_eq!(answer["error"], "the model is already being unloaded");
+        assert_eq!(setup.runtime.unloads(), [ALPHA]);
+        let asks = tokio::spawn(send(setup.chat(ALPHA)));
+        let asks = match on {
+            true => {
+                setup.until_waiting(1).await;
+                Some(asks)
+            }
+            false => {
+                assert_eq!(asks.await.unwrap().0, StatusCode::NOT_FOUND);
+                None
+            }
+        };
+        assert_eq!(setup.runtime.asked.load(Ordering::SeqCst), 0);
+        setup.runtime.lingers.send_replace(false);
+        match asks {
+            // It is loaded again for the one that waited.
+            Some(asks) => {
+                ok(asks.await.unwrap());
+                assert_eq!(setup.runtime.loads(), [ALPHA, ALPHA]);
+            }
+            None => {
+                soon(async {
+                    while state_of(&setup, ALPHA).await.is_some() {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await;
+                assert_eq!(setup.runtime.loads(), [ALPHA]);
+            }
+        }
+        setup.pumas.shut_down().await;
+    }
+}
+
+/// The router ends or does not answer while an unload is under way, or Pumas
+/// quits.
+#[tokio::test]
+async fn an_unload_ends_when_the_router_cannot_tell_its_end() {
+    let start = async || {
+        let setup = Setup::off().await;
+        setup.start(ALPHA, "router").await;
+        setup.runtime.lingers.send_replace(true);
+        setup
+    };
+    let setup = start().await;
+    let ends = async {
+        setup.runtime.until_told_to_unload().await;
+        lock(&setup.runtime.server).take().unwrap().abort();
+    };
+    // Nothing of its models is left.
+    tokio::join!(setup.unload(ALPHA), ends);
+    assert_eq!(state_of(&setup, ALPHA).await, None);
+    setup.pumas.shut_down().await;
+
+    let setup = start().await;
+    let hangs = async {
+        setup.runtime.until_told_to_unload().await;
+        setup.runtime.away.send_replace(true);
+    };
+    let (answer, ()) = tokio::join!(setup.stop(ALPHA, "router"), hangs);
+    assert_eq!(answer["unloaded"], false, "{answer}");
+    let reason = "llama.cpp router did not say whether the model is unloaded";
+    assert_eq!(answer["error"], reason);
+    assert_eq!(
+        state_of(&setup, ALPHA).await,
+        Some(ServedModelLoadState::Loaded)
+    );
+    setup.pumas.shut_down().await;
+
+    let setup = start().await;
+    let state = app(&setup);
+    let unload = tokio::spawn(async move {
+        let request = json!({"model_id": ALPHA, "provider": "llama_cpp", "profile_id": "router"});
+        let request = serde_json::from_value(request).unwrap();
+        crate::handlers::unserve(&state, request, true, async || true).await
+    });
+    setup.runtime.until_told_to_unload().await;
+    let began = std::time::Instant::now();
+    setup.pumas.shut_down().await;
+    let _ = unload.await.unwrap();
+    assert!(began.elapsed() < Duration::from_secs(2));
+}
+
+/// A router's word that a load failed for certain does not keep the model from
+/// being started again, by hand or for a request.
+#[tokio::test]
+async fn a_model_whose_load_failed_can_be_started_again() {
+    let setup = Setup::on().await;
+    for by_hand in [true, false] {
+        for (model, code) in [
+            (ALPHA, ModelServeErrorCode::ProviderLoadFailed),
+            (BETA, ModelServeErrorCode::Unknown),
+        ] {
+            let error = ModelServeError::non_critical(code, "Router child reported failure");
+            let row: ServedModelStatus = serde_json::from_value(json!({
+                "model_id": model, "model_alias": model, "provider": "llama_cpp",
+                "profile_id": "router", "load_state": "failed", "device_mode": "auto",
+                "keep_loaded": false, "last_error": error,
+            }))
+            .unwrap();
+            app(&setup).api.record_served_model(row).await.unwrap();
+        }
+        if by_hand {
+            let started = setup.start(ALPHA, "router").await;
+            assert_eq!(started["loaded"], true, "{started}");
+            // What became of this one nobody knows.
+            let refused = setup.start(BETA, "router").await;
+            assert_eq!(refused["loaded"], false, "{refused}");
+        } else {
+            ok(send(setup.chat(ALPHA)).await);
+        }
+        assert_eq!(
+            state_of(&setup, ALPHA).await,
+            Some(ServedModelLoadState::Loaded)
+        );
+        setup.unload(ALPHA).await;
+    }
+    assert_eq!(setup.runtime.loads(), [ALPHA, ALPHA]);
     setup.pumas.shut_down().await;
 }

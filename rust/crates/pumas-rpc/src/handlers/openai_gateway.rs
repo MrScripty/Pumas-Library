@@ -1071,7 +1071,7 @@ pub(super) async fn dispatch_openai(
                     find_selected_served_model(&state, access, model, profile).await
                 {
                     let endpoint = policy.endpoint;
-                    return remote_answer(&state, caller, endpoint, &model, disconnect, body).await;
+                    return remote_answer(&state, access, endpoint, &model, disconnect, body).await;
                 }
             }
             if let Some(served) =
@@ -1125,7 +1125,7 @@ pub(super) async fn dispatch_openai(
         }
         Ok(OpenAiServedModelLookup::Remote(model)) if admission.is_none() => {
             let endpoint = policy.endpoint;
-            return remote_answer(&state, caller, endpoint, &model, disconnect, body).await;
+            return remote_answer(&state, access, endpoint, &model, disconnect, body).await;
         }
         Ok(OpenAiServedModelLookup::Remote(_)) => return now_a_cloud_model(),
         Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
@@ -1258,7 +1258,10 @@ async fn dispatch_served(
 
     let target_url = format!("{}{}", endpoint.as_str().trim_end_matches('/'), path.path());
     let mut lifetime = if policy.generation {
-        let permit = match gateway_stream::try_admit() {
+        let permit = match gateway_stream::try_admit(
+            gateway_stream::Runs::Here,
+            state.request_scheduler.is_on(),
+        ) {
             Ok(permit) => permit,
             Err(()) => return generation_capacity_occupied(),
         };
@@ -1339,6 +1342,13 @@ async fn dispatch_served(
                 },
             );
         }
+    }
+    // Its router would load it again for this request.
+    if (state.api).is_serving_unload(&served.model_id, &served.profile_id) {
+        return unroutable_target_response(UnroutableTarget {
+            reason: "the model is being unloaded; retry the request",
+            retryable: true,
+        });
     }
     let streaming = policy.generation && body.get("stream").and_then(Value::as_bool) == Some(true);
     // Generation routes use the shared duration-unbounded transport without
@@ -2085,14 +2095,15 @@ fn unroutable_target_response(target: UnroutableTarget) -> Response {
 /// The answer of a cloud provider's model.
 async fn remote_answer(
     state: &Arc<AppState>,
-    caller: &Caller,
+    access: AccessTo<'_>,
     endpoint: OpenAiGatewayEndpoint,
     model: &DiscoveredRemoteModel,
     disconnect: Option<Extension<RequestDisconnect>>,
     body: Value,
 ) -> Response {
     let request = remote_requests::RemoteRequest {
-        caller,
+        caller: access.caller,
+        operation: access.operation,
         endpoint,
         body,
         disconnect: disconnect.map(|Extension(signal)| signal),

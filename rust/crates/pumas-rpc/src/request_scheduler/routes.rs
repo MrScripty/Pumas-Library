@@ -7,7 +7,9 @@ use super::{
 };
 use crate::access::{refusal, Caller};
 use crate::contract::model_operations::ErrorCode;
-use crate::contract::{NamedModel, PreviewRefusal, SchedulePreview, SchedulerStatus};
+use crate::contract::{CloudPreview, NamedModel, PreviewRefusal, SchedulePreview, SchedulerStatus};
+use crate::handlers::{remote_models, remote_requests};
+use crate::plugins::remote::{adapter, longest_chat, Most};
 use crate::server::AppState;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -15,6 +17,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pumas_library::models::ServedModelLoadState;
+use pumas_library::remote_providers::cost::{upper_bound, Quote};
+use pumas_library::remote_providers::DiscoveredRemoteModel;
 use pumas_scheduler::{LeaseId, LoadPlan, RequestId, ServingKey};
 use serde_json::json;
 use std::sync::Arc;
@@ -59,6 +63,8 @@ enum Meant {
     Loaded(ServingKey),
     /// A request for it would have it loaded so.
     Loadable(Box<LoadPlan>),
+    /// It runs at a provider.
+    Cloud(Box<DiscoveredRemoteModel>),
 }
 
 /// What a request with this name would run on.
@@ -89,6 +95,15 @@ async fn meant(
     };
     if let Some(loaded) = loaded().await? {
         return Ok(Ok(loaded));
+    }
+    let cloud = state.remote_providers.model(&named.model).filter(|model| {
+        (named.profile.as_deref()).is_none_or(|profile| profile == model.provider_id)
+    });
+    if let Some(model) = cloud {
+        let denied = remote_models::denied(state, &model, &policy, caller, &[]);
+        if denied.is_none() {
+            return Ok(Ok(Meant::Cloud(Box::new(model))));
+        }
     }
     let asked = Asked {
         caller,
@@ -157,7 +172,7 @@ pub(crate) async fn handle_preview(
     caller: Caller,
     named: Result<Json<NamedModel>, JsonRejection>,
 ) -> Response {
-    let (_, meant) = match resolve("/scheduler/preview", &state, &caller, named).await {
+    let (named, meant) = match resolve("/scheduler/preview", &state, &caller, named).await {
         Ok(resolved) => resolved,
         Err(response) => return response,
     };
@@ -170,6 +185,26 @@ pub(crate) async fn handle_preview(
                 ..SchedulePreview::of(key)
             })
             .into_response()
+        }
+        Ok(Meant::Cloud(model)) => {
+            let key = ServingKey::new(&model.entry.model.id, &model.provider_id);
+            let pause = RequestScheduler::provider_wait(&model);
+            let longest = scheduler
+                .settings_in_use()
+                .map(|settings| u64::from(settings.chosen().max_wait_seconds) * 1000);
+            let may_wait = longest.is_some_and(|most| pause.is_none_or(|pause| pause < most));
+            return Json(SchedulePreview {
+                cloud: Some(cloud_preview(&state, &model, &named)),
+                waiting: scheduler.waiting_at(&model.provider_id, &caller),
+                refusal: remote_requests::unavailable_now(&model, &caller, may_wait).map(
+                    |refusal| PreviewRefusal {
+                        code: refusal.code,
+                        message: refusal.message,
+                    },
+                ),
+                ..SchedulePreview::of(key)
+            })
+            .into_response();
         }
         Err(refusal) => return refused("/scheduler/preview", &refusal),
     };
@@ -208,6 +243,40 @@ pub(crate) async fn handle_preview(
     .into_response()
 }
 
+/// What a text request of this length would take at most.
+fn cloud_preview(
+    state: &AppState,
+    model: &DiscoveredRemoteModel,
+    named: &NamedModel,
+) -> CloudPreview {
+    let facts = &model.entry.model;
+    let split = state.remote_providers.split_model_id(&facts.id);
+    let adapter = split.and_then(|(manifest, _)| adapter(manifest));
+    let longest = longest_chat();
+    let most = Most {
+        output_tokens: named.max_tokens,
+        // As a request that does not ask for it.
+        cache_writes: adapter.map_or(longest.cache_writes, |it| it.unasked_cache_writes()),
+        ..longest
+    };
+    // As long as the model takes, when nothing is said.
+    let input = named.input_tokens.or(facts.context_length);
+    let mut shape = most.shape(facts, input.unwrap_or_default());
+    if input.is_none() {
+        shape.input_tokens = Err("the provider does not state how long a prompt can be".into());
+    }
+    let quote = Quote::new(facts.pricing.as_ref(), &shape, chrono::Utc::now());
+    let currency = split.map_or("", |(manifest, _)| &manifest.remote.currency);
+    let no_price = facts.pricing_reason.as_deref();
+    let bound = upper_bound(quote.as_ref(), &shape, currency, no_price);
+    CloudPreview {
+        most_cost: bound.cost.as_ref().ok().map(ToString::to_string),
+        currency: bound.currency,
+        cost_unknown: bound.cost.err(),
+        closed_ms: RequestScheduler::provider_wait(model),
+    }
+}
+
 impl SchedulePreview {
     fn of(key: ServingKey) -> Self {
         Self {
@@ -218,6 +287,7 @@ impl SchedulePreview {
             waits_for: Vec::new(),
             usual_load_ms: None,
             waiting: 0,
+            cloud: None,
             refusal: None,
         }
     }
@@ -239,6 +309,14 @@ pub(crate) async fn handle_lease(
     let key = match meant {
         Ok(Meant::Loaded(key)) => key,
         Ok(Meant::Loadable(plan)) => plan.key,
+        Ok(Meant::Cloud(_)) => {
+            let reason = format!(
+                "{} runs at a cloud provider, so it is never unloaded",
+                named.model
+            );
+            let refusal = ScheduleRefusal::new(ErrorCode::InvalidRequest, reason);
+            return refused(PATH, &refusal);
+        }
         Err(refusal) => return refused(PATH, &refusal),
     };
     let scheduler: &RequestScheduler = &state.request_scheduler;

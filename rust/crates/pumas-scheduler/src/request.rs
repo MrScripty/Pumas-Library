@@ -138,6 +138,8 @@ pub enum RefusalCode {
     LoadOutcomeUnknown,
     /// Its files or its runtime are not there any more.
     NotLoadable,
+    /// The cloud provider asked to be left alone for longer than it may wait.
+    RateLimited,
     /// Only a loaded model can be kept loaded.
     NotLoaded,
 }
@@ -166,6 +168,16 @@ pub enum Why {
         model: String,
         waited: Millis,
         loading: Option<(String, Millis)>,
+    },
+    WaitedForCloud {
+        model: String,
+        waited: Millis,
+        /// For what running requests held of a budget.
+        for_money: bool,
+    },
+    ProviderClosed {
+        provider: String,
+        left: Millis,
     },
     TooLittleMemory {
         model: String,
@@ -241,11 +253,11 @@ impl Why {
                 waited,
                 loading,
             } => {
-                let waited = words(*waited);
+                let waited = passed(*waited);
                 match loading {
                     Some((loading, ran)) if loading == model => format!(
                         "waited {waited} for {model}, which has been loading for {} and goes on; ask again to use it",
-                        words(*ran)
+                        passed(*ran)
                     ),
                     Some((loading, _)) => format!(
                         "waited {waited} for {model}, while {} was being loaded",
@@ -254,6 +266,21 @@ impl Why {
                     None => format!("waited {waited} for {model}"),
                 }
             }
+            Self::WaitedForCloud {
+                model,
+                waited,
+                for_money,
+            } => {
+                let waited = passed(*waited);
+                match for_money {
+                    true => format!("waited {waited} to send a request to {model}, while running requests held what is left of a budget"),
+                    false => format!("waited {waited} to send a request to {model}"),
+                }
+            }
+            Self::ProviderClosed { provider, left } => format!(
+                "{provider} asked Pumas to wait for {} more, which is longer than this request may wait",
+                words(*left)
+            ),
             Self::TooLittleMemory {
                 model,
                 kind,
@@ -351,10 +378,17 @@ fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30))
 }
 
-/// `time` for people.
+/// `time` that passed, for people. A wait ends a moment after its limit, which is
+/// no second more.
+fn passed(time: Millis) -> String {
+    words(time.saturating_add(500) / 1000 * 1000)
+}
+
+/// `time` that is left, for people: no less than it is.
 fn words(time: Millis) -> String {
     let seconds = time.div_ceil(1000);
     match (seconds / 60, seconds % 60) {
+        (0, 0) => "less than a second".into(),
         (0, 1) => "1 second".into(),
         (0, seconds) => format!("{seconds} seconds"),
         (1, 0) => "1 minute".into(),

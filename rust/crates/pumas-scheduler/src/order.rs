@@ -1,16 +1,69 @@
 //! Whose turn it is, and when a loaded model makes way for another.
 
-use crate::request::{Caller, LoadPlan, Millis, Priority, RequestId, ServingKey, Who};
+use crate::request::{Caller, LoadPlan, Millis, Priority, Request, RequestId, ServingKey, Who};
 use crate::scheduler::{Running, Scheduler, Waiting};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct LastRan {
+    pub(crate) caller: Option<Millis>,
+    pub(crate) app: Option<Millis>,
+}
+
+/// When a request of each last ran, on what they take turns for.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Served {
+    callers: BTreeMap<Who, Millis>,
+    apps: BTreeMap<Caller, Millis>,
+}
+
+impl Served {
+    pub(crate) fn ran(&mut self, now: Millis, caller: &Caller) {
+        let who = self.callers.entry(caller.who.clone()).or_default();
+        *who = now.max(*who);
+        let app = self.apps.entry(caller.clone()).or_default();
+        *app = now.max(*app);
+    }
+
+    /// When one of the caller last ran, and one of its app.
+    pub(crate) fn last(&self, caller: &Caller) -> LastRan {
+        LastRan {
+            caller: self.callers.get(&caller.who).copied(),
+            app: self.apps.get(caller).copied(),
+        }
+    }
+
+    /// Forget whom everyone who waits now arrived after.
+    pub(crate) fn forget_before(&mut self, then: Millis) {
+        self.callers.retain(|_, at| *at >= then);
+        self.apps.retain(|_, at| *at >= then);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn callers(&self) -> usize {
+        self.callers.len() + self.apps.len()
+    }
+}
+
+/// What the turns go by: who was overtaken too often; then the highest priority
+/// and the caller served longest ago. An app only takes turns with other apps of
+/// its caller, so among callers served at the same time the place of their `first`
+/// waiting request counts. Of those that are the same, the first come goes first.
+pub(crate) fn turn(
+    is_due: bool,
+    priority: Priority,
+    last_ran: LastRan,
+    first: Option<usize>,
+) -> impl Ord + use<> {
+    let last = (!is_due).then_some((Reverse(priority), last_ran.caller, first, last_ran.app));
+    (!is_due, last)
+}
+
 /// What the rules remember to share the computer out.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct History {
-    /// When a request of each last ran.
-    served: BTreeMap<Who, Millis>,
-    served_apps: BTreeMap<Caller, Millis>,
+    pub(crate) served: Served,
     /// When the last request on each model ended.
     ended: BTreeMap<ServingKey, Millis>,
     /// How soon after that the next one usually arrived. Remembered when the
@@ -29,17 +82,6 @@ impl History {
 
     pub(crate) fn ended(&mut self, now: Millis, key: ServingKey) {
         self.ended.insert(key, now);
-    }
-
-    /// Forget whom everyone who waits now arrived after.
-    pub(crate) fn forget_before(&mut self, then: Millis) {
-        self.served.retain(|_, at| *at >= then);
-        self.served_apps.retain(|_, at| *at >= then);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn callers(&self) -> usize {
-        self.served.len() + self.served_apps.len()
     }
 
     /// Until when the next request for an idle model is expected: when they have
@@ -81,17 +123,11 @@ impl Scheduler {
     ) {
         // Here too, because nothing is decided while nobody waits.
         let longest = self.settings.max_wait;
-        self.history.forget_before(now.saturating_sub(longest));
-        let History {
-            served,
-            served_apps,
-            priorities,
-            ..
-        } = &mut self.history;
-        priorities.insert(key.clone(), priority);
+        let then = now.saturating_sub(longest);
+        self.history.served.forget_before(then);
+        self.history.priorities.insert(key.clone(), priority);
         if let Some(caller) = caller {
-            served.insert(caller.who.clone(), now);
-            served_apps.insert(caller.clone(), now);
+            self.history.served.ran(now, caller);
         }
         // Those who need this model to go see one more go ahead of them.
         for waiting in &mut self.waiting {
@@ -184,31 +220,18 @@ impl Scheduler {
         self.makes_way_for(now, key, priority).is_some()
     }
 
-    /// Those who wait, in the order of their turns: who was overtaken too often;
-    /// then the highest priority, the caller served longest ago, and first come
-    /// first served. An app only takes turns with other apps of its caller, so
-    /// among callers served at the same time their first requests count.
+    /// Those who wait for a local model, in the order of their turns.
     pub(crate) fn turns(&self) -> Vec<&Waiting> {
-        let History {
-            served,
-            served_apps,
-            ..
-        } = &self.history;
         // In the order they arrived, which sorting keeps.
         let mut turns: Vec<_> = self.waiting.iter().collect();
         turns.sort_by_key(|waiting| {
-            let is_due = self.is_due(waiting);
-            let caller = &waiting.request.caller;
-            let turn = (!is_due).then(|| {
-                let its = |other: &Waiting| other.request.caller.who == caller.who;
-                (
-                    Reverse(waiting.request.priority),
-                    served.get(&caller.who).copied(),
-                    self.waiting.iter().position(its),
-                    served_apps.get(caller).copied(),
-                )
-            });
-            (!is_due, turn)
+            let Request {
+                caller, priority, ..
+            } = &waiting.request;
+            let last_ran = self.history.served.last(caller);
+            let its = |other: &Waiting| other.request.caller.who == caller.who;
+            let first = self.waiting.iter().position(its);
+            turn(self.is_due(waiting), *priority, last_ran, first)
         });
         turns
     }

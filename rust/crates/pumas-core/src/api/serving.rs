@@ -333,6 +333,23 @@ impl PumasApi {
         self.primary().serving_service.begin_load(request)
     }
 
+    /// The runtime is about to be told to unload the model: until the end of what
+    /// this returns, the model takes no requests.
+    pub fn begin_serving_unload(
+        &self,
+        model_id: &str,
+        profile_id: &RuntimeProfileId,
+    ) -> crate::serving::ServingUnload {
+        let serving = &self.primary().serving_service;
+        serving.begin_unload(model_id, profile_id)
+    }
+
+    /// Whether that goes on for the model.
+    pub fn is_serving_unload(&self, model_id: &str, profile_id: &RuntimeProfileId) -> bool {
+        let serving = &self.primary().serving_service;
+        serving.is_unloading(model_id, profile_id)
+    }
+
     /// Stop a load that is under way, and wait until it is over. `false` when
     /// there is none that can be stopped.
     pub async fn stop_serving_load(

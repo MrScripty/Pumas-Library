@@ -1239,38 +1239,42 @@ impl ModelLibrary {
     }
 
     /// Why the files of `model_id` cannot be read now: it is being moved, its
-    /// drive is away or open somewhere else, or some of its files are gone.
+    /// drive is away or open somewhere else, or some of its files are gone. Only
+    /// the drives it uses are asked, so that another one that hangs does not keep
+    /// it from being used.
     pub(crate) fn files_unavailable(&self, model_id: &str) -> Result<Option<String>> {
         if self.volumes.running_move(model_id).is_some() {
             return Ok(Some(format!("{model_id} is being moved to another drive")));
         }
         let registry = self.volumes.registry();
         let registered = registry.load()?;
-        let resolutions: Vec<VolumeResolution> = registered
-            .iter()
-            .map(|volume| registry.resolve(volume))
-            .collect();
+        let ask = |volume_id: &str| -> (Vec<RegisteredVolume>, Vec<VolumeResolution>) {
+            let volume = registered.iter().find(|it| it.volume_id == volume_id);
+            let asked = volume.map(|volume| (volume.clone(), registry.resolve(volume)));
+            asked.into_iter().unzip()
+        };
         let journals = self.volumes.journals.list()?;
         if let Some(journal) = journals
             .iter()
             .find(|journal| journal.model_id == model_id && blocks_model(journal))
         {
-            return Ok(Some(self.interruption_reason(
-                journal,
-                &registered,
-                &resolutions,
-            )));
+            let (volume, resolution) = ask(&journal.volume_id);
+            let reason = self.interruption_reason(journal, &volume, &resolution);
+            return Ok(Some(reason));
         }
         let links = placed_links(&self.library_root.join(model_id));
-        if links.is_empty() {
+        let Some((link, target)) = links.first() else {
             return Ok(None);
-        }
+        };
+        // Whether the others lead to a file is seen by following them.
+        let volume_id = self.volume_of_copy(target, link, &registered);
+        let (volume, resolution) = volume_id.map(|id| ask(&id)).unwrap_or_default();
         Ok(self
             .describe_placement(
                 model_id,
                 &links,
-                &registered,
-                &resolutions,
+                &volume,
+                &resolution,
                 &journals,
                 &HashMap::new(),
             )

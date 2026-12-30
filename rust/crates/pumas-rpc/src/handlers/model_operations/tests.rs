@@ -1591,7 +1591,7 @@ async fn stop_and_shutdown_gate_buffered_typed_events_and_release_original_permi
             shutdown: signal.clone(),
             session_stop: Some(stopped),
             engine: None,
-            _permit: admission.clone().acquire_owned().await.unwrap(),
+            _permit: admission.clone().acquire_owned().await.unwrap().into(),
         };
         let cancellation = lifetime.cancellation();
         let drops = Arc::new(AtomicUsize::new(0));

@@ -13,18 +13,22 @@ use super::remote_models;
 use crate::access::Caller;
 use crate::contract::model_operations::{ErrorCode, MAX_BYTES};
 use crate::http_transport::RequestDisconnect;
-use crate::plugins::remote::{self, Answer, Asked, Events, Unusable, Usage};
+use crate::plugins::remote::{self, Answer, Asked, Events, Most, Unusable, Usage};
 use crate::request_record::RequestRecord;
+use crate::request_scheduler::ScheduleRefusal;
 use crate::server::AppState;
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
+use pumas_library::access::OperationName;
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{PriceCap, PriceUnit, RequestErrorCode};
 use pumas_library::remote_providers::cost::{upper_bound, Quote, Used};
-use pumas_library::remote_providers::requests::{KeyGuard, ProviderAnswer, ProviderRefusal};
+use pumas_library::remote_providers::requests::{
+    KeyGuard, ProviderAnswer, ProviderCall, ProviderRefusal,
+};
 use pumas_library::remote_providers::DiscoveredRemoteModel;
 use pumas_library::usage::{CostSource, RequestCost, Settlement, SpendRefusal, SpendRefusalKind};
 use pumas_library::OpenAiGatewayEndpoint;
@@ -45,6 +49,8 @@ pub(crate) const NO_RETRY: &str = "x-should-retry";
 pub(super) struct RemoteRequest<'a> {
     pub(super) caller: &'a Caller,
     pub(super) endpoint: OpenAiGatewayEndpoint,
+    /// The names its use is granted by.
+    pub(super) operation: &'a [OperationName],
     pub(super) body: Value,
     pub(super) disconnect: Option<RequestDisconnect>,
     /// The typed operations take text alone: what else an answer holds, such
@@ -70,9 +76,9 @@ impl Reply {
 
 /// Why there is no answer.
 #[derive(Debug)]
-pub(super) struct Refusal {
-    pub(super) code: ErrorCode,
-    pub(super) message: String,
+pub(crate) struct Refusal {
+    pub(crate) code: ErrorCode,
+    pub(crate) message: String,
     retry_at: Option<DateTime<Utc>>,
     /// The provider had the request.
     pub(super) sent: bool,
@@ -99,7 +105,10 @@ impl Refusal {
             ErrorCode::AccessDenied => StatusCode::FORBIDDEN,
             ErrorCode::ModelNotFound => StatusCode::NOT_FOUND,
             ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-            ErrorCode::CapabilityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::CapabilityUnavailable
+            | ErrorCode::QueueFull
+            | ErrorCode::WaitExpired
+            | ErrorCode::Cancelled => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::BAD_GATEWAY,
         }
     }
@@ -128,6 +137,19 @@ impl Refusal {
     }
 }
 
+impl From<ScheduleRefusal> for Refusal {
+    fn from(refusal: ScheduleRefusal) -> Self {
+        let wait = refusal.retry_after.map(|wait| {
+            let wait = i64::try_from(wait).unwrap_or(i64::MAX);
+            chrono::TimeDelta::try_milliseconds(wait).unwrap_or_default()
+        });
+        Self {
+            retry_at: wait.map(|wait| Utc::now() + wait),
+            ..Self::new(refusal.code, refusal.reason)
+        }
+    }
+}
+
 impl From<SpendRefusal> for Refusal {
     fn from(refusal: SpendRefusal) -> Self {
         let code = match refusal.kind {
@@ -149,6 +171,7 @@ pub(super) async fn answer(
     let RemoteRequest {
         caller,
         endpoint,
+        operation,
         body,
         disconnect,
         only_text,
@@ -163,17 +186,10 @@ pub(super) async fn answer(
         .remote_providers
         .split_model_id(&facts.id)
         .ok_or_else(|| unavailable("its provider is not there any more".into()))?;
-    if let Some((code, reason)) = remote_models::unavailable(model, caller) {
-        let limited = code == "rate_limited";
-        let code = match limited {
-            true => ErrorCode::RateLimited,
-            false => ErrorCode::CapabilityUnavailable,
-        };
-        let stated = model.status.retry_at.as_deref().filter(|_| limited);
-        return Err(Refusal {
-            retry_at: stated.and_then(|at| Some(DateTime::parse_from_rfc3339(at).ok()?.to_utc())),
-            ..Refusal::new(code, reason)
-        });
+    // With scheduling on, one may wait for the provider or for money.
+    let scheduler = &state.request_scheduler;
+    if let Some(refusal) = unavailable_now(model, caller, scheduler.schedules_cloud(caller)) {
+        return Err(refusal);
     }
     let serves = |endpoint: &GatewayEndpointKey| {
         remote::adapter(manifest).is_some_and(|adapter| adapter.serves(manifest, *endpoint))
@@ -214,64 +230,69 @@ pub(super) async fn answer(
         })
         .map_err(invalid)?;
 
-    let cancelled = || {
-        record.stopped();
-        Refusal::new(ErrorCode::TransportLost, "the request was cancelled")
-    };
-    let permit = gateway_stream::try_admit().map_err(|()| Refusal {
-        retry_at: Some(Utc::now()),
-        ..unavailable("too many generations run at once; retry when one completes".into())
-    })?;
-    let mut lifetime = GenerationTransport {
-        disconnect,
-        shutdown: state.shutdown_request.clone(),
-        session_stop: None,
-        engine: None,
-        _permit: permit,
-    };
-    let ready = tokio::select! {
-        biased;
-        () = lifetime.cancelled() => return Err(cancelled()),
-        // It waits for the keychain, so it comes before the reservation.
-        ready = state.remote_providers.call(model, &call.path) => ready,
-    }
-    .map_err(|reason| {
-        // It can name the owner's own key setup.
-        unavailable(match caller.is_owner() {
-            true => format!("{}: {reason}", model.provider_name),
-            false => format!("{} cannot be used now", model.provider_name),
-        })
-    })?;
-    for (field, value) in ready.data_controls() {
-        *at(&mut call.body, field).map_err(invalid)? = value.clone();
-    }
-
-    let now = Utc::now();
-    let pricing = facts.pricing.as_ref();
-    let shape = call.most.shape(facts, remote::text_bytes(&call.body));
-    let quote = Quote::new(pricing, &shape, now);
-    if let (Some(cap), Some(quote)) = (&manifest.remote.price_cap, &quote) {
-        cap_prices(&mut call.body, cap, quote).map_err(invalid)?;
-    }
-    let bound = upper_bound(
-        quote.as_ref(),
-        &shape,
-        &manifest.remote.currency,
-        facts.pricing_reason.as_deref(),
-    );
-    let free = quote.as_ref().is_some_and(Quote::is_free);
-    record.reserve(bound, free).await.map_err(|refusal| {
-        let too_long = refusal.too_long;
-        let mut refusal = Refusal::from(refusal);
-        if no_limit && too_long {
-            refusal.message.push_str(
-                ". The request sets no max_tokens, so the longest possible answer was counted",
-            );
+    let mut again: Option<DiscoveredRemoteModel> = None;
+    let mut money = None;
+    let Prepared {
+        mut lifetime,
+        ready,
+        quote,
+        body,
+    } = loop {
+        let latest = again.as_ref().unwrap_or(model);
+        let turn = scheduler.cloud_turn(state, caller, latest, operation, money.take());
+        let waited = turn.await?;
+        // The owner can turn scheduling off at any time.
+        let may_wait = scheduler.schedules_cloud(caller);
+        if waited || again.is_some() {
+            // What allowed it may have changed: its price, a grant, the provider.
+            let fresh = still_allowed(state, caller, &facts.id, operation)?;
+            let refusal = unavailable_now(&fresh, caller, may_wait);
+            let closed = fresh.unavailable().is_some();
+            again = Some(fresh);
+            match refusal {
+                Some(refusal) => return Err(refusal),
+                // The provider asked to wait once more.
+                None if closed => continue,
+                None => {}
+            }
         }
-        refusal
-    })?;
+        let model = again.as_ref().unwrap_or(model);
+        // From before the attempt, so that no change is missed.
+        let spending = state.api.usage_ledger().ok();
+        let spending = spending.map(|ledger| {
+            let mut changes = ledger.subscribe_spending();
+            let count = *changes.borrow_and_update();
+            (count, changes)
+        });
+        let sending = Sending {
+            state,
+            caller,
+            model,
+            record: &record,
+            most: &call.most,
+            path: &call.path,
+            price_cap: manifest.remote.price_cap.as_ref(),
+            currency: &manifest.remote.currency,
+            no_limit,
+        };
+        // Each try starts from what the client sent. A cap or a control that the
+        // last one wrote is not the client's.
+        let body = match may_wait {
+            true => call.body.clone(),
+            false => std::mem::take(&mut call.body),
+        };
+        match sending.prepare(body, disconnect.clone()).await {
+            Ok(prepared) => break prepared,
+            Err(NotSent::Refused(refusal)) => return Err(refusal),
+            Err(NotSent::MoneyHeld(refusal)) => match spending.filter(|_| may_wait) {
+                Some(spending) => money = Some(spending),
+                None => return Err(refusal),
+            },
+        }
+    };
+    scheduler.sent_to_cloud(&record);
 
-    let body = serde_json::to_vec(&call.body)
+    let body = serde_json::to_vec(&body)
         .map_err(|_| Refusal::new(ErrorCode::InvalidRequest, "the request cannot be written"))?;
     let mut meter = Meter {
         record: record.clone(),
@@ -283,13 +304,13 @@ pub(super) async fn answer(
     // What is not sent is not charged.
     tokio::select! {
         biased;
-        () = lifetime.cancelled() => return Err(cancelled()),
+        () = lifetime.cancelled() => return Err(cancelled(&record)),
         () = std::future::ready(()) => {}
     }
     record.may_be_charged();
     let sent = tokio::select! {
         biased;
-        () = lifetime.cancelled() => return Err(cancelled().after_sending()),
+        () = lifetime.cancelled() => return Err(cancelled(&record).after_sending()),
         sent = ready.send(body) => sent,
     };
     let mut answer = match sent {
@@ -311,7 +332,7 @@ pub(super) async fn answer(
     if !answer.is_success() {
         let refusal = tokio::select! {
             biased;
-            () = lifetime.cancelled() => return Err(cancelled().after_sending()),
+            () = lifetime.cancelled() => return Err(cancelled(&record).after_sending()),
             refusal = answer.refusal() => refusal,
         };
         if refusal.not_run {
@@ -342,7 +363,7 @@ pub(super) async fn answer(
     }
     let whole = tokio::select! {
         biased;
-        () = lifetime.cancelled() => return Err(cancelled().after_sending()),
+        () = lifetime.cancelled() => return Err(cancelled(&record).after_sending()),
         whole = read_whole(&mut answer) => whole,
     };
     let broken = |code, reason: &str| {
@@ -407,6 +428,170 @@ pub(super) async fn answer(
         }
     }
     Ok(Reply::Whole(body))
+}
+
+/// Why the provider cannot be asked now. That it wants to be left alone for a
+/// while is none for a request that may wait.
+pub(crate) fn unavailable_now(
+    model: &DiscoveredRemoteModel,
+    caller: &Caller,
+    may_wait: bool,
+) -> Option<Refusal> {
+    let (code, reason) = remote_models::unavailable(model, caller)?;
+    if code != "rate_limited" {
+        return Some(Refusal::new(ErrorCode::CapabilityUnavailable, reason));
+    }
+    let stated = model.status.retry_at.as_deref();
+    let retry_at = stated.and_then(|at| Some(DateTime::parse_from_rfc3339(at).ok()?.to_utc()));
+    (!may_wait || retry_at.is_none()).then(|| Refusal {
+        retry_at,
+        ..Refusal::new(ErrorCode::RateLimited, reason)
+    })
+}
+
+/// The model as it is now, if the caller may still use it.
+fn still_allowed(
+    state: &AppState,
+    caller: &Caller,
+    id: &str,
+    operation: &[OperationName],
+) -> Result<DiscoveredRemoteModel, Refusal> {
+    let unavailable = |reason: &str| Refusal::new(ErrorCode::CapabilityUnavailable, reason);
+    let model = state.remote_providers.model(id);
+    let model = model.ok_or_else(|| unavailable(remote_models::GONE))?;
+    let policy = state.api.access_policy();
+    let policy = policy.map_err(|_| unavailable("who may use it cannot be read now"))?;
+    match remote_models::denied(state, &model, &policy, caller, operation) {
+        Some(denial) => {
+            let reason = caller.told(denial).reason;
+            Err(Refusal::new(ErrorCode::AccessDenied, reason))
+        }
+        None => Ok(model),
+    }
+}
+
+/// Everything a request needs before it is sent.
+struct Prepared {
+    lifetime: GenerationTransport,
+    ready: ProviderCall,
+    quote: Option<Quote>,
+    /// What is sent.
+    body: Map<String, Value>,
+}
+
+enum NotSent {
+    Refused(Refusal),
+    /// Running requests hold the money. Nothing is held for this one.
+    MoneyHeld(Refusal),
+}
+
+impl From<Refusal> for NotSent {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// A request whose turn it is.
+struct Sending<'a> {
+    state: &'a Arc<AppState>,
+    caller: &'a Caller,
+    model: &'a DiscoveredRemoteModel,
+    record: &'a RequestRecord,
+    most: &'a Most,
+    path: &'a str,
+    price_cap: Option<&'a PriceCap>,
+    currency: &'a str,
+    /// It says nothing of how long its answer may be.
+    no_limit: bool,
+}
+
+impl Sending<'_> {
+    /// Take a place among the generations, and reserve the most it can cost.
+    async fn prepare(
+        &self,
+        mut body: Map<String, Value>,
+        disconnect: Option<RequestDisconnect>,
+    ) -> Result<Prepared, NotSent> {
+        let Self {
+            state,
+            caller,
+            model,
+            record,
+            ..
+        } = *self;
+        let facts = &model.entry.model;
+        let unavailable = |reason: String| Refusal::new(ErrorCode::CapabilityUnavailable, reason);
+        let invalid = |reason: String| Refusal::new(ErrorCode::InvalidRequest, reason);
+        let shares = state.request_scheduler.is_on();
+        let permit = gateway_stream::try_admit(gateway_stream::Runs::InCloud, shares);
+        let permit = permit.map_err(|()| Refusal {
+            retry_at: Some(Utc::now()),
+            ..unavailable("too many generations run at once; retry when one completes".into())
+        })?;
+        let mut lifetime = GenerationTransport {
+            disconnect,
+            shutdown: state.shutdown_request.clone(),
+            session_stop: None,
+            engine: None,
+            _permit: permit,
+        };
+        let ready = tokio::select! {
+            biased;
+            () = lifetime.cancelled() => return Err(cancelled(record).into()),
+            // It waits for the keychain, so it comes before the reservation.
+            ready = state.remote_providers.call(model, self.path) => ready,
+        }
+        .map_err(|reason| {
+            // It can name the owner's own key setup.
+            unavailable(match caller.is_owner() {
+                true => format!("{}: {reason}", model.provider_name),
+                false => format!("{} cannot be used now", model.provider_name),
+            })
+        })?;
+        for (field, value) in ready.data_controls() {
+            *at(&mut body, field).map_err(invalid)? = value.clone();
+        }
+
+        let pricing = facts.pricing.as_ref();
+        let shape = self.most.shape(facts, remote::text_bytes(&body));
+        let quote = Quote::new(pricing, &shape, Utc::now());
+        if let (Some(cap), Some(quote)) = (self.price_cap, &quote) {
+            cap_prices(&mut body, cap, quote).map_err(invalid)?;
+        }
+        let bound = upper_bound(
+            quote.as_ref(),
+            &shape,
+            self.currency,
+            facts.pricing_reason.as_deref(),
+        );
+        let free = quote.as_ref().is_some_and(Quote::is_free);
+        match record.reserve(bound, free).await {
+            Ok(()) => Ok(Prepared {
+                lifetime,
+                ready,
+                quote,
+                body,
+            }),
+            Err(refusal) => {
+                let (too_long, only_held) = (refusal.too_long, refusal.only_held);
+                let mut refusal = Refusal::from(refusal);
+                if self.no_limit && too_long {
+                    refusal.message.push_str(
+                        ". The request sets no max_tokens, so the longest possible answer was counted",
+                    );
+                }
+                Err(match only_held {
+                    true => NotSent::MoneyHeld(refusal),
+                    false => NotSent::Refused(refusal),
+                })
+            }
+        }
+    }
+}
+
+fn cancelled(record: &RequestRecord) -> Refusal {
+    record.stopped();
+    Refusal::new(ErrorCode::TransportLost, "the request was cancelled")
 }
 
 /// What the provider's refusal is to the caller. Its own words can name the

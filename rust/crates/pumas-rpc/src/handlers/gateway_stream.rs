@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use futures::stream::BoxStream;
 use futures::StreamExt;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
@@ -25,7 +26,82 @@ tokio::task_local! {
     pub(super) static TEST_ADMISSION: Arc<Semaphore>;
 }
 
-pub(super) fn try_admit() -> Result<OwnedSemaphorePermit, ()> {
+/// Where a generation runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Runs {
+    Here,
+    InCloud,
+}
+
+/// How many generations of one kind run at once while scheduling is on. The
+/// rest is kept for the other kind, so that neither can block it.
+const MOST_OF_ONE_KIND: usize = ACTIVE_GENERATIONS / 4 * 3;
+
+/// How many generations of each kind run. Counted whether or not scheduling is
+/// on, so that it is right when it is turned on.
+#[derive(Debug, Default)]
+pub(super) struct Shares {
+    here: AtomicUsize,
+    in_cloud: AtomicUsize,
+}
+
+impl Shares {
+    fn of(&self, kind: Runs) -> &AtomicUsize {
+        match kind {
+            Runs::Here => &self.here,
+            Runs::InCloud => &self.in_cloud,
+        }
+    }
+
+    /// One more, unless `most` of this kind run already.
+    pub(super) fn enter(self: &Arc<Self>, kind: Runs, most: Option<usize>) -> Option<Share> {
+        let ran = self.of(kind).fetch_add(1, Ordering::AcqRel);
+        // Given back when it is dropped.
+        let share = Share(self.clone(), kind);
+        most.is_none_or(|most| ran < most).then_some(share)
+    }
+}
+
+/// One generation in the count of its kind.
+#[derive(Debug)]
+pub(super) struct Share(Arc<Shares>, Runs);
+
+impl Drop for Share {
+    fn drop(&mut self) {
+        self.0.of(self.1).fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A place among the generations that run at once.
+#[derive(Debug)]
+pub(super) struct Permit {
+    _all: OwnedSemaphorePermit,
+    _of_its_kind: Option<Share>,
+}
+
+#[cfg(test)]
+impl From<OwnedSemaphorePermit> for Permit {
+    fn from(all: OwnedSemaphorePermit) -> Self {
+        Self {
+            _all: all,
+            _of_its_kind: None,
+        }
+    }
+}
+
+/// A place for one more generation. `shares`: scheduling is on, so each kind
+/// leaves some places to the other.
+pub(super) fn try_admit(kind: Runs, shares: bool) -> Result<Permit, ()> {
+    static SHARES: OnceLock<Arc<Shares>> = OnceLock::new();
+    let most = shares.then_some(MOST_OF_ONE_KIND);
+    let share = SHARES.get_or_init(Arc::default).enter(kind, most);
+    Ok(Permit {
+        _of_its_kind: Some(share.ok_or(())?),
+        _all: try_admit_one()?,
+    })
+}
+
+fn try_admit_one() -> Result<OwnedSemaphorePermit, ()> {
     static ADMISSION: OnceLock<Arc<Semaphore>> = OnceLock::new();
     let semaphore = ADMISSION
         .get_or_init(|| Arc::new(Semaphore::new(ACTIVE_GENERATIONS)))
@@ -42,7 +118,7 @@ pub(super) struct GenerationTransport {
     /// The engine that generates, to say why it is gone if it dies.
     pub(super) engine: Option<EngineWatch>,
     // Held through headers, streaming body, finite buffering, and disposal.
-    pub(super) _permit: OwnedSemaphorePermit,
+    pub(super) _permit: Permit,
 }
 
 /// A shallow view of cancellation signals; it owns no transport or permit.

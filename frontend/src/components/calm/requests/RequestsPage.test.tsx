@@ -6,7 +6,7 @@ import type { RequestSchedulerState } from '../../../types/api-access';
 import { RequestsPage } from './RequestsPage';
 
 const GIB = 1024 ** 3;
-const SETTINGS = { max_wait_seconds: 600, places: 47, keep_free_gpu_bytes: 0, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: null, longest_lease_seconds: 900, may_go_ahead: 8 };
+const SETTINGS = { max_wait_seconds: 600, places: 47, keep_free_gpu_bytes: 0, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: null, longest_lease_seconds: 900, may_go_ahead: 8, provider_limits: {} };
 const RUN = {
   model_id: 'llm/acme/alpha', profile_id: 'router', provider: 'llama_cpp' as const, model_alias: 'quick',
   device_mode: 'auto' as const, context_size: 8192, started_at: '2026-12-29T10:00:00Z', load_ms: 95_000,
@@ -15,7 +15,7 @@ const RUN = {
 function off(more: Partial<RequestSchedulerState> = {}): RequestSchedulerState {
   return {
     enabled: false, problem: null, settings: SETTINGS, most_places: 47, keys_that_load: [], interactive_keys: [],
-    pinned_models: [], queue: { waiting: [], loading: null, unloading: null, loaded: [], leases: [], changes: [] }, model_runs: [], ...more,
+    pinned_models: [], queue: { waiting: [], loading: null, unloading: null, loaded: [], leases: [], changes: [], providers: [] }, model_runs: [], ...more,
   };
 }
 
@@ -27,6 +27,10 @@ const busy = off({
     loaded: [
       { model_id: 'llm/acme/beta', profile_id: 'router', by_scheduler: true, requests: 2, idle_ms: 0, kept: 'in_use' },
       { model_id: 'llm/acme/old', profile_id: 'other', by_scheduler: true, requests: 0, idle_ms: 125_000, kept: null },
+    ],
+    providers: [
+      { provider_id: 'openai', running: 4, limit: 4, closed_ms: null },
+      { provider_id: 'anthropic', running: 0, limit: null, closed_ms: 40_000 },
     ],
     leases: [{ id: 9, caller: 'owner', app: 'Notes', model_id: 'llm/acme/beta', profile_id: 'router', left_ms: 60_000 }],
     changes: [{ at: '2026-12-29T10:00:00Z', change: 'unloaded', model_id: 'llm/acme/gone', profile_id: 'router', reason: 'it makes room for llm/acme/beta' }],
@@ -46,6 +50,12 @@ const POLICY = {
   grants: [], operations: [], require_endpoint_key: false,
 };
 
+const PROVIDERS = [
+  { id: 'openai', display_name: 'OpenAI', enabled: true },
+  { id: 'anthropic', display_name: 'Anthropic', enabled: true },
+  { id: 'google-gemini', display_name: 'Google Gemini', enabled: false },
+];
+
 function open(scheduler: RequestSchedulerState, next = scheduler, reason: string | null = null) {
   const answer = vi.fn(() => Promise.resolve({ success: reason === null, reason, scheduler: next }));
   const api = {
@@ -59,6 +69,8 @@ function open(scheduler: RequestSchedulerState, next = scheduler, reason: string
     set_model_pinned: vi.fn(answer),
     end_model_lease: vi.fn(answer),
     get_access_policy: vi.fn(() => Promise.resolve(POLICY)),
+    get_remote_providers: vi.fn(() => Promise.resolve({ success: true, reason: null, providers: PROVIDERS })),
+    onRemoteProviderUpdate: vi.fn(() => () => undefined),
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
   const models = [{ id: 'llm/acme/alpha', name: 'Alpha' }, { id: 'llm/acme/beta', name: 'Beta' }] as unknown as ModelInfo[];
@@ -130,7 +142,7 @@ describe('RequestsPage', () => {
     await user.type(screen.getByRole('spinbutton', { name: 'Unload when not used for (minutes)' }), '30');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(api.set_request_scheduler).toHaveBeenCalledWith({
-      settings: { max_wait_seconds: 150, places: 47, keep_free_gpu_bytes: 4 * GIB, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: 1800, longest_lease_seconds: 900, may_go_ahead: 8 },
+      settings: { max_wait_seconds: 150, places: 47, keep_free_gpu_bytes: 4 * GIB, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: 1800, longest_lease_seconds: 900, may_go_ahead: 8, provider_limits: {} },
     });
     expect(await screen.findByTestId('requests-refusal')).toHaveTextContent('from 1 to 47');
     expect(wait).toHaveValue(2.5);
@@ -178,6 +190,17 @@ describe('RequestsPage', () => {
     open({ ...busy, queue });
     expect(await screen.findByRole('listitem', { name: 'Unloading Beta' })).toBeInTheDocument();
     expect(screen.getAllByRole('listitem', { name: 'Beta is loaded' })).toHaveLength(1);
+  });
+
+  it('shows what runs at cloud providers, and limits one', async () => {
+    const { api, user } = open(busy);
+    expect(await screen.findByRole('listitem', { name: 'Requests at OpenAI' })).toHaveTextContent('at most 4 at once4 requests');
+    expect(screen.getByRole('listitem', { name: 'Requests at Anthropic' })).toHaveTextContent('Asked for a pause, 40 s left');
+    const form = within(await screen.findByRole('form', { name: 'Cloud providers' }));
+    expect(form.queryByRole('spinbutton', { name: 'Google Gemini' })).not.toBeInTheDocument();
+    await user.type(form.getByRole('spinbutton', { name: 'OpenAI' }), '3');
+    await user.click(form.getByRole('button', { name: 'Save' }));
+    expect(api.set_request_scheduler).toHaveBeenCalledWith({ settings: { ...SETTINGS, provider_limits: { openai: 3 } } });
   });
 
   it('lists the settings models last ran with, and forgets them', async () => {

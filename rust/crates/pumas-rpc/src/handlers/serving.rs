@@ -369,7 +369,9 @@ pub(crate) async fn unserve(
         .map(|behavior| behavior.unload_behavior)
     {
         Some(ProviderUnloadBehavior::RouterPreset) => {
-            unserve_llama_cpp_model(state, command.request, profile_id, model_alias).await
+            // By hand it also ends a load.
+            unserve_llama_cpp_model(state, stops_loads, command.request, profile_id, model_alias)
+                .await
         }
         Some(ProviderUnloadBehavior::TorchSlot) => {
             return super::serving_torch::unserve_torch_model(

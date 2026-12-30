@@ -54,6 +54,7 @@ fn everybody_gets_on(work: Work, seed: u64) {
         .collect();
     let settings = Settings {
         places: 10_000,
+        places_of_owner: 10_000,
         places_per_caller: 10_000,
         max_wait: 30 * MINUTE,
         may_go_ahead: dice.below(10) as u32,

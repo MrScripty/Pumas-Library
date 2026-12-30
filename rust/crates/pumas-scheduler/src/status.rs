@@ -1,5 +1,6 @@
 //! What the scheduler shows of itself.
 
+use crate::cloud::ProviderStatus;
 use crate::request::{Caller, Millis, Priority, RequestId, ServingKey, Who};
 use crate::scheduler::{Scheduler, Waiting};
 use crate::unload::{Lease, LeaseId, Protection, UnloadReason};
@@ -23,6 +24,12 @@ pub enum WaitingFor {
     MakesWay(ServingKey),
     /// Whether its model can be loaded gets no answer, as when a drive hangs.
     NoAnswer,
+    /// Its cloud provider asked to be left alone for so long.
+    ProviderOpens { provider: String, left: Millis },
+    /// As many requests run at its cloud provider as the owner allows.
+    ProviderLimit { provider: String, limit: usize },
+    /// What is left of a budget is held by running requests.
+    Money,
     /// The next decision.
     ItsTurn,
 }
@@ -69,6 +76,7 @@ pub struct QueueStatus {
     pub unloading: Option<(ActivityStatus, UnloadReason)>,
     pub loaded: Vec<LoadedStatus>,
     pub leases: Vec<(LeaseId, Lease)>,
+    pub providers: Vec<ProviderStatus>,
 }
 
 impl Scheduler {
@@ -89,6 +97,15 @@ impl Scheduler {
                 protection: self.protection(now, key),
             }
         });
+        let cloud = self.cloud_waits(now).into_iter().map(|wait| WaitingStatus {
+            id: wait.id,
+            caller: wait.request.caller.clone(),
+            key: wait.request.key.clone(),
+            waited: now.saturating_sub(wait.request.arrived),
+            left: wait.deadline.saturating_sub(now),
+            waiting_for: wait.waiting_for,
+            priority: wait.request.priority,
+        });
         QueueStatus {
             waiting: self
                 .turns()
@@ -102,6 +119,7 @@ impl Scheduler {
                     waiting_for: self.waiting_for(now, waiting),
                     priority: waiting.request.priority,
                 })
+                .chain(cloud)
                 .collect(),
             loading: self.loading.as_ref().map(|loading| ActivityStatus {
                 key: loading.plan.key.clone(),
@@ -121,6 +139,7 @@ impl Scheduler {
                 .filter(|(_, lease)| lease.until > now)
                 .map(|(id, lease)| (*id, lease.clone()))
                 .collect(),
+            providers: self.providers(now),
         }
     }
 

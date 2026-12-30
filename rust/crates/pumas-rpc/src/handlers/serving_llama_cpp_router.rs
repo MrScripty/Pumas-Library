@@ -525,11 +525,7 @@ async fn load_router_model(
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                 let _ = tokio::time::timeout_at(deadline, async {
                     client.unload_model(endpoint, model_id).await?;
-                    let mut state = client.router_model_state(endpoint, model_id, false, deadline);
-                    while state.await? != Some(LlamaModelState::Unloaded) {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        state = client.router_model_state(endpoint, model_id, false, deadline);
-                    }
+                    until_unloaded(client, endpoint, model_id, deadline, || None).await;
                     Ok::<_, String>(())
                 })
                 .await;
@@ -539,6 +535,70 @@ async fn load_router_model(
     };
     ended
         .map_err(|message| serving_error(ModelServeErrorCode::ProviderLoadFailed, message, request))
+}
+
+/// The answer to an unload after which the model is loaded as before.
+async fn still_there(state: &AppState, why: &str) -> pumas_library::Result<Option<Value>> {
+    Ok(Some(serde_json::to_value(
+        pumas_library::models::UnserveModelResponse {
+            success: true,
+            error: Some(why.to_string()),
+            unloaded: false,
+            snapshot: Some(current_serving_snapshot(state).await?),
+        },
+    )?))
+}
+
+/// How long an unload may take after the router accepted it. The router ends the
+/// process of a model that does not stop by itself after 10 seconds.
+const UNLOAD_ENDS_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 15 });
+
+/// What became of a model that its router was told to unload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterUnload {
+    Unloaded,
+    /// The router ended, and its models with it.
+    RouterEnded,
+    /// The router still has it, or has it again: it loads a model by itself
+    /// when a request for it arrives.
+    Stays,
+    /// The router did not say.
+    Unknown,
+}
+
+/// Wait until the model is unloaded. The router accepts an unload at once, and
+/// goes on calling the model loaded until its process has ended and given its
+/// memory back. `ended`: whether the router ended, if Pumas runs it and so knows.
+async fn until_unloaded(
+    client: &crate::provider_clients::LlamaCppRouterClient,
+    endpoint: &str,
+    model_id: &str,
+    deadline: tokio::time::Instant,
+    ended: impl Fn() -> Option<bool>,
+) -> AfterUnload {
+    let mut last = AfterUnload::Unknown;
+    let asks = async {
+        loop {
+            if ended() == Some(true) {
+                return AfterUnload::RouterEnded;
+            }
+            // One question that gets no answer does not take all the time.
+            let answer_by = deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
+            let state = client.router_model_state(endpoint, model_id, false, answer_by);
+            last = match state.await {
+                Ok(Some(LlamaModelState::Unloaded)) => return AfterUnload::Unloaded,
+                Ok(Some(LlamaModelState::Loaded | LlamaModelState::Loading)) => AfterUnload::Stays,
+                Ok(None) if ended().is_none() && client.router_is_gone(endpoint).await => {
+                    return AfterUnload::RouterEnded
+                }
+                // It is busy, or names a state on the way there.
+                Ok(None) | Err(_) => AfterUnload::Unknown,
+            };
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    let after = tokio::time::timeout_at(deadline, asks).await;
+    after.unwrap_or(last)
 }
 
 /// Whether a load that failed is over: the router Pumas still owns reports
@@ -704,8 +764,11 @@ fn ensure_router_context_change_allowed(
     Ok(())
 }
 
+/// `keeps_requests_out`: nobody else does it meanwhile, as the scheduler does for
+/// its own unloads.
 pub(super) async fn unserve_llama_cpp_router_model(
     state: &AppState,
+    keeps_requests_out: bool,
     request_model_id: &str,
     profile_id: &pumas_library::models::RuntimeProfileId,
     model_alias: &str,
@@ -732,6 +795,9 @@ pub(super) async fn unserve_llama_cpp_router_model(
             )?));
         }
     };
+    if (state.api).is_serving_unload(request_model_id, profile_id) {
+        return still_there(state, "the model is already being unloaded").await;
+    }
     let owned = state.api.observe_owned_runtime_profile(profile_id)?;
     let managed = state
         .api
@@ -774,22 +840,76 @@ pub(super) async fn unserve_llama_cpp_router_model(
     } else {
         None
     };
-    if let Some(operation) = operation.as_mut() {
-        operation.mark_mutating()?;
-    }
     let router_model_id = request_model_id.trim();
-    if state
-        .llama_cpp_router_client
-        .unload_model(endpoint.as_str(), router_model_id)
-        .await
-        .is_err()
-    {
+    if let Some(operation) = operation.as_mut() {
+        // If it is left in doubt, the router's word about the model settles it.
+        operation.mark_loading(router_model_id)?;
+    }
+    // A request that reaches the router now would have it load the model again.
+    let begin = || (state.api).begin_serving_unload(request_model_id, profile_id);
+    // Its end also has the router looked at again, which settles what is in doubt.
+    let takes_no_requests = keeps_requests_out.then(begin);
+    // Whether it was accepted. Without an answer it may have been.
+    let accepted = tokio::select! {
+        told = state
+            .llama_cpp_router_client
+            .unload_model(endpoint.as_str(), router_model_id) => told,
+        () = state.shutdown_request.clone().requested() => Ok(()),
+    };
+    if accepted.is_err() {
         warn!("llama.cpp router model unload failed");
+        drop(operation);
+        drop(takes_no_requests.unwrap_or_else(begin));
+        return still_there(
+            state,
+            "llama.cpp router could not unload the selected model",
+        )
+        .await;
+    }
+    // Until its process ended it holds its memory, and the router calls it
+    // loaded: off the list now, it would be put back there.
+    let deadline = tokio::time::Instant::now() + UNLOAD_ENDS_WITHIN;
+    // While Pumas stops its router, the models there still hold their memory.
+    let ended = || {
+        let owned = owned.as_ref().filter(|_| managed)?;
+        let now = state.api.observe_owned_runtime_profile(profile_id);
+        Some(now.is_ok_and(|now| {
+            now.is_none_or(|now| now.generation != owned.generation || now.pid.is_none())
+        }))
+    };
+    let after = tokio::select! {
+        after = until_unloaded(
+            &state.llama_cpp_router_client,
+            endpoint.as_str(),
+            router_model_id,
+            deadline,
+            ended,
+        ) => after,
+        () = state.shutdown_request.clone().requested() => AfterUnload::Unknown,
+    };
+    let error = match after {
+        AfterUnload::Unloaded | AfterUnload::RouterEnded => None,
+        AfterUnload::Stays => {
+            Some("llama.cpp router still has the model loaded, or loaded it again for a request")
+        }
+        AfterUnload::Unknown => Some("llama.cpp router did not say whether the model is unloaded"),
+    };
+    if let Some(error) = error {
+        warn!(?after, "llama.cpp router did not end an unload it accepted");
+        match operation {
+            Some(operation) if after == AfterUnload::Stays => operation.finish()?,
+            operation => drop(operation),
+        }
+        drop(takes_no_requests.unwrap_or_else(begin));
+        return still_there(state, error).await;
+    }
+    if managed && after == AfterUnload::RouterEnded {
+        // Its models are taken off the list with it.
         return Ok(Some(serde_json::to_value(
             pumas_library::models::UnserveModelResponse {
                 success: true,
-                error: Some("llama.cpp router could not unload the selected model".to_string()),
-                unloaded: false,
+                error: None,
+                unloaded: true,
                 snapshot: Some(current_serving_snapshot(state).await?),
             },
         )?));
@@ -992,3 +1112,7 @@ fn llama_cpp_router_launch_overrides(
 #[cfg(test)]
 #[path = "serving_llama_cpp_router_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+#[path = "serving_llama_cpp_owned_router_tests.rs"]
+mod owned_router_tests;

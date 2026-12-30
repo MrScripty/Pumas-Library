@@ -26,7 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   requests take turns between you, your keys and their apps, and a model that Pumas
   may unload and others need takes at most eight more requests first, or as many as
   you set.
-  An app can say that somebody is waiting for the answer, or that it can wait.
+  An app can say that somebody is waiting for the answer, or that it can wait. A
+  request for a cloud model waits when its provider asked for a pause, when as many
+  requests run there as you allow, or while running requests hold the money of a
+  budget.
 - Community Tokens installs from the ready-made program on communitytokens.org,
   on Linux, macOS and Windows, and no longer needs git or Go. Pumas checks it
   against the SHA-256 in the site's checksum file, which guards against a broken
@@ -326,6 +329,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A model that was unloaded from a llama.cpp router no longer comes back by itself.
+  The router says that it unloads a model before the model's process has ended.
+  Pumas took it off the list at once, read there that it was still loaded, and put
+  it back. The next request then had the router load it again, next to whatever was
+  loaded in its place. An unload now ends when the router says that the model is
+  gone, and until then no request goes to it. If the router keeps the model for
+  more than 15 seconds, or does not answer, the model stays on the list and you are
+  told why. That also holds when the program that asked for the unload hangs up.
+- A model whose load failed in a llama.cpp router that Pumas runs, such as for lack
+  of memory, can be started again. It was refused with "model already has a loaded
+  or unresolved serving operation on this profile" until the profile was restarted.
 - A large model on llama.cpp may take as long to load as it needs. Pumas gave up
   after 60 or 180 seconds although the server was still loading it, and left a
   router's model with an unknown outcome until its profile was stopped. Now the
@@ -334,6 +348,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   stop the load. Unloading another model from the same router while it loads one
   is refused with that reason instead of waiting. When a router that fell silent answers again, Pumas sees by
   itself whether the model is loaded.
+- A registered drive that hangs no longer keeps models on other drives from being
+  loaded when a request asks for them. Pumas asks only the drives a model uses.
 - In a narrow window the page no longer gets wider than the window, which hid the
   close button and the ends of lines.
 - Cancelling many downloads at the same time no longer fails when Pumas is busy.

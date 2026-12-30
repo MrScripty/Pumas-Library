@@ -312,9 +312,13 @@ async fn llama_cpp_result(
             )
         }
     };
-    let permit = gateway_stream::try_admit().map_err(|()| {
-        unavailable("generation capacity is occupied; retry when a running generation completes")
-    })?;
+    let permit =
+        gateway_stream::try_admit(gateway_stream::Runs::Here, state.request_scheduler.is_on())
+            .map_err(|()| {
+                unavailable(
+                    "generation capacity is occupied; retry when a running generation completes",
+                )
+            })?;
     let session_stop = openai_gateway::generation_session_stop(state, served)
         .await
         .map_err(|()| {

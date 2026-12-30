@@ -513,6 +513,9 @@ pub struct SpendRefusal {
     /// There is too little left for the longest answer: a lower output limit
     /// may fit.
     pub too_long: bool,
+    /// It would fit if running requests held nothing. Most of what they hold is
+    /// given back when they end.
+    pub only_held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -534,7 +537,13 @@ impl SpendRefusal {
             kind,
             reason: reason.into(),
             too_long: false,
+            only_held: false,
         }
+    }
+
+    /// For one with this much in the way that running requests hold.
+    fn held(self, only_held: bool) -> Self {
+        Self { only_held, ..self }
     }
 
     fn too_long(self, measure: Measure) -> Self {
@@ -590,7 +599,8 @@ pub(super) fn fits_budget(
         measure.words(limit.saturating_sub(spent + held)),
         budget.period.reset_words(next)
     ))
-    .too_long(measure))
+    .too_long(measure)
+    .held(spent + need <= limit))
 }
 
 /// The header that caps one request, in US dollars.
@@ -759,6 +769,7 @@ impl Cap {
             Measure::Usd.words(need),
             Measure::Usd.words(limit),
         ))
-        .too_long(Measure::Usd))
+        .too_long(Measure::Usd)
+        .held(totals.settled.usd + need <= limit))
     }
 }

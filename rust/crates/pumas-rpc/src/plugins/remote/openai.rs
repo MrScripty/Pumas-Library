@@ -87,6 +87,11 @@ impl Adapter for OpenAiCompatible {
             )
     }
 
+    /// Some providers keep a prompt by themselves and charge for it.
+    fn unasked_cache_writes(&self) -> CacheWrites {
+        CacheWrites::Short
+    }
+
     fn call(&self, asked: Asked<'_>) -> Result<Call, String> {
         let Asked {
             manifest,
@@ -125,11 +130,10 @@ impl Adapter for OpenAiCompatible {
         }
         let mut most = Most {
             answers: 1,
-            // Some providers keep a prompt by themselves and charge for it.
             cache_writes: if asks_for_cache(&Value::Object(body.clone())) {
                 CacheWrites::Asked
             } else {
-                CacheWrites::Short
+                self.unasked_cache_writes()
             },
             ..Most::default()
         };

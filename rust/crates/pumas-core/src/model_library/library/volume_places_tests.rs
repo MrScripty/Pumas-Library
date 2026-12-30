@@ -4,6 +4,7 @@
 
 use super::volume_test_fixture::*;
 use super::*;
+use crate::model_library::volumes::filesystem::create_file_symlink;
 use crate::model_library::volumes::mounts::{Mount, MountKind, MountSource};
 
 const FILES: [&str; 2] = ["model.gguf", "sub/mmproj-model.gguf"];
@@ -677,4 +678,251 @@ mod real {
         let its = volume(&library).await;
         assert_eq!(its.state, LibraryVolumeState::Online, "{its:?}");
     }
+}
+
+thread_local! {
+    /// The drives this thread asked, in order.
+    static ASKED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// [`named`], which notes who was asked, and waits as long as the drive hangs.
+fn asked(root: &Path) -> Option<u64> {
+    ASKED.with(|asked| asked.borrow_mut().push(root.to_path_buf()));
+    while root.join("hangs").exists() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    named(root)
+}
+
+/// The answer, and the drives asked for it.
+fn unavailable(library: &ModelLibrary, model_id: &str) -> (Option<String>, Vec<PathBuf>) {
+    ASKED.with(|asked| asked.borrow_mut().clear());
+    let reason = library.files_unavailable(model_id).unwrap();
+    (reason, ASKED.with(|asked| asked.borrow_mut().split_off(0)))
+}
+
+/// The answer when all drives are asked first.
+fn with_all_drives(library: &ModelLibrary, model_id: &str) -> Option<String> {
+    let registry = library.volumes.registry();
+    let registered = registry.load().unwrap();
+    let resolutions: Vec<_> = registered.iter().map(|it| registry.resolve(it)).collect();
+    let journals = library.volumes.journals.list().unwrap();
+    let stopped = |it: &&MoveJournal| it.model_id == model_id && blocks_model(it);
+    if let Some(journal) = journals.iter().find(stopped) {
+        return Some(library.interruption_reason(journal, &registered, &resolutions));
+    }
+    let links = placed_links(&library.library_root().join(model_id));
+    if links.is_empty() {
+        return None;
+    }
+    let moves = HashMap::new();
+    library
+        .describe_placement(
+            model_id,
+            &links,
+            &registered,
+            &resolutions,
+            &journals,
+            &moves,
+        )
+        .reason
+}
+
+/// Three drives, with a volume each.
+struct Drives {
+    fixture: Fixture,
+    roots: Vec<PathBuf>,
+    ids: Vec<String>,
+}
+
+impl Drives {
+    async fn new() -> Option<Self> {
+        let mut fixture = fixture().await;
+        if !makes_links(&fixture) {
+            return None;
+        }
+        fixture.library.set_filesystem_probe(FilesystemProbe {
+            identity: asked,
+            ..FilesystemProbe::SYSTEM
+        });
+        let first = fixture.drive.canonicalize().unwrap();
+        let (mut roots, mut ids) = (Vec::new(), Vec::new());
+        for name in ["1", "2", "3"] {
+            let root = first.with_file_name(format!("drive-{name}"));
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join(NAME), name).unwrap();
+            roots.push(root);
+        }
+        let places: Vec<_> = roots.iter().map(PathBuf::as_path).collect();
+        mount(&fixture, &places);
+        for root in &roots {
+            fixture.drive = root.clone();
+            ids.push(register(&fixture).await);
+        }
+        Some(Self {
+            fixture,
+            roots,
+            ids,
+        })
+    }
+
+    fn library(&self) -> &ModelLibrary {
+        &self.fixture.library
+    }
+
+    /// A model with all its files on this drive.
+    async fn place(&self, model_id: &str, drive: usize) {
+        add_model(self.library(), model_id, &FILES).await;
+        let status = move_and_wait(self.library(), model_id, &self.ids[drive]).await;
+        assert_eq!(status.phase, ModelMovePhase::Completed, "{status:?}");
+    }
+
+    /// The answer, which is the one that all drives together give. No other
+    /// drive than these was asked.
+    fn asks(&self, model_id: &str, drives: &[usize]) -> Option<String> {
+        let (reason, asked) = unavailable(self.library(), model_id);
+        assert_eq!(reason, with_all_drives(self.library(), model_id));
+        for root in asked {
+            let is_one = |drive: &usize| root == self.roots[*drive];
+            assert!(drives.iter().any(is_one), "{root:?} was asked");
+        }
+        reason
+    }
+
+    /// Change the list of registered volumes.
+    fn register_as(&self, change: impl FnOnce(&mut Vec<serde_json::Value>)) {
+        let state = self.library().volumes.registry().state_dir();
+        let path = state.join(crate::model_library::volumes::REGISTRY_FILENAME);
+        let mut file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        change(file["volumes"].as_array_mut().unwrap());
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn whether_its_files_are_there_is_asked_of_the_drives_of_the_model_alone() {
+    let Some(drives) = Drives::new().await else {
+        return;
+    };
+    let library = drives.library();
+    let main = "llm/acme/main";
+    add_model(library, main, &FILES).await;
+    assert_eq!(drives.asks(main, &[]), None);
+    drives.place(MODEL, 1).await;
+    assert_eq!(unavailable(library, MODEL).1, [drives.roots[1].clone()]);
+    assert_eq!(drives.asks(MODEL, &[1]), None);
+
+    // One file on each of two drives.
+    let (other, both) = ("llm/acme/other", "llm/acme/both");
+    drives.place(other, 2).await;
+    let dir = library.library_root().join(both);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    for (model, name) in [(MODEL, FILES[0]), (other, FILES[1])] {
+        let target = std::fs::read_link(library.library_root().join(model).join(name)).unwrap();
+        create_file_symlink(&target, &dir.join(name)).unwrap();
+    }
+    assert_eq!(drives.asks(both, &[1, 2]), None);
+
+    // Away, the third drive as well as its own.
+    for away in [0, 1, 2] {
+        let gone = drives.roots[away].with_extension("gone");
+        std::fs::rename(&drives.roots[away], &gone).unwrap();
+        // It is looked for at the other places of this computer, as before.
+        let looked = [0, 1, 2];
+        let reason = drives.asks(MODEL, if away == 1 { &looked } else { &[1] });
+        assert_eq!(reason.is_some(), away == 1, "{reason:?}");
+        let reason = drives.asks(both, if away == 0 { &[1, 2] } else { &looked });
+        assert_eq!(reason.is_some(), away != 0, "{reason:?}");
+        assert_eq!(drives.asks(main, &[]), None);
+        std::fs::rename(&gone, &drives.roots[away]).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_drive_that_is_not_registered_or_not_its_own_gets_the_same_answer() {
+    let Some(drives) = Drives::new().await else {
+        return;
+    };
+    drives.place(MODEL, 1).await;
+    // Twice: the first one counts.
+    let elsewhere = drives.roots[1].with_file_name("elsewhere");
+    drives.register_as(|volumes| {
+        let mut twice = volumes[1].clone();
+        twice["root"] = serde_json::json!(elsewhere);
+        twice["volume_identity"] = serde_json::json!(null);
+        volumes.insert(0, twice);
+    });
+    let reason = drives.asks(MODEL, &[1]).unwrap();
+    assert!(reason.contains("elsewhere"), "{reason}");
+    drives.register_as(|volumes| volumes.rotate_left(1));
+    assert_eq!(drives.asks(MODEL, &[1]), None);
+    drives.register_as(|volumes| drop(volumes.pop()));
+
+    // It belongs to another library.
+    let marker = drives.roots[1]
+        .join(crate::model_library::volumes::VOLUME_STATE_DIR)
+        .join(crate::model_library::volumes::MARKER_FILENAME);
+    let own = std::fs::read(&marker).unwrap();
+    let mut other: serde_json::Value = serde_json::from_slice(&own).unwrap();
+    other["library_root"] = serde_json::json!("/elsewhere/library");
+    other["library_identity"] = serde_json::json!(null);
+    std::fs::write(&marker, serde_json::to_vec(&other).unwrap()).unwrap();
+    let reason = drives.asks(MODEL, &[1]).unwrap();
+    assert!(reason.contains("belongs to the library"), "{reason}");
+    std::fs::write(&marker, own).unwrap();
+    assert_eq!(drives.asks(MODEL, &[1]), None);
+
+    drives.register_as(|volumes| drop(volumes.remove(1)));
+    let reason = drives.asks(MODEL, &[]).unwrap();
+    assert!(reason.contains("not a registered volume"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_move_that_stopped_asks_only_the_drive_it_was_for() {
+    let Some(drives) = Drives::new().await else {
+        return;
+    };
+    let library = drives.library();
+    add_model(library, MODEL, &FILES).await;
+    library.stop_volume_work_at(Some("move out: switch recorded"));
+    let status = move_and_wait(library, MODEL, &drives.ids[1]).await;
+    assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+    let reason = drives.asks(MODEL, &[1]).unwrap();
+    assert!(reason.contains("stopped part way"), "{reason}");
+    assert_eq!(unavailable(library, MODEL).1, [drives.roots[1].clone()]);
+    let gone = drives.roots[1].with_extension("gone");
+    std::fs::rename(&drives.roots[1], &gone).unwrap();
+    let reason = drives.asks(MODEL, &[0, 1, 2]).unwrap();
+    assert!(reason.contains("when its volume is back"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_drive_that_hangs_does_not_delay_a_model_elsewhere() {
+    let Some(drives) = Drives::new().await else {
+        return;
+    };
+    let library = drives.library();
+    let (main, on_hanging) = ("llm/acme/main", "llm/acme/hangs");
+    add_model(library, main, &FILES).await;
+    drives.place(MODEL, 1).await;
+    drives.place(on_hanging, 2).await;
+    let hangs = drives.roots[2].join("hangs");
+    std::fs::write(&hangs, "").unwrap();
+    let ask = |model_id: &'static str| {
+        let library = library.clone();
+        tokio::task::spawn_blocking(move || library.files_unavailable(model_id).unwrap())
+    };
+    let waits = ask(on_hanging);
+    for model_id in [main, MODEL] {
+        let answer = tokio::time::timeout(Duration::from_secs(20), ask(model_id)).await;
+        if answer.is_err() {
+            // Or the test would never end.
+            std::fs::remove_file(&hangs).unwrap();
+        }
+        assert_eq!(answer.expect("in time").unwrap(), None);
+    }
+    assert!(!waits.is_finished(), "its own drive is asked");
+    std::fs::remove_file(&hangs).unwrap();
+    assert_eq!(waits.await.unwrap(), None);
 }

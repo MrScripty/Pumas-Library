@@ -334,6 +334,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   stop the load. Unloading another model from the same router while it loads one
   is refused with that reason instead of waiting. When a router that fell silent answers again, Pumas sees by
   itself whether the model is loaded.
+- A registered drive that hangs no longer keeps models on other drives from being
+  loaded when a request asks for them. Pumas asks only the drives a model uses.
 - In a narrow window the page no longer gets wider than the window, which hid the
   close button and the ends of lines.
 - Cancelling many downloads at the same time no longer fails when Pumas is busy.

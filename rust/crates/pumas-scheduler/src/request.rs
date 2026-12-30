@@ -253,11 +253,11 @@ impl Why {
                 waited,
                 loading,
             } => {
-                let waited = words(*waited);
+                let waited = passed(*waited);
                 match loading {
                     Some((loading, ran)) if loading == model => format!(
                         "waited {waited} for {model}, which has been loading for {} and goes on; ask again to use it",
-                        words(*ran)
+                        passed(*ran)
                     ),
                     Some((loading, _)) => format!(
                         "waited {waited} for {model}, while {} was being loaded",
@@ -271,7 +271,7 @@ impl Why {
                 waited,
                 for_money,
             } => {
-                let waited = words(*waited);
+                let waited = passed(*waited);
                 match for_money {
                     true => format!("waited {waited} to send a request to {model}, while running requests held what is left of a budget"),
                     false => format!("waited {waited} to send a request to {model}"),
@@ -378,10 +378,17 @@ fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30))
 }
 
-/// `time` for people.
+/// `time` that passed, for people. A wait ends a moment after its limit, which is
+/// no second more.
+fn passed(time: Millis) -> String {
+    words(time.saturating_add(500) / 1000 * 1000)
+}
+
+/// `time` that is left, for people: no less than it is.
 fn words(time: Millis) -> String {
     let seconds = time.div_ceil(1000);
     match (seconds / 60, seconds % 60) {
+        (0, 0) => "less than a second".into(),
         (0, 1) => "1 second".into(),
         (0, seconds) => format!("{seconds} seconds"),
         (1, 0) => "1 minute".into(),

@@ -954,6 +954,23 @@ fn a_load_of_somebody_else_stays_theirs_when_a_request_goes_on_with_it() {
     assert!(!load(true, true));
 }
 
+#[test]
+fn a_wait_is_told_as_long_as_it_was() {
+    let told = |waited, ran| {
+        let why = Why::WaitedTooLong {
+            model: "a".into(),
+            waited,
+            loading: Some(("a".into(), ran)),
+        };
+        why.text(|_| true, str::to_owned)
+    };
+    let text = told(2_001, 1_002);
+    assert!(text.starts_with("waited 2 seconds for a, which"), "{text}");
+    assert!(text.contains("loading for 1 second and"), "{text}");
+    assert!(told(90_010, 300).starts_with("waited 1 min 30 s for a"));
+    assert!(told(90_010, 300).contains("loading for less than a second and"));
+}
+
 /// An unload by hand can fail, and nothing may be known of a router for a while.
 #[test]
 fn a_model_that_is_not_seen_as_loaded_for_a_while_stays_its_own() {

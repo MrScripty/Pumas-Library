@@ -1,0 +1,376 @@
+//! When a request goes to a cloud provider. Nothing is loaded for it: it waits
+//! for the provider, for the owner's limit there, or for money that running
+//! requests hold. It never waits for a local model or for another provider.
+
+use crate::order::{turn, Served};
+use crate::request::{
+    Caller, Millis, Priority, Refusal, RefusalCode, RequestId, ServingKey, Who, Why,
+};
+use crate::scheduler::{Decision, Scheduler, SOON};
+use crate::status::WaitingFor;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A request for a cloud model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudRequest {
+    pub caller: Caller,
+    /// The model, with its provider as the profile it runs on.
+    pub key: ServingKey,
+    /// The longest it may wait, when it says so. The owner's limit holds too.
+    pub max_wait: Option<Millis>,
+    /// When it first arrived, if it waited before.
+    pub arrived: Millis,
+    /// It came through the network listener, which has fewer places.
+    pub from_network: bool,
+    pub priority: Priority,
+    /// The money it needs is held by running requests. It waits until
+    /// [`Scheduler::money_changed`].
+    pub needs_money: bool,
+}
+
+/// What becomes of a cloud request that arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudTurn {
+    /// It goes to the provider now, and counts until [`Scheduler::leave`].
+    Runs(RequestId),
+    Waits(RequestId),
+}
+
+#[derive(Debug, Clone)]
+struct CloudWaiting {
+    id: RequestId,
+    request: CloudRequest,
+    deadline: Millis,
+    /// How many went ahead of it.
+    overtaken: u32,
+}
+
+#[derive(Debug, Default, Clone)]
+struct Provider {
+    /// It asked to be left alone until then.
+    opens_at: Option<Millis>,
+    running: BTreeSet<RequestId>,
+    served: Served,
+}
+
+impl Provider {
+    fn closed_until(&self, now: Millis) -> Option<Millis> {
+        self.opens_at.filter(|at| *at > now)
+    }
+
+    fn has_room(&self, now: Millis, limit: Option<usize>) -> bool {
+        self.closed_until(now).is_none() && limit.is_none_or(|limit| self.running.len() < limit)
+    }
+}
+
+/// The cloud side of the queue.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Cloud {
+    providers: BTreeMap<String, Provider>,
+    /// In the order they arrived.
+    waiting: Vec<CloudWaiting>,
+}
+
+impl Cloud {
+    /// Whose requests wait, and whether they came from the network.
+    pub(crate) fn who_waits(&self) -> impl Iterator<Item = (&Who, bool)> + Clone {
+        let waiting = self.waiting.iter();
+        waiting.map(|waiting| (&waiting.request.caller.who, waiting.request.from_network))
+    }
+
+    /// Why it is in vain to wait until the deadline, if the provider asked to be
+    /// left alone for longer.
+    fn opens_too_late(&self, now: Millis, provider: &str, deadline: Millis) -> Option<Refusal> {
+        let until = self.providers.get(provider)?.closed_until(now)?;
+        (until >= deadline).then(|| {
+            let left = until - now;
+            let provider = provider.to_owned();
+            let why = Why::ProviderClosed { provider, left };
+            Refusal::new(RefusalCode::RateLimited, why).retry_after(left)
+        })
+    }
+
+    pub(crate) fn lower_priority(&mut self, who: &Who, at_most: Priority) {
+        let waiting = self.waiting.iter_mut().map(|waiting| &mut waiting.request);
+        for request in waiting.filter(|request| request.caller.who == *who) {
+            request.priority = request.priority.min(at_most);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn callers(&self) -> usize {
+        self.providers
+            .values()
+            .map(|state| state.served.callers())
+            .sum()
+    }
+
+    pub(crate) fn leave(&mut self, id: RequestId) {
+        for provider in self.providers.values_mut() {
+            provider.running.remove(&id);
+        }
+        self.waiting.retain(|waiting| waiting.id != id);
+    }
+}
+
+/// A provider that is used, or asked to be left alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderStatus {
+    pub provider: String,
+    pub running: usize,
+    pub limit: Option<usize>,
+    /// How much longer it asked to be left alone.
+    pub closed_for: Option<Millis>,
+}
+
+/// A cloud request that waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloudWait<'a> {
+    pub(crate) id: RequestId,
+    pub(crate) request: &'a CloudRequest,
+    pub(crate) deadline: Millis,
+    pub(crate) waiting_for: WaitingFor,
+}
+
+impl Scheduler {
+    fn limit_of(&self, provider: &str) -> Option<usize> {
+        self.settings.provider_limits.get(provider).copied()
+    }
+
+    /// Whether a request for the provider can go now without passing anyone who
+    /// waits for the same.
+    fn may_go_to(&self, now: Millis, provider: &str) -> bool {
+        let mut waiting = self.cloud.waiting.iter();
+        !waiting.any(|other| other.request.key.profile == provider && !other.request.needs_money)
+            && self
+                .cloud
+                .providers
+                .get(provider)
+                .is_none_or(|state| state.has_room(now, self.limit_of(provider)))
+    }
+
+    /// The provider asked to be left alone until then.
+    pub fn provider_closed(&mut self, provider: &str, until: Millis) {
+        let state = self.cloud.providers.entry(provider.to_owned());
+        state.or_default().opens_at = Some(until);
+    }
+
+    /// The provider can be asked again, whatever it said before.
+    pub fn provider_open(&mut self, provider: &str) {
+        if let Some(state) = self.cloud.providers.get_mut(provider) {
+            state.opens_at = None;
+        }
+    }
+
+    /// A request that never waits goes to the provider: any while scheduling is
+    /// off, or a call through a connector. None when `keeps_limit` and it would
+    /// break the owner's limit or pass one that waits.
+    pub fn run_in_cloud(
+        &mut self,
+        now: Millis,
+        key: &ServingKey,
+        keeps_limit: bool,
+    ) -> Option<RequestId> {
+        if keeps_limit && !self.may_go_to(now, &key.profile) {
+            return None;
+        }
+        let id = self.next_id();
+        let state = self.cloud.providers.entry(key.profile.clone());
+        state.or_default().running.insert(id);
+        Some(id)
+    }
+
+    /// A request for a cloud model. It goes at once when it can, or waits,
+    /// unless that is in vain or there is no place for it.
+    pub fn arrive_for_cloud(
+        &mut self,
+        now: Millis,
+        request: CloudRequest,
+    ) -> Result<CloudTurn, Refusal> {
+        let provider = &request.key.profile;
+        if !request.needs_money && self.may_go_to(now, provider) {
+            let id = self.next_id();
+            self.goes_to_cloud(now, id, &request);
+            return Ok(CloudTurn::Runs(id));
+        }
+        let deadline = self.deadline(request.arrived, request.max_wait);
+        if let Some(refusal) = self.cloud.opens_too_late(now, provider, deadline) {
+            return Err(refusal);
+        }
+        if let Some(why) = self.no_place(&request.caller.who, request.from_network) {
+            return Err(Refusal::new(RefusalCode::QueueFull, why).retry_after(SOON));
+        }
+        let id = self.next_id();
+        let place = self
+            .cloud
+            .waiting
+            .partition_point(|other| other.request.arrived <= request.arrived);
+        self.cloud.waiting.insert(
+            place,
+            CloudWaiting {
+                id,
+                request,
+                deadline,
+                overtaken: 0,
+            },
+        );
+        Ok(CloudTurn::Waits(id))
+    }
+
+    fn goes_to_cloud(&mut self, now: Millis, id: RequestId, request: &CloudRequest) {
+        let state = self.cloud.providers.entry(request.key.profile.clone());
+        let state = state.or_default();
+        state.running.insert(id);
+        // Here, because nothing is decided while nobody waits.
+        let longest = self.settings.max_wait;
+        state.served.forget_before(now.saturating_sub(longest));
+        state.served.ran(now, &request.caller);
+    }
+
+    /// Money that running requests held may have come free, so this one can try
+    /// again. Only the ledger knows whether it is enough.
+    pub fn money_changed(&mut self, id: RequestId) {
+        for waiting in &mut self.cloud.waiting {
+            if waiting.id == id {
+                waiting.request.needs_money = false;
+            }
+        }
+    }
+
+    /// Who goes to a provider now, and whose time is over. It needs nothing
+    /// observed, so no local runtime can hold it up.
+    pub fn decide_cloud(&mut self, now: Millis) -> Vec<Decision> {
+        let late = self
+            .cloud
+            .waiting
+            .extract_if(.., |waiting| waiting.deadline <= now);
+        let mut decisions: Vec<_> = late
+            .map(|CloudWaiting { id, request, .. }| {
+                let why = Why::WaitedForCloud {
+                    model: request.key.model,
+                    waited: now.saturating_sub(request.arrived),
+                    for_money: request.needs_money,
+                };
+                let refusal = Refusal::new(RefusalCode::WaitExpired, why);
+                Decision::Refuse(id, refusal.retry_after(SOON))
+            })
+            .collect();
+        // It may have asked for that while they waited.
+        let waiting = self.cloud.waiting.iter();
+        let in_vain: Vec<_> = waiting
+            .filter_map(
+                |CloudWaiting {
+                     id,
+                     request,
+                     deadline,
+                     ..
+                 }| {
+                    let provider = &request.key.profile;
+                    let refusal = self.cloud.opens_too_late(now, provider, *deadline)?;
+                    Some((*id, refusal))
+                },
+            )
+            .collect();
+        for (id, refusal) in in_vain {
+            self.cloud.waiting.retain(|waiting| waiting.id != id);
+            decisions.push(Decision::Refuse(id, refusal));
+        }
+        while let Some(place) = self.next_for_cloud(now) {
+            let CloudWaiting { id, request, .. } = self.cloud.waiting.remove(place);
+            // The first ones arrived before it.
+            for passed in &mut self.cloud.waiting[..place] {
+                if passed.request.key.profile == request.key.profile {
+                    passed.overtaken += 1;
+                }
+            }
+            self.goes_to_cloud(now, id, &request);
+            decisions.push(Decision::Admit(id, request.key));
+        }
+        decisions
+    }
+
+    /// The first in turn whose provider can be asked, by its place.
+    fn next_for_cloud(&self, now: Millis) -> Option<usize> {
+        let waiting = self.cloud.waiting.iter().enumerate();
+        let can_go = waiting.filter(|(_, waiting)| {
+            let provider = &waiting.request.key.profile;
+            let state = self.cloud.providers.get(provider);
+            !waiting.request.needs_money
+                && state.is_none_or(|state| state.has_room(now, self.limit_of(provider)))
+        });
+        can_go
+            .min_by_key(|(place, waiting)| (self.cloud_turn(waiting), *place))
+            .map(|(place, _)| place)
+    }
+
+    fn cloud_turn(&self, waiting: &CloudWaiting) -> impl Ord {
+        let CloudRequest {
+            caller,
+            key,
+            priority,
+            ..
+        } = &waiting.request;
+        let is_due = waiting.overtaken >= self.settings.may_go_ahead;
+        let state = self.cloud.providers.get(&key.profile);
+        let served = state.map(|state| &state.served);
+        let its = |other: &CloudWaiting| {
+            other.request.caller.who == caller.who && other.request.key.profile == key.profile
+        };
+        let first = self.cloud.waiting.iter().position(its);
+        turn(is_due, *priority, served, caller, first)
+    }
+
+    /// When to decide again for this request if nothing happens before.
+    pub fn cloud_wakes_at(&self, now: Millis, id: RequestId) -> Option<Millis> {
+        let waiting = self.cloud.waiting.iter().find(|waiting| waiting.id == id)?;
+        let state = self.cloud.providers.get(&waiting.request.key.profile);
+        let opens = state.and_then(|state| state.closed_until(now));
+        Some(opens.map_or(waiting.deadline, |at| at.min(waiting.deadline)))
+    }
+
+    /// The cloud requests that wait, in the order of their turns.
+    pub(crate) fn cloud_waits(&self, now: Millis) -> Vec<CloudWait<'_>> {
+        let mut waits: Vec<_> = self.cloud.waiting.iter().collect();
+        waits.sort_by_key(|waiting| self.cloud_turn(waiting));
+        let status = |waiting: &'_ CloudWaiting| {
+            let provider = &waiting.request.key.profile;
+            let limit = self.limit_of(provider);
+            let state = self.cloud.providers.get(provider);
+            if waiting.request.needs_money {
+                WaitingFor::Money
+            } else if let Some(until) = state.and_then(|state| state.closed_until(now)) {
+                WaitingFor::ProviderOpens {
+                    provider: provider.clone(),
+                    left: until - now,
+                }
+            } else {
+                match limit.filter(|_| state.is_some_and(|state| !state.has_room(now, limit))) {
+                    Some(limit) => WaitingFor::ProviderLimit {
+                        provider: provider.clone(),
+                        limit,
+                    },
+                    None => WaitingFor::ItsTurn,
+                }
+            }
+        };
+        let waits = waits.into_iter().map(|waiting| CloudWait {
+            id: waiting.id,
+            request: &waiting.request,
+            deadline: waiting.deadline,
+            waiting_for: status(waiting),
+        });
+        waits.collect()
+    }
+
+    pub fn providers(&self, now: Millis) -> Vec<ProviderStatus> {
+        let providers = self.cloud.providers.iter();
+        let used = providers.map(|(provider, state)| ProviderStatus {
+            provider: provider.clone(),
+            running: state.running.len(),
+            limit: self.limit_of(provider),
+            closed_for: state.closed_until(now).map(|until| until - now),
+        });
+        used.filter(|status| status.running > 0 || status.closed_for.is_some())
+            .collect()
+    }
+}

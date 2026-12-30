@@ -18,7 +18,14 @@
 //!    Looks at what is served are told in the order they were made, by nobody
 //!    else. Who only wants to show something uses a clone.
 //! 3. Decide again at [`Scheduler::wake_at`] if nothing happened before.
+//!
+//! A cloud request takes no local memory, so it has its own, shorter way:
+//! [`Scheduler::arrive_for_cloud`], [`Scheduler::decide_cloud`] and
+//! [`Scheduler::cloud_wakes_at`].
 
+mod cloud;
+#[cfg(test)]
+mod cloud_tests;
 mod order;
 mod outlook;
 mod request;
@@ -28,6 +35,7 @@ mod status;
 mod tests;
 mod unload;
 
+pub use cloud::{CloudRequest, CloudTurn, ProviderStatus};
 pub use request::{
     Caller, LoadPlan, Memory, Millis, Needs, Priority, Refusal, RefusalCode, Request, RequestId,
     ServingKey, Who,

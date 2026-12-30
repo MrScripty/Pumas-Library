@@ -138,6 +138,8 @@ pub enum RefusalCode {
     LoadOutcomeUnknown,
     /// Its files or its runtime are not there any more.
     NotLoadable,
+    /// The cloud provider asked to be left alone for longer than it may wait.
+    RateLimited,
     /// Only a loaded model can be kept loaded.
     NotLoaded,
 }
@@ -166,6 +168,16 @@ pub enum Why {
         model: String,
         waited: Millis,
         loading: Option<(String, Millis)>,
+    },
+    WaitedForCloud {
+        model: String,
+        waited: Millis,
+        /// For what running requests held of a budget.
+        for_money: bool,
+    },
+    ProviderClosed {
+        provider: String,
+        left: Millis,
     },
     TooLittleMemory {
         model: String,
@@ -254,6 +266,21 @@ impl Why {
                     None => format!("waited {waited} for {model}"),
                 }
             }
+            Self::WaitedForCloud {
+                model,
+                waited,
+                for_money,
+            } => {
+                let waited = words(*waited);
+                match for_money {
+                    true => format!("waited {waited} to send a request to {model}, while running requests held what is left of a budget"),
+                    false => format!("waited {waited} to send a request to {model}"),
+                }
+            }
+            Self::ProviderClosed { provider, left } => format!(
+                "{provider} asked Pumas to wait for {} more, which is longer than this request may wait",
+                words(*left)
+            ),
             Self::TooLittleMemory {
                 model,
                 kind,

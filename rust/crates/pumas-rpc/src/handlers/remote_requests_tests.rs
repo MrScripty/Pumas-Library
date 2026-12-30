@@ -5,6 +5,7 @@
 use super::*;
 use crate::handlers::remote_models::tests::{cases, Case, End, ModelAnswer, Pumas, KEY};
 use pumas_library::access::{ModelSelector, Principal};
+use pumas_library::remote_providers::{CredentialChange, RemoteProviderChange};
 use pumas_library::usage::{Outcome, UsageReport, UsageReportQuery};
 use std::time::Duration;
 
@@ -1467,4 +1468,386 @@ async fn a_router_is_refused_under_a_budget_in_dollars_or_tokens() {
     }
     assert!(pumas.api.posted().is_empty());
     assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+}
+
+/// Pumas with scheduling on, for the owner's settings `change` makes.
+async fn scheduled(change: impl FnOnce(&mut crate::contract::RequestSchedulerSettings)) -> Pumas {
+    let pumas = Pumas::granted(&case("openai")).await;
+    pumas.api.answers_with(answered("openai"));
+    let scheduler = &pumas.state.request_scheduler;
+    let mut settings = scheduler.state(scheduler.owners_queue(), Ok(())).settings;
+    change(&mut settings);
+    scheduler.set(Some(true), Some(settings)).unwrap();
+    pumas
+}
+
+fn limited_to_one(settings: &mut crate::contract::RequestSchedulerSettings) {
+    settings.provider_limits.insert("openai".into(), 1);
+}
+
+fn asked_to_wait(seconds: &str) -> ModelAnswer {
+    ModelAnswer {
+        status: 429,
+        headers: vec![("retry-after", seconds.to_owned())],
+        pieces: vec![json!({"error": {"message": "slow down"}}).to_string()],
+        end: End::Closes,
+    }
+}
+
+fn hangs() -> ModelAnswer {
+    let mut silent = streamed("openai");
+    silent.pieces.truncate(1);
+    silent.end = End::Hangs;
+    silent
+}
+
+impl Pumas {
+    async fn until_waiting(&self, count: usize) -> Vec<crate::contract::WaitingRequest> {
+        let waits = async {
+            loop {
+                let queue = self.state.request_scheduler.owners_queue();
+                if queue.waiting.len() == count {
+                    return queue.waiting;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let waits = tokio::time::timeout(Duration::from_secs(20), waits);
+        waits.await.expect("the request waits")
+    }
+}
+
+#[tokio::test]
+async fn a_request_waits_until_the_provider_can_be_asked_again() {
+    let pumas = scheduled(|_| ()).await;
+    pumas.api.answers_with(asked_to_wait("2"));
+    let (status, body) = pumas.ask(chat(&pumas.id)).await;
+    assert_eq!(status, 429, "what was sent is not sent again: {body}");
+    assert_eq!(pumas.api.posted().len(), 1);
+    pumas.api.answers_with(answered("openai"));
+    // One that does not want to wait is told at once.
+    let hasty = [("x-pumas-max-wait", "0")];
+    let hasty = pumas.request(None, &hasty, CHAT, Some(chat(&pumas.id)));
+    let hasty = hasty.await;
+    assert_eq!(hasty.status(), 429);
+    assert!(hasty.headers().contains_key("retry-after"));
+    assert!(pumas.api.posted().is_empty());
+
+    let patient = pumas.request(None, &[], CHAT, Some(chat(&pumas.id)));
+    let (patient, waiting) = tokio::join!(patient, pumas.until_waiting(1));
+    assert!(waiting[0].reason.contains("openai asked Pumas to wait"));
+    assert_eq!(waiting[0].profile_id, "openai");
+    assert_eq!(patient.status(), 200);
+    let waited = patient.headers()["x-pumas-waited-ms"].to_str().unwrap();
+    assert!(waited.parse::<u64>().unwrap() > 500, "{waited}");
+    assert_eq!(pumas.api.posted().len(), 1);
+
+    // Nobody waits for longer than a request may.
+    pumas.api.answers_with(asked_to_wait("3000"));
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 429);
+    pumas.api.posted();
+    let (status, body) = pumas.ask(chat(&pumas.id)).await;
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (429, &json!("rate_limited"))
+    );
+    assert!(pumas.api.posted().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_waits_while_running_ones_hold_the_money() {
+    let pumas = scheduled(|_| ()).await;
+    // What the longest answer would cost: one that hangs holds all of it.
+    let limit = |amount: String| json!({"limit": {"unit": "usd", "amount": amount}});
+    pumas.set_budget(limit("100".into())).await;
+    pumas.api.answers_with(hangs());
+    let streamed = with(chat(&pumas.id), "stream", json!(true));
+    let running = pumas.request(None, &[], CHAT, Some(streamed)).await;
+    let budget = pumas.budget().await;
+    let most: f64 = budget.reserved.parse().unwrap();
+    assert!(most > 0.0);
+    let room = json!({"id": budget.budget.id, "limit": {"unit": "usd",
+        "amount": format!("{:.9}", most * 2.5)}});
+    pumas.set_budget(room).await;
+    pumas.api.answers_with(answered("openai"));
+    // One fits beside it. The others wait until that one gave back what it did
+    // not use, and none of them is refused.
+    let asked = (0..4).map(|_| pumas.ask(chat(&pumas.id)));
+    let asked = tokio::time::timeout(Duration::from_secs(20), futures::future::join_all(asked));
+    for (status, body) in asked.await.expect("the money comes free") {
+        assert_eq!(status, 200, "{body}");
+    }
+
+    // What is spent does not come back, so waiting would be in vain.
+    drop(running);
+    closed(&pumas).await;
+    let spent = json!({"id": budget.budget.id, "limit": {"unit": "usd",
+        "amount": format!("{:.9}", most * 1.5)}});
+    pumas.set_budget(spent).await;
+    let (status, body) = pumas.ask(chat(&pumas.id)).await;
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (402, &json!("budget_exceeded"))
+    );
+}
+
+#[tokio::test]
+async fn the_owners_limit_for_a_provider_holds_for_everyone() {
+    let pumas = scheduled(limited_to_one).await;
+    pumas.api.answers_with(hangs());
+    let streamed = with(chat(&pumas.id), "stream", json!(true));
+    let running = pumas.request(None, &[], CHAT, Some(streamed)).await;
+    let scheduler = &pumas.state.request_scheduler;
+    let queue = || scheduler.owners_queue();
+    let providers = queue().providers;
+    assert_eq!((providers[0].running, providers[0].limit), (1, Some(1)));
+    pumas.api.answers_with(answered("openai"));
+
+    let first = pumas.ask(chat(&pumas.id));
+    let cancel = async {
+        let waiting = pumas.until_waiting(1).await;
+        assert!(waiting[0].reason.contains("as many as may"), "{waiting:?}");
+        let id = pumas_scheduler::RequestId(waiting[0].id);
+        assert!(scheduler.cancel(id, &Caller::owner()));
+    };
+    let ((status, body), ()) = tokio::join!(first, cancel);
+    assert_eq!((status, &body["error"]["code"]), (503, &json!("cancelled")));
+
+    // A connector's call does not wait, and does not break the limit.
+    let model = pumas.state.remote_providers.model(&pumas.id).unwrap();
+    let ledger = pumas.state.api.usage_ledger().unwrap();
+    let shared = Principal::Plugin("community-tokens".into());
+    let start = pumas_library::usage::RequestStart::new(CHAT, shared.clone());
+    let record = RequestRecord::begin(&ledger, start);
+    let shared = Caller::from(shared).with_record(record);
+    let turn = scheduler
+        .cloud_turn(&pumas.state, &shared, &model, None)
+        .await;
+    assert_eq!(turn.unwrap_err().code, ErrorCode::RateLimited);
+    assert!(queue().waiting.is_empty());
+
+    let second = pumas.ask(chat(&pumas.id));
+    let leave = async {
+        pumas.until_waiting(1).await;
+        drop(running);
+    };
+    let ((status, body), ()) = tokio::join!(second, leave);
+    assert_eq!(status, 200, "{body}");
+    assert!(queue().providers.is_empty());
+
+    // Off, the limit does not apply.
+    scheduler.set(Some(false), None).unwrap();
+    assert!(scheduler
+        .cloud_turn(&pumas.state, &shared, &model, None)
+        .await
+        .is_ok());
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+}
+
+/// Sending again could cost money twice, and only the provider can say that it
+/// wants to be left alone.
+#[tokio::test]
+async fn with_scheduling_on_a_failure_is_neither_repeated_nor_waited_for() {
+    let pumas = scheduled(|_| ()).await;
+    let refused = |status| ModelAnswer {
+        status,
+        headers: Vec::new(),
+        ..asked_to_wait("0")
+    };
+    let broken = ModelAnswer {
+        pieces: vec![answered("openai").pieces[0][..20].into()],
+        end: End::Breaks,
+        ..answered("openai")
+    };
+    for failure in [refused(500), refused(503), refused(429), broken] {
+        let what = format!("{failure:?}");
+        pumas.api.answers_with(failure);
+        let (status, _) = pumas.ask(chat(&pumas.id)).await;
+        assert!(status == 502 || status == 429, "{what}: {status}");
+        assert_eq!(pumas.api.posted().len(), 1, "{what}: it is sent once");
+        pumas.api.answers_with(answered("openai"));
+        let next = pumas.request(None, &[], CHAT, Some(chat(&pumas.id))).await;
+        assert_eq!(next.status(), 200, "{what}");
+        assert!(!next.headers().contains_key("x-pumas-waited-ms"), "{what}");
+        assert_eq!(pumas.api.posted().len(), 1, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_budget_that_the_owner_lowers_during_the_wait_counts() {
+    let pumas = scheduled(limited_to_one).await;
+    let limit = |amount: &str| json!({"limit": {"unit": "usd", "amount": amount}});
+    pumas.set_budget(limit("100")).await;
+    pumas.api.answers_with(hangs());
+    let streamed = with(chat(&pumas.id), "stream", json!(true));
+    let running = pumas.request(None, &[], CHAT, Some(streamed)).await;
+    pumas.api.posted();
+    let budget = pumas.budget().await;
+    let asked = pumas.ask(chat(&pumas.id));
+    let lower = async {
+        pumas.until_waiting(1).await;
+        // A request that waits holds nothing.
+        assert_eq!(pumas.budget().await.reserved, budget.reserved);
+        pumas
+            .set_budget(with(limit("0.000001"), "id", json!(budget.budget.id)))
+            .await;
+        drop(running);
+    };
+    let ((status, body), ()) = tokio::join!(asked, lower);
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (402, &json!("budget_exceeded"))
+    );
+    assert!(pumas.api.posted().is_empty());
+}
+
+#[tokio::test]
+async fn permission_that_is_taken_away_ends_the_wait_for_a_provider() {
+    let pumas = scheduled(limited_to_one).await;
+    pumas.api.answers_with(hangs());
+    let streamed = with(chat(&pumas.id), "stream", json!(true));
+    let _running = pumas.request(None, &[], CHAT, Some(streamed)).await;
+    pumas.api.posted();
+    let policy = pumas.state.api.access_policy().unwrap();
+    let issued = policy.create_endpoint_key("Laptop", None).await.unwrap();
+    let principal = Principal::EndpointKey(issued.record.id.clone());
+    let grant = pumas.grant(principal.clone(), ModelSelector::AllRemote {});
+    let limit = json!({"unit": "requests", "amount": 5});
+    pumas
+        .set_budget(json!({"principal": principal.to_string(), "limit": limit}))
+        .await;
+    let key = issued.key.expose();
+    let asked = pumas.send(Some(key), CHAT, Some(chat(&pumas.id)));
+    let revoke = async {
+        pumas.until_waiting(1).await;
+        policy.remove_grant(&grant).unwrap();
+    };
+    let ((status, body), ()) = tokio::join!(asked, revoke);
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (403, &json!("access_denied"))
+    );
+    assert!(pumas.api.posted().is_empty());
+}
+
+#[tokio::test]
+async fn a_wait_for_a_provider_ends_with_its_time_the_client_or_pumas() {
+    let pumas = scheduled(limited_to_one).await;
+    pumas.api.answers_with(hangs());
+    let streamed = with(chat(&pumas.id), "stream", json!(true));
+    let running = pumas.request(None, &[], CHAT, Some(streamed)).await;
+    pumas.api.posted();
+    let scheduler = &pumas.state.request_scheduler;
+
+    // The time that the request gives itself.
+    let short = [("x-pumas-max-wait", "1")];
+    let began = std::time::Instant::now();
+    let late = pumas.request(None, &short, CHAT, Some(chat(&pumas.id)));
+    let late = tokio::time::timeout(Duration::from_secs(20), late).await;
+    let late = late.expect("it ends in time");
+    assert!(began.elapsed() >= Duration::from_millis(900));
+    assert_eq!(late.status(), 503);
+    assert!(late.headers().contains_key("retry-after"));
+    let body: Value = serde_json::from_str(&read(late).await).unwrap();
+    assert_eq!(body["error"]["code"], "wait_expired", "{body}");
+    assert!(scheduler.owners_queue().waiting.is_empty());
+
+    // The client leaves.
+    let mut leaves = Box::pin(pumas.request(None, &[], CHAT, Some(chat(&pumas.id))));
+    tokio::select! {
+        response = &mut leaves => panic!("it does not wait: {}", response.status()),
+        _ = pumas.until_waiting(1) => {}
+    }
+    drop(leaves);
+    assert!(scheduler.owners_queue().waiting.is_empty());
+
+    // Pumas quits.
+    let asked = pumas.ask(chat(&pumas.id));
+    let quit = async {
+        pumas.until_waiting(1).await;
+        pumas.state.shutdown_request.request();
+    };
+    let both = async { tokio::join!(asked, quit) };
+    let both = tokio::time::timeout(Duration::from_secs(20), both).await;
+    let ((status, body), ()) = both.expect("quitting waits for no turn");
+    assert_eq!((status, &body["error"]["code"]), (503, &json!("cancelled")));
+    assert!(scheduler.owners_queue().waiting.is_empty());
+    drop(running);
+    assert!(pumas.api.posted().is_empty(), "none of them was sent");
+}
+
+#[tokio::test]
+async fn a_wait_follows_what_changes_at_the_provider() {
+    let pumas = scheduled(|_| ()).await;
+    let change = async |change: RemoteProviderChange| {
+        pumas.until_waiting(1).await;
+        let providers = &pumas.state.remote_providers;
+        providers.set("openai", change).await.unwrap();
+    };
+    pumas.api.answers_with(asked_to_wait("300"));
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 429);
+    pumas.api.posted();
+    pumas.api.answers_with(answered("openai"));
+
+    // Another key has no such wait, so it goes at once.
+    let new_key = RemoteProviderChange {
+        credential: Some(CredentialChange::Save(KEY.into())),
+        ..Default::default()
+    };
+    let both = async { tokio::join!(pumas.ask(chat(&pumas.id)), change(new_key)) };
+    let both = tokio::time::timeout(Duration::from_secs(30), both).await;
+    let ((status, body), ()) = both.expect("it does not sit the old time out");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(pumas.api.posted().len(), 1);
+
+    // One that is turned off cannot be waited for.
+    pumas.api.answers_with(asked_to_wait("300"));
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 429);
+    pumas.api.posted();
+    let off = RemoteProviderChange {
+        enabled: Some(false),
+        ..Default::default()
+    };
+    let both = async { tokio::join!(pumas.ask(chat(&pumas.id)), change(off)) };
+    let both = tokio::time::timeout(Duration::from_secs(30), both).await;
+    let ((status, body), ()) = both.expect("it does not wait in vain");
+    let code = &body["error"]["code"];
+    // Whether the caller may use it is looked at in the same moment.
+    let refused = [(503, "capability_unavailable"), (403, "access_denied")];
+    assert!(
+        refused
+            .iter()
+            .any(|it| (status, code) == (it.0, &json!(it.1))),
+        "{status} {body}"
+    );
+    assert!(pumas.api.posted().is_empty());
+}
+
+#[tokio::test]
+async fn a_preview_tells_the_cost_and_the_wait_of_a_cloud_model() {
+    let pumas = scheduled(|_| ()).await;
+    let preview = async |more: Value| {
+        let mut named = json!({"model": pumas.id});
+        let fields = named.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        let response = crate::request_scheduler::handle_preview(
+            axum::extract::State(pumas.state.clone()),
+            Caller::owner(),
+            Ok(Json(serde_json::from_value(named).unwrap())),
+        );
+        serde_json::from_str::<Value>(&read(response.await).await).unwrap()
+    };
+    let cost = |answer: &Value| -> f64 {
+        let cost = answer["cloud"]["most_cost"].as_str();
+        cost.unwrap_or_else(|| panic!("{answer}")).parse().unwrap()
+    };
+    let short = preview(json!({"input_tokens": 100, "max_tokens": 10})).await;
+    let long = preview(json!({"input_tokens": 100, "max_tokens": 1000})).await;
+    assert!(cost(&long) > cost(&short) && cost(&short) > 0.0, "{long}");
+    assert_eq!(short["cloud"]["closed_ms"], Value::Null);
+    assert!(pumas.api.posted().is_empty(), "nothing is asked for it");
+    pumas.api.answers_with(asked_to_wait("90"));
+    pumas.ask(chat(&pumas.id)).await;
+    let closed = preview(json!({})).await["cloud"]["closed_ms"].as_u64();
+    assert!((80_000..=90_000).contains(&closed.unwrap()), "{closed:?}");
 }

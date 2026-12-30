@@ -6,7 +6,7 @@ use crate::gateway_admission::INFERENCE_IN_FLIGHT;
 use crate::saved_file::Saved;
 use pumas_library::models::{ModelServingConfig, RuntimeProfilesSnapshot, ServeModelRequest};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The default read timeout of the OpenAI clients.
 const MAX_WAIT_SECONDS: u32 = 10 * 60;
@@ -56,6 +56,9 @@ pub(super) struct Settings {
     /// Absent: the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     may_go_ahead: Option<u32>,
+    /// How many requests may run at once at a cloud provider, by its id.
+    #[serde(default)]
+    provider_limits: BTreeMap<String, u32>,
 }
 
 /// Half of what the network listener admits, in all and of one key: a request
@@ -79,6 +82,7 @@ impl Default for Settings {
             unload_idle_seconds: None,
             longest_lease_seconds: None,
             may_go_ahead: None,
+            provider_limits: BTreeMap::new(),
         }
     }
 }
@@ -105,6 +109,7 @@ impl Settings {
             unload_idle_seconds: self.unload_idle_seconds,
             longest_lease_seconds: self.longest_lease_seconds.unwrap_or(LONGEST_LEASE_SECONDS),
             may_go_ahead: self.may_go_ahead.unwrap_or(MAY_GO_AHEAD),
+            provider_limits: self.provider_limits.clone(),
         }
     }
 
@@ -120,6 +125,13 @@ impl Settings {
         if chosen.unload_idle_seconds == Some(0) || chosen.longest_lease_seconds == 0 {
             return Err("these times must be at least one second".into());
         }
+        if chosen.provider_limits.values().any(|limit| *limit == 0) {
+            return Err(
+                "a provider's limit must be at least one request; turn the provider off to send it none"
+                    .into(),
+            );
+        }
+        self.provider_limits = chosen.provider_limits;
         self.unload_all = chosen.unload_all;
         self.may_go_ahead = (chosen.may_go_ahead != MAY_GO_AHEAD).then_some(chosen.may_go_ahead);
         self.unload_idle_seconds = chosen.unload_idle_seconds;
@@ -138,15 +150,16 @@ impl Settings {
         self.enabled.then(|| self.keys_that_load.clone())
     }
 
-    /// For the rules. When no key can have a model loaded, all who wait are the
-    /// owner's, who then need not leave places to anyone.
+    /// For the rules. When no key can have a model loaded, the owner need not
+    /// leave places to anyone.
     pub(super) fn rules(&self) -> pumas_scheduler::Settings {
         let chosen = self.chosen();
         let places = chosen.places as usize;
         pumas_scheduler::Settings {
             max_wait: u64::from(chosen.max_wait_seconds) * 1000,
             places,
-            places_per_caller: match self.keys_that_load.is_empty() {
+            places_per_caller: places.div_ceil(2),
+            places_of_owner: match self.keys_that_load.is_empty() {
                 true => places,
                 false => places.div_ceil(2),
             },
@@ -164,6 +177,9 @@ impl Settings {
                 .map(|seconds| u64::from(seconds) * 1000),
             longest_lease: u64::from(chosen.longest_lease_seconds) * 1000,
             may_go_ahead: chosen.may_go_ahead,
+            provider_limits: (chosen.provider_limits.into_iter())
+                .map(|(provider, limit)| (provider, limit as usize))
+                .collect(),
         }
     }
 }

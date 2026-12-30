@@ -8,6 +8,7 @@ use crate::contract::model_operations::ErrorCode;
 use pumas_library::access::Principal;
 use pumas_library::models::{RuntimeDeviceMode, RuntimeProviderId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Why a loaded model is not unloaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -47,6 +48,21 @@ pub(crate) struct SchedulerQueue {
     pub(crate) leases: Vec<ModelLease>,
     /// The last loads and unloads of the scheduler, latest first.
     pub(crate) changes: Vec<ModelChange>,
+    /// The cloud providers with requests that run, or that asked to be left
+    /// alone. Only the owner sees them.
+    pub(crate) providers: Vec<ProviderQueue>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ProviderQueue {
+    pub(crate) provider_id: String,
+    /// Requests that run there now, shared ones too.
+    pub(crate) running: u32,
+    /// How many may, when the owner set a limit.
+    pub(crate) limit: Option<u32>,
+    /// How much longer it asked to be left alone.
+    pub(crate) closed_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,6 +77,7 @@ pub(crate) struct WaitingRequest {
     /// `X-Pumas-Group`.
     pub(crate) group: Option<String>,
     pub(crate) model_id: String,
+    /// For a cloud model: its provider.
     pub(crate) profile_id: String,
     pub(crate) waited_ms: u64,
     /// How much longer it may wait.
@@ -162,6 +179,12 @@ pub(crate) struct NamedModel {
     /// For a lease: how long. Absent: as long as the owner allows.
     #[serde(default)]
     pub(crate) seconds: Option<u32>,
+    /// For the cost of a cloud model: the longest prompt and answer, in tokens.
+    /// Absent: as long as the model allows.
+    #[serde(default)]
+    pub(crate) input_tokens: Option<u64>,
+    #[serde(default)]
+    pub(crate) max_tokens: Option<u64>,
 }
 
 /// `POST /scheduler/preview`: what a request would take now. Nothing is held
@@ -180,8 +203,23 @@ pub(crate) struct SchedulePreview {
     pub(crate) usual_load_ms: Option<u64>,
     /// Requests that wait already: of a key its own, for the owner all.
     pub(crate) waiting: u32,
+    /// For a cloud model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cloud: Option<CloudPreview>,
     /// Why it would be refused.
     pub(crate) refusal: Option<PreviewRefusal>,
+}
+
+/// What a request would take of its cloud provider and of the owner's money.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct CloudPreview {
+    /// The most it can cost, as an amount in `currency`.
+    pub(crate) most_cost: Option<String>,
+    pub(crate) currency: String,
+    /// Why that has no bound.
+    pub(crate) cost_unknown: Option<String>,
+    /// How much longer the provider asked to be left alone.
+    pub(crate) closed_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -244,6 +282,10 @@ pub(crate) struct RequestSchedulerSettings {
     pub(crate) longest_lease_seconds: u32,
     /// How many requests may go ahead of one that needs a loaded model to go.
     pub(crate) may_go_ahead: u32,
+    /// How many requests may run at once at a cloud provider, by its id. One
+    /// that is not named has no limit.
+    #[serde(default)]
+    pub(crate) provider_limits: BTreeMap<String, u32>,
 }
 
 /// The settings a model was started with successfully.

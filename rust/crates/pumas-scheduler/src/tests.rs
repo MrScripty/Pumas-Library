@@ -13,10 +13,11 @@ const MINUTE: Millis = 60 * SECOND;
 const HOUR: Millis = 60 * MINUTE;
 const GIB: u64 = 1 << 30;
 
-fn settings() -> Settings {
+pub(crate) fn settings() -> Settings {
     Settings {
         max_wait: 10 * MINUTE,
         places: 6,
+        places_of_owner: 4,
         places_per_caller: 3,
         network_places: 2,
         network_places_per_caller: 1,
@@ -25,18 +26,19 @@ fn settings() -> Settings {
         unload_all: false,
         unload_idle_after: None,
         may_go_ahead: 8,
+        provider_limits: BTreeMap::new(),
         longest_lease: 15 * MINUTE,
     }
 }
 
-fn owner() -> Caller {
+pub(crate) fn owner() -> Caller {
     Caller {
         who: Who::Owner,
         app: None,
     }
 }
 
-fn key(id: &str) -> Caller {
+pub(crate) fn key(id: &str) -> Caller {
     Caller {
         who: Who::Key(id.into()),
         app: None,
@@ -332,7 +334,7 @@ impl Computer {
 }
 
 /// What the owner is told.
-fn reason(refusal: &Refusal) -> String {
+pub(crate) fn reason(refusal: &Refusal) -> String {
     refusal.why.text(|_| true, str::to_owned)
 }
 
@@ -1473,7 +1475,7 @@ fn what_stays_free_on_the_gpu_is_not_held_back_in_the_ram() {
 }
 
 /// A request for `name`, planned on its own profile.
-fn request_for(name: &str) -> Request {
+pub(crate) fn request_for(name: &str) -> Request {
     Request {
         caller: owner(),
         plan: model(name, 1).plan,
@@ -2167,7 +2169,7 @@ fn who_ran_long_ago_is_forgotten_although_nobody_waits() {
         let id = pc.scheduler.run(now, &a, Some(&caller), Priority::Normal);
         pc.scheduler.leave(now, id.unwrap());
     }
-    assert!(pc.scheduler.history.callers() <= 12);
+    assert!(pc.scheduler.history.served.callers() <= 12);
 }
 
 #[test]

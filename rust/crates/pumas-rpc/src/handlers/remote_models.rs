@@ -42,7 +42,7 @@ fn model_ref(model: &DiscoveredRemoteModel) -> ModelRef {
 }
 
 /// Why `caller` may not use the model for the operation, if so.
-pub(super) fn denied(
+pub(crate) fn denied(
     state: &AppState,
     model: &DiscoveredRemoteModel,
     policy: &AccessPolicy,
@@ -132,10 +132,13 @@ pub(super) fn find(
     })
 }
 
+/// Why a model that was there cannot be used any more.
+pub(crate) const GONE: &str = "its provider does not have it any more, or is turned off";
+
 /// Why the model cannot be used now, as its code and what `caller` is told.
 /// The owner's own reason can name the variable, address or keychain trouble
 /// of their API key, so anyone else is told only the state.
-pub(super) fn unavailable(
+pub(crate) fn unavailable(
     model: &DiscoveredRemoteModel,
     caller: &Caller,
 ) -> Option<(&'static str, String)> {

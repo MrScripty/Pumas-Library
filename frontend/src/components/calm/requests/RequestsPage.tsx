@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Box, Clock, LoaderCircle, Pin, PinOff, Play, Square, TriangleAlert, X, type LucideIcon } from 'lucide-react';
+import { Box, Clock, Cloud, LoaderCircle, Pin, PinOff, Play, Square, TriangleAlert, X, type LucideIcon } from 'lucide-react';
 import type { ModelInfo } from '../../../types/apps';
 import type { RequestSchedulerSettings, RequestSchedulerState } from '../../../types/api-access';
 import { useCallers } from '../../../hooks/useCallers';
+import { useRemoteProviders, type RemoteProvidersState } from '../../../hooks/useRemoteProviders';
 import { useRequestScheduler } from '../../../hooks/useRequestScheduler';
 import { formatDay } from '../access/accessText';
 import { formatTokens } from '../format';
@@ -63,6 +64,7 @@ function Scheduler({ scheduler, name, busy, change }: {
   change: Change;
 }) {
   const { enabled, queue } = scheduler;
+  const { providers } = useRemoteProviders();
   return (
     <>
       <section className="section" aria-label="Loading on demand">
@@ -71,7 +73,8 @@ function Scheduler({ scheduler, name, busy, change }: {
             Load models on demand
             <small>
               A request for a model that is not loaded waits while Pumas loads it, instead of being refused. When memory
-              is short, Pumas unloads what it loaded this way and nobody uses.
+              is short, Pumas unloads what it loaded this way and nobody uses. A request for a cloud model waits when its
+              provider asks for a pause.
             </small>
           </span>
           <button
@@ -88,7 +91,7 @@ function Scheduler({ scheduler, name, busy, change }: {
         </div>
       </section>
       {(enabled || queue.loading || queue.unloading) && (
-        <Queue queue={queue} pinned={scheduler.pinned_models} name={name} busy={busy} change={change} />
+        <Queue queue={queue} cloud={providers} pinned={scheduler.pinned_models} name={name} busy={busy} change={change} />
       )}
       {enabled && <Unloading scheduler={scheduler} name={name} busy={busy} change={change} />}
       {enabled && (
@@ -111,6 +114,7 @@ function Scheduler({ scheduler, name, busy, change }: {
           />
         </>
       )}
+      {enabled && <Providers providers={providers} settings={scheduler.settings} busy={busy} change={change} />}
       {enabled && <Limits settings={scheduler.settings} mostPlaces={scheduler.most_places} busy={busy} change={change} />}
       <Runs runs={scheduler.model_runs} name={name} busy={busy} change={change} />
     </>
@@ -128,21 +132,23 @@ function stays(model: Loaded): string {
   return `Not used for ${waited(model.idle_ms)}`;
 }
 
-function Queue({ queue, pinned, name, busy, change }: {
+function Queue({ queue, cloud, pinned, name, busy, change }: {
   queue: RequestSchedulerState['queue'];
+  cloud: RemoteProvidersState['providers'];
   pinned: readonly string[];
   name: Name;
   busy: boolean;
   change: Change;
 }) {
   const callers = useCallers();
-  const { loading, unloading, waiting, loaded, leases, changes } = queue;
+  const { loading, unloading, waiting, loaded, leases, changes, providers } = queue;
+  const providerName = (id: string) => cloud?.find((provider) => provider.id === id)?.display_name ?? id;
   return (
     <section className="section" aria-labelledby="requests-now-h" data-testid="requests-queue">
       <div className="sec-h">
         <h2 id="requests-now-h">Now</h2>
       </div>
-      {!loading && !unloading && waiting.length + loaded.length === 0 ? (
+      {!loading && !unloading && waiting.length + loaded.length + providers.length === 0 ? (
         <p className="note">Nothing is loaded and nothing waits.</p>
       ) : (
         <ul className="list">
@@ -226,6 +232,23 @@ function Queue({ queue, pinned, name, busy, change }: {
               </li>
             );
           })}
+          {providers.map((provider) => (
+            <li key={provider.provider_id} className="li" aria-label={`Requests at ${providerName(provider.provider_id)}`}>
+              <Cloud className="i sm" aria-hidden="true" />
+              <span className="name">
+                <span className="n1">{providerName(provider.provider_id)}</span>
+                <span className="n2">
+                  {[
+                    provider.closed_ms !== null ? `Asked for a pause, ${waited(provider.closed_ms)} left` : 'Cloud provider in use',
+                    provider.limit !== null && `at most ${provider.limit} at once`,
+                  ].filter(Boolean).join(' · ')}
+                </span>
+              </span>
+              {provider.running > 0 && (
+                <span className="meta">{provider.running === 1 ? '1 request' : `${provider.running} requests`}</span>
+              )}
+            </li>
+          ))}
           {waiting.map((request) => {
             const caller = callers.names.get(request.caller) ?? request.caller;
             return (
@@ -386,6 +409,62 @@ function Keys({ id, title, hint, allowed, busy, allow }: {
   );
 }
 
+/** How many requests may run at once at each cloud provider that is on. */
+function Providers({ providers, settings, busy, change }: {
+  providers: RemoteProvidersState['providers'];
+  settings: RequestSchedulerSettings;
+  busy: boolean;
+  change: Change;
+}) {
+  const [draft, setDraft] = useState<Record<string, string> | null>(null);
+  const limits = settings.provider_limits;
+  const shown = (providers ?? []).filter((provider) => provider.enabled || provider.id in limits);
+  if (shown.length === 0) return null;
+  const textFor = (id: string) => draft?.[id] ?? (limits[id] === undefined ? '' : String(limits[id]));
+  return (
+    <section className="section" aria-labelledby="requests-cloud-h">
+      <div className="sec-h">
+        <h2 id="requests-cloud-h">Cloud providers</h2>
+        <p>How many requests run at once at each; more of them wait</p>
+      </div>
+      <form
+        className="access-form"
+        aria-label="Cloud providers"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const typed = shown.filter(({ id }) => textFor(id).trim() !== '').map(({ id }) => [id, Number(textFor(id))]);
+          const others = Object.entries(limits).filter(([id]) => !shown.some((provider) => provider.id === id));
+          const provider_limits = Object.fromEntries([...others, ...typed]) as Record<string, number>;
+          void change((api) => api.set_request_scheduler({ settings: { ...settings, provider_limits } })).then((saved) => {
+            if (saved) setDraft(null);
+          });
+        }}
+      >
+        {shown.map(({ id, display_name }) => (
+          <label key={id}>
+            <span className="lbl">{display_name}</span>
+            <input
+              className="input"
+              type="number"
+              min={1}
+              step={1}
+              placeholder="No limit"
+              value={textFor(id)}
+              onChange={(event) => setDraft({ ...draft, [id]: event.target.value })}
+            />
+          </label>
+        ))}
+        {draft && (
+          <>
+            <button type="submit" className="btn primary" disabled={busy}>Save</button>
+            <button type="button" className="btn quiet" onClick={() => setDraft(null)}>Cancel</button>
+          </>
+        )}
+      </form>
+    </section>
+  );
+}
+
 const short = (value: number) => String(Math.round(value * 100) / 100);
 
 /** What the form holds: the text as it is typed. */
@@ -446,6 +525,7 @@ function Limits({ settings, mostPlaces, busy, change }: {
               unload_idle_seconds: text.idle.trim() === '' ? null : typed('idle', settings.unload_idle_seconds ?? 0, 60),
               longest_lease_seconds: typed('lease', settings.longest_lease_seconds, 60),
               may_go_ahead: Number(text.ahead),
+              provider_limits: settings.provider_limits,
             },
           })).then((done) => {
             if (done) setDraft(null);

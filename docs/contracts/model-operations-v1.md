@@ -182,7 +182,7 @@ the model. Two more local routes help an app to plan:
 
 | Route | Meaning |
 | --- | --- |
-| `POST /scheduler/preview` with `{"model", "profile"?}` | what a request for the model would take now: whether it is `loaded`, which models it `unloads`, which it `waits_for`, or its `refusal`; how long its load took the last time; and how many requests are `waiting`, of a key only its own. Nothing is held for the caller. A model the caller may not use is `null` |
+| `POST /scheduler/preview` with `{"model", "profile"?}` | what a request for the model would take now: whether it is `loaded`, which models it `unloads`, which it `waits_for`, or its `refusal`; how long its load took the last time; and how many requests are `waiting`, of a key only its own. Nothing is held for the caller. A model the caller may not use is `null`. For a cloud model, `cloud` has `most_cost` in `currency` for the longest prompt and answer (`input_tokens`, `max_tokens`; absent: as long as the model allows), or why that has no bound in `cost_unknown`, and `closed_ms` while the provider wants to be left alone |
 | `POST /scheduler/leases` with `{"model", "profile"?, "seconds"?}` | keep a loaded model loaded, at most as long as the owner allows. Asking again renews the lease; `DELETE /scheduler/leases/{id}` ends it. A key needs the owner's leave to have models loaded |
 
 ## Request grammar

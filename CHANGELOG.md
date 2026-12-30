@@ -26,7 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   requests take turns between you, your keys and their apps, and a model that Pumas
   may unload and others need takes at most eight more requests first, or as many as
   you set.
-  An app can say that somebody is waiting for the answer, or that it can wait.
+  An app can say that somebody is waiting for the answer, or that it can wait. A
+  request for a cloud model waits when its provider asked for a pause, when as many
+  requests run there as you allow, or while running requests hold the money of a
+  budget.
 - Community Tokens installs from the ready-made program on communitytokens.org,
   on Linux, macOS and Windows, and no longer needs git or Go. Pumas checks it
   against the SHA-256 in the site's checksum file, which guards against a broken

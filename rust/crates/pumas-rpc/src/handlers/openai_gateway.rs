@@ -1258,7 +1258,10 @@ async fn dispatch_served(
 
     let target_url = format!("{}{}", endpoint.as_str().trim_end_matches('/'), path.path());
     let mut lifetime = if policy.generation {
-        let permit = match gateway_stream::try_admit() {
+        let permit = match gateway_stream::try_admit(
+            gateway_stream::Runs::Here,
+            state.request_scheduler.is_on(),
+        ) {
             Ok(permit) => permit,
             Err(()) => return generation_capacity_occupied(),
         };

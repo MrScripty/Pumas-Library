@@ -357,12 +357,16 @@ impl Store {
         {
             bound.cost = Err("it asks for more than any request can cost".into());
         }
+        // What only running requests hold comes last: it alone passes.
+        let mut held = None;
         for budget in &covering {
             let (from, _) = budget.period_at(now);
             let totals = self.spend(budget.scope(), from.timestamp_millis())?;
             let own = budget.principal.is_some() || budget.user.is_some();
-            if let Err(refusal) = fits_budget(budget, &totals, &bound, now, is_owner || own) {
-                return Ok(Err(refusal));
+            match fits_budget(budget, &totals, &bound, now, is_owner || own) {
+                Err(refusal) if refusal.only_held => held = held.or(Some(refusal)),
+                Err(refusal) => return Ok(Err(refusal)),
+                Ok(()) => {}
             }
         }
         let caps = match caps.over(&scope) {
@@ -377,9 +381,14 @@ impl Store {
                     self.spend(scope, from.timestamp_millis())?
                 }
             };
-            if let Err(refusal) = cap.fits(&totals, &bound, now) {
-                return Ok(Err(refusal));
+            match cap.fits(&totals, &bound, now) {
+                Err(refusal) if refusal.only_held => held = held.or(Some(refusal)),
+                Err(refusal) => return Ok(Err(refusal)),
+                Ok(()) => {}
             }
+        }
+        if let Some(refusal) = held {
+            return Ok(Err(refusal));
         }
         let charge = bound.charge();
         let state = State {

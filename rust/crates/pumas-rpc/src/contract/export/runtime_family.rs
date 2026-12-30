@@ -813,6 +813,7 @@ fn request_scheduler_fixtures() -> Value {
         unload_idle_seconds: Some(1_800),
         longest_lease_seconds: 900,
         may_go_ahead: 8,
+        provider_limits: [("openai".to_owned(), 4)].into(),
     };
     let caller = |caller, label: Option<&str>, priority| WaitingRequest {
         priority,
@@ -895,6 +896,20 @@ fn request_scheduler_fixtures() -> Value {
                 reason: "fixture".into(),
             })
             .into(),
+            providers: vec![
+                ProviderQueue {
+                    provider_id: "openai".into(),
+                    running: 4,
+                    limit: Some(4),
+                    closed_ms: None,
+                },
+                ProviderQueue {
+                    provider_id: "anthropic".into(),
+                    running: 0,
+                    limit: None,
+                    closed_ms: Some(40_000),
+                },
+            ],
         },
         model_runs: vec![ModelRun {
             model_id: "llm/example/model".into(),

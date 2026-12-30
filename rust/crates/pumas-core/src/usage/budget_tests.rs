@@ -858,3 +858,45 @@ async fn a_budget_covers_what_its_text_names_and_a_closed_ledger_says_so() {
     let reason = closed.budget_missing(&key('a'), None, "openai").unwrap();
     assert!(reason.contains("cannot be used"), "{reason}");
 }
+
+/// Whether waiting for running requests can help.
+#[tokio::test]
+async fn a_refusal_says_whether_only_running_requests_are_in_the_way() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let limit = budget(BudgetPeriod::Day, dollars("1.00"));
+    ledger.set_budget(limit).await.unwrap();
+    let ask = async |record: &OpenRecord, cost: &str, caps: SpendCaps| {
+        record.reserve(bound(cost), caps, false).await
+    };
+    let none = SpendCaps::default;
+    let running = request(&ledger, from(Principal::Owner));
+    ask(&running, "0.80", none()).await.unwrap();
+    let mut spending = ledger.subscribe_spending();
+    let next = request(&ledger, from(Principal::Owner));
+    let refusal = ask(&next, "0.50", none()).await.unwrap_err();
+    assert_eq!(refusal.kind, SpendRefusalKind::BudgetExceeded);
+    assert!(refusal.only_held);
+    // More than the whole budget never fits, and neither does what is over a
+    // cap of its own, whatever else is held.
+    assert!(!ask(&next, "1.50", none()).await.unwrap_err().only_held);
+    let cap = SpendCaps {
+        request: Some(usd("0.10")),
+        ..none()
+    };
+    assert!(!ask(&next, "0.50", cap).await.unwrap_err().only_held);
+    // It is told when the money comes free, and can ask again.
+    assert!(!spending.has_changed().unwrap());
+    running.settle(used("0.10"));
+    running.finish(Outcome::Completed, None);
+    ledger.flush().await;
+    assert!(spending.has_changed().unwrap());
+    spending.mark_unchanged();
+    ask(&next, "0.50", none()).await.unwrap();
+    // What is spent does not come back.
+    next.settle(used("0.50"));
+    next.finish(Outcome::Completed, None);
+    ledger.flush().await;
+    let last = request(&ledger, from(Principal::Owner));
+    assert!(!ask(&last, "0.50", none()).await.unwrap_err().only_held);
+}

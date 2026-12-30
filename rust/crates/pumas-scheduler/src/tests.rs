@@ -954,6 +954,44 @@ fn a_load_of_somebody_else_stays_theirs_when_a_request_goes_on_with_it() {
     assert!(!load(true, true));
 }
 
+/// An unload by hand can fail, and nothing may be known of a router for a while.
+#[test]
+fn a_model_that_is_not_seen_as_loaded_for_a_while_stays_its_own() {
+    let key = request_for("a").plan.key;
+    let keys = || vec![key.clone()];
+    for meanwhile in [
+        Observation {
+            unloading: keys(),
+            ..Observation::default()
+        },
+        Observation {
+            uncertain: keys(),
+            ..Observation::default()
+        },
+    ] {
+        let mut scheduler = Scheduler::new(settings());
+        scheduler.arrive(0, request_for("a")).unwrap();
+        scheduler.decide(0);
+        scheduler.memory_sampled(Memory::default());
+        let decided = scheduler.decide(0);
+        assert!(matches!(&decided[..], [Decision::Load(_)]), "{decided:?}");
+        scheduler.load_ended(0, LoadOutcome::Loaded, Memory::default());
+        scheduler.observe(0, meanwhile);
+        assert!(!scheduler.is_loaded(&key));
+        let loaded = LoadedModel {
+            key: key.clone(),
+            takes_whole_profile: false,
+            holds: Needs::default(),
+        };
+        let loaded = Observation {
+            loaded: vec![loaded],
+            ..Observation::default()
+        };
+        scheduler.observe(0, loaded);
+        assert!(scheduler.status(0).loaded[0].ours);
+    }
+}
+
 #[test]
 fn nothing_is_unloaded_for_a_model_that_cannot_be_loaded_any_more() {
     let models = [model("a", 20), model("b", 20)];

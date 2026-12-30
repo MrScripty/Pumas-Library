@@ -329,6 +329,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A model that was unloaded from a llama.cpp router no longer comes back by itself.
+  The router says that it unloads a model before the model's process has ended.
+  Pumas took it off the list at once, read there that it was still loaded, and put
+  it back. The next request then had the router load it again, next to whatever was
+  loaded in its place. An unload now ends when the router says that the model is
+  gone, and until then no request goes to it. If the router keeps the model for
+  more than 15 seconds, or does not answer, the model stays on the list and you are
+  told why. That also holds when the program that asked for the unload hangs up.
 - A large model on llama.cpp may take as long to load as it needs. Pumas gave up
   after 60 or 180 seconds although the server was still loading it, and left a
   router's model with an unknown outcome until its profile was stopped. Now the

@@ -725,14 +725,32 @@ async fn unload(
         Some(false) => return UnloadOutcome::Withdrawn,
         None => return UnloadOutcome::NotThere,
     }
-    if matches!(served().await, Ok(None)) {
-        return UnloadOutcome::Unloaded;
-    }
-    if answer.as_ref().is_ok_and(|answer| answer.busy) {
-        return UnloadOutcome::InUse;
-    }
+    let busy = answer.as_ref().is_ok_and(|answer| answer.busy);
     let answer =
         answer.and_then(|answer| Ok(serde_json::from_value::<UnserveModelResponse>(answer.told)?));
+    // Its runtime can also have begun to load it again.
+    let rows = state.api.get_serving_status().await;
+    let there = rows.map_or(true, |rows| {
+        rows.snapshot.served_models.iter().any(|row| {
+            use ServedModelLoadState::{Loaded, Loading, Unloading};
+            key_of(row) == *key && matches!(row.load_state, Loaded | Loading | Unloading)
+        })
+    });
+    how_it_ended(answer, busy, there)
+}
+
+/// `there`: the list still has the model.
+fn how_it_ended(
+    answer: pumas_library::Result<UnserveModelResponse>,
+    busy: bool,
+    there: bool,
+) -> UnloadOutcome {
+    if !there || answer.as_ref().is_ok_and(|answer| answer.unloaded) {
+        return UnloadOutcome::Unloaded;
+    }
+    if busy {
+        return UnloadOutcome::InUse;
+    }
     UnloadOutcome::Failed(match answer {
         Ok(answer) => answer
             .error
@@ -1013,5 +1031,38 @@ impl Core {
             }
         }
         task
+    }
+}
+
+#[cfg(test)]
+mod unload_tests {
+    use super::*;
+
+    /// What the runtime says counts, unless the model is gone from the list.
+    #[test]
+    fn a_model_that_is_loaded_again_was_not_unloaded() {
+        let answer = |unloaded, error: Option<&str>| {
+            Ok(UnserveModelResponse {
+                success: true,
+                error: error.map(str::to_owned),
+                unloaded,
+                snapshot: None,
+            })
+        };
+        let ends = how_it_ended;
+        assert!(matches!(
+            ends(answer(true, None), false, true),
+            UnloadOutcome::Unloaded
+        ));
+        assert!(matches!(
+            ends(answer(false, None), false, false),
+            UnloadOutcome::Unloaded
+        ));
+        assert!(matches!(
+            ends(answer(false, None), true, true),
+            UnloadOutcome::InUse
+        ));
+        let stays = ends(answer(false, Some("it stays")), false, true);
+        assert!(matches!(stays, UnloadOutcome::Failed(reason) if reason == "it stays"));
     }
 }

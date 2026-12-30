@@ -171,6 +171,13 @@ starts a model during its unload, the start waits for the unload to end, so that
 it is not undone. While the owner starts a model, nothing is loaded or unloaded on
 demand.
 
+An unload is over when the model is gone. A llama.cpp router accepts one at once,
+calls the model loaded until its process has ended, and would load it again for a
+request that arrives meanwhile. So Pumas asks the router until the model is gone,
+for up to 15 seconds, and only then looks at the memory. A model that stays is
+loaded as before and stays whose it was, and the reason is told. This goes on when
+the client that asked for the unload has left.
+
 A request is in flight until its answer has been delivered or its client has left.
 Work that goes on after the client left does not keep a model loaded: Pumas cancels
 it, and nobody gets its result. stable-diffusion.cpp is told to cancel the job.

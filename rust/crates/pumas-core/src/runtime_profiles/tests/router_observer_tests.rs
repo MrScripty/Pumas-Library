@@ -96,6 +96,13 @@ fn http_fixture_entry() {
                     publish(&root, body);
                 }
                 let body = std::fs::read(root.join("snapshot.json")).unwrap();
+                // An answer that is old when it arrives.
+                if root.join("hold_answer").exists() {
+                    std::fs::write(root.join("answer_held"), b"").unwrap();
+                    while root.join("hold_answer").exists() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
                 let head=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len());
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(&body);
@@ -1015,4 +1022,64 @@ async fn observer_join_failure_survives_later_process_cleanup_and_repeated_stop(
         fixture.owner.stop(&id).await.unwrap_err().to_string(),
         first
     );
+}
+
+/// The router goes on calling a model loaded while its process ends. What it said
+/// then can arrive after the end of the unload.
+#[tokio::test]
+async fn an_unloaded_model_is_not_brought_back_by_what_its_router_said_before() {
+    let fixture = Fixture::new();
+    let (serving, _library, id, receipt) = start(&fixture).await;
+    let loaded = wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    let alias = loaded.served_models[0].model_alias.clone().unwrap();
+    let root = fixture.root.path();
+    let state = |s: &crate::models::ServingStatusSnapshot| {
+        s.served_models.first().map(|row| row.load_state)
+    };
+    let unload = serving.begin_unload("model/a", &id);
+    // It is looked at again, and still said to be loaded.
+    publish(root, response("loading"));
+    publish(root, response("loaded"));
+    for _ in 0..30 {
+        let snapshot = serving.status().await.snapshot;
+        assert_ne!(state(&snapshot), Some(ServedModelLoadState::Loaded));
+        assert_eq!(snapshot.endpoint.model_count, 0);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // This answer is on its way when the unload ends.
+    std::fs::write(root.join("hold_answer"), b"").unwrap();
+    let mut old = response("loaded");
+    old["data"][0]["status"]["args"][3] = "18001".into();
+    publish(root, old);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !root.join("answer_held").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    publish(root, response("unloaded"));
+    let gone = ("model/a", RuntimeProviderId::LlamaCpp, &id, alias.as_str());
+    serving
+        .record_unloaded_model_for_owned_profile(gone, &fixture.owner, &receipt)
+        .await
+        .unwrap();
+    drop(unload);
+    std::fs::remove_file(root.join("hold_answer")).unwrap();
+    for _ in 0..50 {
+        let snapshot = serving.status().await.snapshot;
+        assert_eq!(state(&snapshot), None);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Loaded again on purpose, it is there again.
+    publish(root, response("loaded"));
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    // One that stays is loaded as before.
+    let unload = serving.begin_unload("model/a", &id);
+    let shown = serving.status().await.snapshot;
+    assert_eq!(state(&shown), Some(ServedModelLoadState::Unloading));
+    drop(unload);
+    let shown = serving.status().await.snapshot;
+    assert_eq!(state(&shown), Some(ServedModelLoadState::Loaded));
+    fixture.owner.stop(&id).await.unwrap();
 }

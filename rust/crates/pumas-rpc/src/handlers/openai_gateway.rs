@@ -1343,6 +1343,13 @@ async fn dispatch_served(
             );
         }
     }
+    // Its router would load it again for this request.
+    if (state.api).is_serving_unload(&served.model_id, &served.profile_id) {
+        return unroutable_target_response(UnroutableTarget {
+            reason: "the model is being unloaded; retry the request",
+            retryable: true,
+        });
+    }
     let streaming = policy.generation && body.get("stream").and_then(Value::as_bool) == Some(true);
     // Generation routes use the shared duration-unbounded transport without
     // any per-request total/read/idle deadline; non-generation routes keep

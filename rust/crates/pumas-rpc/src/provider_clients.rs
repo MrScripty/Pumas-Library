@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-const LLAMA_CPP_ROUTER_UNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+/// The router accepts an unload at once, unless it is too busy to answer.
+const LLAMA_CPP_ROUTER_UNLOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound for a provider model catalog (`/models`, `/v1/models`).
 const PROVIDER_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 /// Upper bound for a provider status document (`/health`, `/props`).
@@ -390,6 +391,8 @@ impl LlamaCppRouterClient {
         router_reply("load", "model is already running", response).await
     }
 
+    /// Tell the router to unload a model. It can go on with that after this
+    /// returned; without an answer in time it may do so too.
     pub async fn unload_model(&self, endpoint: &str, model_alias: &str) -> Result<(), String> {
         let url = llama_cpp_router_model_unload_url(endpoint);
         let response = self
@@ -399,8 +402,12 @@ impl LlamaCppRouterClient {
             .timeout(LLAMA_CPP_ROUTER_UNLOAD_TIMEOUT)
             .json(&serde_json::json!({ "model": model_alias }))
             .send()
-            .await
-            .map_err(|err| format!("failed to unload model through llama.cpp router: {err}"))?;
+            .await;
+        let response = match response {
+            Err(error) if error.is_timeout() && !error.is_connect() => return Ok(()),
+            response => response
+                .map_err(|err| format!("failed to unload model through llama.cpp router: {err}"))?,
+        };
         router_reply("unload", "model is not running", response).await
     }
 }

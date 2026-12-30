@@ -1088,6 +1088,48 @@ async fn uncertain_catalog_with_current_observation_cannot_discover_or_route() {
     );
 }
 
+/// The router would load the model again for a request that was matched to it just
+/// before the unload began.
+#[tokio::test]
+async fn a_request_is_not_sent_to_a_model_whose_unload_began_meanwhile() {
+    let (_temp, state) = gateway_test_state().await;
+    // Nothing listens there: a request that is sent gets another answer.
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    let status = state.api.get_serving_status().await.unwrap();
+    let served = status.snapshot.served_models[0].clone();
+    let path = "/v1/chat/completions";
+    let caller = crate::access::Caller::owner();
+    let names = operation_names(path).unwrap();
+    let ask = async || {
+        let access = AccessTo {
+            caller: &caller,
+            operation: &names,
+        };
+        let answer = dispatch_served(
+            state.clone(),
+            access,
+            Box::new(served.clone()),
+            "llama".into(),
+            openai_gateway_policy_for_path(path).unwrap(),
+            OriginalUri(path.parse().unwrap()),
+            None,
+            json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}]}),
+            None,
+            None,
+        );
+        json_response(answer.await).await
+    };
+    let unload = (state.api).begin_serving_unload(&served.model_id, &served.profile_id);
+    let (code, headers, body) = ask().await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(headers.contains_key(header::RETRY_AFTER));
+    let reason = body["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("being unloaded"), "{reason}");
+    drop(unload);
+    let (_, _, body) = ask().await;
+    assert!(!body.to_string().contains("being unloaded"), "{body}");
+}
+
 #[tokio::test]
 async fn a_request_for_a_model_its_router_cannot_route_gives_the_listed_reason() {
     use pumas_library::models::{RouterCatalogState, RouterObservationState};

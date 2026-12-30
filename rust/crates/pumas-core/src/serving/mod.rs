@@ -18,8 +18,8 @@ pub mod request_capacity;
 mod run_options;
 pub(crate) use load_plan::{choose_profile, load_needs};
 pub use load_plan::{LoadNeeds, ProfileChoice};
-pub use operation::ServingLoadOperation;
 use operation::ServingState;
+pub use operation::{ServingLoadOperation, ServingUnload};
 pub use parallel_requests::{
     ContextSharing, ParallelRequestsPlan, ParallelRequestsScope, ParallelRequestsSource,
 };

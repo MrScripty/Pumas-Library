@@ -335,7 +335,11 @@ impl Scheduler {
     /// older one would take back what is known since.
     pub fn observe(&mut self, now: Millis, observed: Observation) {
         let stays = |key: &ServingKey| {
-            observed.loaded.iter().any(|model| model.key == *key) || observed.loading.contains(key)
+            observed.loaded.iter().any(|model| model.key == *key)
+                || observed.loading.contains(key)
+                // It can stay after all.
+                || observed.unloading.contains(key)
+                || observed.uncertain.contains(key)
         };
         self.ours.retain(|key, _| stays(key));
         self.last_used.retain(|key, _| stays(key));

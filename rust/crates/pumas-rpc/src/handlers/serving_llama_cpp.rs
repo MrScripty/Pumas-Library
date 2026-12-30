@@ -300,6 +300,7 @@ async fn wait_for_dedicated_readiness(
 
 pub(super) async fn unserve_llama_cpp_model(
     state: &AppState,
+    keeps_requests_out: bool,
     request: UnserveModelRequest,
     profile_id: RuntimeProfileId,
     model_alias: String,
@@ -315,9 +316,14 @@ pub(super) async fn unserve_llama_cpp_model(
         .map(|profile| profile.provider_mode);
 
     if provider_mode == Some(RuntimeProviderMode::LlamaCppRouter) {
-        if let Some(response) =
-            unserve_llama_cpp_router_model(state, &request.model_id, &profile_id, &model_alias)
-                .await?
+        if let Some(response) = unserve_llama_cpp_router_model(
+            state,
+            keeps_requests_out,
+            &request.model_id,
+            &profile_id,
+            &model_alias,
+        )
+        .await?
         {
             return Ok(response);
         }

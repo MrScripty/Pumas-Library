@@ -286,7 +286,7 @@ fn same_contents_version(before: &std::fs::Metadata, after: &std::fs::Metadata) 
 /// Call `mark_mutating` before the first runtime HTTP mutation. Context edits
 /// arm automatically. Only confirmed completion may call `finish`; dropping an
 /// armed guard leaves the session uncertain until explicit stop/restart, or,
-/// when only a load was left open (`mark_loading`), until the router tells what
+/// when only a load or unload was left open (`mark_loading`), until the router tells what
 /// became of the model.
 #[must_use = "finish confirmed operations; dropping an armed operation leaves the session uncertain"]
 pub struct OwnedRouterModelOperation {
@@ -343,8 +343,8 @@ impl OwnedRouterModelOperation {
             })
     }
 
-    /// Like `mark_mutating`, before the load of a model: everything else is
-    /// confirmed, so the router's word about that model settles it.
+    /// Like `mark_mutating`, before the load or unload of a model: everything else
+    /// is confirmed, so the router's word about that model settles it.
     pub fn mark_loading(&mut self, model_id: &str) -> Result<()> {
         self.mark_mutating()?;
         self.loading = Some(model_id.to_owned());

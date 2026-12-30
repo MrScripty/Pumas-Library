@@ -15,6 +15,7 @@ use tokio::sync::{broadcast, watch};
 pub(super) struct ServingState {
     pub snapshot: ServingStatusSnapshot,
     pending: Vec<PendingLoad>,
+    unloading: Vec<Unload>,
     next_token: u64,
 }
 
@@ -46,6 +47,7 @@ impl ServingState {
         Self {
             snapshot: ServingStatusSnapshot::empty(),
             pending: Vec::new(),
+            unloading: Vec::new(),
             next_token: 0,
         }
     }
@@ -66,6 +68,14 @@ impl ServingState {
                 })
                 .map(|load| load.status.clone()),
         );
+        for row in &mut snapshot.served_models {
+            let mut unloads = self.unloading.iter();
+            if row.load_state == ServedModelLoadState::Loaded
+                && unloads.any(|unload| unload.is_of(row))
+            {
+                row.load_state = ServedModelLoadState::Unloading;
+            }
+        }
         let running = self.pending.iter().filter(|load| load.valid && load.active);
         snapshot.loads = running
             .map(|load| LoadInProgress {
@@ -135,6 +145,47 @@ impl ServingState {
     }
 }
 
+/// A model whose runtime was told to unload it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Unload {
+    token: u64,
+    model_id: String,
+    profile_id: RuntimeProfileId,
+}
+
+impl Unload {
+    fn is_of(&self, row: &ServedModelStatus) -> bool {
+        row.model_id == self.model_id && row.profile_id == self.profile_id
+    }
+}
+
+/// While this lives, the model is shown as unloading and not as loaded, whatever
+/// is observed of it, so nobody sends it a request. Afterwards what is known of
+/// it counts again: it is off the list, or loaded as before.
+#[must_use]
+#[derive(Debug)]
+pub struct ServingUnload {
+    state: Arc<Mutex<ServingState>>,
+    updates: broadcast::Sender<ServingStatusUpdateFeed>,
+    token: u64,
+}
+
+impl Drop for ServingUnload {
+    fn drop(&mut self) {
+        let cursor = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            state.unloading.retain(|unload| unload.token != self.token);
+            bump_snapshot_cursor(&mut state.snapshot);
+            state.snapshot.cursor.clone()
+        };
+        let _ = self
+            .updates
+            .send(ServingStatusUpdateFeed::snapshot_required(cursor));
+    }
+}
+
 /// Exact invocation receipt. Dropping unfinished work publishes explicit uncertainty.
 /// Receipts are deliberately neither cloneable nor constructible by adapters.
 #[derive(Debug)]
@@ -168,6 +219,34 @@ impl ServingService {
         stop.send_replace(true);
         stop.closed().await;
         true
+    }
+
+    /// Its runtime is about to be told to unload this model.
+    pub fn begin_unload(&self, model_id: &str, profile_id: &RuntimeProfileId) -> ServingUnload {
+        let (token, cursor) = {
+            let mut state = self.state.lock().expect("serving state poisoned");
+            state.next_token += 1;
+            let token = state.next_token;
+            state.unloading.push(Unload {
+                token,
+                model_id: model_id.to_owned(),
+                profile_id: profile_id.clone(),
+            });
+            bump_snapshot_cursor(&mut state.snapshot);
+            (token, state.snapshot.cursor.clone())
+        };
+        self.publish_feed(ServingStatusUpdateFeed::snapshot_required(cursor));
+        ServingUnload {
+            state: self.state.clone(),
+            updates: self.updates.clone(),
+            token,
+        }
+    }
+
+    pub(crate) fn is_unloading(&self, model_id: &str, profile_id: &RuntimeProfileId) -> bool {
+        let state = self.state.lock().expect("serving state poisoned");
+        let mut unloads = state.unloading.iter();
+        unloads.any(|unload| unload.model_id == model_id && unload.profile_id == *profile_id)
     }
 
     /// Atomically reserve the target and gateway alias before any provider mutation.

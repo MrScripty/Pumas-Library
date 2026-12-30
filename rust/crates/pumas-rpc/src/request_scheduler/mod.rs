@@ -41,7 +41,6 @@ use crate::request_record::RequestRecord;
 use crate::saved_file::SavedFile;
 use crate::server::AppState;
 use plan::{Load, Planned};
-use reads::Reads;
 use pumas_library::access::{AccessPolicy, ModelRef, OperationName, Principal};
 use pumas_library::models::{
     ModelServeErrorCode, RuntimeProfileId, ServeModelRequest, ServedModelLoadState,
@@ -52,6 +51,7 @@ use pumas_scheduler::{
     LeaseId, LoadOutcome, Millis, Needs, Priority, Refusal, RefusalCode, Request, RequestId,
     Scheduler, ServingKey, UnloadOutcome, UnloadReason, WaitingFor, Who,
 };
+use reads::Reads;
 use settings::{Runs, Settings};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -104,7 +104,7 @@ enum Answer {
 }
 
 /// What a drive that hangs looks like from here.
-const NO_ANSWER: &str = "the drive it is on may hang";
+const NO_ANSWER: &str = "a drive or the graphics driver may hang";
 
 /// What is kept of a waiting request beside the rules.
 struct Waiter {
@@ -143,7 +143,7 @@ pub(crate) struct Core {
     /// about a model from before that is of no use.
     round: u64,
     /// What was loaded at the last look.
-    loaded: Vec<ServingKey>,
+    loaded: BTreeSet<ServingKey>,
     /// What the loaded models hold that somebody else started, for as long as
     /// they are served.
     holds: HashMap<ServingKey, driver::Holds>,
@@ -207,7 +207,11 @@ impl Core {
 
     fn unload_ended(&mut self, outcome: &UnloadOutcome) {
         self.ended += 1;
-        self.round += 1;
+        // One that was not begun changed nothing, so what was answered since counts.
+        self.round += match outcome {
+            UnloadOutcome::InUse | UnloadOutcome::Withdrawn | UnloadOutcome::InVain(_) => 0,
+            UnloadOutcome::Unloaded | UnloadOutcome::NotThere | UnloadOutcome::Failed(_) => 1,
+        };
         let Some((key, reason)) = self.unloading.take() else {
             return;
         };
@@ -359,7 +363,7 @@ impl RequestScheduler {
                 unloading: None,
                 ended: 0,
                 round: 0,
-                loaded: Vec::new(),
+                loaded: BTreeSet::new(),
                 holds: HashMap::new(),
                 changes: VecDeque::new(),
                 closed: false,
@@ -773,8 +777,7 @@ impl RequestScheduler {
                             format!("its model makes way for {} first", name(&key))
                         }
                         WaitingFor::NoAnswer => {
-                            "whether its model can be loaded gets no answer; its drive may hang"
-                                .to_owned()
+                            format!("whether its model can be loaded gets no answer; {NO_ANSWER}")
                         }
                         WaitingFor::ItsTurn => "it is next".to_owned(),
                     },

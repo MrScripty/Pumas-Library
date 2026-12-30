@@ -1,7 +1,7 @@
 //! The one task that carries out what the rules decide. While nobody waits it
 //! does nothing but sleep.
 
-use super::plan::{self, needs, request_of, takes_whole_profile, without_leave};
+use super::plan::{self, request_of, takes_whole_profile, without_leave};
 use super::reads::Of;
 use super::{key_of, outcome_unknown, Answer, Core, RequestScheduler, QUITTING};
 use crate::access::Caller;
@@ -15,8 +15,8 @@ use pumas_library::models::{
     UnserveModelRequest, UnserveModelResponse,
 };
 use pumas_scheduler::{
-    Decision, LoadOutcome, LoadPlan, LoadedModel, Memory, Millis, Needs, Observation, RequestId,
-    Scheduler, ServingKey, UnloadOutcome, UnloadReason, Who,
+    Decision, LoadOutcome, LoadPlan, LoadedModel, Memory, Millis, Needs, Observation, Scheduler,
+    ServingKey, UnloadOutcome, UnloadReason, Who,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
@@ -41,9 +41,17 @@ pub(super) const SILENT_AFTER: Duration = Duration::from_secs(2);
 pub(super) enum Question {
     /// Whether it can be loaded still.
     Loadable(ServingKey),
-    /// Whether there is another way for this request, since another model took
-    /// the runtime profile that Pumas chose.
-    Elsewhere(RequestId),
+    /// Whether there is another way for it, since another model took the runtime
+    /// profile that Pumas chose.
+    Elsewhere(ServingKey),
+}
+
+impl Question {
+    fn key(&self) -> &ServingKey {
+        match self {
+            Self::Loadable(key) | Self::Elsewhere(key) => key,
+        }
+    }
 }
 
 pub(super) enum Reply {
@@ -83,7 +91,8 @@ impl Questions {
             return;
         }
         let (asked, is_silent) = (now, false);
-        self.open.insert(question.clone(), Open { asked, is_silent });
+        self.open
+            .insert(question.clone(), Open { asked, is_silent });
         let round = self.round;
         self.running
             .spawn(async move { (question, round, reply.await) });
@@ -107,16 +116,15 @@ impl Questions {
         for id in core.rules.crowded_out() {
             let waiter = core.waiters.get(&id).filter(|it| it.profile_is_free);
             let Some(waiter) = waiter else { continue };
-            let question = Question::Elsewhere(id);
+            let question = Question::Elsewhere(waiter.key.clone());
             let is_new = !self.answered.contains(&question);
             if is_new {
                 asked.insert(waiter.key.clone());
             }
             if is_new || again {
                 let (state, model) = (state.clone(), waiter.key.model.clone());
-                let endpoint = waiter.endpoint;
                 self.ask(now, question, async move {
-                    let plan = plan::elsewhere(&state.request_scheduler, &state, &model, endpoint);
+                    let plan = plan::elsewhere(&state.request_scheduler, &state, &model);
                     let plan = known("another way to load a model", plan.await);
                     Reply::Elsewhere(plan.flatten().map(Box::new))
                 });
@@ -144,10 +152,7 @@ impl Questions {
         for (question, open) in &mut self.open {
             open.is_silent |= now >= open.asked + SILENT_AFTER.as_millis() as Millis;
             if open.is_silent {
-                silent.extend(match question {
-                    Question::Loadable(key) => Some(key.clone()),
-                    Question::Elsewhere(id) => core.waiters.get(id).map(|it| it.key.clone()),
-                });
+                silent.insert(question.key().clone());
             }
         }
         core.rules.set_unanswered(&asked - &silent, silent);
@@ -164,7 +169,12 @@ impl Questions {
 
     /// Take in an answer, unless what is loaded changed since it was asked. Then
     /// it is asked anew.
-    pub(super) fn answered(&mut self, scheduler: &RequestScheduler, reply: (Question, u64, Reply)) {
+    pub(super) fn answered(
+        &mut self,
+        state: &AppState,
+        scheduler: &RequestScheduler,
+        reply: (Question, u64, Reply),
+    ) {
         let (question, round, reply) = reply;
         self.open.remove(&question);
         let mut core = scheduler.core();
@@ -176,13 +186,18 @@ impl Questions {
                 let decisions = core.rules.cannot_load(key, reason);
                 core.carry_out(decisions);
             }
-            (Question::Elsewhere(id), Reply::Elsewhere(Some(found))) => {
+            (Question::Elsewhere(key), Reply::Elsewhere(Some(found))) => {
                 let (plan, start) = *found;
-                if core.rules.crowded_out().contains(id) {
-                    if let Some(waiter) = core.waiters.get_mut(id) {
+                for id in core.rules.crowded_out() {
+                    let waiter = core.waiters.get_mut(&id).filter(|waiter| {
+                        waiter.key == *key
+                            && waiter.profile_is_free
+                            && plan::answers(state, &start, waiter.endpoint)
+                    });
+                    if let Some(waiter) = waiter {
                         waiter.key = plan.key.clone();
-                        waiter.start = start;
-                        core.rules.plan_again(*id, plan);
+                        waiter.start = start.clone();
+                        core.rules.plan_again(id, plan.clone());
                     }
                 }
             }
@@ -203,6 +218,8 @@ pub(super) struct Holds {
     start: ServeModelRequest,
     asked: Millis,
     needs: Option<Needs>,
+    /// When to read it again, because it could not be read.
+    again: Option<Millis>,
 }
 
 /// What the driver does beside deciding, one at a time.
@@ -303,8 +320,12 @@ pub(crate) async fn drive(state: Arc<AppState>) {
             _ = served.recv(), if watches => {}
             Some(reply) = questions.running.join_next() => {
                 match reply {
-                    Ok(reply) => questions.answered(&scheduler, reply),
-                    Err(error) => tracing::warn!(%error, "A question of the scheduler broke off"),
+                    Ok(reply) => questions.answered(&state, &scheduler, reply),
+                    Err(error) => {
+                        tracing::warn!(%error, "A question of the scheduler broke off");
+                        // Which one is not told, so all are asked again.
+                        questions.open.clear();
+                    }
                 }
             }
             Some(ended) = work.join_next() => {
@@ -458,7 +479,7 @@ async fn observe(scheduler: &RequestScheduler, state: &AppState) -> bool {
     let mut core = scheduler.core();
     core.saw_processes(processes);
     let loaded = observed.loaded.iter().map(|model| model.key.clone());
-    let loaded: Vec<_> = loaded.collect();
+    let loaded: BTreeSet<_> = loaded.collect();
     if core.loaded != loaded {
         core.holds.retain(|key, _| loaded.contains(key));
         core.loaded = loaded;
@@ -598,7 +619,8 @@ async fn unload(
 ) -> UnloadOutcome {
     // Its drive may have gone, or its files, while it waited.
     if let Some(next) = next {
-        let reason = tokio::time::timeout(SILENT_AFTER, plan::not_loadable(state, next));
+        // Longer than its question got, or a slow drive would never do.
+        let reason = tokio::time::timeout(READ_LIMIT, plan::not_loadable(state, next));
         let Ok(reason) = reason.await else {
             return UnloadOutcome::Withdrawn;
         };
@@ -815,7 +837,11 @@ impl RequestScheduler {
     ) -> Option<Needs> {
         let now = self.now();
         let mut core = self.core();
-        if let Some(holds) = core.holds.get(key).filter(|holds| holds.start == start) {
+        let known = core
+            .holds
+            .get(key)
+            .filter(|holds| holds.start == start && holds.again.is_none_or(|again| now < again));
+        if let Some(holds) = known {
             let gives_up = now >= holds.asked + READ_LIMIT.as_millis() as Millis;
             return holds.needs.or(gives_up.then(Needs::default));
         }
@@ -823,16 +849,19 @@ impl RequestScheduler {
             start: start.clone(),
             asked: now,
             needs: None,
+            again: None,
         };
         core.holds.insert(key.clone(), holds);
         drop(core);
         let (scheduler, api, key) = (self.clone(), state.api.clone(), key.clone());
         tokio::spawn(async move {
-            let needs = needs(&scheduler, &api, &start).await;
+            let needs = plan::read_needs(&scheduler, &api, &start).await;
+            let again = needs.is_none().then(|| scheduler.now() + CHECK_EVERY);
             let mut core = scheduler.core();
             let holds = core.holds.get_mut(&key);
             if let Some(holds) = holds.filter(|holds| holds.start == start) {
-                holds.needs = Some(needs);
+                holds.needs = Some(needs.unwrap_or_default());
+                holds.again = again;
             }
             drop(core);
             scheduler.0.measured.notify_waiters();

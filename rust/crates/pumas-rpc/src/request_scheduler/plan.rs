@@ -1,9 +1,9 @@
 //! Which library model a request means that no served model has the name of,
 //! and how to load it. Every refusal here comes before anything is loaded.
 
-use super::settings::{Run, Runs, Settings};
 use super::driver::SILENT_AFTER;
 use super::reads::Of;
+use super::settings::{Run, Runs, Settings};
 use super::{told, RequestScheduler, ScheduleRefusal, NO_ANSWER};
 use crate::access::{capability_names, Caller};
 use crate::contract::model_operations::{Capability, ErrorCode};
@@ -216,7 +216,6 @@ async fn named(
             false => Named::Nothing,
         });
     }
-    let library = state.api.model_library();
     let runs: Vec<Run> = scheduler
         .runs()
         .current()
@@ -233,13 +232,13 @@ async fn named(
     let mut found: Vec<(String, Option<Run>)> = Vec::new();
     for run in runs {
         // One of a model that was deleted since is of no use.
-        if library.get_model(&run.model_id).await?.is_some() {
+        if is_in_library(state, &run.model_id).await? {
             found.push((run.model_id.clone(), Some(run)));
         }
     }
     if !found.iter().any(|(id, _)| id == model)
         && may_use(model)
-        && library.get_model(model).await?.is_some()
+        && is_in_library(state, model).await?
     {
         found.push((model.to_owned(), None));
     }
@@ -382,10 +381,10 @@ async fn plan_library(
     if let Some(refusal) = may_not_load(settings, caller, model) {
         return refused(refusal);
     }
-    if cannot_do(
-        &state.api.model_serving_tasks(&model_id).await?,
-        asked.operation,
-    ) {
+    let (api, id) = (state.api.clone(), model_id.clone());
+    let tasks = async move { api.model_serving_tasks(&id).await };
+    let tasks = scheduler.reads().read(Of::Entry(model_id.clone()), tasks);
+    if cannot_do(&tasks.await?, asked.operation) {
         return refused(ScheduleRefusal::new(
             ErrorCode::InvalidRequest,
             format!("{model} is a text model, which does not do this"),
@@ -472,19 +471,21 @@ async fn computed(
             .await
     };
     let reads = state.request_scheduler.reads();
-    Ok(match reads.read(Of::Model(model_id.to_owned()), choice).await? {
-        ProfileChoice::Config(config) => {
-            let request = ServeModelRequest {
-                model_id: model_id.to_owned(),
-                config: *config,
-            };
-            Ok(crate::handlers::request_with_effective_gateway_alias(state, request).await?)
-        }
-        ProfileChoice::None(reason) => Err(reason),
-    })
+    Ok(
+        match reads.read(Of::Model(model_id.to_owned()), choice).await? {
+            ProfileChoice::Config(config) => {
+                let request = ServeModelRequest {
+                    model_id: model_id.to_owned(),
+                    config: *config,
+                };
+                Ok(crate::handlers::request_with_effective_gateway_alias(state, request).await?)
+            }
+            ProfileChoice::None(reason) => Err(reason),
+        },
+    )
 }
 
-fn answers(
+pub(super) fn answers(
     state: &AppState,
     request: &ServeModelRequest,
     endpoint: Option<OpenAiGatewayEndpoint>,
@@ -499,18 +500,17 @@ fn answers(
 }
 
 /// Another way to load a model whose runtime profile was taken by another one
-/// while the request waited, when there is one.
+/// while requests waited, when there is one.
 pub(super) async fn elsewhere(
     scheduler: &RequestScheduler,
     state: &AppState,
     model_id: &str,
-    endpoint: Option<OpenAiGatewayEndpoint>,
 ) -> pumas_library::Result<Option<(LoadPlan, ServeModelRequest)>> {
     let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
     let Ok(request) = computed(state, &profiles, model_id, None).await? else {
         return Ok(None);
     };
-    if !answers(state, &request, endpoint) || start_refusal(state, &request).await?.is_some() {
+    if start_refusal(state, &request).await?.is_some() {
         return Ok(None);
     }
     let plan = load_plan(scheduler, state, &profiles, &request).await;
@@ -534,6 +534,13 @@ async fn start_refusal(
         .map(|error| error.message))
 }
 
+async fn is_in_library(state: &AppState, model_id: &str) -> pumas_library::Result<bool> {
+    let (library, model) = (state.api.model_library().clone(), model_id.to_owned());
+    let entry = async move { Ok(library.get_model(&model).await?.is_some()) };
+    let of = Of::Entry(model_id.to_owned());
+    state.request_scheduler.reads().read(of, entry).await
+}
+
 async fn files_unavailable(
     state: &AppState,
     model_id: &str,
@@ -549,32 +556,40 @@ pub(super) async fn not_loadable(
     state: &AppState,
     request: &ServeModelRequest,
 ) -> pumas_library::Result<Option<String>> {
-    Ok(
-        match files_unavailable(state, &request.model_id).await? {
-            Some(reason) => Some(reason),
-            None => start_refusal(state, request).await?,
-        },
-    )
+    Ok(match files_unavailable(state, &request.model_id).await? {
+        Some(reason) => Some(reason),
+        None => start_refusal(state, request).await?,
+    })
 }
 
 /// What the model is expected to take, started like this.
-pub(super) async fn needs(
+async fn needs(
     scheduler: &RequestScheduler,
     api: &Arc<PumasApi>,
     request: &ServeModelRequest,
 ) -> Needs {
+    let needs = read_needs(scheduler, api, request).await;
+    needs.unwrap_or_default()
+}
+
+/// The same. None when it cannot be read.
+pub(super) async fn read_needs(
+    scheduler: &RequestScheduler,
+    api: &Arc<PumasApi>,
+    request: &ServeModelRequest,
+) -> Option<Needs> {
     let (api, start) = (api.clone(), request.clone());
     let estimate = async move { api.estimate_load(&start).await };
     let of = Of::Model(request.model_id.clone());
     match scheduler.reads().read(of, estimate).await {
-        Ok(needs) => Needs {
+        Ok(needs) => Some(Needs {
             gpu: needs.gpu_bytes,
             system: needs.system_bytes,
             spills: needs.spills,
-        },
+        }),
         Err(error) => {
             tracing::warn!(%error, model = %request.model_id, "What a load needs is not known");
-            Needs::default()
+            None
         }
     }
 }
@@ -653,15 +668,6 @@ pub(crate) async fn unloaded_models(
     let mut models = Vec::new();
     for run in &runs {
         let model_id = &run.model_id;
-        if state
-            .api
-            .model_library()
-            .get_model(model_id)
-            .await?
-            .is_none()
-        {
-            continue;
-        }
         let alias = run.config.model_alias.as_ref().filter(|alias| {
             // One that means two models names neither.
             let same = |run: &&Run| run.config.model_alias.as_ref() == Some(*alias);
@@ -672,20 +678,29 @@ pub(crate) async fn unloaded_models(
             config: run.config.clone(),
         };
         models.push(async move {
-            let answer = tokio::time::timeout(SILENT_AFTER, not_loadable(state, &request));
-            let unavailable = match answer.await {
-                Ok(unavailable) => unavailable?,
+            let answer = async {
+                match is_in_library(state, model_id).await? {
+                    true => not_loadable(state, &request).await.map(Some),
+                    false => Ok(None),
+                }
+            };
+            let unavailable = match tokio::time::timeout(SILENT_AFTER, answer).await {
+                Ok(answer) => match answer? {
+                    Some(unavailable) => unavailable,
+                    None => return pumas_library::Result::Ok(None),
+                },
                 Err(_) => Some(NO_ANSWER.to_owned()),
             };
-            Ok(UnloadedModel {
+            Ok(Some(UnloadedModel {
                 name: alias.unwrap_or(model_id).clone(),
                 profile_id: run.config.profile_id.as_str().to_owned(),
                 provider: run.config.provider,
                 context_size: run.config.context_size,
                 unavailable: unavailable.map(|reason| told(caller, &reason)),
-            })
+            }))
         });
     }
     // Together, so that a drive that hangs holds the list up only once.
-    futures::future::try_join_all(models).await
+    let models = futures::future::try_join_all(models).await?;
+    Ok(models.into_iter().flatten().collect())
 }

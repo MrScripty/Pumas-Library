@@ -99,24 +99,25 @@ async fn meant(
     };
     let plan = plan(scheduler, state, &settings, asked);
     let Ok(plan) = tokio::time::timeout(driver::SILENT_AFTER, plan).await else {
-        let reason = format!("whether {} can be loaded gets no answer; {NO_ANSWER}", named.model);
+        let reason = format!(
+            "whether {} can be loaded gets no answer; {NO_ANSWER}",
+            named.model
+        );
         let code = ErrorCode::CapabilityUnavailable;
         return Ok(Err(ScheduleRefusal::new(code, reason)));
     };
-    Ok(
-        match plan?.planned {
-            Planned::Load(load) => Ok(Meant::Loadable(Box::new(load.plan))),
-            Planned::Refused(refusal) => Err(refusal),
-            // It was loaded meanwhile, or its caller may not use it. Whether there
-            // is such a model is for its owner to know.
-            Planned::Served | Planned::NotOurs => loaded().await?.ok_or_else(|| {
-                ScheduleRefusal::new(
-                    ErrorCode::ModelNotFound,
-                    "there is no model of this name that this caller may use",
-                )
-            }),
-        },
-    )
+    Ok(match plan?.planned {
+        Planned::Load(load) => Ok(Meant::Loadable(Box::new(load.plan))),
+        Planned::Refused(refusal) => Err(refusal),
+        // It was loaded meanwhile, or its caller may not use it. Whether there
+        // is such a model is for its owner to know.
+        Planned::Served | Planned::NotOurs => loaded().await?.ok_or_else(|| {
+            ScheduleRefusal::new(
+                ErrorCode::ModelNotFound,
+                "there is no model of this name that this caller may use",
+            )
+        }),
+    })
 }
 
 fn refused(path: &str, refused: &ScheduleRefusal) -> Response {

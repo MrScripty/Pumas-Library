@@ -533,7 +533,6 @@ impl Scheduler {
         match next {
             Some(Next::Load(plan, free)) => {
                 // Before and after its load tells what it holds.
-                self.settles_at = None;
                 self.claim(&plan.key);
                 self.goes_first(&plan.key);
                 self.loading = Some(Loading {

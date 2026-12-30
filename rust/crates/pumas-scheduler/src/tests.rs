@@ -3019,3 +3019,34 @@ fn nothing_is_refused_or_unloaded_before_what_is_loaded_is_measured() {
     let goes = matches!(&decisions[..], [Decision::Unload(key, _)] if *key == theirs.key);
     assert!(goes, "{decisions:?}");
 }
+
+/// A small model that loads in between changes nothing about memory that is
+/// still on its way back.
+#[test]
+fn memory_settles_on_while_another_model_loads() {
+    for spills in [true, false] {
+        let mut w = model("w", 20);
+        w.plan.needs.spills = spills;
+        let small = model("x", 2).loads_in(SECOND);
+        let mut soon = settings();
+        soon.unload_idle_after = Some(MINUTE);
+        let mut pc = Computer::with(soon, 24, &[model("m", 16), small, w]);
+        pc.system = Some(64 * GIB);
+        pc.frees_after = 4 * SECOND;
+        let m = pc.ask(owner(), "m");
+        pc.pass(MINUTE);
+        pc.leave(m);
+        while pc.unloads.is_empty() || pc.unload_ends_at.is_some() {
+            pc.pass(100);
+        }
+        let x = pc.ask(owner(), "x");
+        pc.pass(1100);
+        pc.ran_at(x);
+        pc.leave(x);
+        let w = pc.ask(owner(), "w");
+        pc.pass(MINUTE);
+        pc.ran_at(w);
+        let key = pc.model("w").plan.key.clone();
+        assert_eq!(pc.scheduler.ours[&key].gpu, Some(20 * GIB), "{spills}");
+    }
+}

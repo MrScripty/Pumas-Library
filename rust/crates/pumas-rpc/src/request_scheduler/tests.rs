@@ -94,6 +94,8 @@ impl Gate {
 pub(super) struct Drives {
     hanging: watch::Sender<Vec<Of>>,
     began: Mutex<HashMap<Of, usize>>,
+    /// How long every read of files takes.
+    takes: Mutex<Duration>,
 }
 
 impl Drives {
@@ -102,15 +104,21 @@ impl Drives {
     }
 
     pub(super) async fn answers(&self, of: &Of) {
+        let takes = *super::lock(&self.takes);
+        if matches!(of, Of::Model(_)) && !takes.is_zero() {
+            tokio::time::sleep(takes).await;
+        }
         let mut hanging = self.hanging.subscribe();
-        let _ = hanging.wait_for(|hanging| !hanging.contains(of)).await;
+        // A test that fails must still end.
+        let answer = hanging.wait_for(|hanging| !hanging.contains(of));
+        let _ = tokio::time::timeout(Duration::from_secs(60), answer).await;
     }
 
-    fn hang(&self, of: &[Of]) {
+    pub(super) fn hang(&self, of: &[Of]) {
         self.hanging.send_replace(of.to_vec());
     }
 
-    fn began(&self, of: &Of) -> usize {
+    pub(super) fn began(&self, of: &Of) -> usize {
         super::lock(&self.began).get(of).copied().unwrap_or(0)
     }
 }
@@ -2396,6 +2404,8 @@ async fn a_drive_that_hangs_holds_up_only_its_own_model() {
     let began = std::time::Instant::now();
     let queued = tokio::spawn(send(setup.chat(BETA).header(MAX_WAIT_HEADER, "14")));
     setup.until_waiting(2).await;
+    // Its first check is over by then.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     drives.hang(std::slice::from_ref(&of));
     let before = drives.began(&of);
     // It is asked again and gets no answer.
@@ -2410,7 +2420,11 @@ async fn a_drive_that_hangs_holds_up_only_its_own_model() {
     let ended = std::time::Instant::now();
     setup.runtime.holds_loads(false);
     ok(soon(first).await.unwrap());
-    assert!(ended.elapsed() < Duration::from_millis(1500), "{:?}", ended.elapsed());
+    assert!(
+        ended.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        ended.elapsed()
+    );
     // Another model is loaded and answers.
     ok(soon(send(setup.chat(GAMMA))).await);
     assert_eq!(setup.runtime.loads(), [ALPHA, GAMMA]);
@@ -2423,15 +2437,38 @@ async fn a_drive_that_hangs_holds_up_only_its_own_model() {
     let asked = std::time::Instant::now();
     let late = soon(send(setup.chat(BETA).header(MAX_WAIT_HEADER, "3"))).await;
     assert_eq!(late.code(), "wait_expired", "{}", late.2);
-    assert!((2900..4500).contains(&asked.elapsed().as_millis()), "{:?}", asked.elapsed());
+    assert!(
+        (2900..4500).contains(&asked.elapsed().as_millis()),
+        "{:?}",
+        asked.elapsed()
+    );
     let late = soon(queued).await.unwrap();
     assert_eq!(late.code(), "wait_expired", "{}", late.2);
-    assert!((13_900..15_500).contains(&began.elapsed().as_millis()), "{:?}", began.elapsed());
+    assert!(
+        (13_900..15_500).contains(&began.elapsed().as_millis()),
+        "{:?}",
+        began.elapsed()
+    );
     assert_eq!(drives.began(&of), before + 1, "however long it lasts");
 
     // It is as before once the drive answers.
     drives.hang(&[]);
     ok(soon(send(setup.chat(BETA))).await);
+    setup.pumas.shut_down().await;
+}
+
+/// A drive that takes its time is no drive that hangs.
+#[tokio::test]
+async fn a_slow_drive_does_not_keep_a_model_from_being_loaded() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    let drives = setup.scheduler().reads().drives.clone();
+    // Each question is two reads, so it is silent for a while.
+    *lock(&drives.takes) = Duration::from_millis(1100);
+    let asked = send(setup.chat(BETA));
+    let asked = tokio::time::timeout(Duration::from_secs(40), asked).await;
+    ok(asked.expect("in time"));
+    assert_eq!(setup.runtime.unloads(), [ALPHA]);
     setup.pumas.shut_down().await;
 }
 
@@ -2446,10 +2483,13 @@ async fn an_answer_from_before_a_load_ended_refuses_nobody() {
     setup.runtime.until_asked().await;
     let queued = tokio::spawn(send(setup.chat(BETA)));
     setup.until_waiting(2).await;
+    // Its first check is over by then.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     drives.hang(std::slice::from_ref(&of));
     let before = drives.began(&of);
-    let away = library.join("away");
-    std::fs::rename(library.join(BETA), &away).unwrap();
+    let file = library.join(BETA).join("model.gguf");
+    let saved = std::fs::read(&file).unwrap();
+    drive_goes(&library, BETA);
     soon(async {
         while drives.began(&of) == before {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2458,7 +2498,9 @@ async fn an_answer_from_before_a_load_ended_refuses_nobody() {
         tokio::time::sleep(Duration::from_millis(300)).await;
     })
     .await;
-    std::fs::rename(&away, library.join(BETA)).unwrap();
+    // It is back before the answer comes.
+    let _ = std::fs::remove_file(&file);
+    std::fs::write(&file, saved).unwrap();
     setup.runtime.holds_loads(false);
     ok(soon(first).await.unwrap());
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -2528,11 +2570,12 @@ async fn another_way_to_load_a_model_is_looked_for_once_while_its_drive_hangs() 
         // However often it is due.
         questions.next = 0;
         questions.go_on(&scheduler, &state);
-        let mut core = scheduler.core();
-        core.rules.memory_sampled(free);
-        let now = scheduler.now();
-        assert_eq!(core.rules.decide(now), [], "it is not known yet");
-        drop(core);
+        {
+            let mut core = scheduler.core();
+            core.rules.memory_sampled(free);
+            let now = scheduler.now();
+            assert_eq!(core.rules.decide(now), [], "it is not known yet");
+        }
         tokio::time::sleep(Duration::from_millis(1100)).await;
     }
     questions.go_on(&scheduler, &state);
@@ -2541,7 +2584,7 @@ async fn another_way_to_load_a_model_is_looked_for_once_while_its_drive_hangs() 
     drives.hang(&[]);
     for _ in 0..2 {
         let reply = soon(questions.running.join_next()).await.unwrap().unwrap();
-        questions.answered(&scheduler, reply);
+        questions.answered(&state, &scheduler, reply);
     }
     questions.go_on(&scheduler, &state);
     assert_ne!(waits_for(), WaitingFor::NoAnswer);
@@ -2563,7 +2606,11 @@ async fn a_graphics_driver_that_hangs_is_waited_for_once() {
     assert!(once >= Duration::from_secs(9), "{once:?}");
     let asked = std::time::Instant::now();
     ok(soon(send(setup.chat(BETA))).await);
-    assert!(asked.elapsed() < Duration::from_secs(4), "{:?}", asked.elapsed());
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        asked.elapsed()
+    );
     assert_eq!(drives.began(&Of::Memory), 1);
     drives.hang(&[]);
     setup.pumas.shut_down().await;
@@ -2578,7 +2625,9 @@ async fn nothing_that_hangs_is_read_twice() {
         let pin = json!({"model_id": other, "pinned": true});
         setup.pumas.rpc("set_model_pinned", pin).await;
     }
-    setup.settings(|settings| settings["unload_all"] = json!(true)).await;
+    setup
+        .settings(|settings| settings["unload_all"] = json!(true))
+        .await;
     assert_eq!(setup.start(ALPHA, "router").await["loaded"], true);
     let drives = setup.scheduler().reads().drives.clone();
     let of = Of::Model(ALPHA.into());
@@ -2593,9 +2642,15 @@ async fn nothing_that_hangs_is_read_twice() {
     assert_eq!(got.code(), "wait_expired", "{}", got.2);
     assert_eq!(drives.began(&of), before + 1);
     drives.hang(&[]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Known now, it is not read again for each look.
+    let known = drives.began(&of);
+    for _ in 0..5 {
+        setup.state().await;
+    }
+    assert_eq!(drives.began(&of), known);
     ok(soon(send(setup.chat(BETA))).await);
     assert_eq!(setup.runtime.unloads(), [ALPHA]);
-    // Known now, it is not read again for each look.
     setup.pumas.shut_down().await;
 }
 

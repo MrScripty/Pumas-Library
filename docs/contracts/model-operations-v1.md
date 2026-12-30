@@ -137,11 +137,17 @@ also lists the models that ran before, with `"loaded": false`.
 | --- | --- |
 | `X-Pumas-Max-Wait: 90` | wait at most so many seconds, less than the owner allows |
 | `X-Pumas-Load: never` | do not wait; answer as if loading on demand were off |
+| `X-Pumas-Priority: interactive` | somebody waits for the answer. Also `normal`, the default, and `background`, which lets others go first. An endpoint key gets at most `normal` unless the owner allows it more; the response names the one that was used |
 
 A response to a request that waited has `X-Pumas-Waited-Ms`, and
 `X-Pumas-Loaded: true` when a load was what it waited for. Nothing is sent before
 the wait is over, also for a stream. A request that may not cause a load waits only
 while its model is being unloaded, and runs if the model stays after all.
+
+Waiting requests take turns: the highest priority first, then the caller that was
+served longest ago, then in the order they came. `X-Pumas-App` tells the apps of
+one caller apart. A request can also have to wait for a model that is loaded, when
+it makes way for one that others have waited for long enough.
 
 | Code | Status | Meaning |
 | --- | --- | --- |

@@ -96,8 +96,11 @@ pub(crate) enum Room {
     Spills,
     /// Once these are unloaded, in this order.
     After(Vec<ServingKey>),
-    /// Once these are no longer in use or leased.
-    WhenFree(Vec<ServingKey>),
+    /// Once those in use or leased no longer are. The idle ones have to go too.
+    WhenFree {
+        used: Vec<ServingKey>,
+        idle: Vec<ServingKey>,
+    },
     Never(Why),
 }
 
@@ -151,14 +154,24 @@ impl Scheduler {
     /// has to go unless the model fits then.
     ///
     /// One that can lie partly in system memory runs many times slower there, so
-    /// unused models make room for all of it on the GPU. When they cannot, it
-    /// takes what there is of both, and waits for nobody.
+    /// unused models make room for all of it on the GPU, and for a while it waits
+    /// for those in use. When they cannot, it takes what there is of both.
     pub(crate) fn room(&self, now: Millis, plan: &LoadPlan, free: Memory) -> Room {
         if plan.needs.spills {
             let mut on_gpu = plan.clone();
             on_gpu.needs.spills = false;
             let room = self.room_as_planned(now, &on_gpu, free);
-            if matches!(room, Room::Enough | Room::After(_)) {
+            let worth_it = match &room {
+                Room::Enough | Room::After(_) => true,
+                Room::WhenFree { used, .. } => {
+                    let in_use = |key| self.protection(now, key) == Some(Protection::InUse);
+                    self.waits_for_gpu_until(&plan.key)
+                        .is_none_or(|until| now < until)
+                        && used.iter().all(in_use)
+                }
+                _ => false,
+            };
+            if worth_it {
                 return room;
             }
         }
@@ -231,7 +244,10 @@ impl Scheduler {
             .into_iter()
             .partition(|model| protection(model).is_some());
         match (busy.is_empty(), idle.is_empty()) {
-            (false, _) => Room::WhenFree(keys(&busy)),
+            (false, _) => Room::WhenFree {
+                used: keys(&busy),
+                idle: keys(&idle),
+            },
             (true, false) => Room::After(keys(&idle)),
             (true, true) => Room::Enough,
         }
@@ -432,7 +448,8 @@ impl Scheduler {
 
     /// Keep a model for so long, at most as long as the owner allows. `loaded`
     /// says whether the latest look shows it so, which the scheduler may not have
-    /// been told of while it had nothing to do. The same app asking again for the same model renews its lease.
+    /// been told of while it had nothing to do. The same app asking again for the
+    /// same model renews its lease.
     pub fn lease(
         &mut self,
         now: Millis,
@@ -521,8 +538,8 @@ impl Scheduler {
                 unloads,
                 ..Preview::default()
             },
-            Room::WhenFree(waits_for) => Preview {
-                waits_for,
+            Room::WhenFree { used, .. } => Preview {
+                waits_for: used,
                 ..Preview::default()
             },
             Room::Never(why) => Preview {

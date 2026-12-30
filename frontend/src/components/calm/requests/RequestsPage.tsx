@@ -91,7 +91,26 @@ function Scheduler({ scheduler, name, busy, change }: {
         <Queue queue={queue} pinned={scheduler.pinned_models} name={name} busy={busy} change={change} />
       )}
       {enabled && <Unloading scheduler={scheduler} name={name} busy={busy} change={change} />}
-      {enabled && <Keys allowed={scheduler.keys_that_load} busy={busy} change={change} />}
+      {enabled && (
+        <>
+          <Keys
+            id="requests-keys"
+            title="Endpoint keys that may have models loaded"
+            hint="Others only use what is loaded"
+            allowed={scheduler.keys_that_load}
+            busy={busy}
+            allow={(key, may) => void change((api) => api.set_key_may_load(key, may))}
+          />
+          <Keys
+            id="requests-first"
+            title="Endpoint keys that may go first"
+            hint="When an app says that somebody is waiting for the answer"
+            allowed={scheduler.interactive_keys}
+            busy={busy}
+            allow={(key, may) => void change((api) => api.set_key_may_be_interactive(key, may))}
+          />
+        </>
+      )}
       {enabled && <Limits settings={scheduler.settings} mostPlaces={scheduler.most_places} busy={busy} change={change} />}
       <Runs runs={scheduler.model_runs} name={name} busy={busy} change={change} />
     </>
@@ -214,7 +233,7 @@ function Queue({ queue, pinned, name, busy, change }: {
                 <Clock className="i sm" aria-hidden="true" />
                 <span className="name">
                   <span className="n1">{name(request.model_id)}</span>
-                  <span className="n2">{[caller, request.app, request.group, withNames(request.reason, queue, name)].filter(Boolean).join(' · ')}</span>
+                  <span className="n2">{[caller, request.app, request.group, PRIORITIES[request.priority], withNames(request.reason, queue, name)].filter(Boolean).join(' · ')}</span>
                 </span>
                 <span className="meta">{waited(request.waited_ms)}</span>
                 <RowAct
@@ -254,6 +273,13 @@ function Queue({ queue, pinned, name, busy, change }: {
     </section>
   );
 }
+
+/** Those that do not wait like most. */
+const PRIORITIES = {
+  interactive: 'may go first',
+  normal: null,
+  background: 'lets others go first',
+} satisfies Record<RequestSchedulerState['queue']['waiting'][number]['priority'], string | null>;
 
 const CHANGES = {
   loaded: { words: 'Loaded', Icon: Play },
@@ -319,20 +345,27 @@ function Unloading({ scheduler, name, busy, change }: {
   );
 }
 
-function Keys({ allowed, busy, change }: { allowed: readonly string[]; busy: boolean; change: Change }) {
+function Keys({ id, title, hint, allowed, busy, allow }: {
+  id: string;
+  title: string;
+  hint: string;
+  allowed: readonly string[];
+  busy: boolean;
+  allow: (key: string, may: boolean) => void;
+}) {
   const { keys } = useCallers();
   if (keys.length === 0) return null;
   return (
-    <section className="section" aria-labelledby="requests-keys-h" data-testid="requests-keys">
+    <section className="section" aria-labelledby={`${id}-h`} data-testid={id}>
       <div className="sec-h">
-        <h2 id="requests-keys-h">Endpoint keys that may have models loaded</h2>
-        <p>Others only use what is loaded</p>
+        <h2 id={`${id}-h`}>{title}</h2>
+        <p>{hint}</p>
       </div>
       {keys.map((key) => {
         const may = allowed.includes(key.id);
         return (
           <div key={key.id} className="field">
-            <span id={`requests-key-${key.id}`}>
+            <span id={`${id}-${key.id}`}>
               {key.label}
               {key.user && <small>{key.user}</small>}
             </span>
@@ -341,9 +374,9 @@ function Keys({ allowed, busy, change }: { allowed: readonly string[]; busy: boo
               className="switch"
               role="switch"
               aria-checked={may}
-              aria-labelledby={`requests-key-${key.id}`}
+              aria-labelledby={`${id}-${key.id}`}
               onClick={() => {
-                if (!busy) void change((api) => api.set_key_may_load(key.id, !may));
+                if (!busy) allow(key.id, !may);
               }}
             />
           </div>
@@ -353,14 +386,17 @@ function Keys({ allowed, busy, change }: { allowed: readonly string[]; busy: boo
   );
 }
 
+const short = (value: number) => String(Math.round(value * 100) / 100);
+
 /** What the form holds: the text as it is typed. */
 const textOf = (settings: RequestSchedulerSettings) => ({
-  minutes: String(settings.max_wait_seconds / 60),
+  minutes: short(settings.max_wait_seconds / 60),
   places: String(settings.places),
-  gpu: String(settings.keep_free_gpu_bytes / GIB),
-  system: String(settings.keep_free_system_bytes / GIB),
-  idle: settings.unload_idle_seconds ? String(settings.unload_idle_seconds / 60) : '',
-  lease: String(settings.longest_lease_seconds / 60),
+  gpu: short(settings.keep_free_gpu_bytes / GIB),
+  system: short(settings.keep_free_system_bytes / GIB),
+  idle: settings.unload_idle_seconds ? short(settings.unload_idle_seconds / 60) : '',
+  lease: short(settings.longest_lease_seconds / 60),
+  ahead: String(settings.may_go_ahead),
 });
 
 function Limits({ settings, mostPlaces, busy, change }: {
@@ -371,7 +407,11 @@ function Limits({ settings, mostPlaces, busy, change }: {
 }) {
   /** Only while it differs from what is saved. */
   const [draft, setDraft] = useState<ReturnType<typeof textOf> | null>(null);
-  const text = draft ?? textOf(settings);
+  const saved = textOf(settings);
+  const text = draft ?? saved;
+  /** A field shows a rounded value, so one that nobody changed keeps the exact one. */
+  const typed = (key: keyof typeof text, exact: number, unit: number) =>
+    text[key] === saved[key] ? exact : Math.round(Number(text[key]) * unit);
   const field = (key: keyof typeof text, label: string, limits: { min: number; max?: number; step: number | 'any'; required?: boolean; placeholder?: string }) => (
     <label>
       <span className="lbl">{label}</span>
@@ -398,21 +438,23 @@ function Limits({ settings, mostPlaces, busy, change }: {
           event.preventDefault();
           void change((api) => api.set_request_scheduler({
             settings: {
-              max_wait_seconds: Math.round(Number(text.minutes) * 60),
+              max_wait_seconds: typed('minutes', settings.max_wait_seconds, 60),
               places: Number(text.places),
-              keep_free_gpu_bytes: Math.round(Number(text.gpu) * GIB),
-              keep_free_system_bytes: Math.round(Number(text.system) * GIB),
+              keep_free_gpu_bytes: typed('gpu', settings.keep_free_gpu_bytes, GIB),
+              keep_free_system_bytes: typed('system', settings.keep_free_system_bytes, GIB),
               unload_all: settings.unload_all,
-              unload_idle_seconds: text.idle.trim() === '' ? null : Math.round(Number(text.idle) * 60),
-              longest_lease_seconds: Math.round(Number(text.lease) * 60),
+              unload_idle_seconds: text.idle.trim() === '' ? null : typed('idle', settings.unload_idle_seconds ?? 0, 60),
+              longest_lease_seconds: typed('lease', settings.longest_lease_seconds, 60),
+              may_go_ahead: Number(text.ahead),
             },
-          })).then((saved) => {
-            if (saved) setDraft(null);
+          })).then((done) => {
+            if (done) setDraft(null);
           });
         }}
       >
         {field('minutes', 'Longest wait (minutes)', { min: 0, step: 'any' })}
         {field('places', 'Requests that may wait', { min: 1, max: mostPlaces, step: 1 })}
+        {field('ahead', 'Requests that may overtake one that needs another model', { min: 0, step: 1 })}
         {field('gpu', 'Keep free on the GPU (GB)', { min: 0, step: 'any' })}
         {field('system', 'Keep free in RAM (GB)', { min: 0, step: 'any' })}
         {field('idle', 'Unload when not used for (minutes)', { min: 0, step: 'any', required: false, placeholder: 'Never' })}

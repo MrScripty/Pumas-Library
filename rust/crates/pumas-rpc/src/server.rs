@@ -582,12 +582,15 @@ pub(crate) async fn start_server_with_startup(
             axum::http::HeaderName::from_static(crate::request_scheduler::MAX_WAIT_HEADER),
             #[cfg(feature = "inference-plugins")]
             axum::http::HeaderName::from_static(crate::request_scheduler::LOAD_HEADER),
+            #[cfg(feature = "inference-plugins")]
+            axum::http::HeaderName::from_static(crate::request_scheduler::PRIORITY_HEADER),
         ]);
     #[cfg(feature = "inference-plugins")]
     let cors = cors.expose_headers([
         header::RETRY_AFTER,
         axum::http::HeaderName::from_static(crate::request_scheduler::WAITED_HEADER),
         axum::http::HeaderName::from_static(crate::request_scheduler::LOADED_HEADER),
+        axum::http::HeaderName::from_static(crate::request_scheduler::PRIORITY_HEADER),
     ]);
 
     // Build the router

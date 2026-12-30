@@ -1,6 +1,6 @@
 //! What the scheduler shows of itself.
 
-use crate::request::{Caller, Millis, Request, RequestId, ServingKey, Who};
+use crate::request::{Caller, Millis, Priority, Request, RequestId, ServingKey, Who};
 use crate::scheduler::Scheduler;
 use crate::unload::{Lease, LeaseId, Protection, UnloadReason};
 
@@ -13,8 +13,11 @@ pub enum WaitingFor {
     AnotherLoad(ServingKey),
     /// This model is being unloaded, for it or for one before it.
     Unload(ServingKey),
-    /// These models are in use or leased, and it needs their memory.
+    /// These models are in use or leased, or expect more requests, and it needs
+    /// their memory.
     InUse(Vec<ServingKey>),
+    /// Its model is loaded, and makes way for this one first.
+    MakesWay(ServingKey),
     /// The next decision.
     ItsTurn,
 }
@@ -28,6 +31,7 @@ pub struct WaitingStatus {
     /// How much longer it may wait.
     pub left: Millis,
     pub waiting_for: WaitingFor,
+    pub priority: Priority,
 }
 
 /// A model that runs.
@@ -82,15 +86,16 @@ impl Scheduler {
         });
         QueueStatus {
             waiting: self
-                .waiting
-                .iter()
+                .turns()
+                .into_iter()
                 .map(|waiting| WaitingStatus {
                     id: waiting.id,
                     caller: waiting.request.caller.clone(),
                     key: waiting.request.plan.key.clone(),
                     waited: now.saturating_sub(waiting.request.arrived),
                     left: waiting.deadline.saturating_sub(now),
-                    waiting_for: self.waiting_for(&waiting.request),
+                    waiting_for: self.waiting_for(now, &waiting.request),
+                    priority: waiting.request.priority,
                 })
                 .collect(),
             loading: self.loading.as_ref().map(|loading| ActivityStatus {
@@ -114,7 +119,14 @@ impl Scheduler {
         }
     }
 
-    fn waiting_for(&self, request: &Request) -> WaitingFor {
+    fn waiting_for(&self, now: Millis, request: &Request) -> WaitingFor {
+        let mut loaded = self.observed.loaded.iter().map(|model| &model.key);
+        let first = loaded
+            .find(|key| request.is_for(key))
+            .and_then(|key| self.makes_way_for(now, key, request.priority));
+        if let Some(first) = first {
+            return WaitingFor::MakesWay(first.clone());
+        }
         let own = self.loading.iter().map(|loading| &loading.plan.key);
         let mut loads = own.chain(&self.observed.loading);
         match &self.loading {
@@ -124,7 +136,12 @@ impl Scheduler {
                 (Some(other), _) => WaitingFor::AnotherLoad(other.clone()),
                 (None, Some(unloading)) => WaitingFor::Unload(unloading.key.clone()),
                 (None, None) => match self.held_up.get(&request.plan.key) {
-                    Some(used) => WaitingFor::InUse(used.clone()),
+                    Some(all) => {
+                        let used = |key: &&ServingKey| self.protection(now, key).is_some();
+                        let used: Vec<_> = all.iter().filter(used).cloned().collect();
+                        // If none is, they expect more requests.
+                        WaitingFor::InUse(if used.is_empty() { all.clone() } else { used })
+                    }
                     None => WaitingFor::ItsTurn,
                 },
             },

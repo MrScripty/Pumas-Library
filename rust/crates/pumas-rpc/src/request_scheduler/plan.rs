@@ -108,6 +108,8 @@ enum Named {
     Library {
         model_id: String,
         run: Option<Box<Run>>,
+        /// It is loaded, and takes nobody, so that it can go for another.
+        leaves: bool,
     },
 }
 
@@ -118,6 +120,11 @@ async fn named(
     profiles: &RuntimeProfilesSnapshot,
     asked: Asked<'_>,
 ) -> pumas_library::Result<Named> {
+    let priority = asked
+        .caller
+        .open_record()
+        .map(|record| scheduler.priority_of(record.slot(), asked.caller))
+        .unwrap_or_default();
     let Asked {
         caller,
         operation,
@@ -128,13 +135,18 @@ async fn named(
     let may_use = |id: &str| caller.decide(policy, id, operation).is_allowed();
     let served = state.api.get_serving_status().await?.snapshot.served_models;
     let mut unsettled = None;
+    let mut leaves = false;
     for row in served.into_iter().filter(|row| {
         (row.model_id == model || row.model_alias.as_deref() == Some(model))
             && profile.is_none_or(|profile| row.profile_id.as_str() == profile)
     }) {
         match row.load_state {
-            // It is loaded again the way it was before.
-            ServedModelLoadState::Loaded if scheduler.unloads(&super::key_of(&row)) => {}
+            // It takes nobody now. If it goes, it is loaded again the way it was.
+            ServedModelLoadState::Loaded
+                if scheduler.holds_back(&super::key_of(&row), priority) =>
+            {
+                leaves = true
+            }
             ServedModelLoadState::Loaded => return Ok(Named::Served),
             ServedModelLoadState::Failed if !super::outcome_unknown(&row) => {}
             // It is on its way out, so its next start is a new one.
@@ -180,7 +192,11 @@ async fn named(
         1 => {
             let (model_id, run) = found.remove(0);
             let run = run.map(Box::new);
-            Named::Library { model_id, run }
+            Named::Library {
+                model_id,
+                run,
+                leaves,
+            }
         }
         _ => Named::Several,
     })
@@ -225,7 +241,13 @@ pub(super) async fn plan(
                 }))
             }
         }),
-        Named::Library { model_id, run } => {
+        Named::Library { leaves: true, .. } if !may_load(settings, caller) => {
+            Ok(Planned::Refused(ScheduleRefusal::new(
+                ErrorCode::AccessDenied,
+                format!("{model} is making way for another model, and this endpoint key may not have it loaded again. The owner of this Pumas can allow it"),
+            )))
+        }
+        Named::Library { model_id, run, .. } => {
             let recorded = run.map(|run| ServeModelRequest {
                 model_id: run.model_id,
                 config: run.config,

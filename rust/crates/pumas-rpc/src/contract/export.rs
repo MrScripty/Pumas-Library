@@ -1207,6 +1207,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         // The request scheduler (ADR 0021).
         RequestSchedulerOutcome,
         SetRequestSchedulerParams,
+        SetKeyMayBeInteractiveParams,
         SetKeyMayLoadParams,
         CancelWaitingRequestParams,
         ForgetModelRunParams,

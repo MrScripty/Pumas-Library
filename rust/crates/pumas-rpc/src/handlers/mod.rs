@@ -2437,6 +2437,10 @@ async fn dispatch_method(
         #[cfg(feature = "inference-plugins")]
         "set_key_may_load" => boxed(|| request_scheduler::set_key_may_load(state, params)).await,
         #[cfg(feature = "inference-plugins")]
+        "set_key_may_be_interactive" => {
+            boxed(|| request_scheduler::set_key_may_be_interactive(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
         "cancel_waiting_request" => {
             boxed(|| request_scheduler::cancel_waiting_request(state, params)).await
         }

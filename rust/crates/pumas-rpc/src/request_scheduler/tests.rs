@@ -354,7 +354,8 @@ impl Setup {
             };
             let params = json!({"key_id": id, "may_load": true});
             let answer = self.pumas.rpc("set_key_may_load", params).await;
-            assert_eq!(answer["scheduler"]["keys_that_load"], json!([id]));
+            let keys = answer["scheduler"]["keys_that_load"].as_array().unwrap();
+            assert!(keys.contains(&json!(id)));
         }
         key
     }
@@ -1110,6 +1111,7 @@ fn a_load_that_nobody_begins_holds_up_nobody() {
         takes_over: false,
         failed_before: false,
         any_profile: true,
+        priority: Priority::Normal,
     };
     for _ in 0..2 {
         let id = core.rules.arrive(0, request()).unwrap();
@@ -1414,7 +1416,9 @@ async fn a_key_is_told_only_of_its_own_running_requests() {
     let scheduler = setup.pumas.server.request_scheduler.as_ref().unwrap();
     let key = ServingKey::new(ALPHA, "router");
     for caller in [&owner, &laptop, &laptop, &shared] {
-        let runs = scheduler.core().rules.run(key.clone(), who(caller));
+        let its = who(caller).map(|who| pumas_scheduler::Caller { who, app: None });
+        let (now, rules) = (scheduler.now(), &mut scheduler.core().rules);
+        let runs = rules.run(now, &key, its.as_ref(), Priority::Normal);
         assert!(runs.is_some());
     }
     let requests = |caller: &Caller| {
@@ -1587,8 +1591,13 @@ async fn an_unload_is_not_begun_when_something_speaks_against_it_by_then() {
         (
             |scheduler| {
                 let key = ServingKey::new(ALPHA, "router");
-                let who = Some(Who::Key("other".into()));
-                assert!(scheduler.core().rules.run(key, who).is_some());
+                let caller = pumas_scheduler::Caller {
+                    who: Who::Key("other".into()),
+                    app: None,
+                };
+                let (now, rules) = (scheduler.now(), &mut scheduler.core().rules);
+                let runs = rules.run(now, &key, Some(&caller), Priority::Normal);
+                assert!(runs.is_some());
             },
             "wait_expired",
         ),
@@ -2064,5 +2073,108 @@ async fn a_model_whose_runtime_restarts_stays_the_schedulers() {
     ok(waits.await.unwrap());
     assert_eq!(setup.runtime.unloads(), [ALPHA, ALPHA], "and not refused");
     drop(state);
+    setup.pumas.shut_down().await;
+}
+
+/// Whoever sends many requests under many names has one turn like the others.
+#[tokio::test]
+async fn turns_go_to_callers_and_not_to_the_apps_they_name() {
+    let setup = Setup::on().await;
+    let greedy = setup.key(&[ALPHA, BETA], true).await;
+    let modest = setup.key(&[ALPHA, BETA], true).await;
+    // It had a turn, under a name that it does not use again.
+    ok(send(
+        setup
+            .chat(ALPHA)
+            .bearer_auth(&greedy)
+            .header("x-pumas-app", "Zero"),
+    )
+    .await);
+    setup.runtime.holds_loads(true);
+    let mut waits = Vec::new();
+    for app in ["One", "Two", "Three"] {
+        let request = setup.chat(BETA).bearer_auth(&greedy);
+        waits.push(tokio::spawn(send(request.header("x-pumas-app", app))));
+        setup.until_waiting(waits.len()).await;
+    }
+    waits.push(tokio::spawn(send(setup.chat(BETA).bearer_auth(&modest))));
+    let queue = setup.until_waiting(4).await;
+    let waiting = queue["waiting"].as_array().unwrap().iter();
+    let apps: Vec<_> = waiting.map(|row| row["app"].as_str()).collect();
+    assert_eq!(apps, [None, Some("One"), Some("Two"), Some("Three")]);
+    setup.runtime.holds_loads(false);
+    for wait in waits {
+        ok(wait.await.unwrap());
+    }
+    setup.pumas.shut_down().await;
+}
+
+/// The owner's leave decides at each request, whatever the key asks for.
+#[tokio::test]
+async fn a_key_goes_first_only_while_the_owner_allows_it() {
+    let setup = Setup::on().await;
+    let key = setup.key(&[ALPHA], true).await;
+    let its_priority = async || {
+        let request = setup.chat(ALPHA).bearer_auth(&key);
+        let got = send(request.header(PRIORITY_HEADER, "interactive")).await;
+        let used = got.header(PRIORITY_HEADER).map(str::to_owned);
+        ok(got);
+        used.unwrap()
+    };
+    assert_eq!(its_priority().await, "normal");
+    let keys = setup.state().await["keys_that_load"].clone();
+    let change = |may: bool| json!({"key_id": keys[0], "may_be_interactive": may});
+    setup
+        .pumas
+        .rpc("set_key_may_be_interactive", change(true))
+        .await;
+    assert_eq!(its_priority().await, "interactive");
+    setup
+        .pumas
+        .rpc("set_key_may_be_interactive", change(false))
+        .await;
+    assert_eq!(its_priority().await, "normal");
+    setup.pumas.shut_down().await;
+}
+
+/// The model in use makes way for the one that matters more, and then for
+/// whom it held back.
+#[tokio::test]
+async fn a_request_that_matters_more_gets_its_model_first() {
+    let setup = Setup::with_room_for_one().await;
+    let key = setup.key(&[ALPHA, BETA], true).await;
+    setup.runtime.lets_answer.send_replace(false);
+    let first = tokio::spawn(send(setup.chat(ALPHA)));
+    let in_use = |queue: &Value| {
+        let rows = queue["loaded"].as_array().unwrap();
+        (rows.iter()).any(|row| row["model_id"] == ALPHA && row["requests"] == 1)
+    };
+    setup.until(in_use).await;
+    let urgent = setup.chat(BETA).header(PRIORITY_HEADER, "interactive");
+    let urgent = tokio::spawn(send(urgent));
+    setup.until_waiting(1).await;
+    let normal = setup.chat(ALPHA).bearer_auth(&key);
+    let normal = normal.header(PRIORITY_HEADER, "interactive");
+    let normal = tokio::spawn(send(normal));
+    let queue = setup.until_waiting(2).await;
+    assert_eq!(queue["waiting"][0]["model_id"], BETA);
+    assert_eq!(queue["waiting"][0]["priority"], "interactive");
+    // A key does not go first without the owner's leave.
+    assert_eq!(queue["waiting"][1]["priority"], "normal");
+    let reason = queue["waiting"][1]["reason"].as_str().unwrap();
+    assert_eq!(reason, format!("its model makes way for {BETA} first"));
+    let other = setup.key(&[ALPHA], false).await;
+    let refused = send(setup.chat(ALPHA).bearer_auth(&other)).await;
+    assert_eq!(refused.code(), "access_denied", "{}", refused.2);
+    let reason = refused.reason();
+    assert!(reason.contains("making way for another model"), "{reason}");
+    setup.runtime.lets_answer.send_replace(true);
+    ok(first.await.unwrap());
+    let (urgent, normal) = (urgent.await.unwrap(), normal.await.unwrap());
+    assert_eq!(urgent.header(PRIORITY_HEADER), Some("interactive"));
+    assert_eq!(normal.header(PRIORITY_HEADER), Some("normal"));
+    ok(urgent);
+    ok(normal);
+    assert_eq!(setup.runtime.loads(), [ALPHA, BETA, ALPHA]);
     setup.pumas.shut_down().await;
 }

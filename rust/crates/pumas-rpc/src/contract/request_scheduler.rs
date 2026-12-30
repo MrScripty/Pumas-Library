@@ -65,6 +65,7 @@ pub(crate) struct WaitingRequest {
     pub(crate) waited_ms: u64,
     /// How much longer it may wait.
     pub(crate) left_ms: u64,
+    pub(crate) priority: RequestPriority,
     /// What it waits for, in words.
     pub(crate) reason: String,
 }
@@ -105,6 +106,15 @@ pub(crate) struct LoadedModel {
     pub(crate) idle_ms: u64,
     /// Why it is not unloaded when its memory is needed.
     pub(crate) kept: Option<Protection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RequestPriority {
+    Interactive,
+    Normal,
+    Background,
 }
 
 /// An app's wish to keep a model loaded, until its time is over.
@@ -203,6 +213,8 @@ pub(crate) struct RequestSchedulerState {
     pub(crate) most_places: u32,
     /// The endpoint keys that may have models loaded, by id.
     pub(crate) keys_that_load: Vec<String>,
+    /// The endpoint keys whose requests may be interactive, by id.
+    pub(crate) interactive_keys: Vec<String>,
     /// The models that are never unloaded, by library id.
     pub(crate) pinned_models: Vec<String>,
     pub(crate) queue: SchedulerQueue,
@@ -230,6 +242,8 @@ pub(crate) struct RequestSchedulerSettings {
     pub(crate) unload_idle_seconds: Option<u32>,
     /// How long an app can keep a model loaded without asking again.
     pub(crate) longest_lease_seconds: u32,
+    /// How many requests may go ahead of one that needs a loaded model to go.
+    pub(crate) may_go_ahead: u32,
 }
 
 /// The settings a model was started with successfully.
@@ -268,6 +282,16 @@ pub(crate) struct SetRequestSchedulerParams {
 pub(crate) struct SetKeyMayLoadParams {
     pub(crate) key_id: String,
     pub(crate) may_load: bool,
+}
+
+/// `set_key_may_be_interactive`: whether requests with an endpoint key may go
+/// ahead of normal ones.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetKeyMayBeInteractiveParams {
+    pub(crate) key_id: String,
+    pub(crate) may_be_interactive: bool,
 }
 
 /// `cancel_waiting_request`.

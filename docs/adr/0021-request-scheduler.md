@@ -147,12 +147,15 @@ somebody who did not come through Pumas is left alone.
 
 A model that can lie partly in RAM, as those of llama.cpp do with automatic
 settings, runs many times slower there. So unused models make room for all of it
-on the GPU, also when RAM would have room. If they cannot, it takes what there is
-of both and waits for nobody. What such a model gives back is measured by the free
-memory before and after its load, because llama.cpp makes the context as long as
-fits and so often fills the GPU. If another program took memory in that time, too
-much is expected back. After an unload the memory is therefore looked at again
-before anything else happens. *To change:* prefer RAM to a switch, in one place.
+on the GPU, also when RAM would have room. For those in use it waits, by the turns
+of D17 and D18, for half the time its request may wait; a switch takes seconds,
+and a model in RAM stays slow. If there is still no room, or a lease, a pin or the
+owner's own model is in the way, it takes what there is of both. What such a model
+gives back is measured by the free memory before and after its load, because
+llama.cpp makes the context as long as fits and so often fills the GPU. If another
+program took memory in that time, too much is expected back. After an unload the
+memory is therefore looked at again before anything else happens. *To change:*
+prefer RAM to a switch, in one place.
 
 All of this is asked again, with a new look at the memory and at what is served,
 immediately before the runtime is told to unload. Until then the unload is only a
@@ -218,14 +221,20 @@ not fit even if every model that may be unloaded were gone. If only requests in
 flight or leases stand in the way, it waits.
 
 **D17. Turns.** Highest priority first, then the caller served longest ago, then
-first come first served. A caller is the owner or an endpoint key, and within it
-the `X-Pumas-App` label. A label alone never gives more than the caller has.
+first come first served. A caller is the owner or an endpoint key. The apps that a
+caller names with `X-Pumas-App` take turns among themselves, so a label alone
+never gives more than the caller has.
 
 **D18. Switching.** Requests for a loaded model may go ahead of one that needs its
 memory, eight times by default; then it is that request's turn whatever its
-priority. After the loaded model falls idle, the switch waits only if that model's
-requests have been following each other faster than it takes to load it again, and
-no longer than that load took. Both times are measured.
+priority. From then on new requests for the loaded model wait too, so that it
+falls idle. If several models have to go, that holds for each of them, also for one
+that is idle already; otherwise they would hardly ever all be idle at once. They also wait at once when they matter less than the request that
+needs the memory. After the loaded model falls idle, the switch waits only if that
+model's requests have been following each other faster than it takes to load it
+again, and no longer than that load took. Both times are measured. While a lease is
+in the way, nobody is held back, because that would not help. A call through a
+connector is refused by a model that makes way, as by one that is not loaded.
 *To change:* the count is a setting.
 
 **D19. Priority.** An endpoint key gets at most `normal`, unless the owner allows

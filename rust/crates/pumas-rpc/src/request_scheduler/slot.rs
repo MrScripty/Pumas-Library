@@ -7,13 +7,16 @@ use crate::http_transport::RequestDisconnect;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
 use axum::response::Response;
 use pumas_library::usage::Label;
-use pumas_scheduler::{Millis, RequestId, ServingKey};
+use pumas_scheduler::{Millis, Priority, RequestId, ServingKey};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The most seconds a request waits before it runs.
 pub(crate) const MAX_WAIT_HEADER: &str = "x-pumas-max-wait";
 /// `never`: use a local model only if it is loaded.
 pub(crate) const LOAD_HEADER: &str = "x-pumas-load";
+/// `interactive`, `normal` or `background`. On an answer: the one that was used,
+/// when the request asked for one.
+pub(crate) const PRIORITY_HEADER: &str = "x-pumas-priority";
 /// On an answer: how long the request waited, and whether it had its model
 /// loaded.
 pub(crate) const WAITED_HEADER: &str = "x-pumas-waited-ms";
@@ -29,6 +32,7 @@ pub(crate) struct Hints {
     pub(super) max_wait: Option<Millis>,
     /// A local model may be loaded for it.
     pub(super) may_load: bool,
+    pub(super) priority: Option<Priority>,
     /// Why what it says cannot be used.
     pub(super) unusable: Option<String>,
     pub(super) app: Option<Label>,
@@ -77,8 +81,45 @@ impl Hints {
                 hints.unusable = Some("X-Pumas-Load must be allow or never".into());
             }
         }
+        match text(PRIORITY_HEADER).map(|name| priority_named(name.trim())) {
+            None => {}
+            Some(Some(priority)) => hints.priority = Some(priority),
+            Some(None) => {
+                hints.unusable =
+                    Some("X-Pumas-Priority must be interactive, normal or background".into());
+            }
+        }
         hints
     }
+}
+
+const PRIORITIES: [(Priority, &str); 3] = [
+    (Priority::Interactive, "interactive"),
+    (Priority::Normal, "normal"),
+    (Priority::Background, "background"),
+];
+
+fn priority_named(name: &str) -> Option<Priority> {
+    let mut all = PRIORITIES.into_iter();
+    all.find(|(_, its)| *its == name)
+        .map(|(priority, _)| priority)
+}
+
+/// Here, because the contract is also exported by a build without the rules.
+impl From<Priority> for crate::contract::RequestPriority {
+    fn from(priority: Priority) -> Self {
+        match priority {
+            Priority::Interactive => Self::Interactive,
+            Priority::Normal => Self::Normal,
+            Priority::Background => Self::Background,
+        }
+    }
+}
+
+fn name_of(priority: Priority) -> &'static str {
+    let mut all = PRIORITIES.into_iter();
+    all.find(|(its, _)| *its == priority)
+        .map_or("normal", |(_, name)| name)
 }
 
 /// A request the scheduler counts, waiting or running, until this is dropped.
@@ -112,6 +153,8 @@ struct State {
     refusal: Option<ScheduleRefusal>,
     /// Until when it may wait for the end of an unload.
     stays_until: Option<Millis>,
+    /// The priority it has, once it was used.
+    priority: Option<Priority>,
 }
 
 /// One request's place with the scheduler.
@@ -168,6 +211,10 @@ impl Slot {
         drop(former);
     }
 
+    pub(super) fn has_priority(&self, priority: Priority) {
+        self.state().priority = Some(priority);
+    }
+
     pub(super) fn admitted(&self, waited: Millis, loaded: bool, serving: ServingKey) {
         let mut state = self.state();
         state.waited = Some((waited, loaded));
@@ -205,6 +252,13 @@ impl Slot {
             headers.insert(
                 HeaderName::from_static(LOADED_HEADER),
                 HeaderValue::from_static(if loaded { "true" } else { "false" }),
+            );
+        }
+        let asked = state.hints.as_ref().and_then(|hints| hints.priority);
+        if let Some(priority) = state.priority.filter(|_| asked.is_some()) {
+            headers.insert(
+                HeaderName::from_static(PRIORITY_HEADER),
+                HeaderValue::from_static(name_of(priority)),
             );
         }
         let Some(refusal) = &state.refusal else {
@@ -252,11 +306,15 @@ mod tests {
         let hints = read(&[(MAX_WAIT_HEADER, "30"), (LOAD_HEADER, "never")]);
         assert_eq!((hints.max_wait, hints.may_load), (Some(30_000), false));
         assert!(read(&[(LOAD_HEADER, "allow")]).may_load);
+        for (priority, name) in PRIORITIES {
+            assert_eq!(read(&[(PRIORITY_HEADER, name)]).priority, Some(priority));
+        }
         for (header, name) in [
             ((MAX_WAIT_HEADER, "soon"), "X-Pumas-Max-Wait"),
             ((MAX_WAIT_HEADER, "-1"), "X-Pumas-Max-Wait"),
             ((MAX_WAIT_HEADER, ""), "X-Pumas-Max-Wait"),
             ((LOAD_HEADER, "maybe"), "X-Pumas-Load"),
+            ((PRIORITY_HEADER, "urgent"), "X-Pumas-Priority"),
         ] {
             assert!(read(&[header]).unusable.unwrap().contains(name));
         }

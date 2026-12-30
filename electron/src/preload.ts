@@ -909,6 +909,7 @@ const electronAPI = {
   use_network_certificate: (certificate: UseNetworkCertificateParams) => apiCall('use_network_certificate', certificate),
   get_request_scheduler: () => apiCall('get_request_scheduler'),
   set_request_scheduler: (change: SetRequestSchedulerParams) => apiCall('set_request_scheduler', change),
+  set_key_may_be_interactive: (keyId: string, may: boolean) => apiCall('set_key_may_be_interactive', { key_id: keyId, may_be_interactive: may }),
   set_key_may_load: (keyId: string, mayLoad: boolean) => apiCall('set_key_may_load', { key_id: keyId, may_load: mayLoad }),
   cancel_waiting_request: (id: number) => apiCall('cancel_waiting_request', { id }),
   set_model_pinned: (modelId: string, pinned: boolean) => apiCall('set_model_pinned', { model_id: modelId, pinned }),

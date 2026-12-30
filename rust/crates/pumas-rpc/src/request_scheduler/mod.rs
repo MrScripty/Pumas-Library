@@ -23,7 +23,8 @@ pub(crate) use routes::{
     handle_cancel, handle_lease, handle_preview, handle_release, handle_status,
 };
 pub(crate) use slot::{
-    FromNetwork, Hints, Slot, LOADED_HEADER, LOAD_HEADER, MAX_WAIT_HEADER, WAITED_HEADER,
+    FromNetwork, Hints, Slot, LOADED_HEADER, LOAD_HEADER, MAX_WAIT_HEADER, PRIORITY_HEADER,
+    WAITED_HEADER,
 };
 
 use crate::access::Caller;
@@ -45,8 +46,8 @@ use pumas_library::models::{
 };
 use pumas_library::OpenAiGatewayEndpoint;
 use pumas_scheduler::{
-    LeaseId, LoadOutcome, Millis, Needs, Refusal, RefusalCode, Request, RequestId, Scheduler,
-    ServingKey, UnloadOutcome, UnloadReason, WaitingFor, Who,
+    LeaseId, LoadOutcome, Millis, Needs, Priority, Refusal, RefusalCode, Request, RequestId,
+    Scheduler, ServingKey, UnloadOutcome, UnloadReason, WaitingFor, Who,
 };
 use settings::{Runs, Settings};
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -241,6 +242,10 @@ fn key_of(model: &ServedModelStatus) -> ServingKey {
     ServingKey::new(&model.model_id, model.profile_id.as_str())
 }
 
+fn app_of(hints: &Hints) -> Option<String> {
+    hints.app.as_ref().map(|app| app.as_str().to_owned())
+}
+
 /// The rules' name for a caller whose requests may wait.
 fn who(caller: &Caller) -> Option<Who> {
     match caller.principal() {
@@ -356,23 +361,54 @@ impl RequestScheduler {
     }
 
     /// The request runs on this served model. Counted whether or not scheduling
-    /// is on, so that it is right when it is turned on. False when the model is
-    /// being unloaded, so nothing new may run on it.
+    /// is on, so that it is right when it is turned on. False when nothing new may
+    /// run on the model: it is being unloaded, or makes way for another one.
     pub(crate) fn runs_on(&self, slot: &Slot, caller: &Caller, model: &ServedModelStatus) -> bool {
         let key = key_of(model);
         if slot.counts_for(&key) {
             return true;
         }
-        let Some(id) = self.core().rules.run(key.clone(), who(caller)) else {
+        let its = who(caller).map(|who| pumas_scheduler::Caller {
+            who,
+            app: slot.hints().and_then(|hints| app_of(&hints)),
+        });
+        let priority = self.priority_of(slot, caller);
+        let now = self.now();
+        let Some(id) = (self.core().rules).run(now, &key, its.as_ref(), priority) else {
             return false;
         };
+        slot.has_priority(priority);
         slot.set_turn(slot::Turn::new(self.clone(), id, key));
         true
+    }
+
+    /// Whether a request of this priority has to wait although the model is
+    /// loaded: it is being unloaded, or makes way for another one.
+    fn holds_back(&self, key: &ServingKey, priority: Priority) -> bool {
+        let now = self.now();
+        self.unloads(key) || self.core().rules.makes_way(now, key, priority)
     }
 
     /// Whether the scheduler unloads this model now.
     fn unloads(&self, key: &ServingKey) -> bool {
         self.core().rules.is_going(key)
+    }
+
+    /// What the request asks for, as far as its caller may have it.
+    fn priority_of(&self, slot: &Slot, caller: &Caller) -> Priority {
+        let asked = slot.hints().and_then(|hints| hints.priority);
+        let asked = asked.unwrap_or_default();
+        let may_be_interactive = match caller.principal() {
+            Principal::Owner => true,
+            Principal::EndpointKey(id) => lock(&self.0.settings)
+                .current()
+                .is_ok_and(|settings| settings.interactive_keys.contains(id)),
+            _ => false,
+        };
+        match may_be_interactive {
+            true => asked,
+            false => asked.min(Priority::Normal),
+        }
     }
 
     /// What is served changed, and nobody else tells of it.
@@ -428,6 +464,8 @@ impl RequestScheduler {
         if !hints.may_load {
             return Ok(Waited::NotScheduled);
         }
+        let priority = self.priority_of(slot, asked.caller);
+        slot.has_priority(priority);
         let arrived = self.now();
         let mut in_memory = false;
         let mut failed_before = false;
@@ -482,7 +520,7 @@ impl RequestScheduler {
         let request = Request {
             caller: pumas_scheduler::Caller {
                 who: who.clone(),
-                app: hints.app.as_ref().map(|app| app.as_str().to_owned()),
+                app: app_of(&hints),
             },
             plan,
             max_wait: hints.max_wait,
@@ -493,6 +531,7 @@ impl RequestScheduler {
             takes_over: in_memory,
             failed_before,
             any_profile: asked.profile.is_none(),
+            priority,
         };
         let (answer, answered) = oneshot::channel();
         let entered = {
@@ -639,6 +678,7 @@ impl RequestScheduler {
                     profile_id: waiting.key.profile,
                     waited_ms: waiting.waited,
                     left_ms: waiting.left,
+                    priority: waiting.priority.into(),
                     reason: match waiting.waiting_for {
                         WaitingFor::ItsModel => "its model is being loaded".to_owned(),
                         WaitingFor::AnotherLoad(key) => {
@@ -648,6 +688,9 @@ impl RequestScheduler {
                         WaitingFor::InUse(keys) => {
                             let names: Vec<_> = keys.iter().map(name).collect();
                             format!("it needs the memory of {}, in use now", names.join(", "))
+                        }
+                        WaitingFor::MakesWay(key) => {
+                            format!("its model makes way for {} first", name(&key))
                         }
                         WaitingFor::ItsTurn => "it is next".to_owned(),
                     },
@@ -777,6 +820,7 @@ impl RequestScheduler {
             settings: settings.chosen(),
             most_places: settings::MOST_PLACES,
             keys_that_load: settings.keys_that_load.into_iter().collect(),
+            interactive_keys: settings.interactive_keys.into_iter().collect(),
             pinned_models: settings.pinned_models.into_iter().collect(),
             queue,
             model_runs,
@@ -785,12 +829,19 @@ impl RequestScheduler {
 
     /// A key that is gone holds nothing back for itself.
     pub(crate) fn forget_key(&self, key: &str) {
-        let knows = |settings: &Settings| settings.keys_that_load.contains(key);
+        let knows = |settings: &Settings| {
+            settings.keys_that_load.contains(key) || settings.interactive_keys.contains(key)
+        };
         if !lock(&self.0.settings).current().is_ok_and(knows) {
             return;
         }
-        if let Err(reason) = self.set_key_may_load(key.to_owned(), false) {
-            tracing::warn!("A revoked key is still among those that may load: {reason}");
+        let forgotten = self.change(|settings| {
+            settings.keys_that_load.remove(key);
+            settings.interactive_keys.remove(key);
+            Ok(())
+        });
+        if let Err(reason) = forgotten {
+            tracing::warn!("A revoked key is still in the scheduler's settings: {reason}");
         }
     }
 
@@ -858,6 +909,16 @@ impl RequestScheduler {
         })
     }
 
+    pub(crate) fn set_key_may_be_interactive(&self, key: String, may: bool) -> Result<(), String> {
+        self.change(|settings| {
+            match may {
+                true => settings.interactive_keys.insert(key),
+                false => settings.interactive_keys.remove(&key),
+            };
+            Ok(())
+        })
+    }
+
     pub(crate) fn set_model_pinned(&self, model: String, pinned: bool) -> Result<(), String> {
         self.change(|settings| {
             match pinned {
@@ -910,6 +971,11 @@ impl RequestScheduler {
             return false;
         };
         let slot = record.slot();
+        let key = key_of(model);
+        // For how long it makes way for others is not known.
+        if !self.unloads(&key) && self.holds_back(&key, self.priority_of(slot, caller)) {
+            return false;
+        }
         let hints = slot.hints();
         if let Some(hints) = &hints {
             let settings = self.settings_in_use();
@@ -921,7 +987,6 @@ impl RequestScheduler {
             Some(hints) => (hints.max_wait, hints.disconnect),
             None => (None, None),
         };
-        let key = key_of(model);
         let longest = self.core().rules.settings().max_wait;
         let longest = own.map_or(longest, |own| own.min(longest));
         let until =

@@ -68,6 +68,9 @@ pub enum UnloadOutcome {
     InUse,
     /// It was not begun: [`Scheduler::confirm_unload`] no longer agreed.
     Withdrawn,
+    /// It was not begun: the model was gone already, or its runtime cannot be
+    /// reached now.
+    NotThere,
     /// It was not begun: the model it was to make room for cannot be loaded any
     /// more, for this reason.
     InVain(String),
@@ -370,6 +373,12 @@ impl Scheduler {
                 Vec::new()
             }
             UnloadOutcome::Withdrawn => Vec::new(),
+            UnloadOutcome::NotThere => {
+                // What is served says otherwise, or its memory shows late.
+                self.in_use_until.insert(key, now + 2 * LOOK_AGAIN);
+                self.settles_at = Some(now + SETTLING);
+                Vec::new()
+            }
             UnloadOutcome::InVain(why) => {
                 let UnloadReason::MakesRoomFor(waiting) = reason else {
                     return Vec::new();

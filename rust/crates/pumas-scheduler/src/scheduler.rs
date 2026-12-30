@@ -333,9 +333,10 @@ impl Scheduler {
         }
     }
 
-    /// Whether it loaded something that still runs, going by the last look.
-    pub fn has_loaded(&self) -> bool {
-        !self.ours.is_empty()
+    /// Whether something it loaded still runs, or a lease holds a model, going by
+    /// the last look.
+    pub fn holds_any(&self) -> bool {
+        !self.ours.is_empty() || !self.leases.is_empty()
     }
 
     /// Whose the model is that is loaded now: the scheduler's own, unless this

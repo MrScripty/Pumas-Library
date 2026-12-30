@@ -82,13 +82,20 @@ pub(crate) async fn drive(state: Arc<AppState>) {
             }
             false => None,
         };
-        // A model that goes and comes back meanwhile is somebody else's.
-        let watches = busy || scheduler.core().rules.has_loaded();
+        // A model that goes and comes back meanwhile is somebody else's, and a
+        // key that loses its leave meanwhile has lost its leases.
+        let watches = busy || scheduler.core().rules.holds_any();
         if watches && !busy {
             served = served.resubscribe();
+            if let Some(permissions) = &mut permissions {
+                permissions.mark_unchanged();
+            }
             tokio::select! {
                 () = &mut shutdown => break,
                 _ = observe(&scheduler, &state) => {}
+            }
+            if let Ok(policy) = state.api.access_policy() {
+                scheduler.core().end_lost_leases(&policy);
             }
         }
         let deadline = async {
@@ -108,7 +115,7 @@ pub(crate) async fn drive(state: Arc<AppState>) {
         };
         tokio::select! {
             () = &mut shutdown => break,
-            true = permission_changed, if busy => {}
+            true = permission_changed, if watches => {}
             () = scheduler.0.changed.notified() => {}
             // Lagging behind also says that something changed. It cannot close
             // while the state is held.
@@ -430,7 +437,7 @@ async fn unload(
         {
             return UnloadOutcome::InUse
         }
-        Ok(None) => return UnloadOutcome::Unloaded,
+        Ok(None) => return UnloadOutcome::NotThere,
         Err(error) => return UnloadOutcome::Failed(error.to_string()),
     };
     // Only some runtimes say. Of the others, Pumas knows its own requests.
@@ -454,23 +461,27 @@ async fn unload(
         profile_id: Some(model.profile_id),
         model_alias: model.model_alias,
     };
-    let mut withdrawn = false;
+    let mut right = None;
     // Asked when nothing else runs on the profile any more, such as a restart.
     let still_right = async || {
         let free = free_memory(state).await;
         let scheduler = &state.request_scheduler;
         let look = look(scheduler, state).await;
-        let right = look.is_some_and(|look| {
+        let agrees = look.is_some_and(|look| {
             let now = scheduler.now();
             // Under the lock that every change takes, and the last thing before it.
             (scheduler.core().rules).confirm_unload(now, free, look.observed)
         });
-        withdrawn = !right;
-        right
+        right = Some(agrees);
+        agrees
     };
-    let answer = crate::handlers::unserve(state, request, still_right).await;
-    if withdrawn {
-        return UnloadOutcome::Withdrawn;
+    #[cfg(test)]
+    state.request_scheduler.0.unloads.pass().await;
+    let answer = crate::handlers::unserve(state, request, false, still_right).await;
+    match right {
+        Some(true) => {}
+        Some(false) => return UnloadOutcome::Withdrawn,
+        None => return UnloadOutcome::NotThere,
     }
     if matches!(served().await, Ok(None)) {
         return UnloadOutcome::Unloaded;
@@ -624,12 +635,16 @@ fn end_lost_leases(
 }
 
 impl Core {
+    fn end_lost_leases(&mut self, policy: &AccessPolicy) {
+        end_lost_leases(&mut self.rules, self.may_load.as_ref(), policy);
+    }
+
     /// End the wait of those whose key may no longer use the model, or may no
     /// longer have models loaded, before anything is decided for them, and the
     /// leases of such keys.
     fn refuse_who_lost_it(&mut self, now: Millis, policy: &AccessPolicy) {
+        self.end_lost_leases(policy);
         let may_load = &self.may_load;
-        end_lost_leases(&mut self.rules, may_load.as_ref(), policy);
         let lost = self.waiters.iter().filter_map(|(id, waiter)| {
             let Who::Key(key) = &waiter.who else {
                 return None;

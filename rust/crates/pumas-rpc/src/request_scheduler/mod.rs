@@ -188,7 +188,10 @@ impl Core {
                 self.note(ModelChangeKind::Unloaded, key, Reason::Unload(reason));
             }
             // It is tried again when the runtime is idle, or was not begun.
-            UnloadOutcome::InUse | UnloadOutcome::Withdrawn | UnloadOutcome::InVain(_) => {}
+            UnloadOutcome::InUse
+            | UnloadOutcome::NotThere
+            | UnloadOutcome::Withdrawn
+            | UnloadOutcome::InVain(_) => {}
             UnloadOutcome::Failed(reason) => {
                 let why = Reason::Failed(reason.clone());
                 self.note(ModelChangeKind::UnloadFailed, key, why);
@@ -211,6 +214,9 @@ struct Inner {
     memory: Mutex<Option<tests::FreeMemory>>,
     #[cfg(test)]
     views: tests::Gate,
+    /// Holds an unload before anything of it is done.
+    #[cfg(test)]
+    unloads: tests::Gate,
     #[cfg(test)]
     state: Mutex<std::sync::Weak<AppState>>,
 }
@@ -320,6 +326,8 @@ impl RequestScheduler {
             memory: Mutex::default(),
             #[cfg(test)]
             views: tests::Gate::default(),
+            #[cfg(test)]
+            unloads: tests::Gate::default(),
             #[cfg(test)]
             state: Mutex::default(),
         }))
@@ -805,6 +813,14 @@ impl RequestScheduler {
             let mut core = self.core();
             core.rules.set_settings(settings.rules());
             core.may_load = settings.may_load();
+            let Core {
+                rules, may_load, ..
+            } = &mut *core;
+            // Now, or it would have them back if it got the leave back at once.
+            rules.end_leases(|lease| match &lease.caller.who {
+                Who::Owner => true,
+                Who::Key(key) => may_load.as_ref().is_some_and(|keys| keys.contains(key)),
+            });
             drop(core);
             settings
         };
@@ -866,14 +882,44 @@ impl RequestScheduler {
             scheduler: self.clone(),
             key: key.clone(),
         };
+        self.unload_ended(&key).await;
+        start
+    }
+
+    /// Wait while the scheduler unloads this model. False when Pumas quits.
+    async fn unload_ended(&self, key: &ServingKey) -> bool {
         loop {
             let mut ended = std::pin::pin!(self.0.unload_ended.notified());
             ended.as_mut().enable();
-            if self.core().closed || !self.unloads(&key) {
-                return start;
+            if self.core().closed {
+                return false;
+            }
+            if !self.unloads(key) {
+                return true;
             }
             ended.await;
         }
+    }
+
+    /// A request found this model while the scheduler unloads it. One that can
+    /// have it loaded again waits for that. For any other, wait for the end of the
+    /// unload, which its runtime may refuse. Whether to look for the model again.
+    pub(crate) async fn may_have_stayed(&self, caller: &Caller, model: &ServedModelStatus) -> bool {
+        let hints = caller
+            .open_record()
+            .and_then(|record| record.slot().hints());
+        let settings = self.settings_in_use();
+        let loads = hints.as_ref().is_some_and(|hints| hints.may_load)
+            && settings.is_some_and(|settings| may_load(&settings, caller));
+        if loads {
+            return false;
+        }
+        let longest = self.core().rules.settings().max_wait;
+        let own = hints.and_then(|hints| hints.max_wait).unwrap_or(longest);
+        let longest = std::time::Duration::from_millis(own.min(longest));
+        let key = key_of(model);
+        let ended = tokio::time::timeout(longest, self.unload_ended(&key));
+        ended.await.unwrap_or(false)
     }
 
     /// A model was started with these settings, by whomever.

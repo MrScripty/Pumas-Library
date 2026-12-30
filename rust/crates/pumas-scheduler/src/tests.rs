@@ -1617,6 +1617,14 @@ fn a_lease_outlives_a_look_that_began_before_it() {
     assert_eq!(rules.status(7).leases.len(), 0);
 }
 
+fn request_of(model: &Model, arrived: Millis) -> Request {
+    Request {
+        plan: model.plan.clone(),
+        arrived,
+        ..request_for("unused")
+    }
+}
+
 /// What a look that began then shows.
 fn looked(began: Millis, loaded: &[&ServingKey], loading: &[&ServingKey]) -> Observation {
     let keys = |keys: &[&ServingKey]| -> Vec<_> { keys.iter().map(|key| (*key).clone()).collect() };
@@ -1651,18 +1659,35 @@ fn while_the_owner_starts_a_model_nothing_else_is_loaded_or_unloaded() {
     assert!(!pc.scheduler.status(pc.now).loaded[0].ours);
 }
 
-/// Either would make enough room, and both work for another program.
+/// Either would make enough room, and both work for another program, which their
+/// runtimes say at once.
 #[test]
 fn two_busy_runtimes_are_not_asked_in_turns_without_a_pause() {
-    let models = [model("a", 10), model("b", 10), model("c", 12)];
-    let mut pc = after_using(settings(), 24, &models, &["a", "b"]);
-    pc.unload_outcomes = vec![UnloadOutcome::InUse; 1000];
-    pc.ask(owner(), "c");
-    pc.pass(MINUTE);
-    // Each at most once in the time it counts as in use.
-    let most = 2 * MINUTE / (2 * LOOK_AGAIN) + 2;
-    assert!(pc.unloads.len() as u64 <= most, "{}", pc.unloads.len());
-    assert!(pc.unloads.contains(&"a".to_owned()) && pc.unloads.contains(&"b".to_owned()));
+    for (busy, each_once) in [
+        (UnloadOutcome::InUse, vec!["a", "b"]),
+        // The memory of the first may show late.
+        (UnloadOutcome::NotThere, vec!["a"]),
+    ] {
+        let models = [model("a", 10), model("b", 10), model("c", 12)];
+        let mut pc = after_using(settings(), 24, &models, &["a", "b"]);
+        let (now, memory, seen) = (pc.now, pc.memory(), pc.look());
+        let rules = &mut pc.scheduler;
+        rules.arrive(now, request_of(&models[2], now)).unwrap();
+        let mut asked = Vec::new();
+        for _ in 0..4 {
+            rules.observe(now, seen.clone());
+            rules.memory_sampled(memory);
+            for decision in rules.decide(now) {
+                let Decision::Unload(key, _) = decision else {
+                    panic!("{decision:?}");
+                };
+                asked.push(key.model);
+                rules.unload_ended(now, busy.clone());
+            }
+        }
+        assert_eq!(asked, each_once);
+        assert!(rules.wake_at().unwrap() <= now + 2 * LOOK_AGAIN);
+    }
 }
 
 #[test]

@@ -157,10 +157,11 @@ before anything else happens. *To change:* prefer RAM to a switch, in one place.
 All of this is asked again, with a new look at the memory and at what is served,
 immediately before the runtime is told to unload. Until then the unload is only a
 plan: a request that arrives runs on the model, and the plan is dropped. From then
-on no new request runs on it: it waits, and has the model loaded again. If the owner
-starts a model during its unload, the start waits for the unload to end, so that it
-is not undone. While the owner starts a model, nothing is loaded or unloaded on
-demand.
+on no new request runs on it: it waits, and has the model loaded again. One that may
+not cause loads waits for the end of the unload, which the runtime can refuse, and
+runs if the model stayed. If the owner starts a model during its unload, the start
+waits for the unload to end, so that it is not undone. While the owner starts a
+model, nothing is loaded or unloaded on demand.
 
 A request is in flight until its answer has been delivered or its client has left.
 Work that goes on after the client left does not keep a model loaded: Pumas cancels

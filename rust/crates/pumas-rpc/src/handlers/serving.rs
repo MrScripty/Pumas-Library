@@ -247,7 +247,7 @@ async fn unknown_outcomes(
 
 pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: UnserveModelParams = parse_params("unserve_model", params)?;
-    let unserved = unserve(state, command.request, async || true).await?;
+    let unserved = unserve(state, command.request, true, async || true).await?;
     Ok(unserved.told)
 }
 
@@ -265,11 +265,13 @@ impl From<Value> for Unserved {
     }
 }
 
-/// Unload the model, for whomever. A loaded one stays if `still_right` says no,
-/// which is asked when nothing else happens on its profile any more.
+/// Unload the model, for whomever. A load that still runs is ended only with
+/// `stops_loads`. A loaded one stays if `still_right` says no, which is asked when
+/// nothing else happens on its profile any more.
 pub(crate) async fn unserve(
     state: &AppState,
     request: UnserveModelRequest,
+    stops_loads: bool,
     still_right: impl AsyncFnOnce() -> bool,
 ) -> pumas_library::Result<Unserved> {
     let command = UnserveModelParams { request };
@@ -308,7 +310,7 @@ pub(crate) async fn unserve(
     let _lifecycle = lifecycle;
     let mut stopped = false;
     let mut unconfirmed = None;
-    if served.is_none() {
+    if served.is_none() && stops_loads {
         // It may still be loading.
         let UnserveModelRequest {
             model_id,

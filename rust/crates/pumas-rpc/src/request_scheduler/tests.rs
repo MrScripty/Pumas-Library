@@ -1883,6 +1883,41 @@ async fn a_lease_ends_early_when_it_is_shortened_or_its_key_loses_the_leave() {
     let params = json!({"key_id": id, "may_load": false});
     setup.pumas.rpc("set_key_may_load", params).await;
     assert_eq!(leases(&setup).await, 0);
+    // It does not get them back with the leave.
+    let scheduler = setup.scheduler();
+    let its = id.as_str().unwrap().to_owned();
+    let held = || scheduler.core().rules.status(0).leases.len();
+    scheduler.set_key_may_load(its.clone(), true).unwrap();
+    ok(send(lease(600).bearer_auth(&key)).await);
+    assert_eq!(held(), 1);
+    scheduler.set_key_may_load(its.clone(), false).unwrap();
+    scheduler.set_key_may_load(its, true).unwrap();
+    assert_eq!(held(), 0);
+    // It loses them when it may no longer use the model, or is revoked, also while
+    // nobody waits and the driver sleeps.
+    let principal = Principal::EndpointKey(id.as_str().unwrap().to_owned());
+    for revoked in [false, true] {
+        let grant = GrantRequest::new(principal.clone(), one(ALPHA));
+        let grant = setup.pumas.policy.set_grant(grant).unwrap();
+        ok(send(lease(600).bearer_auth(&key)).await);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(held(), 1);
+        match revoked {
+            true => {
+                let params = json!({"key_id": id});
+                setup.pumas.rpc("revoke_endpoint_key", params).await;
+            }
+            false => {
+                setup.pumas.policy.remove_grant(&grant.id).unwrap();
+            }
+        }
+        soon(async {
+            while held() > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+    }
     ok(soon(send(setup.chat(BETA))).await);
     setup.pumas.shut_down().await;
 }
@@ -1904,7 +1939,7 @@ async fn a_model_that_went_and_came_back_is_not_the_schedulers() {
     let served = served.find(|model| model.model_id == ALPHA).unwrap();
     setup.unload(ALPHA).await;
     soon(async {
-        while setup.scheduler().core().rules.has_loaded() {
+        while setup.scheduler().core().rules.holds_any() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -1917,6 +1952,71 @@ async fn a_model_that_went_and_came_back_is_not_the_schedulers() {
     assert_eq!(got.code(), "model_does_not_fit", "{}", got.2);
     assert_eq!(setup.runtime.unloads(), [ALPHA], "only by hand");
     drop(state);
+    setup.pumas.shut_down().await;
+}
+
+/// The owner stops the model and starts it again, just when the scheduler is
+/// about to unload it.
+#[tokio::test]
+async fn an_unload_does_not_stop_a_load_of_the_owner() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    let gate = &setup.scheduler().0.unloads;
+    gate.closed.send_replace(true);
+    let waits = tokio::spawn(send(setup.chat(BETA)));
+    let mut held = gate.held.subscribe();
+    soon(held.wait_for(|held| *held > 0)).await.unwrap();
+    setup.unload(ALPHA).await;
+    setup.runtime.holds_loads(true);
+    let goes_on = async {
+        soon(async {
+            while setup.runtime.loads().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        gate.closed.send_replace(false);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        setup.runtime.holds_loads(false);
+    };
+    let (started, ()) = tokio::join!(setup.start(ALPHA, "router"), goes_on);
+    assert_eq!(started["loaded"], true, "{started}");
+    let refused = waits.await.unwrap();
+    assert_eq!(refused.code(), "model_does_not_fit", "{}", refused.2);
+    assert_eq!(setup.runtime.unloads(), [ALPHA], "only by hand");
+    let queue = setup.state().await["queue"].clone();
+    assert_eq!(row(&queue, ALPHA).unwrap()["kept"], "started_by_owner");
+    let changes = queue["changes"].as_array().unwrap();
+    let unloaded = changes.iter().any(|change| change["change"] == "unloaded");
+    assert!(!unloaded, "it was not Pumas: {queue}");
+    setup.pumas.shut_down().await;
+}
+
+/// Those who could not have the model loaded again are not turned away while
+/// its runtime may yet refuse to unload it.
+#[tokio::test]
+async fn a_model_that_stays_after_all_answers_those_who_cannot_load_it() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    let key = setup.key(&[ALPHA], false).await;
+    setup.runtime.lets_unload.send_replace(false);
+    setup.runtime.keeps_loading.send_replace(true);
+    let waits = tokio::spawn(send(setup.chat(BETA)));
+    soon(async {
+        while setup.runtime.unloads().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let with_key = tokio::spawn(send(setup.chat(ALPHA).bearer_auth(&key)));
+    let never = tokio::spawn(send(setup.chat(ALPHA).header(LOAD_HEADER, "never")));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!with_key.is_finished() && !never.is_finished());
+    setup.runtime.lets_unload.send_replace(true);
+    ok(with_key.await.unwrap());
+    ok(never.await.unwrap());
+    waits.await.unwrap();
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
     setup.pumas.shut_down().await;
 }
 

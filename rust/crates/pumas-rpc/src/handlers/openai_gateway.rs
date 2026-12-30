@@ -2423,10 +2423,18 @@ pub(super) async fn find_selected_served_model(
                     }
                 });
             }
-            match goes {
-                // It is being unloaded, which is as good as not loaded.
-                true => OpenAiServedModelLookup::NotFound,
-                false => found,
+            match &found {
+                OpenAiServedModelLookup::Found(model) if goes => {
+                    let scheduler = &state.request_scheduler;
+                    if scheduler.may_have_stayed(access.caller, model).await {
+                        let again =
+                            find_selected_served_model(state, access, requested_model, profile);
+                        return Box::pin(again).await;
+                    }
+                    // It is being unloaded, which is as good as not loaded.
+                    OpenAiServedModelLookup::NotFound
+                }
+                _ => found,
             }
         }
     })

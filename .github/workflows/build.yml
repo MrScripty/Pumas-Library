@@ -957,8 +957,8 @@ jobs:
   # the two cold compiles run in separate jobs, in parallel when a runner is
   # free, instead of back to back. In one job they took 73 to over 120
   # minutes on macOS, while the tests themselves run in about three. On
-  # Windows, compiling the tests alone took 81 minutes, and one job for both
-  # reached its limit of 150.
+  # Windows, compiling the tests alone took 81 minutes with most dependencies
+  # cached, and one job for both reached its limit of 150.
   rust-release-tests:
     name: Rust release tests (${{ matrix.os }})
     needs: lint-workflows

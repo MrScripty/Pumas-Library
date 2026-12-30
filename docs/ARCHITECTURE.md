@@ -196,8 +196,8 @@ fields. See [ADR 0020](adr/0020-network-model-endpoint.md).
 When the owner turns it on, a gateway request for a model that is not loaded
 waits for it. The rules are in `pumas-scheduler`, which has no I/O. One task in
 `rust/crates/pumas-rpc/src/request_scheduler/` tells it what is loaded and how
-much memory is free, and loads what it decides, through the same serving
-operations as a start by hand. See [ADR 0021](adr/0021-request-scheduler.md).
+much memory is free, and loads and unloads what it decides, through the same
+serving operations as the owner does by hand. See [ADR 0021](adr/0021-request-scheduler.md).
 
 ## Desktop Boundary
 

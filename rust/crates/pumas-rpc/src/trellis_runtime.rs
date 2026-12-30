@@ -212,6 +212,12 @@ impl TrellisRuntimes {
             .unwrap_or_default()
     }
 
+    /// The restarts so far of every model.
+    pub fn restarts(&self) -> HashMap<String, RestartRecord> {
+        let restarts = self.restarts.lock();
+        restarts.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// The client for a server endpoint: no proxy, no redirects, and no
     /// total deadline (generation has none, per the generation lifetime).
     pub fn client(&self, endpoint: &str) -> &reqwest::Client {

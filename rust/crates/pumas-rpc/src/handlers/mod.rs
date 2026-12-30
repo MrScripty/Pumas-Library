@@ -137,8 +137,8 @@ pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
 pub(crate) use model_operations::samples;
 #[cfg(feature = "inference-plugins")]
 pub(crate) use model_operations::{
-    capability_name, contract_refusal, enum_name, files_for, rewrite_files, FilesFor, Readers,
-    Unread,
+    capability_name, contract_refusal, enum_name, files_for, rewrite_files, status_for, FilesFor,
+    Readers, Unread,
 };
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
@@ -158,7 +158,7 @@ pub(crate) use openai_gateway_model_echo::{echo_in_json, SseModelEcho};
 #[cfg(feature = "inference-plugins")]
 pub(crate) use remote_requests::NO_RETRY;
 #[cfg(feature = "inference-plugins")]
-pub(crate) use serving::{request_with_effective_gateway_alias, serve_model};
+pub(crate) use serving::{request_with_effective_gateway_alias, serve, unserve};
 
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]
@@ -2442,6 +2442,10 @@ async fn dispatch_method(
         }
         #[cfg(feature = "inference-plugins")]
         "forget_model_run" => boxed(|| request_scheduler::forget_model_run(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_model_pinned" => boxed(|| request_scheduler::set_model_pinned(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "end_model_lease" => boxed(|| request_scheduler::end_model_lease(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
         #[cfg(feature = "inference-plugins")]

@@ -560,7 +560,7 @@ pub(crate) fn enum_name(value: &impl serde::Serialize) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn status_for(code: ErrorCode) -> StatusCode {
+pub(crate) fn status_for(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::ModelNotFound => StatusCode::NOT_FOUND,
         ErrorCode::AmbiguousModel | ErrorCode::AmbiguousOperation => StatusCode::CONFLICT,

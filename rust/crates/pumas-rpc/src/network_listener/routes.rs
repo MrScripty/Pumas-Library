@@ -79,6 +79,9 @@ pub(super) const WITHHELD: &[(&str, &str)] = &[
     ),
     ("/scheduler/status", "is for apps on this computer"),
     ("/scheduler/requests/{id}", "is for apps on this computer"),
+    ("/scheduler/preview", "is for apps on this computer"),
+    ("/scheduler/leases", "is for apps on this computer"),
+    ("/scheduler/leases/{id}", "is for apps on this computer"),
 ];
 
 /// How long a body may pause, and take in all.

@@ -206,7 +206,11 @@ waiting requests is limited, in total and per caller, and those from the network
 to half of the network listener's places. A key that is revoked, or loses the
 model or the owner's leave while its request waits, has nothing loaded. Requests
 through a shared connector never load or unload a model. The status shows a
-caller its own requests only.
+caller its own requests only, but it does say that a model it may use is in use.
+
+A load can unload a model that Pumas loaded for someone else, but never one that is
+in use. A key can keep a model loaded for the time the owner allows, by default
+15 minutes at a time, and only when it may cause loads.
 
 ### Usage records
 

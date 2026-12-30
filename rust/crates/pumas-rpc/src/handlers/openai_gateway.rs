@@ -2413,15 +2413,29 @@ pub(super) async fn find_selected_served_model(
     Ok(match denial {
         Some(denial) => OpenAiServedModelLookup::Denied(access.caller.told(denial)),
         None => {
+            let mut goes = false;
             if let OpenAiServedModelLookup::Found(model) = &found {
                 access.caller.record(|record| {
-                    record.started();
-                    state
-                        .request_scheduler
-                        .runs_on(record.slot(), access.caller, model);
+                    let scheduler = &state.request_scheduler;
+                    goes = !scheduler.runs_on(record.slot(), access.caller, model);
+                    if !goes {
+                        record.started();
+                    }
                 });
             }
-            found
+            match &found {
+                OpenAiServedModelLookup::Found(model) if goes => {
+                    let scheduler = &state.request_scheduler;
+                    if scheduler.may_have_stayed(access.caller, model).await {
+                        let again =
+                            find_selected_served_model(state, access, requested_model, profile);
+                        return Box::pin(again).await;
+                    }
+                    // It is being unloaded, which is as good as not loaded.
+                    OpenAiServedModelLookup::NotFound
+                }
+                _ => found,
+            }
         }
     })
 }

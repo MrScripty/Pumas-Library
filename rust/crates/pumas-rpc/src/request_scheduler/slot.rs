@@ -110,6 +110,8 @@ struct State {
     /// The serving it was admitted to.
     admitted: Option<ServingKey>,
     refusal: Option<ScheduleRefusal>,
+    /// Until when it may wait for the end of an unload.
+    stays_until: Option<Millis>,
 }
 
 /// One request's place with the scheduler.
@@ -140,6 +142,12 @@ impl Slot {
     /// What the scheduler decided earlier for this request.
     pub(super) fn refusal(&self) -> Option<ScheduleRefusal> {
         self.state().refusal.clone()
+    }
+
+    /// Until when the request may wait for the end of an unload, however often the
+    /// model is looked up for it.
+    pub(super) fn stays_until(&self, at_most: Millis) -> Millis {
+        *self.state().stays_until.get_or_insert(at_most)
     }
 
     pub(super) fn has_waited(&self) -> bool {

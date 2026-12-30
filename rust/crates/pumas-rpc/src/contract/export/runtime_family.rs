@@ -19,13 +19,14 @@ use super::super::model_operations::{
 use super::super::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
     BudgetsOutcome, CertificateSource, CheckAccessOutcome, ClearUsageOutcome, Encryption,
-    EndpointKeyOutcome, LauncherVersionOutcome, LoadingModel, LocalOllamaRemovalOutcome,
-    LocalOllamaVersionsRemovedOutcome, ModelRun, NetworkAddress, NetworkCertificate,
-    NetworkEndpointOutcome, NetworkEndpointSettings, NetworkEndpointStatus, NetworkExample,
-    NetworkFirewallAdvice, OperationStatusOutcome, PluginsOutcome, Reach, RemoteCatalogOutcome,
+    EndpointKeyOutcome, LauncherVersionOutcome, LoadedModel, LoadingModel,
+    LocalOllamaRemovalOutcome, LocalOllamaVersionsRemovedOutcome, ModelChange, ModelChangeKind,
+    ModelLease, ModelRun, NetworkAddress, NetworkCertificate, NetworkEndpointOutcome,
+    NetworkEndpointSettings, NetworkEndpointStatus, NetworkExample, NetworkFirewallAdvice,
+    OperationStatusOutcome, PluginsOutcome, Protection, Reach, RemoteCatalogOutcome,
     RemoteProviderOutcome, RemoteProvidersOutcome, RequestSchedulerOutcome,
-    RequestSchedulerSettings, RequestSchedulerState, RunningModel, RuntimeProfileStopOutcome,
-    SchedulerQueue, UsageReportOutcome, UsageSettingsOutcome, WaitingRequest,
+    RequestSchedulerSettings, RequestSchedulerState, RuntimeProfileStopOutcome, SchedulerQueue,
+    UnloadingModel, UsageReportOutcome, UsageSettingsOutcome, WaitingRequest,
 };
 use pumas_library::access::{
     DenialCode, EndpointKeyRecord, ExecutionLocation, ModelRef, ModelSelector, OperationName,
@@ -808,6 +809,9 @@ fn request_scheduler_fixtures() -> Value {
         places: 47,
         keep_free_gpu_bytes: 0,
         keep_free_system_bytes: 1 << 30,
+        unload_all: true,
+        unload_idle_seconds: Some(1_800),
+        longest_lease_seconds: 900,
     };
     let caller = |caller, label: Option<&str>| WaitingRequest {
         id: 7,
@@ -826,6 +830,7 @@ fn request_scheduler_fixtures() -> Value {
         settings: settings.clone(),
         most_places: 47,
         keys_that_load: vec!["0123456789abcdef".into()],
+        pinned_models: vec!["llm/example/other".into()],
         queue: SchedulerQueue {
             waiting: vec![
                 caller(Principal::Owner, None),
@@ -841,11 +846,50 @@ fn request_scheduler_fixtures() -> Value {
                 usual_ms: Some(20_000),
                 can_be_stopped: true,
             }),
-            running: vec![RunningModel {
+            unloading: Some(UnloadingModel {
                 model_id: "llm/example/other".into(),
                 profile_id: "llama-cpp-default".into(),
+                elapsed_ms: 1_000,
+                reason: "fixture".into(),
+            }),
+            loaded: [
+                None,
+                Some(Protection::Pinned),
+                Some(Protection::StartedByOwner),
+                Some(Protection::InUse),
+                Some(Protection::Leased),
+            ]
+            .map(|kept| LoadedModel {
+                model_id: "llm/example/other".into(),
+                profile_id: "llama-cpp-default".into(),
+                by_scheduler: true,
                 requests: 2,
+                idle_ms: 0,
+                kept,
+            })
+            .into(),
+            leases: vec![ModelLease {
+                id: 9,
+                caller: Principal::Owner,
+                app: Some("fixture".into()),
+                model_id: "llm/example/other".into(),
+                profile_id: "llama-cpp-default".into(),
+                left_ms: 60_000,
             }],
+            changes: [
+                ModelChangeKind::Loaded,
+                ModelChangeKind::LoadFailed,
+                ModelChangeKind::Unloaded,
+                ModelChangeKind::UnloadFailed,
+            ]
+            .map(|change| ModelChange {
+                at: "2026-12-29T00:00:00+00:00".into(),
+                change,
+                model_id: "llm/example/other".into(),
+                profile_id: "llama-cpp-default".into(),
+                reason: "fixture".into(),
+            })
+            .into(),
         },
         model_runs: vec![ModelRun {
             model_id: "llm/example/model".into(),
@@ -864,6 +908,7 @@ fn request_scheduler_fixtures() -> Value {
         settings,
         most_places: 47,
         keys_that_load: Vec::new(),
+        pinned_models: Vec::new(),
         queue: SchedulerQueue::default(),
         model_runs: Vec::new(),
     };

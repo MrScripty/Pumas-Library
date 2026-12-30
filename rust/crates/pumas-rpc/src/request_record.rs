@@ -348,6 +348,17 @@ pub(crate) fn user_of(state: &AppState, caller: &Caller) -> Option<String> {
     keys.into_iter().find(|key| key.id == *id)?.user
 }
 
+/// What a header says of the request's app or group, when it can be read.
+fn label(headers: &HeaderMap, name: &str) -> Option<Label> {
+    // A header's bytes are UTF-8 text here, not only ASCII.
+    Label::parse(std::str::from_utf8(headers.get(name)?.as_bytes()).ok()?)
+}
+
+/// What the app that sent this calls itself.
+pub(crate) fn app_of(headers: &HeaderMap) -> Option<Label> {
+    label(headers, APP_HEADER)
+}
+
 /// The start of a record for a request `caller` makes at `route`.
 pub(crate) fn start(
     state: &AppState,
@@ -355,14 +366,10 @@ pub(crate) fn start(
     route: &str,
     headers: Option<&HeaderMap>,
 ) -> RequestStart {
-    let label = |name: &str| {
-        // A header's bytes are UTF-8 text here, not only ASCII.
-        Label::parse(std::str::from_utf8(headers?.get(name)?.as_bytes()).ok()?)
-    };
     RequestStart {
         user: user_of(state, caller),
-        app: label(APP_HEADER),
-        group: label(GROUP_HEADER),
+        app: headers.and_then(app_of),
+        group: headers.and_then(|headers| label(headers, GROUP_HEADER)),
         ..RequestStart::new(route, caller.principal().clone())
     }
 }

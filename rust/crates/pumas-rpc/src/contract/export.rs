@@ -1210,6 +1210,8 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         SetKeyMayLoadParams,
         CancelWaitingRequestParams,
         ForgetModelRunParams,
+        SetModelPinnedParams,
+        EndModelLeaseParams,
         ConnectorsOutcome,
         ConnectorStatusParams,
         ConnectorStatusOutcome,

@@ -186,6 +186,12 @@ fn sidecar_client_builder(base_url: &str, scope: TokenScope) -> reqwest::ClientB
     }
 }
 
+/// The code of a typed sidecar refusal.
+fn sidecar_code(body: &str) -> Option<String> {
+    let answer = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    Some(answer.pointer("/detail/code")?.as_str()?.to_owned())
+}
+
 /// Reason text for a failed sidecar response.
 ///
 /// Typed sidecar refusals carry `detail: {code, message}`; their message and
@@ -207,6 +213,24 @@ fn sidecar_reason(body: &str) -> String {
         }
         Some(serde_json::Value::String(message)) => message,
         _ => body.to_string(),
+    }
+}
+
+/// The sidecar's answer when it did not unload a slot.
+struct UnloadRefusal {
+    status: reqwest::StatusCode,
+    body: String,
+}
+
+impl UnloadRefusal {
+    fn error(self) -> PumasError {
+        PumasError::TorchInference {
+            message: format!(
+                "Unload returned {}: {}",
+                self.status,
+                sidecar_reason(&self.body)
+            ),
+        }
     }
 }
 
@@ -1985,17 +2009,37 @@ impl TorchClient {
 
     /// Unload a model from a slot.
     pub async fn unload_model(&self, slot_id: &str) -> Result<()> {
-        self.unload(slot_id, false).await.map(|_| ())
+        self.unload(slot_id).await?.map_err(UnloadRefusal::error)
+    }
+
+    /// Unload a model from a slot, unless its device is at work. Returns `false`
+    /// then: the sidecar still computes, also for a client that has left until
+    /// that work has stopped.
+    pub async fn unload_model_unless_busy(&self, slot_id: &str) -> Result<bool> {
+        match self.unload(slot_id).await? {
+            Ok(()) => Ok(true),
+            Err(refusal) if sidecar_code(&refusal.body).as_deref() == Some("runtime_busy") => {
+                Ok(false)
+            }
+            Err(refusal) => Err(refusal.error()),
+        }
     }
 
     /// Unload a slot that may already be gone. Returns `false` when the
     /// sidecar answers that no such slot exists (another caller released
     /// it first), which leaves nothing held.
     pub async fn unload_slot_if_present(&self, slot_id: &str) -> Result<bool> {
-        self.unload(slot_id, true).await
+        match self.unload(slot_id).await? {
+            Ok(()) => Ok(true),
+            Err(refusal) if refusal.status == reqwest::StatusCode::NOT_FOUND => {
+                info!("Slot '{}' was already released", slot_id);
+                Ok(false)
+            }
+            Err(refusal) => Err(refusal.error()),
+        }
     }
 
-    async fn unload(&self, slot_id: &str, absent_is_released: bool) -> Result<bool> {
+    async fn unload(&self, slot_id: &str) -> Result<std::result::Result<(), UnloadRefusal>> {
         let url = format!("{}/api/unload", self.base_url);
         info!("Unloading Torch model slot '{}'", slot_id);
 
@@ -2014,20 +2058,14 @@ impl TorchClient {
                 ))
             })?;
 
-        if absent_is_released && response.status() == reqwest::StatusCode::NOT_FOUND {
-            info!("Slot '{}' was already released", slot_id);
-            return Ok(false);
-        }
         if !response.status().is_success() {
             let status = response.status();
-            let body: String = response.text().await.unwrap_or_default();
-            return Err(PumasError::TorchInference {
-                message: format!("Unload returned {}: {}", status, sidecar_reason(&body)),
-            });
+            let body = response.text().await.unwrap_or_default();
+            return Ok(Err(UnloadRefusal { status, body }));
         }
 
         info!("Slot '{}' unloaded", slot_id);
-        Ok(true)
+        Ok(Ok(()))
     }
 
     /// Get full server status including all slots and device info.

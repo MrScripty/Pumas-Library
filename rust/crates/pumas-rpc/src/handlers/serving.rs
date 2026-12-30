@@ -65,13 +65,28 @@ pub async fn validate_model_serving_config(
 
 pub async fn serve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: ServeModelParams = parse_params("serve_model", params)?;
+    let _start = state
+        .request_scheduler
+        .started_by_owner(
+            &command.request.model_id,
+            &command.request.config.profile_id,
+        )
+        .await;
+    serve(state, command.request).await
+}
+
+/// Start the model, for whomever.
+pub(crate) async fn serve(
+    state: &AppState,
+    request: ServeModelRequest,
+) -> pumas_library::Result<Value> {
     // Ordered with an automatic trellis.cpp restart of the same profile; the
     // restart itself serves through `serve_validated` while holding it.
     let _lifecycle = state
         .trellis_runtimes
-        .lifecycle(&command.request.config.profile_id)
+        .lifecycle(&request.config.profile_id)
         .await;
-    serve_validated(state, command.request).await
+    serve_validated(state, request).await
 }
 
 pub(super) async fn serve_validated(
@@ -232,6 +247,34 @@ async fn unknown_outcomes(
 
 pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: UnserveModelParams = parse_params("unserve_model", params)?;
+    let unserved = unserve(state, command.request, true, async || true).await?;
+    Ok(unserved.told)
+}
+
+/// How an unload ended.
+pub(crate) struct Unserved {
+    /// What the caller is told, an [`UnserveModelResponse`].
+    pub(crate) told: Value,
+    /// The runtime is at work and refused it for now.
+    pub(crate) busy: bool,
+}
+
+impl From<Value> for Unserved {
+    fn from(told: Value) -> Self {
+        Self { told, busy: false }
+    }
+}
+
+/// Unload the model, for whomever. A load that still runs is ended only with
+/// `stops_loads`. A loaded one stays if `still_right` says no, which is asked when
+/// nothing else happens on its profile any more.
+pub(crate) async fn unserve(
+    state: &AppState,
+    request: UnserveModelRequest,
+    stops_loads: bool,
+    still_right: impl AsyncFnOnce() -> bool,
+) -> pumas_library::Result<Unserved> {
+    let command = UnserveModelParams { request };
     let find = || {
         state.api.find_served_model(
             &command.request.model_id,
@@ -267,7 +310,7 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
     let _lifecycle = lifecycle;
     let mut stopped = false;
     let mut unconfirmed = None;
-    if served.is_none() {
+    if served.is_none() && stops_loads {
         // It may still be loading.
         let UnserveModelRequest {
             model_id,
@@ -291,8 +334,18 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             error: unconfirmed,
             unloaded: stopped,
             snapshot: Some(current_serving_snapshot(state).await?),
-        })?);
+        })?
+        .into());
     };
+    if !still_right().await {
+        let told = UnserveModelResponse {
+            success: true,
+            error: Some("the model is needed after all".into()),
+            unloaded: false,
+            snapshot: None,
+        };
+        return Ok(serde_json::to_value(told)?.into());
+    }
     let profile_id = command
         .request
         .profile_id
@@ -310,7 +363,7 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             )
         });
 
-    match state
+    let told = match state
         .provider_registry
         .get(served_status.provider)
         .map(|behavior| behavior.unload_behavior)
@@ -319,13 +372,13 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             unserve_llama_cpp_model(state, command.request, profile_id, model_alias).await
         }
         Some(ProviderUnloadBehavior::TorchSlot) => {
-            super::serving_torch::unserve_torch_model(
+            return super::serving_torch::unserve_torch_model(
                 state,
                 command.request,
                 profile_id,
                 model_alias,
             )
-            .await
+            .await;
         }
         // Basalt and trellis.cpp both run one dedicated process per model;
         // trellis.cpp owns its restart bookkeeping, so it unloads through its
@@ -380,7 +433,8 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             unloaded: false,
             snapshot: Some(current_serving_snapshot(state).await?),
         })?),
-    }
+    };
+    told.map(Unserved::from)
 }
 
 pub(crate) async fn request_with_effective_gateway_alias(

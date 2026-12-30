@@ -6,7 +6,7 @@ import type { RequestSchedulerState } from '../../../types/api-access';
 import { RequestsPage } from './RequestsPage';
 
 const GIB = 1024 ** 3;
-const SETTINGS = { max_wait_seconds: 600, places: 47, keep_free_gpu_bytes: 0, keep_free_system_bytes: 0 };
+const SETTINGS = { max_wait_seconds: 600, places: 47, keep_free_gpu_bytes: 0, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: null, longest_lease_seconds: 900 };
 const RUN = {
   model_id: 'llm/acme/alpha', profile_id: 'router', provider: 'llama_cpp' as const, model_alias: 'quick',
   device_mode: 'auto' as const, context_size: 8192, started_at: '2026-12-29T10:00:00Z', load_ms: 95_000,
@@ -15,7 +15,7 @@ const RUN = {
 function off(more: Partial<RequestSchedulerState> = {}): RequestSchedulerState {
   return {
     enabled: false, problem: null, settings: SETTINGS, most_places: 47, keys_that_load: [],
-    queue: { waiting: [], loading: null, running: [] }, model_runs: [], ...more,
+    pinned_models: [], queue: { waiting: [], loading: null, unloading: null, loaded: [], leases: [], changes: [] }, model_runs: [], ...more,
   };
 }
 
@@ -23,7 +23,13 @@ const busy = off({
   enabled: true,
   queue: {
     loading: { model_id: 'llm/acme/alpha', profile_id: 'router', elapsed_ms: 12_000, usual_ms: 95_000, can_be_stopped: true },
-    running: [{ model_id: 'llm/acme/beta', profile_id: 'router', requests: 2 }],
+    unloading: null,
+    loaded: [
+      { model_id: 'llm/acme/beta', profile_id: 'router', by_scheduler: true, requests: 2, idle_ms: 0, kept: 'in_use' },
+      { model_id: 'llm/acme/old', profile_id: 'other', by_scheduler: true, requests: 0, idle_ms: 125_000, kept: null },
+    ],
+    leases: [{ id: 9, caller: 'owner', app: 'Notes', model_id: 'llm/acme/beta', profile_id: 'router', left_ms: 60_000 }],
+    changes: [{ at: '2026-12-29T10:00:00Z', change: 'unloaded', model_id: 'llm/acme/gone', profile_id: 'router', reason: 'it makes room for llm/acme/beta' }],
     waiting: [
       { id: 4, caller: 'owner', app: null, group: null, model_id: 'llm/acme/alpha', profile_id: 'router', waited_ms: 12_000, left_ms: 588_000, reason: 'its model is being loaded' },
       { id: 5, caller: 'endpoint_key:k1', app: 'Notes', group: 'Night', model_id: 'llm/acme/gone', profile_id: 'router', waited_ms: 3_000, left_ms: 597_000, reason: 'llm/acme/alpha is being loaded first' },
@@ -49,6 +55,8 @@ function open(scheduler: RequestSchedulerState, next = scheduler, reason: string
     cancel_waiting_request: vi.fn(answer),
     forget_model_run: vi.fn(answer),
     unserve_model: vi.fn(() => Promise.resolve({ success: true, unloaded: reason === null, error: reason })),
+    set_model_pinned: vi.fn(answer),
+    end_model_lease: vi.fn(answer),
     get_access_policy: vi.fn(() => Promise.resolve(POLICY)),
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
@@ -75,12 +83,12 @@ describe('RequestsPage', () => {
     const { api, user } = open(off(), off({ enabled: true }));
     const toggle = await onSwitch();
     expect(toggle).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getByText('A request for a model that is not loaded waits while Pumas loads it, instead of being refused.')).toBeInTheDocument();
+    expect(screen.getByText(/^A request for a model that is not loaded waits while Pumas loads it, instead of being refused/)).toBeInTheDocument();
     expect(screen.queryByTestId('requests-queue')).not.toBeInTheDocument();
     api.get_request_scheduler.mockResolvedValue({ success: true, reason: null, scheduler: off({ enabled: true }) });
     await user.click(toggle);
     expect(api.set_request_scheduler).toHaveBeenCalledWith({ enabled: true });
-    expect(await screen.findByText('Nothing runs or waits.')).toBeInTheDocument();
+    expect(await screen.findByText('Nothing is loaded and nothing waits.')).toBeInTheDocument();
     expect(toggle).toHaveAttribute('aria-checked', 'true');
   });
 
@@ -89,7 +97,8 @@ describe('RequestsPage', () => {
     const loading = await screen.findByRole('listitem', { name: 'Loading Alpha' });
     expect(loading).toHaveTextContent('took 1 min 35 s the last time');
     expect(loading).toHaveTextContent('12 s');
-    expect(screen.getByRole('listitem', { name: 'Running on Beta' })).toHaveTextContent('2 requests');
+    expect(screen.getByRole('listitem', { name: 'Beta is loaded' })).toHaveTextContent('In use2 requests');
+    expect(screen.getByRole('listitem', { name: 'llm/acme/old is loaded' })).toHaveTextContent('Not used for 2 min 5 s');
     // A model that is not in the library shows by its id.
     const waiting = await screen.findByRole('listitem', { name: 'Laptop waits for llm/acme/gone' });
     expect(waiting).toHaveTextContent('Laptop · Notes · Night · Alpha is being loaded first');
@@ -115,12 +124,43 @@ describe('RequestsPage', () => {
     const gpu = screen.getByRole('spinbutton', { name: 'Keep free on the GPU (GB)' });
     await user.clear(gpu);
     await user.type(gpu, '4');
+    await user.type(screen.getByRole('spinbutton', { name: 'Unload when not used for (minutes)' }), '30');
     await user.click(screen.getByRole('button', { name: 'Save' }));
     expect(api.set_request_scheduler).toHaveBeenCalledWith({
-      settings: { max_wait_seconds: 150, places: 47, keep_free_gpu_bytes: 4 * GIB, keep_free_system_bytes: 0 },
+      settings: { max_wait_seconds: 150, places: 47, keep_free_gpu_bytes: 4 * GIB, keep_free_system_bytes: 0, unload_all: false, unload_idle_seconds: 1800, longest_lease_seconds: 900 },
     });
     expect(await screen.findByTestId('requests-refusal')).toHaveTextContent('from 1 to 47');
     expect(wait).toHaveValue(2.5);
+  });
+
+  it('keeps a model loaded, ends a lease, and says what was unloaded', async () => {
+    const { api, user } = open(busy);
+    await user.click(await screen.findByRole('button', { name: 'Keep Beta loaded' }));
+    expect(api.set_model_pinned).toHaveBeenCalledWith('llm/acme/beta', true);
+    await user.click(screen.getByRole('button', { name: 'Stop Notes from keeping Beta loaded' }));
+    expect(api.end_model_lease).toHaveBeenCalledWith(9);
+    await user.click(screen.getByText(/What Pumas loaded and unloaded/));
+    expect(screen.getByText('Unloaded llm/acme/gone')).toBeInTheDocument();
+    expect(screen.getByText('it makes room for Beta')).toBeInTheDocument();
+  });
+
+  it('unloads the models of the owner only when that is turned on, and unpins one that is not loaded', async () => {
+    const { api, user } = open(off({ enabled: true, pinned_models: ['llm/acme/alpha'] }));
+    await user.click(await screen.findByRole('switch', { name: /Also unload models you started/ }));
+    expect(api.set_request_scheduler).toHaveBeenCalledWith({ settings: { ...SETTINGS, unload_all: true } });
+    await user.click(screen.getByRole('button', { name: 'Let Alpha be unloaded' }));
+    expect(api.set_model_pinned).toHaveBeenCalledWith('llm/acme/alpha', false);
+  });
+
+  it('shows a model as loaded on one profile while it is unloaded on the other', async () => {
+    const queue = {
+      ...busy.queue,
+      loaded: busy.queue.loaded.slice(0, 1).flatMap((beta) => [beta, { ...beta, profile_id: 'second' }]),
+      unloading: { model_id: 'llm/acme/beta', profile_id: 'second', elapsed_ms: 1_000, reason: 'it makes room for llm/acme/alpha' },
+    };
+    open({ ...busy, queue });
+    expect(await screen.findByRole('listitem', { name: 'Unloading Beta' })).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem', { name: 'Beta is loaded' })).toHaveLength(1);
   });
 
   it('lists the settings models last ran with, and forgets them', async () => {

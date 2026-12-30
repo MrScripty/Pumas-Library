@@ -16,9 +16,12 @@ mod slot;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use driver::drive;
+pub(crate) use driver::{drive, view};
+use plan::may_load;
 pub(crate) use plan::{unloaded_models, Asked, UnloadedModel};
-pub(crate) use routes::{handle_cancel, handle_status};
+pub(crate) use routes::{
+    handle_cancel, handle_lease, handle_preview, handle_release, handle_status,
+};
 pub(crate) use slot::{
     FromNetwork, Hints, Slot, LOADED_HEADER, LOAD_HEADER, MAX_WAIT_HEADER, WAITED_HEADER,
 };
@@ -26,8 +29,9 @@ pub(crate) use slot::{
 use crate::access::Caller;
 use crate::contract::model_operations::ErrorCode;
 use crate::contract::{
-    LoadingModel, ModelRun, RequestSchedulerSettings, RequestSchedulerState, RunningModel,
-    SchedulerQueue, WaitingRequest,
+    LoadedModel, LoadingModel, ModelChange, ModelChangeKind, ModelLease, ModelRun, Protection,
+    RequestSchedulerSettings, RequestSchedulerState, SchedulerQueue, UnloadingModel,
+    WaitingRequest,
 };
 use crate::handlers::{ask_router, RouterWord};
 use crate::provider_clients::LlamaModelState;
@@ -36,14 +40,16 @@ use crate::server::AppState;
 use plan::{Load, Planned};
 use pumas_library::access::{AccessPolicy, ModelRef, OperationName, Principal};
 use pumas_library::models::{
-    ModelServeErrorCode, ServeModelRequest, ServedModelLoadState, ServedModelStatus,
+    ModelServeErrorCode, RuntimeProfileId, ServeModelRequest, ServedModelLoadState,
+    ServedModelStatus,
 };
 use pumas_library::OpenAiGatewayEndpoint;
 use pumas_scheduler::{
-    Millis, Needs, Refusal, RefusalCode, Request, RequestId, Scheduler, ServingKey, WaitingFor, Who,
+    LeaseId, LoadOutcome, Millis, Needs, Refusal, RefusalCode, Request, RequestId, Scheduler,
+    ServingKey, UnloadOutcome, UnloadReason, WaitingFor, Who,
 };
 use settings::{Runs, Settings};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{oneshot, Notify};
@@ -108,7 +114,7 @@ struct Waiter {
     answer: oneshot::Sender<Answer>,
 }
 
-struct Core {
+pub(crate) struct Core {
     rules: Scheduler,
     waiters: HashMap<RequestId, Waiter>,
     /// The model the driver loads now.
@@ -119,8 +125,79 @@ struct Core {
     left_unknown: HashMap<String, u32>,
     /// The keys that may have models loaded, while scheduling is on.
     may_load: Option<BTreeSet<String>>,
+    /// The model the driver unloads now, and why.
+    unloading: Option<(ServingKey, UnloadReason)>,
+    /// How many of its loads and unloads ended.
+    ended: u64,
+    /// What it loaded and unloaded last, latest first.
+    changes: VecDeque<Change>,
     /// Pumas is quitting: nobody waits any more.
     closed: bool,
+}
+
+/// A load or unload that ended.
+struct Change {
+    at: String,
+    kind: ModelChangeKind,
+    key: ServingKey,
+    why: Reason,
+}
+
+enum Reason {
+    Asked,
+    Unload(UnloadReason),
+    /// The runtime's words.
+    Failed(String),
+}
+
+/// As many changes as are shown.
+const CHANGES: usize = 20;
+
+impl Core {
+    fn note(&mut self, kind: ModelChangeKind, key: ServingKey, why: Reason) {
+        self.changes.truncate(CHANGES - 1);
+        self.changes.push_front(Change {
+            at: chrono::Utc::now().to_rfc3339(),
+            kind,
+            key,
+            why,
+        });
+    }
+
+    fn load_ended(&mut self, outcome: &LoadOutcome) {
+        self.ended += 1;
+        let Some(key) = self.loading.take() else {
+            return;
+        };
+        match outcome {
+            LoadOutcome::Loaded => self.note(ModelChangeKind::Loaded, key, Reason::Asked),
+            LoadOutcome::Failed(reason) | LoadOutcome::Unknown(reason) => {
+                let why = Reason::Failed(reason.clone());
+                self.note(ModelChangeKind::LoadFailed, key, why);
+            }
+        }
+    }
+
+    fn unload_ended(&mut self, outcome: &UnloadOutcome) {
+        self.ended += 1;
+        let Some((key, reason)) = self.unloading.take() else {
+            return;
+        };
+        match outcome {
+            UnloadOutcome::Unloaded => {
+                self.note(ModelChangeKind::Unloaded, key, Reason::Unload(reason));
+            }
+            // It is tried again when the runtime is idle, or was not begun.
+            UnloadOutcome::InUse
+            | UnloadOutcome::NotThere
+            | UnloadOutcome::Withdrawn
+            | UnloadOutcome::InVain(_) => {}
+            UnloadOutcome::Failed(reason) => {
+                let why = Reason::Failed(reason.clone());
+                self.note(ModelChangeKind::UnloadFailed, key, why);
+            }
+        }
+    }
 }
 
 struct Inner {
@@ -129,7 +206,19 @@ struct Inner {
     runs: Mutex<SavedFile<Runs>>,
     /// The driver has something to do.
     changed: Notify,
+    /// An unload ended, or none will any more.
+    unload_ended: Notify,
     began: Instant,
+    /// The free memory of a test, instead of this computer's.
+    #[cfg(test)]
+    memory: Mutex<Option<tests::FreeMemory>>,
+    #[cfg(test)]
+    views: tests::Gate,
+    /// Holds an unload before anything of it is done.
+    #[cfg(test)]
+    unloads: tests::Gate,
+    #[cfg(test)]
+    state: Mutex<std::sync::Weak<AppState>>,
 }
 
 #[derive(Clone)]
@@ -189,6 +278,7 @@ fn refusal_for(
         RefusalCode::ModelDoesNotFit => ErrorCode::ModelDoesNotFit,
         RefusalCode::LoadFailed => ErrorCode::LoadFailed,
         RefusalCode::LoadOutcomeUnknown => ErrorCode::LoadOutcomeUnknown,
+        RefusalCode::NotLoadable | RefusalCode::NotLoaded => ErrorCode::CapabilityUnavailable,
     };
     let sees = |model: &str| sees(caller, policy, model);
     ScheduleRefusal {
@@ -222,12 +312,24 @@ impl RequestScheduler {
                 processes: HashMap::new(),
                 left_unknown: HashMap::new(),
                 may_load: current.may_load(),
+                unloading: None,
+                ended: 0,
+                changes: VecDeque::new(),
                 closed: false,
             }),
             settings: Mutex::new(settings),
             runs: Mutex::new(runs),
             changed: Notify::new(),
+            unload_ended: Notify::new(),
             began: Instant::now(),
+            #[cfg(test)]
+            memory: Mutex::default(),
+            #[cfg(test)]
+            views: tests::Gate::default(),
+            #[cfg(test)]
+            unloads: tests::Gate::default(),
+            #[cfg(test)]
+            state: Mutex::default(),
         }))
     }
 
@@ -254,21 +356,36 @@ impl RequestScheduler {
     }
 
     /// The request runs on this served model. Counted whether or not scheduling
-    /// is on, so that it is right when it is turned on.
-    pub(crate) fn runs_on(&self, slot: &Slot, caller: &Caller, model: &ServedModelStatus) {
+    /// is on, so that it is right when it is turned on. False when the model is
+    /// being unloaded, so nothing new may run on it.
+    pub(crate) fn runs_on(&self, slot: &Slot, caller: &Caller, model: &ServedModelStatus) -> bool {
         let key = key_of(model);
         if slot.counts_for(&key) {
-            return;
+            return true;
         }
-        let id = self.core().rules.run(key.clone(), who(caller));
+        let Some(id) = self.core().rules.run(key.clone(), who(caller)) else {
+            return false;
+        };
         slot.set_turn(slot::Turn::new(self.clone(), id, key));
+        true
+    }
+
+    /// Whether the scheduler unloads this model now.
+    fn unloads(&self, key: &ServingKey) -> bool {
+        self.core().rules.is_going(key)
+    }
+
+    /// What is served changed, and nobody else tells of it.
+    pub(crate) fn look_again(&self) {
+        self.0.changed.notify_one();
     }
 
     /// The request of a dropped [`slot::Turn`] ended.
     fn left(&self, id: RequestId) {
+        let now = self.now();
         let mut core = self.core();
         core.waiters.remove(&id);
-        core.rules.leave(id);
+        core.rules.leave(now, id);
         drop(core);
         self.0.changed.notify_one();
     }
@@ -313,6 +430,7 @@ impl RequestScheduler {
         }
         let arrived = self.now();
         let mut in_memory = false;
+        let mut failed_before = false;
         let mut planned = plan::plan(self, state, &settings, asked).await?;
         if let Planned::Load(load) = &planned {
             let key = load.plan.key.clone();
@@ -327,6 +445,7 @@ impl RequestScheduler {
                     // there and nowhere else, unless that is done by now.
                     Ok(RouterWord::Model(_)) => {
                         in_memory = true;
+                        failed_before = !load.unknown;
                         let again = plan::plan(self, state, &settings, asked).await?;
                         if matches!(again, Planned::Served) {
                             planned = again;
@@ -372,6 +491,7 @@ impl RequestScheduler {
             // It goes on with a load, instead of waiting for one that failed.
             joins: joins && !in_memory,
             takes_over: in_memory,
+            failed_before,
             any_profile: asked.profile.is_none(),
         };
         let (answer, answered) = oneshot::channel();
@@ -449,6 +569,7 @@ impl RequestScheduler {
 
     /// End the wait of a request. Whether `caller` had one of this number.
     pub(crate) fn cancel(&self, id: RequestId, caller: &Caller) -> bool {
+        let now = self.now();
         let mut core = self.core();
         let its_own = core
             .waiters
@@ -457,7 +578,7 @@ impl RequestScheduler {
         let Some(waiter) = its_own.then(|| core.waiters.remove(&id)).flatten() else {
             return false;
         };
-        core.rules.leave(id);
+        core.rules.leave(now, id);
         drop(core);
         let _ = waiter
             .answer
@@ -470,27 +591,42 @@ impl RequestScheduler {
     }
 
     fn cancel_all(&self, reason: &'static str, close: bool) {
+        let now = self.now();
         let mut core = self.core();
         core.closed |= close;
         for (id, waiter) in std::mem::take(&mut core.waiters) {
-            core.rules.leave(id);
+            core.rules.leave(now, id);
             let _ = waiter.answer.send(Answer::Cancelled(reason));
         }
     }
 
     /// The queue as `caller` may see it: the owner all of it, a key its own
-    /// requests and the models it was granted.
-    pub(crate) fn queue(&self, caller: &Caller, policy: Option<&AccessPolicy>) -> SchedulerQueue {
-        let core = self.core();
-        let status = core.rules.status(self.now());
+    /// requests and the models it was granted. `rules` are those of a [`view`].
+    pub(crate) fn queue(
+        &self,
+        core: &Core,
+        rules: &Scheduler,
+        caller: &Caller,
+        policy: Option<&AccessPolicy>,
+    ) -> SchedulerQueue {
+        let status = rules.status(self.now());
         let sees = |key: &ServingKey| sees(caller, policy, &key.model);
+        let name = |key: &ServingKey| match sees(key) {
+            true => key.model.clone(),
+            false => "another model".to_owned(),
+        };
+        let unload_reason = |reason: &UnloadReason| match reason {
+            UnloadReason::MakesRoomFor(key) => format!("it makes room for {}", name(key)),
+            UnloadReason::Idle => "no request used it for a while".to_owned(),
+        };
+        let its_own = |of: &pumas_scheduler::Caller| {
+            caller.is_owner() || who(caller).as_ref() == Some(&of.who)
+        };
         SchedulerQueue {
             waiting: status
                 .waiting
                 .into_iter()
-                .filter(|waiting| {
-                    caller.is_owner() || who(caller).as_ref() == Some(&waiting.caller.who)
-                })
+                .filter(|waiting| its_own(&waiting.caller))
                 .map(|waiting| WaitingRequest {
                     id: waiting.id.0,
                     caller: principal(&waiting.caller.who),
@@ -505,10 +641,14 @@ impl RequestScheduler {
                     left_ms: waiting.left,
                     reason: match waiting.waiting_for {
                         WaitingFor::ItsModel => "its model is being loaded".to_owned(),
-                        WaitingFor::AnotherLoad(key) if sees(&key) => {
-                            format!("{} is being loaded first", key.model)
+                        WaitingFor::AnotherLoad(key) => {
+                            format!("{} is being loaded first", name(&key))
                         }
-                        WaitingFor::AnotherLoad(_) => "another model is being loaded first".into(),
+                        WaitingFor::Unload(key) => format!("{} is being unloaded", name(&key)),
+                        WaitingFor::InUse(keys) => {
+                            let names: Vec<_> = keys.iter().map(name).collect();
+                            format!("it needs the memory of {}, in use now", names.join(", "))
+                        }
                         WaitingFor::ItsTurn => "it is next".to_owned(),
                     },
                 })
@@ -523,27 +663,103 @@ impl RequestScheduler {
                     usual_ms: loading.usual_time,
                     can_be_stopped: false,
                 }),
-            running: {
-                let mut running: BTreeMap<ServingKey, u32> = BTreeMap::new();
-                for (key, whose) in status.running {
-                    if caller.is_owner() || (whose.is_some() && who(caller) == whose) {
-                        *running.entry(key).or_default() += 1;
-                    }
-                }
-                let running = running.into_iter();
-                running
-                    .map(|(key, requests)| RunningModel {
-                        model_id: key.model,
-                        profile_id: key.profile,
-                        requests,
-                    })
-                    .collect()
-            },
+            unloading: status
+                .unloading
+                .filter(|(unloading, _)| sees(&unloading.key))
+                .map(|(unloading, reason)| UnloadingModel {
+                    model_id: unloading.key.model,
+                    profile_id: unloading.key.profile,
+                    elapsed_ms: unloading.ran,
+                    reason: unload_reason(&reason),
+                }),
+            loaded: status
+                .loaded
+                .into_iter()
+                .filter(|loaded| sees(&loaded.key))
+                .map(|loaded| LoadedModel {
+                    model_id: loaded.key.model,
+                    profile_id: loaded.key.profile,
+                    by_scheduler: loaded.ours,
+                    requests: loaded
+                        .requests
+                        .iter()
+                        .filter(|whose| {
+                            caller.is_owner() || (whose.is_some() && **whose == who(caller))
+                        })
+                        .count() as u32,
+                    idle_ms: loaded.idle,
+                    kept: loaded.protection.map(protection),
+                })
+                .collect(),
+            leases: status
+                .leases
+                .into_iter()
+                .filter(|(_, lease)| its_own(&lease.caller))
+                .map(|(id, lease)| self.lease_shown(id, lease))
+                .collect(),
+            changes: core
+                .changes
+                .iter()
+                .filter(|change| sees(&change.key))
+                .map(|change| ModelChange {
+                    at: change.at.clone(),
+                    change: change.kind,
+                    model_id: change.key.model.clone(),
+                    profile_id: change.key.profile.clone(),
+                    reason: match &change.why {
+                        Reason::Asked => "a request asked for it".to_owned(),
+                        Reason::Unload(reason) => unload_reason(reason),
+                        Reason::Failed(reason) => told(caller, reason),
+                    },
+                })
+                .collect(),
         }
     }
 
-    /// Everything the owner's window shows.
-    pub(crate) fn state(&self, usage: Result<(), String>) -> RequestSchedulerState {
+    fn lease_shown(&self, id: LeaseId, lease: pumas_scheduler::Lease) -> ModelLease {
+        ModelLease {
+            id: id.0,
+            caller: principal(&lease.caller.who),
+            app: lease.caller.app,
+            model_id: lease.key.model,
+            profile_id: lease.key.profile,
+            left_ms: lease.until.saturating_sub(self.now()),
+        }
+    }
+
+    /// Keep the model loaded, if this [`view`] shows it so.
+    fn lease(
+        &self,
+        core: &mut Core,
+        rules: &Scheduler,
+        caller: pumas_scheduler::Caller,
+        key: ServingKey,
+        seconds: Option<u32>,
+    ) -> Result<ModelLease, Refusal> {
+        let time = seconds.map(|seconds| u64::from(seconds) * 1000);
+        let loaded = rules.is_loaded(&key);
+        let leased = (core.rules).lease(self.now(), caller, key, time, loaded);
+        // One that is renewed can end sooner than before.
+        self.0.changed.notify_one();
+        leased.map(|(id, lease)| self.lease_shown(id, lease))
+    }
+
+    /// End a lease. Whether `caller` had one of this number.
+    pub(crate) fn release(&self, id: LeaseId, caller: &Caller) -> bool {
+        let its_own = |of: &pumas_scheduler::Caller| {
+            caller.is_owner() || who(caller).as_ref() == Some(&of.who)
+        };
+        let released = self.core().rules.release(id, its_own);
+        self.0.changed.notify_one();
+        released
+    }
+
+    /// Everything the owner's window shows, with the queue as the owner sees it.
+    pub(crate) fn state(
+        &self,
+        queue: SchedulerQueue,
+        usage: Result<(), String>,
+    ) -> RequestSchedulerState {
         let (settings, unreadable) = {
             let saved = lock(&self.0.settings);
             match saved.current() {
@@ -561,7 +777,8 @@ impl RequestScheduler {
             settings: settings.chosen(),
             most_places: settings::MOST_PLACES,
             keys_that_load: settings.keys_that_load.into_iter().collect(),
-            queue: self.queue(&Caller::owner(), None),
+            pinned_models: settings.pinned_models.into_iter().collect(),
+            queue,
             model_runs,
         }
     }
@@ -596,6 +813,14 @@ impl RequestScheduler {
             let mut core = self.core();
             core.rules.set_settings(settings.rules());
             core.may_load = settings.may_load();
+            let Core {
+                rules, may_load, ..
+            } = &mut *core;
+            // Now, or it would have them back if it got the leave back at once.
+            rules.end_leases(|lease| match &lease.caller.who {
+                Who::Owner => true,
+                Who::Key(key) => may_load.as_ref().is_some_and(|keys| keys.contains(key)),
+            });
             drop(core);
             settings
         };
@@ -633,6 +858,90 @@ impl RequestScheduler {
         })
     }
 
+    pub(crate) fn set_model_pinned(&self, model: String, pinned: bool) -> Result<(), String> {
+        self.change(|settings| {
+            match pinned {
+                true => settings.pinned_models.insert(model),
+                false => settings.pinned_models.remove(&model),
+            };
+            Ok(())
+        })
+    }
+
+    /// Somebody other than the scheduler asks to start the model. When the
+    /// scheduler is unloading it this moment, that ends first, or it would undo
+    /// the start. To be kept until the start is over.
+    pub(crate) async fn started_by_owner(
+        &self,
+        model_id: &str,
+        profile: &RuntimeProfileId,
+    ) -> OwnerStart {
+        let key = ServingKey::new(model_id.trim(), profile.as_str());
+        self.core().rules.started_by_owner(key.clone());
+        let start = OwnerStart {
+            scheduler: self.clone(),
+            key: key.clone(),
+        };
+        self.unload_ended(&key).await;
+        start
+    }
+
+    /// Wait while the scheduler unloads this model. False when Pumas quits.
+    async fn unload_ended(&self, key: &ServingKey) -> bool {
+        loop {
+            let mut ended = std::pin::pin!(self.0.unload_ended.notified());
+            ended.as_mut().enable();
+            if self.core().closed {
+                return false;
+            }
+            if !self.unloads(key) {
+                return true;
+            }
+            ended.await;
+        }
+    }
+
+    /// A request found this model while the scheduler unloads it. One that can
+    /// have it loaded again waits for that, and one that wants no wait is answered
+    /// now. For any other, wait for the end of the unload, which its runtime may
+    /// refuse. Whether to look for the model again.
+    pub(crate) async fn may_have_stayed(&self, caller: &Caller, model: &ServedModelStatus) -> bool {
+        let Some(record) = caller.open_record() else {
+            return false;
+        };
+        let slot = record.slot();
+        let hints = slot.hints();
+        if let Some(hints) = &hints {
+            let settings = self.settings_in_use();
+            if !hints.may_load || settings.is_some_and(|settings| may_load(&settings, caller)) {
+                return false;
+            }
+        }
+        let (own, disconnect) = match hints {
+            Some(hints) => (hints.max_wait, hints.disconnect),
+            None => (None, None),
+        };
+        let key = key_of(model);
+        let longest = self.core().rules.settings().max_wait;
+        let longest = own.map_or(longest, |own| own.min(longest));
+        let until =
+            self.0.began + std::time::Duration::from_millis(slot.stays_until(self.now() + longest));
+        let gone = async {
+            match disconnect {
+                Some(disconnect) => disconnect.disconnected().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            stays = self.unload_ended(&key) => stays,
+            () = tokio::time::sleep_until(until) => false,
+            () = gone => {
+                record.stopped();
+                false
+            }
+        }
+    }
+
     /// A model was started with these settings, by whomever.
     pub(crate) async fn record_run(
         &self,
@@ -663,6 +972,30 @@ impl RequestScheduler {
             return Err(format!("no start of {model_id} on {profile_id} is kept"));
         }
         saved.save(runs)
+    }
+}
+
+/// The owner starts a model, until this is dropped.
+#[must_use]
+pub(crate) struct OwnerStart {
+    scheduler: RequestScheduler,
+    key: ServingKey,
+}
+
+impl Drop for OwnerStart {
+    fn drop(&mut self) {
+        let now = self.scheduler.now();
+        (self.scheduler.core().rules).owner_start_ended(now, &self.key);
+        self.scheduler.look_again();
+    }
+}
+
+fn protection(because: pumas_scheduler::Protection) -> Protection {
+    match because {
+        pumas_scheduler::Protection::Pinned => Protection::Pinned,
+        pumas_scheduler::Protection::StartedByOwner => Protection::StartedByOwner,
+        pumas_scheduler::Protection::InUse => Protection::InUse,
+        pumas_scheduler::Protection::Leased => Protection::Leased,
     }
 }
 

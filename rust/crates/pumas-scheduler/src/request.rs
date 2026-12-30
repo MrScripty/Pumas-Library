@@ -1,5 +1,6 @@
 //! What a request asks for, and why it may be refused.
 
+use crate::unload::Protection;
 use serde::Serialize;
 
 /// Milliseconds on the owner's own clock, which never goes back.
@@ -40,6 +41,26 @@ pub struct Needs {
     pub system: Option<u64>,
     /// What does not fit in GPU memory can go into system memory.
     pub spills: bool,
+}
+
+impl Needs {
+    /// A model that could go into both memories, as it lies there, seen by the
+    /// free memory before and after its load. On the GPU that can be far more
+    /// than was expected: llama.cpp makes the context as long as fits. What
+    /// other programs took or freed meanwhile is in it too.
+    pub(crate) fn placed(self, before: Memory, after: Memory) -> Self {
+        let (true, Some(total), Some(before), Some(after)) =
+            (self.spills, self.gpu, before.gpu, after.gpu)
+        else {
+            return self;
+        };
+        let gpu = before.saturating_sub(after);
+        Self {
+            gpu: Some(gpu),
+            system: Some(total.saturating_sub(gpu)),
+            spills: false,
+        }
+    }
 }
 
 /// Whose requests take turns with those of others.
@@ -86,6 +107,9 @@ pub struct Request {
     /// Nobody knew what became of the last load, but its runtime told that it
     /// still has the model or loads it. This goes on with that.
     pub takes_over: bool,
+    /// The last load was known to have failed already when the runtime told that,
+    /// such as for a model that loaded but not as it was asked to.
+    pub failed_before: bool,
     /// It named no runtime profile, so the model may run on any.
     pub any_profile: bool,
 }
@@ -98,6 +122,10 @@ pub enum RefusalCode {
     ModelDoesNotFit,
     LoadFailed,
     LoadOutcomeUnknown,
+    /// Its files or its runtime are not there any more.
+    NotLoadable,
+    /// Only a loaded model can be kept loaded.
+    NotLoaded,
 }
 
 /// Why a request does not run.
@@ -132,11 +160,32 @@ pub enum Why {
         needs: u64,
         free: u64,
         keep_free: u64,
+        /// Loaded models that may not be unloaded for it.
+        kept: Vec<(String, Protection)>,
     },
-    /// Its runtime profile runs one model at a time, and runs another.
+    /// Its runtime profile runs one model at a time, and runs another that may
+    /// not be unloaded.
     ProfileInUse {
         key: ServingKey,
         by: String,
+        because: Protection,
+    },
+    /// A model that had to make room could not be unloaded.
+    UnloadFailed {
+        model: String,
+        unloading: String,
+        reason: String,
+    },
+    NotLoadable {
+        model: String,
+        reason: String,
+    },
+    NotLoaded {
+        model: String,
+    },
+    /// The caller keeps this many models loaded already.
+    TooManyLeases {
+        held: usize,
     },
     /// The runtime's reason.
     LoadFailed {
@@ -197,23 +246,53 @@ impl Why {
                 needs,
                 free,
                 keep_free,
+                kept: protected,
             } => {
                 let kept = match keep_free {
                     0 => String::new(),
                     keep => format!(", of which {} are to stay free", gib(*keep)),
                 };
+                // Other models are named to those who may know of them.
+                let protected: Vec<_> = protected
+                    .iter()
+                    .filter(|(model, _)| sees(model))
+                    .map(|(model, because)| format!("{model} ({})", because.words()))
+                    .collect();
+                let not_unloaded = match protected.is_empty() {
+                    true => String::new(),
+                    false => format!(". Not unloaded for it: {}", protected.join(", ")),
+                };
                 format!(
-                    "{model} needs about {} of {kind} memory, and {} are free{kept}. Memory that other programs use counts as taken",
+                    "{model} needs about {} of {kind} memory, and {} are free{kept}. Memory that other programs use counts as taken{not_unloaded}",
                     gib(*needs),
                     gib(*free)
                 )
             }
-            Self::ProfileInUse { key, by } => format!(
-                "{} runs on the runtime profile {}, which runs one model at a time and has {} loaded",
+            Self::ProfileInUse { key, by, because } => format!(
+                "{} runs on the runtime profile {}, which runs one model at a time and has {} loaded, which is not unloaded for it ({})",
                 key.model,
                 key.profile,
-                other(by)
+                other(by),
+                because.words()
             ),
+            Self::UnloadFailed {
+                model,
+                unloading,
+                reason,
+            } => format!(
+                "{model} needs the memory of {}, which could not be unloaded: {}",
+                other(unloading),
+                said(reason)
+            ),
+            Self::NotLoadable { model, reason } => {
+                format!("{model} cannot be loaded: {}", said(reason))
+            }
+            Self::NotLoaded { model } => format!(
+                "{model} is not loaded, so it cannot be kept loaded; send it a request first"
+            ),
+            Self::TooManyLeases { held } => {
+                format!("this caller holds {held} leases, which is as many as one may have")
+            }
             Self::LoadFailed { model, reason } => {
                 format!("{model} could not be loaded: {}", said(reason))
             }

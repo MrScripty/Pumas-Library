@@ -911,6 +911,8 @@ const electronAPI = {
   set_request_scheduler: (change: SetRequestSchedulerParams) => apiCall('set_request_scheduler', change),
   set_key_may_load: (keyId: string, mayLoad: boolean) => apiCall('set_key_may_load', { key_id: keyId, may_load: mayLoad }),
   cancel_waiting_request: (id: number) => apiCall('cancel_waiting_request', { id }),
+  set_model_pinned: (modelId: string, pinned: boolean) => apiCall('set_model_pinned', { model_id: modelId, pinned }),
+  end_model_lease: (id: number) => apiCall('end_model_lease', { id }),
   forget_model_run: (modelId: string, profileId: string) => apiCall('forget_model_run', { model_id: modelId, profile_id: profileId }),
 
   // ========================================

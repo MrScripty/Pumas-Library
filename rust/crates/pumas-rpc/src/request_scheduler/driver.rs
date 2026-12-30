@@ -140,10 +140,14 @@ impl Questions {
             };
             let question = Question::Loadable(key.clone());
             let is_new = !self.answered.contains(&question);
+            // It is asked for before that unload anyway, one after the other.
+            let is_asked = core.unloading.as_ref().is_some_and(
+                |(_, reason)| matches!(reason, UnloadReason::MakesRoomFor(next) if *next == key),
+            );
             if is_new {
                 asked.insert(key);
             }
-            if is_new || again {
+            if is_new || again && !is_asked {
                 let (state, start) = (state.clone(), waiter.start.clone());
                 self.ask(now, question, async move {
                     let reason = plan::not_loadable(&state, &start).await;
@@ -191,6 +195,8 @@ impl Questions {
             }
             (Question::Elsewhere(key), Reply::Elsewhere(Some(found))) => {
                 let (plan, start) = *found;
+                // With no free profile, the one that is taken is the answer again.
+                let is_another = plan.key != *key;
                 let mut moved = false;
                 for id in core.rules.crowded_out() {
                     let waiter = core.waiters.get_mut(&id).filter(|waiter| {
@@ -202,7 +208,7 @@ impl Questions {
                         waiter.key = plan.key.clone();
                         waiter.start = start.clone();
                         core.rules.plan_again(id, plan.clone());
-                        moved = true;
+                        moved |= is_another;
                     }
                 }
                 // Who comes for the same after these is asked for as well.

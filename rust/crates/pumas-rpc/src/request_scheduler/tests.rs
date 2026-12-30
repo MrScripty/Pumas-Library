@@ -2512,21 +2512,17 @@ async fn an_answer_from_before_a_load_ended_refuses_nobody() {
     setup.pumas.shut_down().await;
 }
 
-/// The same for another way to load a model, once another one took the runtime
-/// profile that Pumas chose.
-#[tokio::test]
-async fn another_way_to_load_a_model_is_looked_for_once_while_its_drive_hangs() {
-    let setup = Setup::on().await;
-    let state = lock(&setup.scheduler().0.state).upgrade().unwrap();
-    let drives = setup.scheduler().reads().drives.clone();
-    let of = Of::Model(BETA.into());
-    drives.hang(std::slice::from_ref(&of));
-    // One without a driver, to see what it would do.
+/// A scheduler without a driver, to see what one would do. A request waits for a
+/// model whose profile is taken by another one.
+fn without_a_driver() -> (
+    RequestScheduler,
+    pumas_scheduler::RequestId,
+    tokio::sync::oneshot::Receiver<Answer>,
+) {
     let root = tempfile::TempDir::new().unwrap();
     let scheduler = RequestScheduler::open(root.path());
     let key = ServingKey::new(BETA, "router");
-    let free = pumas_scheduler::Memory::default();
-    let (id, _answered) = {
+    let (id, answered) = {
         let mut core = scheduler.core();
         let mut request = request_of(BETA);
         request.plan.takes_whole_profile = true;
@@ -2564,6 +2560,20 @@ async fn another_way_to_load_a_model_is_looked_for_once_while_its_drive_hangs() 
         );
         (id, answered)
     };
+    (scheduler, id, answered)
+}
+
+/// The same for another way to load a model, once another one took the runtime
+/// profile that Pumas chose.
+#[tokio::test]
+async fn another_way_to_load_a_model_is_looked_for_once_while_its_drive_hangs() {
+    let setup = Setup::on().await;
+    let state = lock(&setup.scheduler().0.state).upgrade().unwrap();
+    let drives = setup.scheduler().reads().drives.clone();
+    let of = Of::Model(BETA.into());
+    drives.hang(std::slice::from_ref(&of));
+    let (scheduler, id, _answered) = without_a_driver();
+    let free = pumas_scheduler::Memory::default();
     let waits_for = || {
         let status = scheduler.core().rules.status(scheduler.now());
         status.waiting[0].waiting_for.clone()
@@ -2593,6 +2603,49 @@ async fn another_way_to_load_a_model_is_looked_for_once_while_its_drive_hangs() 
     assert_ne!(waits_for(), WaitingFor::NoAnswer);
     assert!(scheduler.core().waiters.contains_key(&id));
     drop(state);
+    setup.pumas.shut_down().await;
+}
+
+/// The only profile for a model is taken. That is the answer, and it is not asked
+/// again at once, or nothing would ever be unloaded for the model.
+#[tokio::test]
+async fn that_there_is_no_other_way_to_load_a_model_is_an_answer() {
+    use super::driver::{Question, Questions, Reply};
+    let setup = Setup::on().await;
+    let state = lock(&setup.scheduler().0.state).upgrade().unwrap();
+    setup
+        .scheduler()
+        .reads()
+        .drives
+        .hang(&[Of::Model(BETA.into())]);
+    let (scheduler, id, _answered) = without_a_driver();
+    let mut questions = Questions::default();
+    questions.go_on(&scheduler, &state);
+    assert_eq!(
+        questions.running.len(),
+        2,
+        "that, and whether it can be loaded"
+    );
+    let (key, start, round) = {
+        let core = scheduler.core();
+        let waiter = &core.waiters[&id];
+        (waiter.key.clone(), waiter.start.clone(), core.round)
+    };
+    let mut plan = request_of(BETA).plan;
+    (plan.key, plan.takes_whole_profile) = (key.clone(), true);
+    let same = Reply::Elsewhere(Some(Box::new((plan, start))));
+    let replies = [
+        (Question::Elsewhere(key.clone()), round, same),
+        (Question::Loadable(key), round, Reply::Loadable(None)),
+    ];
+    for reply in replies {
+        questions.answered(&state, &scheduler, reply);
+    }
+    questions.go_on(&scheduler, &state);
+    assert_eq!(questions.running.len(), 2, "nothing is asked again");
+    assert_eq!(scheduler.core().rules.crowded_out(), [id]);
+    drop(state);
+    setup.scheduler().reads().drives.hang(&[]);
     setup.pumas.shut_down().await;
 }
 

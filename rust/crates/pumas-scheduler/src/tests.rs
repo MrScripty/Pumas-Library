@@ -2956,3 +2956,66 @@ fn an_estimate_that_was_too_high_is_not_counted_for_the_next_model() {
     assert_eq!(refused.code, RefusalCode::ModelDoesNotFit);
     assert_eq!(pc.unloads, ["m"], "nothing goes in vain");
 }
+
+/// How its model can be loaded is being asked, as after its drive was away.
+#[test]
+fn a_model_that_gives_no_answer_holds_up_nobody_else() {
+    let mut pc = Computer::with(settings(), 24, &[model("a", 20), model("b", 6)]);
+    let b_key = pc.model("b").plan.key.clone();
+    let keys = |keys: &[&ServingKey]| keys.iter().map(|key| (*key).clone()).collect();
+    pc.scheduler.set_unanswered(keys(&[&b_key]), keys(&[]));
+    let b = pc.ask(owner(), "b");
+    let a = pc.ask(key("one"), "a");
+    pc.pass(SECOND);
+    assert!(pc.loads.is_empty(), "the answer comes in a moment");
+    pc.scheduler.set_unanswered(keys(&[]), keys(&[&b_key]));
+    pc.drive();
+    pc.pass(MINUTE);
+    pc.ran_at(a);
+    assert_eq!(pc.scheduler.still_to_load(), std::slice::from_ref(&b_key));
+    let status = pc.scheduler.status(pc.now);
+    assert_eq!(status.waiting[0].waiting_for, WaitingFor::NoAnswer);
+    // It is where it was when the answer comes.
+    pc.scheduler.set_unanswered(keys(&[]), keys(&[]));
+    pc.leave(a);
+    pc.pass(MINUTE);
+    pc.ran_at(b);
+}
+
+/// What the owner's model holds is being found out.
+#[test]
+fn nothing_is_refused_or_unloaded_before_what_is_loaded_is_measured() {
+    let mut all = settings();
+    all.unload_all = true;
+    let mut scheduler = Scheduler::new(all);
+    let theirs = model("theirs", 20).plan;
+    let looked = |measuring: bool| Observation {
+        loaded: vec![LoadedModel {
+            key: theirs.key.clone(),
+            takes_whole_profile: false,
+            holds: match measuring {
+                true => Needs::default(),
+                false => theirs.needs,
+            },
+        }],
+        measuring,
+        ..Observation::default()
+    };
+    scheduler.observe(0, looked(true));
+    let next = Request {
+        plan: model("next", 10).plan,
+        ..request_for("next")
+    };
+    scheduler.arrive(0, next).unwrap();
+    let free = Memory {
+        gpu: Some(4 * GIB),
+        system: Some(64 * GIB),
+    };
+    scheduler.memory_sampled(free);
+    assert_eq!(scheduler.decide(1), []);
+    scheduler.observe(2, looked(false));
+    scheduler.memory_sampled(free);
+    let decisions = scheduler.decide(2);
+    let goes = matches!(&decisions[..], [Decision::Unload(key, _)] if *key == theirs.key);
+    assert!(goes, "{decisions:?}");
+}

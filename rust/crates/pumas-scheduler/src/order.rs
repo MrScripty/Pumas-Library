@@ -213,8 +213,16 @@ impl Scheduler {
         turns
     }
 
-    /// The models that wait to be loaded, in turn, and whether one is due.
+    /// The models that wait to be loaded, in turn, and whether one is due. Not
+    /// those that give no answer.
     pub(crate) fn to_load(&self) -> Vec<(LoadPlan, bool)> {
+        let mut plans = self.wanted();
+        plans.retain(|(plan, _)| !self.silent.contains(&plan.key));
+        plans
+    }
+
+    /// The same, with all of them.
+    pub(crate) fn wanted(&self) -> Vec<(LoadPlan, bool)> {
         let mut plans: Vec<(LoadPlan, bool)> = Vec::new();
         for waiting in self.turns() {
             let request = &waiting.request;

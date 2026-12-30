@@ -2,7 +2,9 @@
 //! and how to load it. Every refusal here comes before anything is loaded.
 
 use super::settings::{Run, Runs, Settings};
-use super::{told, RequestScheduler, ScheduleRefusal};
+use super::driver::SILENT_AFTER;
+use super::reads::Of;
+use super::{told, RequestScheduler, ScheduleRefusal, NO_ANSWER};
 use crate::access::{capability_names, Caller};
 use crate::contract::model_operations::{Capability, ErrorCode};
 use crate::server::AppState;
@@ -13,8 +15,11 @@ use pumas_library::models::{
     ServedModelStatus,
 };
 use pumas_library::serving::ProfileChoice;
-use pumas_library::{OpenAiGatewayEndpoint, ProviderRegistry, ProviderUnloadBehavior, ServingTask};
+use pumas_library::{
+    OpenAiGatewayEndpoint, ProviderRegistry, ProviderUnloadBehavior, PumasApi, ServingTask,
+};
 use pumas_scheduler::{LoadPlan, Needs, ServingKey};
+use std::sync::Arc;
 
 /// What a request asks for.
 #[derive(Clone, Copy)]
@@ -401,7 +406,7 @@ async fn plan_library(
         )))
     };
     if !may_stay {
-        if let Some(reason) = state.api.model_files_unavailable(&model_id).await? {
+        if let Some(reason) = files_unavailable(state, &model_id).await? {
             return cannot_be_loaded(reason);
         }
     }
@@ -452,18 +457,22 @@ async fn computed(
     let served = state.api.get_serving_status().await?.snapshot.served_models;
     // Unloading costs the next request for that model a load, so a profile that
     // another model fills is the last choice.
-    let full = |id: &RuntimeProfileId| {
-        served.iter().any(|row| {
-            row.profile_id == *id
-                && !matches!(
-                    row.load_state,
-                    ServedModelLoadState::Unloaded | ServedModelLoadState::Failed
-                )
-                && takes_whole_profile(&state.provider_registry, profiles, row.provider, id)
-        })
+    let full = served.into_iter().filter(|row| {
+        let id = &row.profile_id;
+        !matches!(
+            row.load_state,
+            ServedModelLoadState::Unloaded | ServedModelLoadState::Failed
+        ) && takes_whole_profile(&state.provider_registry, profiles, row.provider, id)
+    });
+    let full: Vec<_> = full.map(|row| row.profile_id).collect();
+    let (api, model, profile) = (state.api.clone(), model_id.to_owned(), profile.cloned());
+    let choice = async move {
+        let full = |id: &RuntimeProfileId| full.contains(id);
+        api.computed_serving_config(&model, profile.as_ref(), full)
+            .await
     };
-    let choice = state.api.computed_serving_config(model_id, profile, full);
-    Ok(match choice.await? {
+    let reads = state.request_scheduler.reads();
+    Ok(match reads.read(Of::Model(model_id.to_owned()), choice).await? {
         ProfileChoice::Config(config) => {
             let request = ServeModelRequest {
                 model_id: model_id.to_owned(),
@@ -514,15 +523,25 @@ async fn start_refusal(
     state: &AppState,
     request: &ServeModelRequest,
 ) -> pumas_library::Result<Option<String>> {
-    let checked = state
-        .api
-        .validate_model_serving_config(request.clone())
-        .await?;
+    let (api, start) = (state.api.clone(), request.clone());
+    let check = async move { api.validate_model_serving_config(start).await };
+    let of = Of::Model(request.model_id.clone());
+    let checked = state.request_scheduler.reads().read(of, check).await?;
     Ok(checked
         .errors
         .into_iter()
         .find(|error| error.code != ModelServeErrorCode::InsufficientMemory)
         .map(|error| error.message))
+}
+
+async fn files_unavailable(
+    state: &AppState,
+    model_id: &str,
+) -> pumas_library::Result<Option<String>> {
+    let (api, model) = (state.api.clone(), model_id.to_owned());
+    let check = async move { api.model_files_unavailable(&model).await };
+    let of = Of::Model(model_id.to_owned());
+    state.request_scheduler.reads().read(of, check).await
 }
 
 /// Why the model cannot be loaded like this now, memory aside.
@@ -531,7 +550,7 @@ pub(super) async fn not_loadable(
     request: &ServeModelRequest,
 ) -> pumas_library::Result<Option<String>> {
     Ok(
-        match state.api.model_files_unavailable(&request.model_id).await? {
+        match files_unavailable(state, &request.model_id).await? {
             Some(reason) => Some(reason),
             None => start_refusal(state, request).await?,
         },
@@ -539,8 +558,15 @@ pub(super) async fn not_loadable(
 }
 
 /// What the model is expected to take, started like this.
-pub(super) async fn needs(state: &AppState, request: &ServeModelRequest) -> Needs {
-    match state.api.estimate_load(request).await {
+pub(super) async fn needs(
+    scheduler: &RequestScheduler,
+    api: &Arc<PumasApi>,
+    request: &ServeModelRequest,
+) -> Needs {
+    let (api, start) = (api.clone(), request.clone());
+    let estimate = async move { api.estimate_load(&start).await };
+    let of = Of::Model(request.model_id.clone());
+    match scheduler.reads().read(of, estimate).await {
         Ok(needs) => Needs {
             gpu: needs.gpu_bytes,
             system: needs.system_bytes,
@@ -570,7 +596,7 @@ async fn load_plan(
     });
     LoadPlan {
         key: ServingKey::new(&request.model_id, config.profile_id.as_str()),
-        needs: needs(state, request).await,
+        needs: needs(scheduler, &state.api, request).await,
         takes_whole_profile: takes_whole_profile(
             &state.provider_registry,
             profiles,
@@ -645,14 +671,21 @@ pub(crate) async fn unloaded_models(
             model_id: model_id.clone(),
             config: run.config.clone(),
         };
-        let unavailable = not_loadable(state, &request).await?;
-        models.push(UnloadedModel {
-            name: alias.unwrap_or(model_id).clone(),
-            profile_id: run.config.profile_id.as_str().to_owned(),
-            provider: run.config.provider,
-            context_size: run.config.context_size,
-            unavailable: unavailable.map(|reason| told(caller, &reason)),
+        models.push(async move {
+            let answer = tokio::time::timeout(SILENT_AFTER, not_loadable(state, &request));
+            let unavailable = match answer.await {
+                Ok(unavailable) => unavailable?,
+                Err(_) => Some(NO_ANSWER.to_owned()),
+            };
+            Ok(UnloadedModel {
+                name: alias.unwrap_or(model_id).clone(),
+                profile_id: run.config.profile_id.as_str().to_owned(),
+                provider: run.config.provider,
+                context_size: run.config.context_size,
+                unavailable: unavailable.map(|reason| told(caller, &reason)),
+            })
         });
     }
-    Ok(models)
+    // Together, so that a drive that hangs holds the list up only once.
+    futures::future::try_join_all(models).await
 }

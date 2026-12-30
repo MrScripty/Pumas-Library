@@ -328,6 +328,12 @@ Only the driver tells the rules what is served, one look after the other, so tha
 no older look can take back what is known since. The status, the preview and the
 page answer from a copy of the rules with a look of their own.
 
+The driver never waits for a model's files, because a drive can hang. It asks, and
+decides on. Until the answer comes nothing is loaded or unloaded for that model,
+and after two seconds the others go on without it. An answer from before a load
+or unload ended counts for nothing. A time limit does not end the read itself, so
+there is one read at a time of each model's files, and one of the free memory.
+
 A restart loses the queue: its clients lose their connection too. Nothing that
 was waiting or loading is taken up again.
 

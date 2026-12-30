@@ -393,10 +393,12 @@ impl Scheduler {
                 };
                 let mut requests = self.waiting.iter().map(|waiting| &waiting.request);
                 let needs_it = requests.find(|other| other.plan.key == *next && !loaded(other));
-                needs_it.is_some_and(|request| {
-                    let room = self.room(now, &request.plan, free);
-                    matches!(room, Room::After(keys) if keys.contains(key))
-                })
+                needs_it
+                    .filter(|_| !self.observed.measuring)
+                    .is_some_and(|request| {
+                        let room = self.room(now, &request.plan, free);
+                        matches!(room, Room::After(keys) if keys.contains(key))
+                    })
             }
             UnloadReason::Idle => self.idle().any(|(at, idle)| at <= now && idle == key),
         }

@@ -63,6 +63,8 @@ pub struct Observation {
     pub failed: Vec<(ServingKey, String)>,
     /// Runtime profiles that do not run, so nothing is loaded there.
     pub stopped: Vec<String>,
+    /// What a loaded model holds is still being found out.
+    pub measuring: bool,
 }
 
 /// How a load ended.
@@ -173,6 +175,10 @@ pub struct Scheduler {
     pub(crate) settles_at: Option<Millis>,
     /// When to look again although nothing happened.
     pub(crate) look_again: Option<Millis>,
+    /// Models of which it is being asked how, or whether, they can be loaded.
+    pub(crate) asked: BTreeSet<ServingKey>,
+    /// Models of which that gets no answer, as when their drive hangs.
+    pub(crate) silent: BTreeSet<ServingKey>,
 }
 
 impl Scheduler {
@@ -198,6 +204,8 @@ impl Scheduler {
             held_up: BTreeMap::new(),
             settles_at: None,
             look_again: None,
+            asked: BTreeSet::new(),
+            silent: BTreeSet::new(),
         }
     }
 
@@ -679,6 +687,8 @@ impl Scheduler {
     /// The models that requests wait for and that still have to be loaded: not
     /// those that somebody loads now, that are being unloaded and may stay, or
     /// whose last load has an unknown outcome.
+    ///
+    /// Those that are left aside are among them.
     pub fn still_to_load(&self) -> Vec<ServingKey> {
         let loading = self.loading.iter().map(|loading| &loading.plan.key);
         let unloading = self.unloading.iter().map(|unloading| &unloading.key);
@@ -688,8 +698,16 @@ impl Scheduler {
             .chain(&self.observed.unloading)
             .chain(self.uncertain())
             .collect();
-        let plans = self.to_load().into_iter().map(|(plan, _)| plan.key);
+        let plans = self.wanted().into_iter().map(|(plan, _)| plan.key);
         plans.filter(|key| !open.contains(key)).collect()
+    }
+
+    /// Whether these models can be loaded is being asked, so nothing is loaded or
+    /// unloaded for them until the answer. The silent ones have given none for so
+    /// long that they are left aside, and the others go on without them.
+    pub fn set_unanswered(&mut self, asked: BTreeSet<ServingKey>, silent: BTreeSet<ServingKey>) {
+        self.asked = asked;
+        self.silent = silent;
     }
 
     /// This model cannot be loaded any more, so nobody waits for it, unless

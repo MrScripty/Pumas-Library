@@ -21,6 +21,8 @@ pub enum WaitingFor {
     ExpectsMore(Vec<ServingKey>),
     /// Its model is loaded, and makes way for this one first.
     MakesWay(ServingKey),
+    /// Whether its model can be loaded gets no answer, as when a drive hangs.
+    NoAnswer,
     /// The next decision.
     ItsTurn,
 }
@@ -135,6 +137,7 @@ impl Scheduler {
         let mut loads = own.chain(&self.observed.loading);
         match &self.loading {
             _ if loads.any(|key| request.is_for(key)) => WaitingFor::ItsModel,
+            _ if self.silent.contains(&request.plan.key) => WaitingFor::NoAnswer,
             Some(loading) => WaitingFor::AnotherLoad(loading.plan.key.clone()),
             None => match (self.observed.loading.first(), &self.unloading) {
                 (Some(other), _) => WaitingFor::AnotherLoad(other.clone()),

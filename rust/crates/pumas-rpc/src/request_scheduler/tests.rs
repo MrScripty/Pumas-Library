@@ -1556,7 +1556,7 @@ async fn nothing_is_unloaded_when_the_model_would_not_fit_even_then() {
 #[tokio::test]
 async fn an_unload_is_not_begun_when_something_speaks_against_it_by_then() {
     type Change = fn(&RequestScheduler);
-    let changes: [(Change, &str); 4] = [
+    let changes: [(Change, &str); 5] = [
         (
             |scheduler| {
                 scheduler.set_model_pinned(ALPHA.into(), true).unwrap();
@@ -1566,7 +1566,10 @@ async fn an_unload_is_not_begun_when_something_speaks_against_it_by_then() {
         (
             |scheduler| {
                 let key = ServingKey::new(ALPHA, "router");
-                scheduler.core().rules.started_by_owner(key);
+                let now = scheduler.now();
+                let rules = &mut scheduler.core().rules;
+                rules.started_by_owner(key.clone());
+                rules.owner_start_ended(now, &key);
             },
             "model_does_not_fit",
         ),
@@ -1579,6 +1582,16 @@ async fn an_unload_is_not_begun_when_something_speaks_against_it_by_then() {
         ),
         // Another program ends, so there is room for both.
         (|_| (), ""),
+        // A request begins on the model, of a key that could not have it loaded
+        // again.
+        (
+            |scheduler| {
+                let key = ServingKey::new(ALPHA, "router");
+                let who = Some(Who::Key("other".into()));
+                assert!(scheduler.core().rules.run(key, who).is_some());
+            },
+            "wait_expired",
+        ),
     ];
     for (number, (change, code)) in changes.into_iter().enumerate() {
         let setup = Setup::on().await;
@@ -1597,7 +1610,7 @@ async fn an_unload_is_not_begun_when_something_speaks_against_it_by_then() {
                 system: Some(if both { 8 * MIB } else { MIB / 2 }),
             }
         }));
-        let got = send(setup.chat(BETA)).await;
+        let got = send(setup.chat(BETA).header(MAX_WAIT_HEADER, "3")).await;
         assert_eq!(got.code(), code, "{number}: {}", got.2);
         assert!(setup.runtime.unloads().is_empty(), "{number}");
         ok(send(setup.chat(ALPHA)).await);
@@ -1620,6 +1633,9 @@ async fn a_start_by_the_owner_during_the_unload_is_not_undone_by_it() {
         }
     })
     .await;
+    // It is asked for as well, which makes it nobody else's.
+    let asks = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.until_waiting(2).await;
     let start = setup.start(ALPHA, "router");
     let goes_on = async {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1629,6 +1645,7 @@ async fn a_start_by_the_owner_during_the_unload_is_not_undone_by_it() {
     assert_eq!(started["loaded"], true, "{started}");
     // Whether the other one fits by then is decided anew.
     waits.await.unwrap();
+    ok(asks.await.unwrap());
     assert_eq!(setup.runtime.unloads(), [ALPHA]);
     assert!(lock(&setup.runtime.loaded).contains(ALPHA));
     let queue = setup.state().await["queue"].clone();
@@ -1714,6 +1731,17 @@ async fn a_leased_model_stays_until_the_lease_ends() {
         setup.until(held).await;
     }
     assert_eq!(setup.state().await["queue"]["leases"][0]["app"], "Notes");
+    // How many others wait is not for a key to know.
+    let key = setup.key(&[BETA], true).await;
+    for (key, waiting) in [(Some(&key), 0), (None, 1)] {
+        let preview = setup.request(Method::POST, "/scheduler/preview");
+        let preview = preview.json(&json!({"model": BETA}));
+        let preview = match key {
+            Some(key) => preview.bearer_auth(key),
+            None => preview,
+        };
+        assert_eq!(send(preview).await.2["waiting"], waiting);
+    }
     let id = again.2["id"].as_u64().unwrap();
     let release = || setup.request(Method::DELETE, &format!("/scheduler/leases/{id}"));
     assert_eq!(send(release()).await.2, json!({"released": true}));
@@ -1828,6 +1856,67 @@ async fn a_look_from_before_an_unload_does_not_bring_the_model_back() {
     assert_eq!(row(&shown, ALPHA), None);
     let shown = row(&shown, BETA).cloned().unwrap();
     assert_eq!(shown["by_scheduler"], true, "{shown}");
+    setup.pumas.shut_down().await;
+}
+
+/// An app that needs the model for a shorter time after all lets go of it then,
+/// and a key that may no longer have it loaded at once.
+#[tokio::test]
+async fn a_lease_ends_early_when_it_is_shortened_or_its_key_loses_the_leave() {
+    let setup = Setup::with_room_for_one().await;
+    let lease = |seconds: u32| {
+        let lease = setup.request(Method::POST, "/scheduler/leases");
+        lease.json(&json!({"model": ALPHA, "seconds": seconds}))
+    };
+    ok(send(setup.chat(ALPHA)).await);
+    ok(send(lease(600)).await);
+    let waits = tokio::spawn(send(setup.chat(BETA)));
+    setup.until_waiting(1).await;
+    ok(send(lease(1)).await);
+    ok(soon(waits).await.unwrap());
+
+    ok(send(setup.chat(ALPHA)).await);
+    let key = setup.key(&[ALPHA], true).await;
+    ok(send(lease(600).bearer_auth(&key)).await);
+    assert_eq!(leases(&setup).await, 1);
+    let id = setup.state().await["keys_that_load"][0].clone();
+    let params = json!({"key_id": id, "may_load": false});
+    setup.pumas.rpc("set_key_may_load", params).await;
+    assert_eq!(leases(&setup).await, 0);
+    ok(soon(send(setup.chat(BETA))).await);
+    setup.pumas.shut_down().await;
+}
+
+async fn leases(setup: &Setup) -> usize {
+    let state = setup.state().await;
+    state["queue"]["leases"].as_array().unwrap().len()
+}
+
+/// The scheduler's model that went, and that somebody else loaded, while nobody
+/// waited.
+#[tokio::test]
+async fn a_model_that_went_and_came_back_is_not_the_schedulers() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    let state = lock(&setup.scheduler().0.state).upgrade().unwrap();
+    let served = state.api.get_serving_status().await.unwrap().snapshot;
+    let mut served = served.served_models.into_iter();
+    let served = served.find(|model| model.model_id == ALPHA).unwrap();
+    setup.unload(ALPHA).await;
+    soon(async {
+        while setup.scheduler().core().rules.has_loaded() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    // Not through Pumas' own start, which would tell the scheduler.
+    crate::handlers::serve(&state, plan::request_of(&served, None))
+        .await
+        .unwrap();
+    let got = send(setup.chat(BETA)).await;
+    assert_eq!(got.code(), "model_does_not_fit", "{}", got.2);
+    assert_eq!(setup.runtime.unloads(), [ALPHA], "only by hand");
+    drop(state);
     setup.pumas.shut_down().await;
 }
 

@@ -17,7 +17,7 @@ use pumas_scheduler::{
     Decision, LoadOutcome, LoadedModel, Memory, Millis, Needs, Observation, Scheduler, ServingKey,
     UnloadOutcome, UnloadReason, Who,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,6 +82,15 @@ pub(crate) async fn drive(state: Arc<AppState>) {
             }
             false => None,
         };
+        // A model that goes and comes back meanwhile is somebody else's.
+        let watches = busy || scheduler.core().rules.has_loaded();
+        if watches && !busy {
+            served = served.resubscribe();
+            tokio::select! {
+                () = &mut shutdown => break,
+                _ = observe(&scheduler, &state) => {}
+            }
+        }
         let deadline = async {
             match wake {
                 Some(at) => {
@@ -103,7 +112,7 @@ pub(crate) async fn drive(state: Arc<AppState>) {
             () = scheduler.0.changed.notified() => {}
             // Lagging behind also says that something changed. It cannot close
             // while the state is held.
-            _ = served.recv(), if busy => {}
+            _ = served.recv(), if watches => {}
             Some(ended) = work.join_next() => {
                 let ended = ended.unwrap_or_else(|error| {
                     let reason = format!("it broke off: {error}");
@@ -296,6 +305,9 @@ pub(crate) async fn view<T>(
         if let Some(look) = look {
             rules.observe(now, look.observed);
         }
+        if let Ok(policy) = state.api.access_policy() {
+            end_lost_leases(&mut rules, core.may_load.as_ref(), &policy);
+        }
         return shows(&mut core, rules);
     }
 }
@@ -447,8 +459,12 @@ async fn unload(
     let still_right = async || {
         let free = free_memory(state).await;
         let scheduler = &state.request_scheduler;
-        // Under the lock that every change takes, and the last thing before it.
-        let right = (scheduler.core().rules).confirm_unload(scheduler.now(), free);
+        let look = look(scheduler, state).await;
+        let right = look.is_some_and(|look| {
+            let now = scheduler.now();
+            // Under the lock that every change takes, and the last thing before it.
+            (scheduler.core().rules).confirm_unload(now, free, look.observed)
+        });
         withdrawn = !right;
         right
     };
@@ -590,11 +606,30 @@ impl RequestScheduler {
     }
 }
 
+/// End the leases of keys that may no longer use the model, or may no longer
+/// have models loaded.
+fn end_lost_leases(
+    rules: &mut Scheduler,
+    may_load: Option<&BTreeSet<String>>,
+    policy: &AccessPolicy,
+) {
+    rules.end_leases(|lease| match &lease.caller.who {
+        Who::Owner => true,
+        Who::Key(key) => {
+            let caller = Caller::from(Principal::EndpointKey(key.clone()));
+            may_load.is_some_and(|keys| keys.contains(key))
+                && caller.decide(policy, &lease.key.model, &[]).is_allowed()
+        }
+    });
+}
+
 impl Core {
     /// End the wait of those whose key may no longer use the model, or may no
-    /// longer have models loaded, before anything is decided for them.
+    /// longer have models loaded, before anything is decided for them, and the
+    /// leases of such keys.
     fn refuse_who_lost_it(&mut self, now: Millis, policy: &AccessPolicy) {
         let may_load = &self.may_load;
+        end_lost_leases(&mut self.rules, may_load.as_ref(), policy);
         let lost = self.waiters.iter().filter_map(|(id, waiter)| {
             let Who::Key(key) = &waiter.who else {
                 return None;

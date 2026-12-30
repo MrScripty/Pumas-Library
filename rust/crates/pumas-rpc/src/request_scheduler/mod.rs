@@ -364,10 +364,7 @@ impl RequestScheduler {
 
     /// Whether the scheduler unloads this model now.
     fn unloads(&self, key: &ServingKey) -> bool {
-        let core = self.core();
-        core.unloading
-            .as_ref()
-            .is_some_and(|(going, _)| going == key)
+        self.core().rules.is_going(key)
     }
 
     /// What is served changed, and nobody else tells of it.
@@ -734,6 +731,8 @@ impl RequestScheduler {
         let time = seconds.map(|seconds| u64::from(seconds) * 1000);
         let loaded = rules.is_loaded(&key);
         let leased = (core.rules).lease(self.now(), caller, key, time, loaded);
+        // One that is renewed can end sooner than before.
+        self.0.changed.notify_one();
         leased.map(|(id, lease)| self.lease_shown(id, lease))
     }
 
@@ -855,15 +854,23 @@ impl RequestScheduler {
 
     /// Somebody other than the scheduler asks to start the model. When the
     /// scheduler is unloading it this moment, that ends first, or it would undo
-    /// the start.
-    pub(crate) async fn started_by_owner(&self, model_id: &str, profile: &RuntimeProfileId) {
+    /// the start. To be kept until the start is over.
+    pub(crate) async fn started_by_owner(
+        &self,
+        model_id: &str,
+        profile: &RuntimeProfileId,
+    ) -> OwnerStart {
         let key = ServingKey::new(model_id.trim(), profile.as_str());
         self.core().rules.started_by_owner(key.clone());
+        let start = OwnerStart {
+            scheduler: self.clone(),
+            key: key.clone(),
+        };
         loop {
             let mut ended = std::pin::pin!(self.0.unload_ended.notified());
             ended.as_mut().enable();
             if self.core().closed || !self.unloads(&key) {
-                return;
+                return start;
             }
             ended.await;
         }
@@ -899,6 +906,21 @@ impl RequestScheduler {
             return Err(format!("no start of {model_id} on {profile_id} is kept"));
         }
         saved.save(runs)
+    }
+}
+
+/// The owner starts a model, until this is dropped.
+#[must_use]
+pub(crate) struct OwnerStart {
+    scheduler: RequestScheduler,
+    key: ServingKey,
+}
+
+impl Drop for OwnerStart {
+    fn drop(&mut self) {
+        let now = self.scheduler.now();
+        (self.scheduler.core().rules).owner_start_ended(now, &self.key);
+        self.scheduler.look_again();
     }
 }
 

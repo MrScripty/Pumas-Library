@@ -143,9 +143,13 @@ pub struct Scheduler {
     pub(crate) last_used: BTreeMap<ServingKey, Millis>,
     pub(crate) leases: BTreeMap<LeaseId, Lease>,
     pub(crate) unloading: Option<Unloading>,
-    /// A model that the runtime was seen working on for somebody else, until
+    /// Models that the owner is starting now, once for each start.
+    starting: Vec<ServingKey>,
+    /// When the last such start ended. An earlier look may not show it.
+    start_ended: Millis,
+    /// Models that the runtime was seen working on for somebody else, until
     /// then.
-    pub(crate) in_use_until: Option<(ServingKey, Millis)>,
+    pub(crate) in_use_until: BTreeMap<ServingKey, Millis>,
     /// The models in use that each model waited for at the last decision.
     pub(crate) held_up: BTreeMap<ServingKey, Vec<ServingKey>>,
     /// Memory that was just given back may not show yet, until then.
@@ -170,7 +174,9 @@ impl Scheduler {
             last_used: BTreeMap::new(),
             leases: BTreeMap::new(),
             unloading: None,
-            in_use_until: None,
+            starting: Vec::new(),
+            start_ended: 0,
+            in_use_until: BTreeMap::new(),
             held_up: BTreeMap::new(),
             settles_at: None,
             look_again: None,
@@ -197,7 +203,7 @@ impl Scheduler {
     /// A request that runs on a loaded model without having waited. None when
     /// that model is being unloaded: the request has to wait for it.
     pub fn run(&mut self, key: ServingKey, who: Option<Who>) -> Option<RequestId> {
-        if self.unloading.as_ref().is_some_and(|gone| gone.key == key) {
+        if self.is_going(&key) {
             return None;
         }
         let id = self.next_id();
@@ -311,10 +317,25 @@ impl Scheduler {
         self.unsettled.retain(|unsettled| unsettled != key);
     }
 
-    /// Somebody else asks to have the model started here, so it is theirs, also
-    /// if the scheduler loaded it before or loads it now.
+    /// Somebody else starts the model here, so it is theirs, also if the
+    /// scheduler loaded it before or loads it now. Until this start is over
+    /// ([`Scheduler::owner_start_ended`]) nothing else is loaded or unloaded: it
+    /// may wait for its turn, and nobody sees it loading meanwhile.
     pub fn started_by_owner(&mut self, key: ServingKey) {
-        self.theirs.insert(key);
+        self.theirs.insert(key.clone());
+        self.starting.push(key);
+    }
+
+    pub fn owner_start_ended(&mut self, now: Millis, key: &ServingKey) {
+        self.start_ended = now;
+        if let Some(place) = self.starting.iter().position(|other| other == key) {
+            self.starting.swap_remove(place);
+        }
+    }
+
+    /// Whether it loaded something that still runs, going by the last look.
+    pub fn has_loaded(&self) -> bool {
+        !self.ours.is_empty()
     }
 
     /// Whose the model is that is loaded now: the scheduler's own, unless this
@@ -398,7 +419,7 @@ impl Scheduler {
         self.refuse_uncertain(&mut decisions);
         self.refuse_joined(&mut decisions);
         self.leases.retain(|_, lease| lease.until > now);
-        self.in_use_until.take_if(|(_, until)| *until <= now);
+        self.in_use_until.retain(|_, until| *until > now);
         self.look_again = None;
         self.held_up.clear();
         // One at a time, whoever began it: memory is known only while nothing
@@ -415,10 +436,16 @@ impl Scheduler {
 
     /// Nothing is being loaded or unloaded.
     fn is_idle(&self) -> bool {
-        self.loading.is_none()
-            && self.unloading.is_none()
+        self.loading.is_none() && self.unloading.is_none() && self.others_are_idle(None)
+    }
+
+    /// Nobody else loads or unloads something, except this.
+    pub(crate) fn others_are_idle(&self, except: Option<&ServingKey>) -> bool {
+        let mut unloading = self.observed.unloading.iter();
+        self.starting.is_empty()
+            && self.observed.began >= self.start_ended
             && self.observed.loading.is_empty()
-            && self.observed.unloading.is_empty()
+            && unloading.all(|key| Some(key) == except)
     }
 
     fn may_unload_idle(&self) -> bool {
@@ -481,7 +508,7 @@ impl Scheduler {
         deadlines
             .chain(leases)
             .chain(self.look_again)
-            .chain(self.in_use_until.as_ref().map(|(_, until)| *until))
+            .chain(self.in_use_until.values().copied())
             // Something else is told of when it ends.
             .chain(self.next_idle().filter(|_| self.may_unload_idle()))
             .min()
@@ -515,12 +542,11 @@ impl Scheduler {
     }
 
     fn admit_loaded(&mut self, decisions: &mut Vec<Decision>) {
-        let unloading = self.unloading.as_ref().map(|unloading| &unloading.key);
         let mut place = 0;
         while let Some(Waiting { id, request, .. }) = self.waiting.get(place) {
             let loaded = || {
                 let keys = self.observed.loaded.iter().map(|model| &model.key);
-                keys.filter(|key| unloading != Some(key))
+                keys.filter(|key| !self.is_going(key))
             };
             let serving = loaded()
                 .find(|key| **key == request.plan.key)
@@ -536,19 +562,20 @@ impl Scheduler {
         }
     }
 
+    /// The models with a load whose outcome nobody knows.
+    pub(crate) fn uncertain(&self) -> impl Iterator<Item = &ServingKey> {
+        self.observed.uncertain.iter().chain(&self.unsettled)
+    }
+
+    pub(crate) fn still_unknown(key: &ServingKey) -> Refusal {
+        let why = Why::StillUnknown { key: key.clone() };
+        Refusal::new(RefusalCode::LoadOutcomeUnknown, why)
+    }
+
     fn refuse_uncertain(&mut self, decisions: &mut Vec<Decision>) {
-        let uncertain: Vec<_> = self
-            .observed
-            .uncertain
-            .iter()
-            .chain(&self.unsettled)
-            .cloned()
-            .collect();
+        let uncertain: Vec<_> = self.uncertain().cloned().collect();
         for key in uncertain {
-            let refusal = Refusal::new(
-                RefusalCode::LoadOutcomeUnknown,
-                Why::StillUnknown { key: key.clone() },
-            );
+            let refusal = Self::still_unknown(&key);
             decisions.extend(self.refuse_all(&refusal, |waiting| {
                 waiting.request.plan.key == key && !waiting.request.takes_over
             }));

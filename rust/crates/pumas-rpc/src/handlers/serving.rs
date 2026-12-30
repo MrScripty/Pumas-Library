@@ -65,7 +65,7 @@ pub async fn validate_model_serving_config(
 
 pub async fn serve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: ServeModelParams = parse_params("serve_model", params)?;
-    state
+    let _start = state
         .request_scheduler
         .started_by_owner(
             &command.request.model_id,

@@ -1,9 +1,9 @@
 //! Which model makes room for another, and what keeps one loaded.
 
 use crate::request::{
-    Caller, LoadPlan, Memory, Millis, Needs, Refusal, RefusalCode, ServingKey, Why,
+    Caller, LoadPlan, Memory, Millis, Needs, Refusal, RefusalCode, Request, ServingKey, Why,
 };
-use crate::scheduler::{Decision, LoadedModel, Scheduler, LOOK_AGAIN};
+use crate::scheduler::{Decision, LoadedModel, Observation, Scheduler, LOOK_AGAIN};
 use serde::Serialize;
 
 /// The longest that memory a model gave back can take to show as free.
@@ -80,6 +80,9 @@ pub(crate) struct Unloading {
     pub(crate) key: ServingKey,
     pub(crate) reason: UnloadReason,
     pub(crate) since: Millis,
+    /// The runtime is told. Until then it is only a plan, and a request that
+    /// arrives runs on the model and ends the plan.
+    pub(crate) begun: bool,
 }
 
 /// Whether a model can be loaded.
@@ -123,10 +126,7 @@ impl Scheduler {
 
     pub(crate) fn protection(&self, now: Millis, key: &ServingKey) -> Option<Protection> {
         let settings = &self.settings;
-        let seen_in_use = self
-            .in_use_until
-            .as_ref()
-            .is_some_and(|(used, until)| used == key && now < *until);
+        let seen_in_use = self.in_use_until.get(key).is_some_and(|until| now < *until);
         if settings.pinned.contains(&key.model) {
             Some(Protection::Pinned)
         } else if !settings.unload_all && !self.is_ours(key) {
@@ -297,24 +297,53 @@ impl Scheduler {
             key: key.clone(),
             reason: reason.clone(),
             since: now,
+            begun: false,
         });
         Decision::Unload(key, reason)
     }
 
-    /// Whether the unload that was decided on is still right, with this memory
-    /// free now. To be asked immediately before the runtime is told: since the
-    /// decision the owner can have started or pinned the model or changed the
-    /// settings, those who needed the memory can have left, and other programs
-    /// can have taken or freed some. From here on nothing new runs on it.
-    pub fn confirm_unload(&self, now: Millis, free: Memory) -> bool {
+    /// Whether the model is being unloaded, so nothing new may run on it.
+    pub fn is_going(&self, key: &ServingKey) -> bool {
+        let mut unloading = self.unloading.iter();
+        unloading.any(|gone| gone.begun && gone.key == *key)
+    }
+
+    /// Whether the unload that was decided on is still right, with what is served
+    /// and this memory free now. To be asked immediately before the runtime is
+    /// told: since the decision a request can have begun on the model, the owner
+    /// can have started or pinned it or changed the settings, somebody can have
+    /// begun another load, those who needed the memory can have left, and other
+    /// programs can have taken or freed some. If it is, nothing new runs on the
+    /// model from here on.
+    pub fn confirm_unload(&mut self, now: Millis, free: Memory, seen: Observation) -> bool {
+        // The driver tells of its own looks, in their order.
+        let mut then = self.clone();
+        then.observe(now, seen);
+        let right = then.is_unload_right(now, free);
+        if let Some(unloading) = &mut self.unloading {
+            unloading.begun = right;
+        }
+        right
+    }
+
+    fn is_unload_right(&self, now: Millis, free: Memory) -> bool {
         let Some(Unloading { key, reason, .. }) = &self.unloading else {
             return false;
         };
+        if !self.others_are_idle(Some(key)) {
+            return false;
+        }
         match reason {
             UnloadReason::MakesRoomFor(next) => {
-                let mut plans = self.waiting.iter().map(|waiting| &waiting.request.plan);
-                plans.find(|plan| plan.key == *next).is_some_and(|plan| {
-                    matches!(self.room(now, plan, free), Room::After(keys) if keys.contains(key))
+                let loaded = |request: &Request| {
+                    let mut loaded = self.observed.loaded.iter();
+                    loaded.any(|model| request.is_for(&model.key))
+                };
+                let mut requests = self.waiting.iter().map(|waiting| &waiting.request);
+                let needs_it = requests.find(|other| other.plan.key == *next && !loaded(other));
+                needs_it.is_some_and(|request| {
+                    let room = self.room(now, &request.plan, free);
+                    matches!(room, Room::After(keys) if keys.contains(key))
                 })
             }
             UnloadReason::Idle => self.idle().any(|(at, idle)| at <= now && idle == key),
@@ -337,7 +366,7 @@ impl Scheduler {
             }
             UnloadOutcome::InUse => {
                 self.last_used.insert(key.clone(), now);
-                self.in_use_until = Some((key, now + 2 * LOOK_AGAIN));
+                self.in_use_until.insert(key, now + 2 * LOOK_AGAIN);
                 Vec::new()
             }
             UnloadOutcome::Withdrawn => Vec::new(),
@@ -403,9 +432,8 @@ impl Scheduler {
         time: Option<Millis>,
         loaded: bool,
     ) -> Result<(LeaseId, Lease), Refusal> {
-        let going = self.unloading.as_ref().is_some_and(|gone| gone.key == key);
         let loads = self.loading.as_ref().map(|loading| &loading.plan.key);
-        if going || !(loaded || loads == Some(&key)) {
+        if self.is_going(&key) || !(loaded || loads == Some(&key)) {
             let model = key.model;
             return Err(Refusal::new(
                 RefusalCode::NotLoaded,
@@ -450,13 +478,31 @@ impl Scheduler {
         self.leases.remove(&id).is_some()
     }
 
+    /// End the leases that may no longer be kept.
+    pub fn end_leases(&mut self, keeps: impl Fn(&Lease) -> bool) {
+        self.leases.retain(|_, lease| keeps(lease));
+    }
+
     /// What a request for this model would take now, with this memory free.
     pub fn preview(&self, now: Millis, plan: &LoadPlan, free: Memory) -> Preview {
         if self.is_loaded(&plan.key) {
             // One that is being unloaded is loaded again.
-            let going = self.unloading.as_ref().map(|gone| &gone.key);
             return Preview {
-                loaded: going != Some(&plan.key),
+                loaded: !self.is_going(&plan.key),
+                ..Preview::default()
+            };
+        }
+        let own = self.loading.iter().map(|loading| &loading.plan.key);
+        if own
+            .chain(&self.observed.loading)
+            .any(|key| *key == plan.key)
+        {
+            // It would wait for that load, which has its memory already.
+            return Preview::default();
+        }
+        if self.uncertain().any(|key| *key == plan.key) {
+            return Preview {
+                refusal: Some(Self::still_unknown(&plan.key)),
                 ..Preview::default()
             };
         }

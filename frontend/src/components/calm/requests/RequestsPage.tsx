@@ -165,7 +165,7 @@ function Queue({ queue, pinned, name, busy, change }: {
               <span className="meta">{waited(unloading.elapsed_ms)}</span>
             </li>
           )}
-          {loaded.filter((model) => model.model_id !== unloading?.model_id).map((model) => {
+          {loaded.filter((model) => model.model_id !== unloading?.model_id || model.profile_id !== unloading.profile_id).map((model) => {
             const isPinned = pinned.includes(model.model_id);
             return (
               <li key={`${model.model_id} ${model.profile_id}`} className="li" aria-label={`${name(model.model_id)} is loaded`}>

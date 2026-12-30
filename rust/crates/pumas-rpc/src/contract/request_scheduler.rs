@@ -168,7 +168,7 @@ pub(crate) struct SchedulePreview {
     pub(crate) waits_for: Vec<Option<String>>,
     /// How long loading it took the last time.
     pub(crate) usual_load_ms: Option<u64>,
-    /// Requests that wait already.
+    /// Requests that wait already: of a key its own, for the owner all.
     pub(crate) waiting: u32,
     /// Why it would be refused.
     pub(crate) refusal: Option<PreviewRefusal>,

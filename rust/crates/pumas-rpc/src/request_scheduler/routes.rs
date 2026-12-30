@@ -163,7 +163,12 @@ pub(crate) async fn handle_preview(
         Err(refusal) => return refused("/scheduler/preview", &refusal),
     };
     let (rules, waiting) = driver::view(scheduler, &state, |core, rules| {
-        (rules, core.waiters.len() as u32)
+        // How many others wait is for the owner to know.
+        let its_own = |waiter: &&super::Waiter| {
+            caller.is_owner() || who(&caller).as_ref() == Some(&waiter.who)
+        };
+        let waiting = core.waiters.values().filter(its_own).count();
+        (rules, waiting as u32)
     })
     .await;
     let free = driver::free_memory(&state).await;

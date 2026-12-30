@@ -154,10 +154,13 @@ fits and so often fills the GPU. If another program took memory in that time, to
 much is expected back. After an unload the memory is therefore looked at again
 before anything else happens. *To change:* prefer RAM to a switch, in one place.
 
-All of this is asked again, with a new look at the memory, immediately before the
-runtime is told to unload. From the decision on, no new request runs on the model:
-it waits, and has the model loaded again. If the owner starts a model during its
-unload, the start waits for the unload to end, so that it is not undone.
+All of this is asked again, with a new look at the memory and at what is served,
+immediately before the runtime is told to unload. Until then the unload is only a
+plan: a request that arrives runs on the model, and the plan is dropped. From then
+on no new request runs on it: it waits, and has the model loaded again. If the owner
+starts a model during its unload, the start waits for the unload to end, so that it
+is not undone. While the owner starts a model, nothing is loaded or unloaded on
+demand.
 
 A request is in flight until its answer has been delivered or its client has left.
 Work that goes on after the client left does not keep a model loaded: Pumas cancels
@@ -180,8 +183,9 @@ back to other programs. *To change:* a default for that time.
 
 **D12. Leases** last 15 minutes unless renewed, or less if asked. The owner sets
 the longest. Only a caller that may cause loads gets one. Asking again for the same
-model renews it. An app that can no longer be reached so keeps a model loaded for
-that time at most, and the owner can end any lease.
+model renews it. A key that is revoked, or loses the model or the leave to cause
+loads, loses its leases. An app that can no longer be reached so keeps a model
+loaded for that time at most, and the owner can end any lease.
 
 **D12a. There is no event stream.** The brief had `/scheduler/events`. The status
 says the same, with the last changes and their reasons, and is cheap to read once a

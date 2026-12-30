@@ -152,6 +152,17 @@ describe('RequestsPage', () => {
     expect(api.set_model_pinned).toHaveBeenCalledWith('llm/acme/alpha', false);
   });
 
+  it('shows a model as loaded on one profile while it is unloaded on the other', async () => {
+    const queue = {
+      ...busy.queue,
+      loaded: busy.queue.loaded.slice(0, 1).flatMap((beta) => [beta, { ...beta, profile_id: 'second' }]),
+      unloading: { model_id: 'llm/acme/beta', profile_id: 'second', elapsed_ms: 1_000, reason: 'it makes room for llm/acme/alpha' },
+    };
+    open({ ...busy, queue });
+    expect(await screen.findByRole('listitem', { name: 'Unloading Beta' })).toBeInTheDocument();
+    expect(screen.getAllByRole('listitem', { name: 'Beta is loaded' })).toHaveLength(1);
+  });
+
   it('lists the settings models last ran with, and forgets them', async () => {
     const { api, user } = open(off({ model_runs: [RUN] }));
     await user.click(await screen.findByText(/Settings that models last ran with/));

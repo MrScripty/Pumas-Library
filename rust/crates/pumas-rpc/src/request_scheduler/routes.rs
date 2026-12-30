@@ -9,7 +9,7 @@ use crate::access::{refusal, Caller};
 use crate::contract::model_operations::ErrorCode;
 use crate::contract::{CloudPreview, NamedModel, PreviewRefusal, SchedulePreview, SchedulerStatus};
 use crate::handlers::{remote_models, remote_requests};
-use crate::plugins::remote::Most;
+use crate::plugins::remote::{adapter, longest_chat, Most};
 use crate::server::AppState;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -250,9 +250,14 @@ fn cloud_preview(
     named: &NamedModel,
 ) -> CloudPreview {
     let facts = &model.entry.model;
+    let split = state.remote_providers.split_model_id(&facts.id);
+    let adapter = split.and_then(|(manifest, _)| adapter(manifest));
+    let longest = longest_chat();
     let most = Most {
         output_tokens: named.max_tokens,
-        ..Most::default()
+        // As a request that does not ask for it.
+        cache_writes: adapter.map_or(longest.cache_writes, |it| it.unasked_cache_writes()),
+        ..longest
     };
     // As long as the model takes, when nothing is said.
     let input = named.input_tokens.or(facts.context_length);
@@ -261,7 +266,6 @@ fn cloud_preview(
         shape.input_tokens = Err("the provider does not state how long a prompt can be".into());
     }
     let quote = Quote::new(facts.pricing.as_ref(), &shape, chrono::Utc::now());
-    let split = state.remote_providers.split_model_id(&facts.id);
     let currency = split.map_or("", |(manifest, _)| &manifest.remote.currency);
     let no_price = facts.pricing_reason.as_deref();
     let bound = upper_bound(quote.as_ref(), &shape, currency, no_price);

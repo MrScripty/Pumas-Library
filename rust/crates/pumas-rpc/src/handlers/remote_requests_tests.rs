@@ -2062,6 +2062,31 @@ async fn a_wait_follows_what_changes_at_the_provider() {
     assert!(pumas.api.posted().is_empty());
 }
 
+/// Some providers keep a prompt by themselves, which can cost more. The preview
+/// counts it where a request reserves for it.
+#[tokio::test]
+async fn a_preview_counts_what_a_request_reserves_for_the_providers_cache() {
+    for (provider, most) in [("openai", "0.0034"), ("anthropic", "0.0024")] {
+        let case = case(provider);
+        let pumas = Pumas::granted(&case).await;
+        pumas.state.request_scheduler.set(Some(true), None).unwrap();
+        let own = json!({"provider_id": provider, "owner_prices": {case.model: {
+            "mode": "override", "prices": [{"unit": "input_token", "amount": "2"},
+                {"unit": "cache_write_token", "amount": "3"},
+                {"unit": "output_token", "amount": "4"}]}}});
+        let answer = super::super::remote_providers::set_remote_provider(&pumas.state, &own);
+        assert_eq!(answer.await.unwrap()["success"], true);
+        let named = json!({"model": pumas.id, "input_tokens": 1000, "max_tokens": 100});
+        let answer = crate::request_scheduler::handle_preview(
+            axum::extract::State(pumas.state.clone()),
+            Caller::owner(),
+            Ok(Json(serde_json::from_value(named).unwrap())),
+        );
+        let answer: Value = serde_json::from_str(&read(answer.await).await).unwrap();
+        assert_eq!(answer["cloud"]["most_cost"], most, "{provider}: {answer}");
+    }
+}
+
 #[tokio::test]
 async fn a_preview_tells_the_cost_and_the_wait_of_a_cloud_model() {
     let pumas = scheduled(|_| ()).await;

@@ -868,7 +868,8 @@ async fn a_drive_that_is_not_registered_or_not_its_own_gets_the_same_answer() {
     other["library_root"] = serde_json::json!("/elsewhere/library");
     other["library_identity"] = serde_json::json!(null);
     std::fs::write(&marker, serde_json::to_vec(&other).unwrap()).unwrap();
-    let reason = drives.asks(MODEL, &[1]).unwrap();
+    // Its own one is looked for at the other places of this computer, as before.
+    let reason = drives.asks(MODEL, &[0, 1, 2]).unwrap();
     assert!(reason.contains("belongs to the library"), "{reason}");
     std::fs::write(&marker, own).unwrap();
     assert_eq!(drives.asks(MODEL, &[1]), None);

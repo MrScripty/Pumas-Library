@@ -479,7 +479,12 @@ fn ok(got: Got) {
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Got {
-    let response = soon(request.send()).await.unwrap();
+    send_within(LIMIT, request).await
+}
+
+async fn send_within(limit: Duration, request: reqwest::RequestBuilder) -> Got {
+    let response = tokio::time::timeout(limit, request.send()).await;
+    let response = response.expect("in time").unwrap();
     let (status, headers) = (response.status(), response.headers().clone());
     let body = response.text().await.unwrap();
     Got(
@@ -2465,9 +2470,7 @@ async fn a_slow_drive_does_not_keep_a_model_from_being_loaded() {
     let drives = setup.scheduler().reads().drives.clone();
     // Each question is two reads, so it is silent for a while.
     *lock(&drives.takes) = Duration::from_millis(1100);
-    let asked = send(setup.chat(BETA));
-    let asked = tokio::time::timeout(Duration::from_secs(40), asked).await;
-    ok(asked.expect("in time"));
+    ok(send_within(Duration::from_secs(60), setup.chat(BETA)).await);
     assert_eq!(setup.runtime.unloads(), [ALPHA]);
     setup.pumas.shut_down().await;
 }

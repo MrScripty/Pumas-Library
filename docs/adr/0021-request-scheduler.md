@@ -332,8 +332,10 @@ The driver never waits for a model's files, because a drive can hang. It asks, a
 decides on. Until the answer comes nothing is loaded or unloaded for that model,
 and after two seconds the others go on without it. An answer from before a load
 or unload ended counts for nothing. A time limit does not end the read itself, so
-there is one read at a time of each model's files, a few of all of them together,
-and one of the free memory.
+there is one read at a time of each model's files, and one of the free memory, on
+threads of their own. Just before an unload it is asked once more whether the next
+model can be loaded. Nothing else is loaded meanwhile, for ten seconds when the
+drive hangs just then, and for at most thirty when it is slow.
 
 A restart loses the queue: its clients lose their connection too. Nothing that
 was waiting or loading is taken up again.

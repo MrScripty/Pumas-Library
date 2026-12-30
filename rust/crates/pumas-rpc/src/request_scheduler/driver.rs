@@ -27,6 +27,9 @@ use tokio::task::JoinSet;
 /// How long to wait for what is served, or the free memory. Both are read in a
 /// moment.
 const READ_LIMIT: Duration = Duration::from_secs(10);
+/// How long the check before an unload may take on a drive that is slow. Nothing
+/// else is loaded meanwhile.
+const CHECK_LIMIT: Duration = Duration::from_secs(30);
 
 /// How often to ask whether the models that requests wait for can still be
 /// loaded. Nobody tells of a drive that goes away.
@@ -188,6 +191,7 @@ impl Questions {
             }
             (Question::Elsewhere(key), Reply::Elsewhere(Some(found))) => {
                 let (plan, start) = *found;
+                let mut moved = false;
                 for id in core.rules.crowded_out() {
                     let waiter = core.waiters.get_mut(&id).filter(|waiter| {
                         waiter.key == *key
@@ -198,7 +202,12 @@ impl Questions {
                         waiter.key = plan.key.clone();
                         waiter.start = start.clone();
                         core.rules.plan_again(id, plan.clone());
+                        moved = true;
                     }
+                }
+                // Who comes for the same after these is asked for as well.
+                if moved {
+                    return;
                 }
             }
             _ => {}
@@ -619,10 +628,17 @@ async fn unload(
 ) -> UnloadOutcome {
     // Its drive may have gone, or its files, while it waited.
     if let Some(next) = next {
-        // Longer than its question got, or a slow drive would never do.
-        let reason = tokio::time::timeout(READ_LIMIT, plan::not_loadable(state, next));
-        let Ok(reason) = reason.await else {
-            return UnloadOutcome::Withdrawn;
+        // A slow drive may take several reads that long, one after the other.
+        let of = Of::Model(next.model_id.clone());
+        let hangs = async {
+            while !state.request_scheduler.reads().hangs(&of, READ_LIMIT) {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        };
+        let reason = tokio::select! {
+            reason = plan::not_loadable(state, next) => reason,
+            _ = hangs => return UnloadOutcome::Withdrawn,
+            _ = tokio::time::sleep(CHECK_LIMIT) => return UnloadOutcome::Withdrawn,
         };
         if let Some(reason) = reason.unwrap_or_else(|error| Some(error.to_string())) {
             return UnloadOutcome::InVain(reason);
@@ -837,21 +853,28 @@ impl RequestScheduler {
     ) -> Option<Needs> {
         let now = self.now();
         let mut core = self.core();
-        let known = core
-            .holds
-            .get(key)
-            .filter(|holds| holds.start == start && holds.again.is_none_or(|again| now < again));
-        if let Some(holds) = known {
-            let gives_up = now >= holds.asked + READ_LIMIT.as_millis() as Millis;
-            return holds.needs.or(gives_up.then(Needs::default));
-        }
-        let holds = Holds {
-            start: start.clone(),
-            asked: now,
-            needs: None,
-            again: None,
+        let known = core.holds.get_mut(key);
+        let needs = match known.filter(|holds| holds.start == start) {
+            // What was said for want of an answer counts until there is one.
+            Some(holds) if holds.again.is_some_and(|again| now >= again) => {
+                holds.again = None;
+                holds.needs
+            }
+            Some(holds) => {
+                let gives_up = now >= holds.asked + READ_LIMIT.as_millis() as Millis;
+                return holds.needs.or(gives_up.then(Needs::default));
+            }
+            None => {
+                let holds = Holds {
+                    start: start.clone(),
+                    asked: now,
+                    needs: None,
+                    again: None,
+                };
+                core.holds.insert(key.clone(), holds);
+                None
+            }
         };
-        core.holds.insert(key.clone(), holds);
         drop(core);
         let (scheduler, api, key) = (self.clone(), state.api.clone(), key.clone());
         tokio::spawn(async move {
@@ -867,7 +890,7 @@ impl RequestScheduler {
             scheduler.0.measured.notify_waiters();
             scheduler.0.changed.notify_one();
         });
-        None
+        needs
     }
 }
 

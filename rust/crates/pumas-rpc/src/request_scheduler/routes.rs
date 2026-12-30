@@ -8,7 +8,7 @@ use super::{
 use crate::access::{refusal, Caller};
 use crate::contract::model_operations::ErrorCode;
 use crate::contract::{CloudPreview, NamedModel, PreviewRefusal, SchedulePreview, SchedulerStatus};
-use crate::handlers::remote_models;
+use crate::handlers::{remote_models, remote_requests};
 use crate::plugins::remote::Most;
 use crate::server::AppState;
 use axum::extract::rejection::JsonRejection;
@@ -190,7 +190,13 @@ pub(crate) async fn handle_preview(
             let key = ServingKey::new(&model.entry.model.id, &model.provider_id);
             return Json(SchedulePreview {
                 cloud: Some(cloud_preview(&state, &model, &named)),
-                waiting: scheduler.waiting_at(&model.provider_id),
+                waiting: scheduler.waiting_at(&model.provider_id, &caller),
+                refusal: remote_requests::unavailable_now(&model, &caller, scheduler.is_on()).map(
+                    |refusal| PreviewRefusal {
+                        code: refusal.code,
+                        message: refusal.message,
+                    },
+                ),
                 ..SchedulePreview::of(key)
             })
             .into_response();

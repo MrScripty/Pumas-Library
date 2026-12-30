@@ -1488,6 +1488,14 @@ async fn a_provider_that_is_turned_on_is_read_once_beside_the_scheduler() {
     assert_eq!(bench.api.seen().len(), 1);
 }
 
+#[test]
+fn the_time_a_provider_gave_is_never_shortened() {
+    let at = parsed("2026-12-30T10:00:00Z").unwrap();
+    assert_eq!(retry_text(at), "2026-12-30T10:00:00Z");
+    let later = at + chrono::TimeDelta::milliseconds(1);
+    assert_eq!(retry_text(later), "2026-12-30T10:00:01Z");
+}
+
 #[tokio::test]
 async fn a_rate_limit_ends_when_its_time_is_over() {
     let bench = anthropic().await;

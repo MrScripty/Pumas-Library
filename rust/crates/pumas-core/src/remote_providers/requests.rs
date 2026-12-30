@@ -18,7 +18,7 @@ use url::Url;
 
 use super::catalog::LIFECYCLE_RETIRED;
 use super::service::{
-    api_headers, api_url, time_text, DiscoveredRemoteModel, Key, Provider, ProviderState,
+    api_headers, api_url, retry_text, time_text, DiscoveredRemoteModel, Key, Provider, ProviderState,
     ProviderStatus, RemoteProviders,
 };
 use super::transport::{failed, retry_at};
@@ -291,7 +291,7 @@ impl Sent {
             reason: reason.map(str::to_string),
             retry_at: until
                 .filter(|_| state == ProviderState::RateLimited)
-                .map(time_text),
+                .map(retry_text),
             observed_at: time_text(Utc::now()),
         };
         if self.provider.observe(self.generation, status) {

@@ -884,7 +884,9 @@ async fn a_refusal_says_whether_only_running_requests_are_in_the_way() {
         request: Some(usd("0.10")),
         ..none()
     };
-    assert!(!ask(&next, "0.50", cap).await.unwrap_err().only_held);
+    let both = ask(&next, "0.50", cap).await.unwrap_err();
+    assert!(!both.only_held);
+    assert_eq!(both.reason, refusal.reason, "the first one is told");
     // It is told when the money comes free, and can ask again.
     assert!(!spending.has_changed().unwrap());
     running.settle(used("0.10"));

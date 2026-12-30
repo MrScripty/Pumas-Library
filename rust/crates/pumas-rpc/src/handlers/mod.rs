@@ -42,7 +42,7 @@ pub(crate) mod remote_models;
 #[cfg(feature = "inference-plugins")]
 pub(crate) mod remote_providers;
 #[cfg(feature = "inference-plugins")]
-mod remote_requests;
+pub(crate) mod remote_requests;
 #[cfg(feature = "inference-plugins")]
 mod request_scheduler;
 #[cfg(feature = "inference-plugins")]

@@ -1071,7 +1071,7 @@ pub(super) async fn dispatch_openai(
                     find_selected_served_model(&state, access, model, profile).await
                 {
                     let endpoint = policy.endpoint;
-                    return remote_answer(&state, caller, endpoint, &model, disconnect, body).await;
+                    return remote_answer(&state, access, endpoint, &model, disconnect, body).await;
                 }
             }
             if let Some(served) =
@@ -1125,7 +1125,7 @@ pub(super) async fn dispatch_openai(
         }
         Ok(OpenAiServedModelLookup::Remote(model)) if admission.is_none() => {
             let endpoint = policy.endpoint;
-            return remote_answer(&state, caller, endpoint, &model, disconnect, body).await;
+            return remote_answer(&state, access, endpoint, &model, disconnect, body).await;
         }
         Ok(OpenAiServedModelLookup::Remote(_)) => return now_a_cloud_model(),
         Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
@@ -2088,14 +2088,15 @@ fn unroutable_target_response(target: UnroutableTarget) -> Response {
 /// The answer of a cloud provider's model.
 async fn remote_answer(
     state: &Arc<AppState>,
-    caller: &Caller,
+    access: AccessTo<'_>,
     endpoint: OpenAiGatewayEndpoint,
     model: &DiscoveredRemoteModel,
     disconnect: Option<Extension<RequestDisconnect>>,
     body: Value,
 ) -> Response {
     let request = remote_requests::RemoteRequest {
-        caller,
+        caller: access.caller,
+        operation: access.operation,
         endpoint,
         body,
         disconnect: disconnect.map(|Extension(signal)| signal),

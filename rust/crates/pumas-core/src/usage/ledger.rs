@@ -357,21 +357,29 @@ impl Store {
         {
             bound.cost = Err("it asks for more than any request can cost".into());
         }
-        // What only running requests hold comes last: it alone passes.
-        let mut held = None;
+        // The first limit in the way is the one that is told. Whether waiting for
+        // running requests helps depends on all of them.
+        let mut held: Option<SpendRefusal> = None;
+        let in_vain = |held: Option<SpendRefusal>, refusal| {
+            let first = held.unwrap_or(refusal);
+            Ok(Err(SpendRefusal {
+                only_held: false,
+                ..first
+            }))
+        };
         for budget in &covering {
             let (from, _) = budget.period_at(now);
             let totals = self.spend(budget.scope(), from.timestamp_millis())?;
             let own = budget.principal.is_some() || budget.user.is_some();
             match fits_budget(budget, &totals, &bound, now, is_owner || own) {
                 Err(refusal) if refusal.only_held => held = held.or(Some(refusal)),
-                Err(refusal) => return Ok(Err(refusal)),
+                Err(refusal) => return in_vain(held, refusal),
                 Ok(()) => {}
             }
         }
         let caps = match caps.over(&scope) {
             Ok(caps) => caps,
-            Err(refusal) => return Ok(Err(refusal)),
+            Err(refusal) => return in_vain(held, refusal),
         };
         for cap in &caps {
             let totals = match cap.scope.clone() {
@@ -383,7 +391,7 @@ impl Store {
             };
             match cap.fits(&totals, &bound, now) {
                 Err(refusal) if refusal.only_held => held = held.or(Some(refusal)),
-                Err(refusal) => return Ok(Err(refusal)),
+                Err(refusal) => return in_vain(held, refusal),
                 Ok(()) => {}
             }
         }

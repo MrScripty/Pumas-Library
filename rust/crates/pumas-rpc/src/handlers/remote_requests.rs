@@ -22,6 +22,7 @@ use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
+use pumas_library::access::OperationName;
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{PriceCap, PriceUnit, RequestErrorCode};
 use pumas_library::remote_providers::cost::{upper_bound, Quote, Used};
@@ -48,6 +49,8 @@ pub(crate) const NO_RETRY: &str = "x-should-retry";
 pub(super) struct RemoteRequest<'a> {
     pub(super) caller: &'a Caller,
     pub(super) endpoint: OpenAiGatewayEndpoint,
+    /// The names its use is granted by.
+    pub(super) operation: &'a [OperationName],
     pub(super) body: Value,
     pub(super) disconnect: Option<RequestDisconnect>,
     /// The typed operations take text alone: what else an answer holds, such
@@ -73,9 +76,9 @@ impl Reply {
 
 /// Why there is no answer.
 #[derive(Debug)]
-pub(super) struct Refusal {
-    pub(super) code: ErrorCode,
-    pub(super) message: String,
+pub(crate) struct Refusal {
+    pub(crate) code: ErrorCode,
+    pub(crate) message: String,
     retry_at: Option<DateTime<Utc>>,
     /// The provider had the request.
     pub(super) sent: bool,
@@ -168,6 +171,7 @@ pub(super) async fn answer(
     let RemoteRequest {
         caller,
         endpoint,
+        operation,
         body,
         disconnect,
         only_text,
@@ -183,8 +187,8 @@ pub(super) async fn answer(
         .split_model_id(&facts.id)
         .ok_or_else(|| unavailable("its provider is not there any more".into()))?;
     // With scheduling on, one may wait for the provider or for money.
-    let may_wait = state.request_scheduler.schedules_cloud(caller);
-    if let Some(refusal) = unavailable_now(model, caller, may_wait) {
+    let scheduler = &state.request_scheduler;
+    if let Some(refusal) = unavailable_now(model, caller, scheduler.schedules_cloud(caller)) {
         return Err(refusal);
     }
     let serves = |endpoint: &GatewayEndpointKey| {
@@ -232,14 +236,16 @@ pub(super) async fn answer(
         mut lifetime,
         ready,
         quote,
+        body,
     } = loop {
         let latest = again.as_ref().unwrap_or(model);
-        let turn = state
-            .request_scheduler
-            .cloud_turn(state, caller, latest, money.take());
-        if turn.await? {
+        let turn = scheduler.cloud_turn(state, caller, latest, operation, money.take());
+        let waited = turn.await?;
+        // The owner can turn scheduling off at any time.
+        let may_wait = scheduler.schedules_cloud(caller);
+        if waited || again.is_some() {
             // What allowed it may have changed: its price, a grant, the provider.
-            let fresh = still_allowed(state, caller, &facts.id)?;
+            let fresh = still_allowed(state, caller, &facts.id, operation)?;
             let refusal = unavailable_now(&fresh, caller, may_wait);
             let closed = fresh.unavailable().is_some();
             again = Some(fresh);
@@ -253,7 +259,11 @@ pub(super) async fn answer(
         let model = again.as_ref().unwrap_or(model);
         // From before the attempt, so that no change is missed.
         let spending = state.api.usage_ledger().ok();
-        let spending = spending.map(|ledger| ledger.subscribe_spending());
+        let spending = spending.map(|ledger| {
+            let mut changes = ledger.subscribe_spending();
+            let count = *changes.borrow_and_update();
+            (count, changes)
+        });
         let sending = Sending {
             state,
             caller,
@@ -265,7 +275,13 @@ pub(super) async fn answer(
             currency: &manifest.remote.currency,
             no_limit,
         };
-        match sending.prepare(&mut call.body, disconnect.clone()).await {
+        // Each try starts from what the client sent. A cap or a control that the
+        // last one wrote is not the client's.
+        let body = match may_wait {
+            true => call.body.clone(),
+            false => std::mem::take(&mut call.body),
+        };
+        match sending.prepare(body, disconnect.clone()).await {
             Ok(prepared) => break prepared,
             Err(NotSent::Refused(refusal)) => return Err(refusal),
             Err(NotSent::MoneyHeld(refusal)) => match spending.filter(|_| may_wait) {
@@ -274,8 +290,9 @@ pub(super) async fn answer(
             },
         }
     };
+    scheduler.sent_to_cloud(&record);
 
-    let body = serde_json::to_vec(&call.body)
+    let body = serde_json::to_vec(&body)
         .map_err(|_| Refusal::new(ErrorCode::InvalidRequest, "the request cannot be written"))?;
     let mut meter = Meter {
         record: record.clone(),
@@ -415,7 +432,7 @@ pub(super) async fn answer(
 
 /// Why the provider cannot be asked now. That it wants to be left alone for a
 /// while is none for a request that may wait.
-fn unavailable_now(
+pub(crate) fn unavailable_now(
     model: &DiscoveredRemoteModel,
     caller: &Caller,
     may_wait: bool,
@@ -437,13 +454,14 @@ fn still_allowed(
     state: &AppState,
     caller: &Caller,
     id: &str,
+    operation: &[OperationName],
 ) -> Result<DiscoveredRemoteModel, Refusal> {
     let unavailable = |reason: &str| Refusal::new(ErrorCode::CapabilityUnavailable, reason);
     let model = state.remote_providers.model(id);
     let model = model.ok_or_else(|| unavailable(remote_models::GONE))?;
     let policy = state.api.access_policy();
     let policy = policy.map_err(|_| unavailable("who may use it cannot be read now"))?;
-    match remote_models::denied(state, &model, &policy, caller, &[]) {
+    match remote_models::denied(state, &model, &policy, caller, operation) {
         Some(denial) => {
             let reason = caller.told(denial).reason;
             Err(Refusal::new(ErrorCode::AccessDenied, reason))
@@ -457,6 +475,8 @@ struct Prepared {
     lifetime: GenerationTransport,
     ready: ProviderCall,
     quote: Option<Quote>,
+    /// What is sent.
+    body: Map<String, Value>,
 }
 
 enum NotSent {
@@ -489,7 +509,7 @@ impl Sending<'_> {
     /// Take a place among the generations, and reserve the most it can cost.
     async fn prepare(
         &self,
-        body: &mut Map<String, Value>,
+        mut body: Map<String, Value>,
         disconnect: Option<RequestDisconnect>,
     ) -> Result<Prepared, NotSent> {
         let Self {
@@ -529,14 +549,14 @@ impl Sending<'_> {
             })
         })?;
         for (field, value) in ready.data_controls() {
-            *at(body, field).map_err(invalid)? = value.clone();
+            *at(&mut body, field).map_err(invalid)? = value.clone();
         }
 
         let pricing = facts.pricing.as_ref();
-        let shape = self.most.shape(facts, remote::text_bytes(body));
+        let shape = self.most.shape(facts, remote::text_bytes(&body));
         let quote = Quote::new(pricing, &shape, Utc::now());
         if let (Some(cap), Some(quote)) = (self.price_cap, &quote) {
-            cap_prices(body, cap, quote).map_err(invalid)?;
+            cap_prices(&mut body, cap, quote).map_err(invalid)?;
         }
         let bound = upper_bound(
             quote.as_ref(),
@@ -550,6 +570,7 @@ impl Sending<'_> {
                 lifetime,
                 ready,
                 quote,
+                body,
             }),
             Err(refusal) => {
                 let (too_long, only_held) = (refusal.too_long, refusal.only_held);

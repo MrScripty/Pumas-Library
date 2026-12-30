@@ -195,6 +195,11 @@ impl Slot {
         *self.state().stays_until.get_or_insert(at_most)
     }
 
+    /// What the request has, or had, a turn as.
+    pub(super) fn turn(&self) -> Option<RequestId> {
+        self.state().turn.as_ref().map(|turn| turn.id)
+    }
+
     pub(super) fn has_waited(&self) -> bool {
         self.state().waited.is_some()
     }

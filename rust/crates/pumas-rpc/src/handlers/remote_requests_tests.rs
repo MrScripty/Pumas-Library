@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::handlers::remote_models::tests::{cases, Case, End, ModelAnswer, Pumas, KEY};
-use pumas_library::access::{ModelSelector, Principal};
+use pumas_library::access::{GrantRequest, ModelSelector, Principal};
 use pumas_library::remote_providers::{CredentialChange, RemoteProviderChange};
 use pumas_library::usage::{Outcome, UsageReport, UsageReportQuery};
 use std::time::Duration;
@@ -1520,7 +1520,8 @@ impl Pumas {
 #[tokio::test]
 async fn a_request_waits_until_the_provider_can_be_asked_again() {
     let pumas = scheduled(|_| ()).await;
-    pumas.api.answers_with(asked_to_wait("2"));
+    pumas.api.answers_with(asked_to_wait("4"));
+    let asked = std::time::Instant::now();
     let (status, body) = pumas.ask(chat(&pumas.id)).await;
     assert_eq!(status, 429, "what was sent is not sent again: {body}");
     assert_eq!(pumas.api.posted().len(), 1);
@@ -1541,6 +1542,10 @@ async fn a_request_waits_until_the_provider_can_be_asked_again() {
     let waited = patient.headers()["x-pumas-waited-ms"].to_str().unwrap();
     assert!(waited.parse::<u64>().unwrap() > 500, "{waited}");
     assert_eq!(pumas.api.posted().len(), 1);
+    assert!(
+        asked.elapsed() >= Duration::from_secs(4),
+        "not before the time that the provider gave"
+    );
 
     // Nobody waits for longer than a request may.
     pumas.api.answers_with(asked_to_wait("3000"));
@@ -1592,6 +1597,101 @@ async fn a_request_waits_while_running_ones_hold_the_money() {
 }
 
 #[tokio::test]
+async fn turning_scheduling_off_ends_a_wait_for_money() {
+    let pumas = scheduled(|_| ()).await;
+    let limit = |amount: String| json!({"limit": {"unit": "usd", "amount": amount}});
+    pumas.set_budget(limit("100".into())).await;
+    pumas.api.answers_with(hangs());
+    let streamed = with(chat(&pumas.id), "stream", json!(true));
+    let _running = pumas.request(None, &[], CHAT, Some(streamed)).await;
+    pumas.api.posted();
+    let budget = pumas.budget().await;
+    let most: f64 = budget.reserved.parse().unwrap();
+    let room = limit(format!("{:.9}", most * 1.5));
+    pumas
+        .set_budget(with(room, "id", json!(budget.budget.id)))
+        .await;
+    let asked = pumas.ask(chat(&pumas.id));
+    let off = async {
+        pumas.until_waiting(1).await;
+        pumas
+            .state
+            .request_scheduler
+            .set(Some(false), None)
+            .unwrap();
+    };
+    let both = async { tokio::join!(asked, off) };
+    let both = tokio::time::timeout(Duration::from_secs(20), both).await;
+    let ((status, _), ()) = both.expect("it does not try on and on");
+    assert_eq!(status, 503);
+    let (status, body) = pumas.ask(chat(&pumas.id)).await;
+    assert_eq!(status, 402, "off, the ledger refuses at once: {body}");
+    assert!(pumas.api.posted().is_empty());
+}
+
+/// The price rises while the request waits for money. Then the new price is its
+/// cap, unless the client set a lower one itself.
+#[tokio::test]
+async fn a_price_that_rises_during_the_wait_is_the_cap_that_is_sent() {
+    let case = case("openrouter");
+    let pumas = Pumas::granted(&case).await;
+    pumas.state.request_scheduler.set(Some(true), None).unwrap();
+    pumas
+        .set_budget(json!({"limit": {"unit": "usd", "amount": "100"}}))
+        .await;
+    let mut silent = streamed("openrouter");
+    silent.pieces.truncate(1);
+    silent.end = End::Hangs;
+    pumas.api.answers_with(silent);
+    let streamed = with(chat(&pumas.id), "stream", json!(true));
+    let _running = pumas.request(None, &[], CHAT, Some(streamed)).await;
+    let budget = pumas.budget().await;
+    let most: f64 = budget.reserved.parse().unwrap();
+    let limit = |amount: f64| {
+        json!({"id": budget.budget.id, "limit": {"unit": "usd",
+            "amount": format!("{amount:.9}")}})
+    };
+    pumas.set_budget(limit(most * 1.5)).await;
+    pumas.api.posted();
+    pumas.api.answers_with(answered("openrouter"));
+
+    let lower = json!({"max_price": {"prompt": 1.0}});
+    let asked = async {
+        tokio::join!(
+            pumas.ask(chat(&pumas.id)),
+            pumas.ask(with(chat(&pumas.id), "provider", lower))
+        )
+    };
+    let rises = async {
+        let waiting = pumas.until_waiting(2).await;
+        assert!(waiting[0].reason.contains("budget"), "{waiting:?}");
+        let own = json!({"provider_id": "openrouter", "owner_prices": {case.model: {
+            "mode": "override", "prices": [{"unit": "input_token", "amount": "6"},
+                {"unit": "output_token", "amount": "12"}]}}});
+        let answer = super::super::remote_providers::set_remote_provider(&pumas.state, &own);
+        assert_eq!(answer.await.unwrap()["success"], true);
+        pumas.set_budget(limit(100.0)).await;
+    };
+    let both = async { tokio::join!(asked, rises) };
+    let both = tokio::time::timeout(Duration::from_secs(30), both).await;
+    let ((one, other), ()) = both.expect("the money comes free");
+    assert_eq!((one.0, other.0), (200, 200), "{one:?} {other:?}");
+    let posted = pumas.api.posted();
+    let sent = |field: &str| {
+        let cap = |posted: &crate::handlers::remote_models::tests::Posted| {
+            posted.body["provider"]["max_price"][field]
+                .as_f64()
+                .unwrap()
+        };
+        let mut caps: Vec<_> = posted.iter().map(cap).collect();
+        caps.sort_by(f64::total_cmp);
+        caps
+    };
+    assert_eq!(sent("prompt"), [1.0, 6.0]);
+    assert_eq!(sent("completion"), [12.0, 12.0]);
+}
+
+#[tokio::test]
 async fn the_owners_limit_for_a_provider_holds_for_everyone() {
     let pumas = scheduled(limited_to_one).await;
     pumas.api.answers_with(hangs());
@@ -1621,7 +1721,7 @@ async fn the_owners_limit_for_a_provider_holds_for_everyone() {
     let record = RequestRecord::begin(&ledger, start);
     let shared = Caller::from(shared).with_record(record);
     let turn = scheduler
-        .cloud_turn(&pumas.state, &shared, &model, None)
+        .cloud_turn(&pumas.state, &shared, &model, &[], None)
         .await;
     assert_eq!(turn.unwrap_err().code, ErrorCode::RateLimited);
     assert!(queue().waiting.is_empty());
@@ -1638,10 +1738,127 @@ async fn the_owners_limit_for_a_provider_holds_for_everyone() {
     // Off, the limit does not apply.
     scheduler.set(Some(false), None).unwrap();
     assert!(scheduler
-        .cloud_turn(&pumas.state, &shared, &model, None)
+        .cloud_turn(&pumas.state, &shared, &model, &[], None)
         .await
         .is_ok());
     assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 200);
+}
+
+/// The settings are saved under a lock that asking for a turn takes too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_can_change_the_settings_while_requests_arrive() {
+    let pumas = scheduled(|_| ()).await;
+    let model = pumas.state.remote_providers.model(&pumas.id).unwrap();
+    let ledger = pumas.state.api.usage_ledger().unwrap();
+    let (state, runtime) = (pumas.state.clone(), tokio::runtime::Handle::current());
+    let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (done, both_done) = std::sync::mpsc::channel();
+    // Threads of their own: a runtime would wait for ones that hang.
+    let (scheduler, told, ends) = (state.request_scheduler.clone(), done.clone(), over.clone());
+    std::thread::spawn(move || {
+        for round in 0..100 {
+            scheduler.set(Some(round % 2 == 0), None).unwrap();
+        }
+        ends.store(true, std::sync::atomic::Ordering::Relaxed);
+        told.send(()).unwrap();
+    });
+    std::thread::spawn(move || {
+        let shared = Principal::Plugin("community-tokens".into());
+        let start = pumas_library::usage::RequestStart::new(CHAT, shared.clone());
+        let shared = Caller::from(shared).with_record(RequestRecord::begin(&ledger, start));
+        while !over.load(std::sync::atomic::Ordering::Relaxed) {
+            let scheduler = &state.request_scheduler;
+            let turn = scheduler.cloud_turn(&state, &shared, &model, &[], None);
+            assert!(!runtime.block_on(turn).unwrap());
+        }
+        done.send(()).unwrap();
+    });
+    for _ in 0..2 {
+        let ends = both_done.recv_timeout(Duration::from_secs(60));
+        ends.expect("neither waits for the other");
+    }
+}
+
+#[tokio::test]
+async fn a_connectors_call_learns_that_a_pause_is_over() {
+    let pumas = scheduled(|_| ()).await;
+    pumas.api.answers_with(asked_to_wait("300"));
+    assert_eq!(pumas.ask(chat(&pumas.id)).await.0, 429);
+    // One that asks while the pause lasts tells the scheduler of it.
+    let hasty = [("x-pumas-max-wait", "0")];
+    let hasty = pumas.request(None, &hasty, CHAT, Some(chat(&pumas.id)));
+    assert_eq!(hasty.await.status(), 429);
+    let scheduler = &pumas.state.request_scheduler;
+    assert!(scheduler.owners_queue().providers[0].closed_ms.is_some());
+    let new_key = RemoteProviderChange {
+        credential: Some(CredentialChange::Save(KEY.into())),
+        ..Default::default()
+    };
+    let providers = &pumas.state.remote_providers;
+    providers.set("openai", new_key).await.unwrap();
+    let model = providers.model(&pumas.id).unwrap();
+    let ledger = pumas.state.api.usage_ledger().unwrap();
+    let shared = Principal::Plugin("community-tokens".into());
+    let start = pumas_library::usage::RequestStart::new(CHAT, shared.clone());
+    let shared = Caller::from(shared).with_record(RequestRecord::begin(&ledger, start));
+    let turn = scheduler.cloud_turn(&pumas.state, &shared, &model, &[], None);
+    assert!(!turn.await.unwrap());
+}
+
+/// How much is asked of a provider, and how many others wait, is the owner's to
+/// know.
+#[tokio::test]
+async fn a_key_is_told_of_its_own_waiting_requests_alone() {
+    let pumas = scheduled(limited_to_one).await;
+    pumas.api.answers_with(hangs());
+    let streamed = with(chat(&pumas.id), "stream", json!(true));
+    let _running = pumas.request(None, &[], CHAT, Some(streamed)).await;
+    let policy = pumas.state.api.access_policy().unwrap();
+    let issued = policy.create_endpoint_key("Laptop", None).await.unwrap();
+    let principal = Principal::EndpointKey(issued.record.id.clone());
+    pumas.grant(principal.clone(), ModelSelector::AllRemote {});
+    let limit = json!({"unit": "requests", "amount": 5});
+    pumas
+        .set_budget(json!({"principal": principal.to_string(), "limit": limit}))
+        .await;
+    let waiting = async |caller: Caller| {
+        let named = json!({"model": pumas.id});
+        let response = crate::request_scheduler::handle_preview(
+            axum::extract::State(pumas.state.clone()),
+            caller,
+            Ok(Json(serde_json::from_value(named).unwrap())),
+        );
+        let answer = read(response.await).await;
+        serde_json::from_str::<Value>(&answer).unwrap()["waiting"].clone()
+    };
+    let laptop = || Caller::from(principal.clone());
+    let owners = pumas.ask(chat(&pumas.id));
+    let looks = async {
+        pumas.until_waiting(1).await;
+        assert_eq!(waiting(Caller::owner()).await, 1);
+        assert_eq!(waiting(laptop()).await, 0);
+        let its_own = pumas.send(Some(issued.key.expose()), CHAT, Some(chat(&pumas.id)));
+        let look = async {
+            pumas.until_waiting(2).await;
+            assert_eq!(waiting(Caller::owner()).await, 2);
+            assert_eq!(waiting(laptop()).await, 1);
+            let state = axum::extract::State(pumas.state.clone());
+            let queue = crate::request_scheduler::handle_status(state, laptop()).await;
+            let queue: Value = serde_json::from_str(&read(queue).await).unwrap();
+            let waiting = queue["waiting"].as_array().unwrap();
+            assert_eq!(waiting.len(), 1, "{queue}");
+            assert_eq!(
+                waiting[0]["reason"],
+                "requests run at openai, as many as may"
+            );
+            let scheduler = &pumas.state.request_scheduler;
+            scheduler.set(Some(false), None).unwrap();
+        };
+        tokio::join!(its_own, look)
+    };
+    let both = async { tokio::join!(owners, looks) };
+    let both = tokio::time::timeout(Duration::from_secs(30), both).await;
+    both.expect("turning it off ends the wait");
 }
 
 /// Sending again could cost money twice, and only the provider can say that it
@@ -1703,6 +1920,13 @@ async fn a_budget_that_the_owner_lowers_during_the_wait_counts() {
 
 #[tokio::test]
 async fn permission_that_is_taken_away_ends_the_wait_for_a_provider() {
+    for leaves_another in [false, true] {
+        permission_taken_away(leaves_another).await;
+    }
+}
+
+/// `leaves_another`: to do something else with the same model.
+async fn permission_taken_away(leaves_another: bool) {
     let pumas = scheduled(limited_to_one).await;
     pumas.api.answers_with(hangs());
     let streamed = with(chat(&pumas.id), "stream", json!(true));
@@ -1720,9 +1944,21 @@ async fn permission_that_is_taken_away_ends_the_wait_for_a_provider() {
     let asked = pumas.send(Some(key), CHAT, Some(chat(&pumas.id)));
     let revoke = async {
         pumas.until_waiting(1).await;
-        policy.remove_grant(&grant).unwrap();
+        match leaves_another {
+            // It takes the place of the grant.
+            true => {
+                let other = OperationName::parse("text_embedding").unwrap();
+                let grant = GrantRequest::new(principal.clone(), ModelSelector::AllRemote {});
+                policy.set_grant(grant.with_operations([other])).unwrap();
+            }
+            false => {
+                policy.remove_grant(&grant).unwrap();
+            }
+        }
     };
-    let ((status, body), ()) = tokio::join!(asked, revoke);
+    let both = async { tokio::join!(asked, revoke) };
+    let both = tokio::time::timeout(Duration::from_secs(20), both).await;
+    let ((status, body), ()) = both.expect("it does not wait on");
     assert_eq!(
         (status, &body["error"]["code"]),
         (403, &json!("access_denied"))
@@ -1849,5 +2085,5 @@ async fn a_preview_tells_the_cost_and_the_wait_of_a_cloud_model() {
     pumas.api.answers_with(asked_to_wait("90"));
     pumas.ask(chat(&pumas.id)).await;
     let closed = preview(json!({})).await["cloud"]["closed_ms"].as_u64();
-    assert!((80_000..=90_000).contains(&closed.unwrap()), "{closed:?}");
+    assert!((80_000..=91_000).contains(&closed.unwrap()), "{closed:?}");
 }

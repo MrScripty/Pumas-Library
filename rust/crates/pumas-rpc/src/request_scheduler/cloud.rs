@@ -8,8 +8,10 @@ use super::{
 use crate::access::Caller;
 use crate::contract::model_operations::ErrorCode;
 use crate::handlers::remote_models;
+use crate::request_record::RequestRecord;
 use crate::server::AppState;
 use chrono::{DateTime, Utc};
+use pumas_library::access::OperationName;
 use pumas_library::remote_providers::DiscoveredRemoteModel;
 use pumas_scheduler::{
     CloudRequest, CloudTurn, Decision, Millis, Priority, RequestId, ServingKey, Who,
@@ -33,13 +35,18 @@ fn closed_until(model: &DiscoveredRemoteModel) -> Option<DateTime<Utc>> {
 }
 
 /// Why the caller may no longer use the model, once that is so.
-async fn loses_access(state: &AppState, caller: &Caller, model: &DiscoveredRemoteModel) -> String {
+async fn loses_access(
+    state: &AppState,
+    caller: &Caller,
+    model: &DiscoveredRemoteModel,
+    operation: &[OperationName],
+) -> String {
     let Ok(policy) = state.api.access_policy() else {
         return std::future::pending().await;
     };
     let mut changes = policy.subscribe();
     loop {
-        if let Some(denial) = remote_models::denied(state, model, &policy, caller, &[]) {
+        if let Some(denial) = remote_models::denied(state, model, &policy, caller, operation) {
             return caller.told(denial).reason;
         }
         if changes.changed().await.is_err() {
@@ -97,14 +104,16 @@ impl RequestScheduler {
 
     /// Wait until the request may go to the model's provider, and count it there
     /// until it ends. `money` changes when a budget may have room again, for a
-    /// request that waits for that. Whether it waited, so that what allowed it
-    /// has to be looked at again.
+    /// request that waits for that, and comes with its count from before the
+    /// request found too little. Whether it waited, so that what allowed it has
+    /// to be looked at again.
     pub(crate) async fn cloud_turn(
         &self,
         state: &AppState,
         caller: &Caller,
         model: &DiscoveredRemoteModel,
-        money: Option<watch::Receiver<u64>>,
+        operation: &[OperationName],
+        money: Option<(u64, watch::Receiver<u64>)>,
     ) -> Result<bool, ScheduleRefusal> {
         let Some(record) = caller.open_record() else {
             return Ok(false);
@@ -112,13 +121,17 @@ impl RequestScheduler {
         let slot = record.slot();
         let key = ServingKey::new(&model.entry.model.id, &model.provider_id);
         let now = self.now();
-        let (Some(who), Some(hints), true) =
-            (who(caller), slot.hints(), self.schedules_cloud(caller))
-        else {
-            let runs = self.core().rules.run_in_cloud(now, &key, self.is_on());
-            return match runs {
+        // `is_on` takes the lock of the settings, which is taken before that of
+        // the core wherever both are held. So it is asked before this.
+        let goes_now = |keeps_limit: bool| {
+            let runs = {
+                let mut core = self.core();
+                core.look_at_provider(now, model);
+                core.rules.run_in_cloud(now, &key, keeps_limit)
+            };
+            match runs {
                 Some(id) => {
-                    slot.set_turn(slot::Turn::new(self.clone(), id, key));
+                    slot.set_turn(slot::Turn::new(self.clone(), id, key.clone()));
                     Ok(false)
                 }
                 None => Err(ScheduleRefusal {
@@ -131,7 +144,12 @@ impl RequestScheduler {
                         ),
                     )
                 }),
-            };
+            }
+        };
+        let (Some(who), Some(hints), true) =
+            (who(caller), slot.hints(), self.schedules_cloud(caller))
+        else {
+            return goes_now(self.is_on());
         };
         let policy = state.api.access_policy().ok();
         let refuse = |waited, refusal: ScheduleRefusal| {
@@ -157,13 +175,18 @@ impl RequestScheduler {
             arrived,
             from_network: hints.from_network,
             priority,
-            needs_money: money.is_some(),
+            money: money.as_ref().map(|(count, _)| *count),
+            former: slot.turn(),
         };
         let (answer, answered) = oneshot::channel();
         let entered = {
             let mut core = self.core();
             if core.closed {
                 Err(quitting())
+            } else if core.may_load.is_none() {
+                // The owner turned it off since this began.
+                drop(core);
+                return goes_now(false);
             } else {
                 core.look_at_provider(now, model);
                 match core.rules.arrive_for_cloud(now, request) {
@@ -212,8 +235,8 @@ impl RequestScheduler {
             answer = answered => answer.unwrap_or(Answer::Cancelled(QUITTING)),
             () = state.shutdown_request.clone().requested() => Answer::Cancelled(QUITTING),
             () = gone => Answer::Cancelled("the caller left while the request waited"),
-            reason = loses_access(state, caller, model) => Answer::Denied(reason),
-            reason = self.watch_cloud(state, caller, model, id, money) => {
+            reason = loses_access(state, caller, model, operation) => Answer::Denied(reason),
+            reason = self.watch_cloud(state, caller, model, id, money.map(|(_, money)| money)) => {
                 return refuse(
                     Some(self.now().saturating_sub(arrived)),
                     ScheduleRefusal::new(ErrorCode::CapabilityUnavailable, reason),
@@ -273,11 +296,11 @@ impl RequestScheduler {
             let freed = async {
                 if let Some(money) = &mut money {
                     if money.changed().await.is_ok() {
-                        return;
+                        return *money.borrow();
                     }
                 }
                 // Nothing comes free without a ledger. The wait still ends.
-                std::future::pending::<()>().await
+                std::future::pending().await
             };
             let changed = async {
                 if changes.changed().await.is_err() {
@@ -285,9 +308,9 @@ impl RequestScheduler {
                 }
             };
             let (freed, changed) = tokio::select! {
-                () = due => (false, false),
-                () = freed => (true, false),
-                () = changed => (false, true),
+                () = due => (None, false),
+                count = freed => (Some(count), false),
+                () = changed => (None, true),
             };
             let latest = changed.then(|| state.remote_providers.model(&model.entry.model.id));
             if let Some(latest) = &latest {
@@ -304,18 +327,36 @@ impl RequestScheduler {
             if let Some(latest) = latest.flatten() {
                 core.look_at_provider(now, &latest);
             }
-            if freed {
-                core.rules.money_changed(id);
+            if let Some(count) = freed {
+                core.rules.money_changed(count);
             }
             core.cloud_goes_on(now);
         }
     }
 
-    /// How many requests wait for a provider.
-    pub(super) fn waiting_at(&self, provider: &str) -> u32 {
-        let status = self.core().rules.status(self.now());
-        let waiting = status.waiting.iter();
-        waiting.filter(|wait| wait.key.profile == provider).count() as u32
+    /// The request has all it needs and goes to its provider. The next one can
+    /// try for what is left of the money.
+    pub(crate) fn sent_to_cloud(&self, record: &RequestRecord) {
+        if let Some(id) = record.slot().turn() {
+            let now = self.now();
+            let mut core = self.core();
+            core.rules.sent(now, id);
+            core.cloud_goes_on(now);
+        }
+    }
+
+    /// How many requests wait for a provider, as far as the caller may know: how
+    /// many others wait is for the owner.
+    pub(super) fn waiting_at(&self, provider: &str, caller: &Caller) -> u32 {
+        let its_own = who(caller);
+        let core = self.core();
+        let status = core.rules.status(self.now());
+        let waiting = status.waiting.iter().filter(|wait| {
+            let waiter = core.cloud_waiters.get(&wait.id);
+            wait.key.profile == provider
+                && waiter.is_some_and(|it| caller.is_owner() || its_own.as_ref() == Some(&it.who))
+        });
+        waiting.count() as u32
     }
 
     /// How long a provider asked to be left alone, for a preview.

@@ -815,7 +815,10 @@ impl RequestScheduler {
                             left.div_ceil(1000)
                         ),
                         WaitingFor::ProviderLimit { provider, limit } => {
-                            format!("{limit} requests run at {provider}, as many as may")
+                            // How much is asked of it is the owner's to know.
+                            let limit = caller.is_owner().then(|| format!("{limit} "));
+                            let limit = limit.unwrap_or_default();
+                            format!("{limit}requests run at {provider}, as many as may")
                         }
                         WaitingFor::Money => {
                             "running requests hold what is left of a budget".to_owned()

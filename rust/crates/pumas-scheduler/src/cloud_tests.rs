@@ -21,7 +21,8 @@ fn cloud(caller: &Caller, provider: &str, arrived: Millis) -> CloudRequest {
         arrived,
         from_network: false,
         priority: Priority::Normal,
-        needs_money: false,
+        money: None,
+        former: None,
     }
 }
 
@@ -172,13 +173,13 @@ fn a_request_that_would_wait_in_vain_is_refused_at_once() {
 fn a_request_waits_for_money_without_holding_up_others() {
     let mut scheduler = limited(1);
     let poor = CloudRequest {
-        needs_money: true,
+        money: Some(0),
         ..cloud(&owner(), "alpha", 0)
     };
     let waiting = waits(scheduler.arrive_for_cloud(0, poor.clone()).unwrap());
     assert_eq!(waiting_for(&scheduler, 0), [WaitingFor::Money]);
     let other = runs(ask(&mut scheduler, SECOND, &owner()));
-    scheduler.money_changed(waiting);
+    scheduler.money_changed(1);
     assert!(
         go(&mut scheduler, SECOND).is_empty(),
         "the limit still holds"
@@ -186,8 +187,13 @@ fn a_request_waits_for_money_without_holding_up_others() {
     scheduler.leave(SECOND, other);
     assert_eq!(go(&mut scheduler, SECOND), [waiting]);
     // It was not enough: it waits again, and no longer than in all it may.
-    scheduler.leave(MINUTE, waiting);
-    let again = waits(scheduler.arrive_for_cloud(MINUTE, poor).unwrap());
+    let still_poor = CloudRequest {
+        money: Some(1),
+        former: Some(waiting),
+        ..poor
+    };
+    let again = waits(scheduler.arrive_for_cloud(MINUTE, still_poor).unwrap());
+    assert_eq!(scheduler.status(MINUTE).providers, []);
     assert_eq!(scheduler.cloud_wakes_at(MINUTE, again), Some(10 * MINUTE));
     let ended = scheduler.decide_cloud(10 * MINUTE);
     let [Decision::Refuse(id, refusal)] = &ended[..] else {
@@ -230,6 +236,111 @@ fn local_and_cloud_requests_share_the_places() {
     assert_eq!(full.code, RefusalCode::QueueFull);
     scheduler.leave(0, first);
     waits(scheduler.arrive_for_cloud(0, request).unwrap());
+}
+
+fn poor(caller: &Caller, arrived: Millis, count: u64) -> CloudRequest {
+    CloudRequest {
+        money: Some(count),
+        ..cloud(caller, "alpha", arrived)
+    }
+}
+
+/// Those who came meanwhile took all places, and it waited already.
+#[test]
+fn who_tried_in_vain_after_a_wait_keeps_its_place() {
+    let mut scheduler = Scheduler::new(settings());
+    let laptop = key("laptop");
+    let first = waits(scheduler.arrive_for_cloud(0, poor(&laptop, 0, 0)).unwrap());
+    scheduler.money_changed(1);
+    assert_eq!(go(&mut scheduler, SECOND), [first]);
+    let full = loop {
+        match scheduler.arrive_for_cloud(SECOND, poor(&laptop, SECOND, 1)) {
+            Ok(turn) => waits(turn),
+            Err(refusal) => break refusal,
+        };
+    };
+    assert_eq!(full.code, RefusalCode::QueueFull);
+    let again = CloudRequest {
+        former: Some(first),
+        ..poor(&laptop, 0, 1)
+    };
+    let again = waits(scheduler.arrive_for_cloud(SECOND, again).unwrap());
+    scheduler.money_changed(2);
+    assert_eq!(go(&mut scheduler, SECOND), [again], "it came first");
+    // One that went without a wait has no place to keep.
+    scheduler.leave(SECOND, again);
+    let elsewhere = cloud(&owner(), "beta", SECOND);
+    let went = runs(scheduler.arrive_for_cloud(SECOND, elsewhere).unwrap());
+    let new = CloudRequest {
+        former: Some(went),
+        ..poor(&laptop, SECOND, 2)
+    };
+    let full = scheduler.arrive_for_cloud(SECOND, new).unwrap_err();
+    assert_eq!(full.code, RefusalCode::QueueFull);
+}
+
+/// Only one tries at a time, or the fastest would get the money.
+#[test]
+fn money_that_comes_free_is_offered_in_the_order_of_turns() {
+    let mut scheduler = Scheduler::new(settings());
+    let arrives = |scheduler: &mut Scheduler, arrived, priority| {
+        let request = CloudRequest {
+            priority,
+            ..poor(&owner(), arrived, 0)
+        };
+        waits(scheduler.arrive_for_cloud(arrived, request).unwrap())
+    };
+    let background = arrives(&mut scheduler, 0, Priority::Background);
+    let normal = arrives(&mut scheduler, 1, Priority::Normal);
+    let urgent = arrives(&mut scheduler, 2, Priority::Interactive);
+    scheduler.money_changed(1);
+    assert_eq!(go(&mut scheduler, 3), [urgent]);
+    assert_eq!(go(&mut scheduler, 3), [], "one at a time");
+    // Not enough for that one, but for the next.
+    let again = CloudRequest {
+        priority: Priority::Interactive,
+        former: Some(urgent),
+        ..poor(&owner(), 2, 1)
+    };
+    let urgent = waits(scheduler.arrive_for_cloud(4, again).unwrap());
+    assert_eq!(go(&mut scheduler, 4), [normal]);
+    scheduler.sent(5, normal);
+    assert_eq!(go(&mut scheduler, 5), [background]);
+    // It leaves instead. Nobody tries twice for the same change.
+    scheduler.leave(6, background);
+    assert_eq!(go(&mut scheduler, 6), []);
+    scheduler.money_changed(2);
+    assert_eq!(go(&mut scheduler, 7), [urgent]);
+}
+
+/// A try in vain is no turn: neither for its caller nor for those it passed.
+#[test]
+fn only_a_request_that_is_sent_had_its_turn() {
+    let mut scheduler = Scheduler::new(settings());
+    let (one, two) = (key("one"), key("two"));
+    let first = waits(scheduler.arrive_for_cloud(0, poor(&one, 0, 0)).unwrap());
+    let second = waits(scheduler.arrive_for_cloud(1, poor(&two, 1, 0)).unwrap());
+    scheduler.money_changed(1);
+    assert_eq!(go(&mut scheduler, 2), [first]);
+    let again = CloudRequest {
+        former: Some(first),
+        ..poor(&one, 0, 1)
+    };
+    let first = waits(scheduler.arrive_for_cloud(2, again).unwrap());
+    assert_eq!(go(&mut scheduler, 2), [second]);
+    let again = CloudRequest {
+        former: Some(second),
+        ..poor(&two, 1, 1)
+    };
+    let second = waits(scheduler.arrive_for_cloud(3, again).unwrap());
+    scheduler.money_changed(2);
+    assert_eq!(go(&mut scheduler, 4), [first], "it still came first");
+    scheduler.sent(4, first);
+    let next = waits(scheduler.arrive_for_cloud(5, poor(&one, 0, 2)).unwrap());
+    assert_eq!(go(&mut scheduler, 5), [second]);
+    scheduler.sent(5, second);
+    scheduler.money_changed(3);
+    assert_eq!(go(&mut scheduler, 6), [next]);
 }
 
 #[test]

@@ -57,9 +57,11 @@ pub(super) async fn run(
     let Some(endpoint) = endpoint(request.capability) else {
         return reject(id, ErrorCode::CapabilityUnavailable);
     };
+    let operation = access::capability_names(request.capability);
     let asked = RemoteRequest {
         caller,
         endpoint,
+        operation: &operation,
         body,
         disconnect: disconnect.map(|Extension(signal)| signal),
         only_text: true,

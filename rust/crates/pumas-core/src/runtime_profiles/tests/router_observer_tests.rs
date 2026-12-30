@@ -381,14 +381,7 @@ async fn a_load_with_an_unknown_outcome_settles_once_the_router_tells_it() {
         s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
     };
     let begin = || fixture.owner.begin_router_model_operation(&id, &receipt);
-    let start = crate::models::ServeModelRequest {
-        model_id: "model/a".into(),
-        config: serde_json::from_value(serde_json::json!({
-            "provider": "llama_cpp", "profile_id": id, "device_mode": "cpu",
-            "keep_loaded": true, "model_alias": "quick",
-        }))
-        .unwrap(),
-    };
+    let start = start_of_model_a(&id);
     for (told, loaded) in [("loaded", 1), ("unloaded", 0)] {
         publish(root, response("unloaded"));
         wait_snapshot(&serving, |s| s.served_models.is_empty()).await;
@@ -429,6 +422,108 @@ async fn a_load_with_an_unknown_outcome_settles_once_the_router_tells_it() {
     wait_snapshot(&serving, uncertain).await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
     assert!(begin().is_err());
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+fn start_of_model_a(id: &RuntimeProfileId) -> crate::models::ServeModelRequest {
+    crate::models::ServeModelRequest {
+        model_id: "model/a".into(),
+        config: serde_json::from_value(serde_json::json!({
+            "provider": "llama_cpp", "profile_id": id, "device_mode": "cpu",
+            "keep_loaded": true, "model_alias": "quick",
+        }))
+        .unwrap(),
+    }
+}
+
+/// An answer the router gave before the load says nothing about it, however
+/// late it arrives.
+#[tokio::test]
+async fn an_answer_from_before_a_load_does_not_settle_it() {
+    use crate::models::{ModelServeErrorCode, RouterCatalogState};
+    let fixture = Fixture::new();
+    // The held answer is still awaited when it comes.
+    let liveness = RouterLiveness {
+        lost_after: Duration::from_secs(60),
+        read_budget: Duration::from_secs(30),
+        ..TEST_LIVENESS
+    };
+    let (serving, _library, id, receipt) = start_with(&fixture, None, liveness).await;
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    let root = fixture.root.path();
+    publish(root, response("unloaded"));
+    wait_snapshot(&serving, |s| s.served_models.is_empty()).await;
+    std::fs::write(root.join("hold_answer"), b"").unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !root.join("answer_held").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the observer should read the model list");
+
+    let load = serving.begin_load(&start_of_model_a(&id)).unwrap();
+    publish(root, response("loading"));
+    let begin = || fixture.owner.begin_router_model_operation(&id, &receipt);
+    let mut operation = begin().unwrap();
+    operation.mark_loading("model/a").unwrap();
+    drop((operation, load));
+    std::fs::remove_file(root.join("hold_answer")).unwrap();
+
+    let doubted = wait_snapshot(&serving, |s| {
+        s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
+    })
+    .await;
+    let error = doubted.served_models[0].last_error.as_ref().unwrap();
+    assert_eq!(error.code, ModelServeErrorCode::Unknown);
+    assert!(begin().is_err());
+
+    publish(root, response("loaded"));
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    begin().unwrap().finish().unwrap();
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+/// A start gives the router back before it has ended itself. When the router
+/// tells the outcome in between, the start must not stay unknown.
+#[tokio::test]
+async fn a_load_that_ends_after_the_router_told_its_outcome_settles_too() {
+    use crate::models::ModelServeErrorCode;
+    let fixture = Fixture::new();
+    let (serving, _library, id, receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    let root = fixture.root.path();
+    let begin = || fixture.owner.begin_router_model_operation(&id, &receipt);
+    for told in ["unloaded", "loaded"] {
+        publish(root, response("unloaded"));
+        wait_snapshot(&serving, |s| {
+            let mut rows = s.served_models.iter();
+            rows.all(|row| row.load_state == ServedModelLoadState::Failed)
+        })
+        .await;
+        let load = serving.begin_load(&start_of_model_a(&id)).unwrap();
+        let mut operation = begin().unwrap();
+        operation.mark_loading("model/a").unwrap();
+        publish(root, response(told));
+        drop(operation);
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while begin().is_err() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the router's word should settle its state");
+        drop(load);
+        wait_snapshot(&serving, |s| {
+            let row = &s.served_models[0];
+            let code = row.last_error.as_ref().map(|error| error.code);
+            match told {
+                "loaded" => row.load_state == ServedModelLoadState::Loaded,
+                _ => code == Some(ModelServeErrorCode::ProviderLoadFailed),
+            }
+        })
+        .await;
+    }
     fixture.owner.stop(&id).await.unwrap();
 }
 
@@ -503,17 +598,19 @@ async fn wait_snapshot(
     service: &ServingService,
     predicate: impl Fn(&crate::models::ServingStatusSnapshot) -> bool,
 ) -> crate::models::ServingStatusSnapshot {
-    tokio::time::timeout(Duration::from_secs(12), async {
-        loop {
-            let snapshot = service.status().await.snapshot;
-            if predicate(&snapshot) {
-                return snapshot;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    let until = tokio::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        let snapshot = service.status().await.snapshot;
+        if predicate(&snapshot) {
+            return snapshot;
         }
-    })
-    .await
-    .expect("synthetic router observation should settle")
+        // What it stayed at tells which wait of a test this was, and why.
+        assert!(
+            tokio::time::Instant::now() < until,
+            "synthetic router observation should settle: {snapshot:#?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 async fn setup(
     fixture: &Fixture,

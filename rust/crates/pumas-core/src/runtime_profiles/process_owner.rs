@@ -12,7 +12,9 @@
 //! (see `ManagedChild::spawn_bound_to_thread`).
 
 use super::engine_exit::{EngineExit, OwnedRuntimeFate, OwnedRuntimeLaunch};
-use super::router_model_operation::{OwnedRouterModelOperation, RouterModelState};
+use super::router_model_operation::{
+    OwnedRouterModelOperation, RouterModelState, UnsettledRouterLoad,
+};
 use super::{
     RuntimeProfileLaunchSpec, RuntimeProfileOperationGuard, RuntimeProfileStatusPublisher,
 };
@@ -775,12 +777,28 @@ impl RuntimeProfileProcessOwner {
         .ok_or_else(|| failure("Runtime endpoint listener is not owned by the admitted child"))?
     }
 
+    pub(crate) fn unsettled_router_load(
+        &self,
+        id: &RuntimeProfileId,
+        expected: &OwnedRuntimeProfileObservation,
+    ) -> Result<Option<UnsettledRouterLoad>> {
+        self.with_listener(id, expected, |session| {
+            RouterModelState::unsettled_load(
+                session
+                    .router_models
+                    .as_ref()
+                    .ok_or_else(|| failure("Not an owned router"))?,
+            )
+        })?
+        .ok_or_else(|| failure("Owned router listener unavailable"))?
+    }
+
     /// See `RouterModelState::settle_load`.
     pub(crate) fn settle_router_load(
         &self,
         id: &RuntimeProfileId,
         expected: &OwnedRuntimeProfileObservation,
-        router_told: impl FnOnce(&str) -> bool,
+        load: &UnsettledRouterLoad,
     ) -> Result<bool> {
         self.with_listener(id, expected, |session| {
             RouterModelState::settle_load(
@@ -788,7 +806,7 @@ impl RuntimeProfileProcessOwner {
                     .router_models
                     .as_ref()
                     .ok_or_else(|| failure("Not an owned router"))?,
-                router_told,
+                load,
             )
         })?
         .ok_or_else(|| failure("Owned router listener unavailable"))?

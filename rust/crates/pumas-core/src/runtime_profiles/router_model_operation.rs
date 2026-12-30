@@ -28,6 +28,15 @@ enum ModelOperationState {
     Uncertain,
 }
 
+/// A load whose operation ended without anyone knowing its outcome, when that is
+/// all that is uncertain about the router.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UnsettledRouterLoad {
+    pub(crate) model_id: String,
+    /// Tells it from a later one of the same model.
+    number: u64,
+}
+
 #[derive(Debug)]
 pub(super) struct RouterModelState {
     path: PathBuf,
@@ -36,24 +45,28 @@ pub(super) struct RouterModelState {
     #[cfg(test)]
     command_gate: Option<std::sync::mpsc::Receiver<()>>,
     operation: ModelOperationState,
-    /// While uncertain: the model whose load has no known outcome, when that is
-    /// all that is uncertain.
-    unsettled_load: Option<String>,
+    /// Only while uncertain.
+    unsettled_load: Option<UnsettledRouterLoad>,
+    unsettled_loads: u64,
 }
 
 impl RouterModelState {
-    /// End an uncertainty that is only about the load of one model, now that
-    /// the router has told its state. Whether it is over.
-    pub(super) fn settle_load(
-        models: &Mutex<Self>,
-        router_told: impl FnOnce(&str) -> bool,
-    ) -> Result<bool> {
+    pub(super) fn unsettled_load(models: &Mutex<Self>) -> Result<Option<UnsettledRouterLoad>> {
+        let state = models
+            .lock()
+            .map_err(|_| failure("Router model state poisoned"))?;
+        Ok(state.unsettled_load.clone())
+    }
+
+    /// End the uncertainty about `load`, now that the router has told the state
+    /// of its model. Whether it is over.
+    pub(super) fn settle_load(models: &Mutex<Self>, load: &UnsettledRouterLoad) -> Result<bool> {
         let mut state = models
             .lock()
             .map_err(|_| failure("Router model state poisoned"))?;
         let settled = state.operation == ModelOperationState::Uncertain
             && state.pending.is_none()
-            && state.unsettled_load.as_deref().is_some_and(router_told);
+            && state.unsettled_load.as_ref() == Some(load);
         if settled {
             state.operation = ModelOperationState::Idle;
             state.unsettled_load = None;
@@ -90,6 +103,7 @@ impl RouterModelState {
             command_gate: None,
             operation: ModelOperationState::Idle,
             unsettled_load: None,
+            unsettled_loads: 0,
         })))
     }
 
@@ -443,10 +457,13 @@ impl Drop for OwnedRouterModelOperation {
                 } else {
                     ModelOperationState::Idle
                 };
+                state.unsettled_loads += 1;
+                let number = state.unsettled_loads;
                 state.unsettled_load = self
                     .loading
                     .take()
-                    .filter(|_| self.armed && !self.command_pending);
+                    .filter(|_| self.armed && !self.command_pending)
+                    .map(|model_id| UnsettledRouterLoad { model_id, number });
             }
         }
     }

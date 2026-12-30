@@ -1,4 +1,5 @@
 //! Generation-fenced router projections; observation never settles a load receipt.
+use super::operation::UnknownLoad;
 use super::{bump_snapshot_cursor, ServingService};
 use crate::models::{RouterCatalogState, RouterObservationState, RouterProfileSyncStatus};
 use crate::models::{
@@ -6,7 +7,18 @@ use crate::models::{
     ServingStatusSnapshot,
 };
 use crate::models::{ServedModelStatus, ServingStatusUpdateFeed};
-use crate::runtime_profiles::{OwnedRuntimeProfileObservation, RuntimeProfileProcessOwner};
+use crate::runtime_profiles::{
+    OwnedRuntimeProfileObservation, RuntimeProfileProcessOwner, UnsettledRouterLoad,
+};
+
+/// The loads on a router whose outcome nobody knew at one moment. Only what the
+/// router is asked after that can tell it: an earlier answer may be from before
+/// the load, however late it arrives.
+#[derive(Debug)]
+pub struct UnknownRouterLoads {
+    unsettled: Option<UnsettledRouterLoad>,
+    loads: Vec<UnknownLoad>,
+}
 
 impl ServingService {
     pub(crate) fn publish_router_observation(
@@ -81,17 +93,60 @@ impl ServingService {
         }
     }
 
-    /// The router was heard on a load whose outcome was unknown. `all_settled`:
-    /// nothing else about the router is uncertain.
-    pub(crate) fn settle_unknown_load(
+    /// Look this up before the router is asked for its models, for
+    /// [`Self::settle_unknown_router_loads`]. `owned` is the router's process,
+    /// when Pumas started it.
+    pub(crate) fn unknown_router_loads(
         &self,
         profile_id: &RuntimeProfileId,
-        model_id: &str,
+        owned: Option<(&RuntimeProfileProcessOwner, &OwnedRuntimeProfileObservation)>,
+    ) -> crate::Result<UnknownRouterLoads> {
+        let unsettled = match owned {
+            Some((owner, receipt)) => owner.unsettled_router_load(profile_id, receipt)?,
+            None => None,
+        };
+        let state = self.state.lock().expect("serving state poisoned");
+        Ok(UnknownRouterLoads {
+            unsettled,
+            loads: state.unknown_loads(profile_id),
+        })
+    }
+
+    /// The router was asked after `unknown` was looked up, and `told` says of
+    /// which models its answer tells what became of their loads.
+    pub(crate) fn settle_unknown_router_loads(
+        &self,
+        profile_id: &RuntimeProfileId,
+        owned: Option<(&RuntimeProfileProcessOwner, &OwnedRuntimeProfileObservation)>,
+        unknown: &UnknownRouterLoads,
+        told: impl Fn(&str) -> bool,
+    ) -> crate::Result<()> {
+        let unsettled = unknown.unsettled.as_ref();
+        let nothing_else = match (owned, unsettled.filter(|load| told(&load.model_id))) {
+            (Some((owner, receipt)), Some(load)) => {
+                owner.settle_router_load(profile_id, receipt, load)?
+            }
+            (Some(_), None) => false,
+            (None, _) => true,
+        };
+        let loads = unknown.loads.iter().filter(|load| told(&load.model_id));
+        self.publish_settled_loads(profile_id, loads, nothing_else);
+        Ok(())
+    }
+
+    /// `all_settled`: nothing else about the router is uncertain.
+    fn publish_settled_loads<'a>(
+        &self,
+        profile_id: &RuntimeProfileId,
+        loads: impl Iterator<Item = &'a UnknownLoad>,
         all_settled: bool,
     ) {
         let cursor = {
             let mut state = self.state.lock().expect("serving state poisoned");
-            let mut changed = state.settle_unknown_load(profile_id, model_id);
+            let mut changed = false;
+            for load in loads {
+                changed |= state.settle_unknown_load(load);
+            }
             let profiles = &mut state.snapshot.router_profiles;
             let sync = profiles.iter_mut().find(|sync| {
                 sync.profile_id == *profile_id
@@ -267,9 +322,38 @@ mod tests {
             state.snapshot.router_profiles[0].catalog_state
         };
         // Something else about it is uncertain too.
-        serving.settle_unknown_load(&profile, "a", false);
+        serving.publish_settled_loads(&profile, [].iter(), false);
         assert_eq!(state(), RouterCatalogState::Uncertain);
-        serving.settle_unknown_load(&profile, "a", true);
+        serving.publish_settled_loads(&profile, [].iter(), true);
         assert_eq!(state(), RouterCatalogState::Current);
+    }
+
+    /// Also of a router that Pumas does not run: what it was asked before a load
+    /// ended says nothing about it.
+    #[tokio::test]
+    async fn an_answer_settles_only_the_loads_unknown_when_it_was_asked_for() {
+        let serving =
+            ServingService::with_provider_registry(crate::providers::ProviderRegistry::builtin());
+        let profile = RuntimeProfileId::parse("router").unwrap();
+        let request = crate::models::ServeModelRequest {
+            model_id: "a".into(),
+            config: serde_json::from_value(serde_json::json!({
+                "provider": "llama_cpp", "profile_id": "router", "device_mode": "cpu",
+                "keep_loaded": true,
+            }))
+            .unwrap(),
+        };
+        let load = serving.begin_load(&request).unwrap();
+        let early = serving.unknown_router_loads(&profile, None).unwrap();
+        drop(load);
+        let settle = |unknown| {
+            serving
+                .settle_unknown_router_loads(&profile, None, unknown, |model| model == "a")
+                .unwrap();
+        };
+        settle(&early);
+        assert!(serving.begin_load(&request).is_err());
+        settle(&serving.unknown_router_loads(&profile, None).unwrap());
+        assert!(serving.begin_load(&request).is_ok());
     }
 }

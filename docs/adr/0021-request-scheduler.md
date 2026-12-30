@@ -118,7 +118,9 @@ router that nothing answers for any more is gone, and its loads with it. A start
 hand asks the router first, and is refused while it still does not answer. A
 request stays with the router that has the model in memory. A llama.cpp
 router is asked again at the next request, and one that Pumas started is asked all
-the time, so this mostly settles without a person.
+the time, so this mostly settles without a person. Only an answer that the router
+was asked for after the load ended counts: an earlier one may be from before the
+load, however late it arrives.
 
 **D8a. A load outlives its requests.** A large model on a hard disk can take longer
 than a request may wait. The request is then refused with `wait_expired`, but the

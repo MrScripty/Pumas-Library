@@ -441,6 +441,11 @@ impl Observer {
         // Re-read rather than replaying a late external observation over it.
         for _ in 0..8 {
             let receipt = self.current()?;
+            // The owner is not kept alive during the read.
+            let unknown = self
+                .context
+                .serving
+                .unknown_router_loads(&self.spec.profile_id, Some((&*self.owner()?, &receipt)))?;
             let cursor = self.context.serving.status().await.snapshot.cursor;
             let response = match self.read_model_list(false).await {
                 Ok(response) => response,
@@ -448,20 +453,16 @@ impl Observer {
                 Err(ReadFailure::Answered(error)) => return Err(error),
             };
             let owner = self.owner()?;
+            // The answer may tell what became of them.
+            self.context.serving.settle_unknown_router_loads(
+                &self.spec.profile_id,
+                Some((&owner, &receipt)),
+                &unknown,
+                |model| snapshot::load_is_over(&response, model),
+            )?;
             let (preset, busy, uncertain) =
                 owner.router_observation_preset(&self.spec.profile_id, &receipt)?;
-            // A load nobody knows the outcome of: this answer may tell it.
-            let mut told = None;
-            let settled = uncertain
-                && owner.settle_router_load(&self.spec.profile_id, &receipt, |model| {
-                    told = Some(model.to_owned());
-                    snapshot::load_is_over(&response, model)
-                })?;
-            if let Some(model) = told.filter(|_| settled) {
-                let serving = &self.context.serving;
-                serving.settle_unknown_load(&self.spec.profile_id, &model, true);
-            }
-            if uncertain && !settled {
+            if uncertain {
                 self.sync.catalog_state = RouterCatalogState::Uncertain;
                 return Err(error("Router model state is uncertain; restart required"));
             }

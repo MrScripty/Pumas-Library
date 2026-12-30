@@ -2906,7 +2906,7 @@ fn what_a_request_waits_for_is_named_once() {
 }
 
 /// A model that can lie in RAM in part is measured by the free memory before and
-/// after its load. What the one before it held comes free only during that.
+/// after its load. What the one before it held must not come free during that.
 #[test]
 fn memory_that_shows_late_counts_for_the_next_model() {
     let mut spills = model("x", 8);
@@ -2925,11 +2925,34 @@ fn memory_that_shows_late_counts_for_the_next_model() {
     assert_eq!(pc.unloads, ["m"]);
     pc.scheduler.set_settings(settings());
     let x = pc.ask(key("one"), "x");
-    assert_eq!(pc.loads, ["m", "x"], "there is room already");
+    assert_eq!(pc.loads, ["m"], "there is room, but more to come");
     pc.pass(MINUTE);
     pc.leave(x);
     pc.pass(MINUTE);
     let w = pc.ask(key("two"), "w");
     pc.pass(MINUTE);
     pc.ran_at(w);
+}
+
+#[test]
+fn an_estimate_that_was_too_high_is_not_counted_for_the_next_model() {
+    let mut less = model("m", 16);
+    less.takes = 10 * GIB;
+    let mut spills = model("w", 12);
+    spills.plan.needs.spills = true;
+    let mut pc = Computer::with(settings(), 24, &[less, spills, model("x", 22)]);
+    pc.others = 4 * GIB;
+    pc.system = Some(64 * GIB);
+    for name in ["m", "w"] {
+        let id = pc.ask(owner(), name);
+        pc.pass(MINUTE);
+        pc.leave(id);
+        pc.pass(MINUTE);
+    }
+    assert_eq!(pc.unloads, ["m"]);
+    let x = pc.ask(key("one"), "x");
+    pc.pass(MINUTE);
+    let refused = pc.ended[&x].as_ref().unwrap_err();
+    assert_eq!(refused.code, RefusalCode::ModelDoesNotFit);
+    assert_eq!(pc.unloads, ["m"], "nothing goes in vain");
 }

@@ -154,7 +154,9 @@ owner's own model is in the way, it takes what there is of both. What such a mod
 gives back is measured by the free memory before and after its load, because
 llama.cpp makes the context as long as fits and so often fills the GPU. If another
 program took memory in that time, too much is expected back. After an unload the
-memory is therefore looked at again before anything else happens. *To change:*
+memory is therefore looked at again before anything else happens. What an unload
+gave back can show late, so such a model loads some seconds after it, also when
+there is room. *To change:*
 prefer RAM to a switch, in one place.
 
 All of this is asked again, with a new look at the memory and at what is served,

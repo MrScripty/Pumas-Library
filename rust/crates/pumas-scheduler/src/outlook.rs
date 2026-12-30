@@ -63,8 +63,11 @@ impl Scheduler {
                 others,
             };
             match self.room(now, &plan, free) {
-                // What an unload gave back can show late.
-                room if room != Room::Enough && self.settles_at.is_some_and(|at| now < at) => {
+                // What an unload gave back can show late. A model that spills is
+                // measured by its load, so it waits although there is room.
+                room if (plan.needs.spills || room != Room::Enough)
+                    && self.settles_at.is_some_and(|at| now < at) =>
+                {
                     if outlook.next.is_none() {
                         outlook.look_again_at(now + LOOK_AGAIN);
                     }

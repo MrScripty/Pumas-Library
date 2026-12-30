@@ -87,8 +87,6 @@ pub(crate) struct Unloading {
     /// The runtime is told. Until then it is only a plan, and a request that
     /// arrives runs on the model and ends the plan.
     pub(crate) begun: bool,
-    /// The GPU memory that is to be free after it, as far as is known.
-    pub(crate) leaves_free: Option<u64>,
 }
 
 /// Whether a model can be loaded.
@@ -352,7 +350,6 @@ impl Scheduler {
             reason: reason.clone(),
             since: now,
             begun: false,
-            leaves_free: None,
         });
         Decision::Unload(key, reason)
     }
@@ -375,30 +372,10 @@ impl Scheduler {
         let mut then = self.clone();
         then.observe(now, seen);
         let right = then.is_unload_right(now, free);
-        // Of an unload before this one the memory can be on its way still.
-        let free = self.free_after_unloads(now, free).gpu;
-        let given_back = |key: &ServingKey| {
-            let model = then.observed.loaded.iter().find(|model| model.key == *key);
-            let holds = then.ours.get(key).or(model.map(|model| &model.holds));
-            holds.filter(|holds| !holds.spills)?.gpu
-        };
         if let Some(unloading) = &mut self.unloading {
             unloading.begun = right;
-            let back = given_back(&unloading.key);
-            unloading.leaves_free = free.zip(back).map(|(free, back)| free.saturating_add(back));
         }
         right
-    }
-
-    /// The free memory, with what an unload gave back a moment ago. That can show
-    /// late.
-    pub(crate) fn free_after_unloads(&self, now: Millis, free: Memory) -> Memory {
-        let settles = self.settles_at.is_some_and(|at| now < at);
-        let expected = self.leaves_free.filter(|_| settles).unwrap_or(0);
-        Memory {
-            gpu: free.gpu.map(|free| free.max(expected)),
-            ..free
-        }
     }
 
     fn is_unload_right(&self, now: Millis, free: Memory) -> bool {
@@ -428,13 +405,7 @@ impl Scheduler {
     /// The unload ended. When it failed, those who needed the memory are
     /// refused; only a new request tries again.
     pub fn unload_ended(&mut self, now: Millis, outcome: UnloadOutcome) -> Vec<Decision> {
-        let Some(Unloading {
-            key,
-            reason,
-            leaves_free,
-            ..
-        }) = self.unloading.take()
-        else {
+        let Some(Unloading { key, reason, .. }) = self.unloading.take() else {
             return Vec::new();
         };
         match outcome {
@@ -443,13 +414,11 @@ impl Scheduler {
                 self.ours.remove(&key);
                 self.last_used.remove(&key);
                 self.settles_at = Some(now + SETTLING);
-                self.leaves_free = leaves_free;
                 Vec::new()
             }
             UnloadOutcome::NotThere if !self.is_loaded(&key) => {
                 // Its memory can show late.
                 self.settles_at = Some(now + SETTLING);
-                self.leaves_free = None;
                 Vec::new()
             }
             // One that is still loaded cannot be reached now. Another may go.

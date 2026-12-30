@@ -1142,8 +1142,15 @@ async fn a_weight_replaced_on_either_side_while_a_move_back_ends_is_kept() {
         let (place, other) = (file.clone(), content.clone());
         *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
             if step == "move back: home listed" {
+                let was = look(&place);
                 std::fs::remove_file(&place).unwrap();
                 std::fs::write(&place, &other).unwrap();
+                // These weights are so small that all of the move so far can
+                // fit in one step of the clock of the file system.
+                while look(&place) == was {
+                    std::thread::sleep(Duration::from_millis(1));
+                    std::fs::write(&place, &other).unwrap();
+                }
             }
         }));
         move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
@@ -1162,6 +1169,127 @@ async fn a_weight_replaced_on_either_side_while_a_move_back_ends_is_kept() {
         kept(&homed, "after the move");
         restart(&mut homed.fixture).await;
         kept(&homed, "after a restart");
+    }
+}
+
+/// The newest time in what tells whether the file at `path` was put there.
+fn newest_time(library: &ModelLibrary, path: &Path) -> std::time::SystemTime {
+    use std::os::unix::fs::MetadataExt;
+    let newest = path
+        .ancestors()
+        .take_while(|step| *step == path || step.starts_with(library.library_root()))
+        .take_while(|step| *step != library.library_root())
+        .map(|step| std::fs::symlink_metadata(step).unwrap())
+        .map(|now| (now.mtime(), now.mtime_nsec()).max((now.ctime(), now.ctime_nsec())))
+        .max()
+        .unwrap();
+    std::time::UNIX_EPOCH + Duration::new(newest.0 as u64, newest.1 as u32)
+}
+
+/// Make the only journal as old as the file at `path`, as when both were
+/// written in one step of the clock of the file system.
+fn write_journal_with(library: &ModelLibrary, path: &Path) {
+    let journals = &library.volumes.journals;
+    let journal = journals.list().unwrap().remove(0);
+    let moves = library.library_root().join(".pumas-volumes/moves");
+    std::fs::File::options()
+        .write(true)
+        .open(moves.join(format!("{}.json", journal.move_id)))
+        .unwrap()
+        .set_modified(newest_time(library, path))
+        .unwrap();
+    let last = journals.changed(&journal, path).unwrap();
+    assert_ne!(last, cmp::Ordering::Greater);
+}
+
+/// As above, but the other version has the very time of the journal, so no
+/// time tells it from the file that the move put there. This happens by itself
+/// on a disk that does not wait for its writes.
+#[tokio::test]
+async fn a_weight_replaced_in_the_moment_of_the_journal_is_kept() {
+    for at_home in [true, false] {
+        let mut homed = Homed::new().await;
+        homed
+            .library()
+            .set_volume_crash_point(Some((JournalPhase::Cleaning, 0)));
+        let status = move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        assert_eq!(status.phase, ModelMovePhase::Interrupted, "{status:?}");
+        let (main, home) = (homed.dir.join(FILES[0]), homed.home().join(FILES[0]));
+        let (replaced, other) = if at_home {
+            (&home, &main)
+        } else {
+            (&main, &home)
+        };
+        let content = vec![7; weights(FILES[0]).len()];
+        std::fs::remove_file(replaced).unwrap();
+        std::fs::write(replaced, &content).unwrap();
+        write_journal_with(homed.library(), replaced);
+        restart(&mut homed.fixture).await;
+        assert_eq!(std::fs::read(replaced).unwrap(), content, "{at_home}");
+        assert_eq!(
+            std::fs::read(other).unwrap(),
+            weights(FILES[0]),
+            "{at_home}"
+        );
+    }
+}
+
+/// The same while the move still runs, before it has looked at the files, and
+/// for an older file that a person puts there. The right file is not refused
+/// for its time.
+#[tokio::test]
+async fn a_running_move_back_reads_a_weight_that_may_be_another() {
+    for (replaced, older) in [(false, false), (true, false), (true, true)] {
+        let homed = Homed::new().await;
+        let (library, main) = (homed.library().clone(), homed.dir.join(FILES[0]));
+        let (home, answer) = (homed.home(), Arc::new(StdMutex::new(None)));
+        let told = Arc::clone(&answer);
+        *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "move back: home listed" {
+                let content = vec![7; weights(FILES[0]).len()];
+                if older {
+                    put_weight(&main, &content);
+                } else {
+                    if replaced {
+                        std::fs::remove_file(&main).unwrap();
+                        std::fs::write(&main, &content).unwrap();
+                    }
+                    write_journal_with(&library, &main);
+                }
+                let journal = library.volumes.journals.list().unwrap().remove(0);
+                *lock(&told) = Some(library.require_moved_back(&journal, &home).is_ok());
+            }
+        }));
+        move_and_wait(homed.library(), MODEL, PRIMARY_VOLUME_ID).await;
+        *lock(&homed.library().volumes.at_step) = None;
+        assert_eq!(*lock(&answer), Some(!replaced), "{replaced}, {older}");
+    }
+}
+
+/// A file is put into the folder of a model in the moment in which its
+/// deletion is recorded. It is kept. What Pumas had there goes, also when it
+/// has that time.
+#[tokio::test]
+async fn a_file_as_old_as_the_deletion_is_kept() {
+    for added in [false, true] {
+        let homed = Homed::new().await;
+        let (library, home) = (homed.library().clone(), homed.home());
+        let mine = home.join("mine.txt");
+        let place = mine.clone();
+        *lock(&homed.library().volumes.at_step) = Some(Arc::new(move |step: &str| {
+            if step == "edit: home committed" {
+                if added {
+                    std::fs::write(&place, "mine").unwrap();
+                    write_journal_with(&library, &place);
+                } else {
+                    write_journal_with(&library, &home.join(METADATA));
+                }
+            }
+        }));
+        homed.library().delete_model(MODEL, false).await.unwrap();
+        *lock(&homed.library().volumes.at_step) = None;
+        assert_eq!(homed.home().exists(), added);
+        assert_eq!(std::fs::read(&mine).is_ok(), added);
     }
 }
 
@@ -1668,11 +1796,10 @@ async fn a_file_put_into_the_folder_of_a_deleted_model_is_kept() {
     put_weight(&mine, b"mine");
     // As Windows sees it, or Linux on exFAT: only the older time of writing.
     let journal = homed.library().volumes.journals.list().unwrap().remove(0);
-    assert!(!homed
-        .library()
-        .volumes
-        .journals
-        .written_since(&journal, &mine));
+    assert_eq!(
+        homed.library().volumes.journals.written(&journal, &mine),
+        Some(cmp::Ordering::Less)
+    );
     homed.plug_in();
     restart(&mut homed.fixture).await;
     let mine = homed.home().join("mine.txt");

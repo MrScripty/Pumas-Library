@@ -42,6 +42,7 @@ use crate::model_library::volumes::{
     LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID, PRIMARY_VOLUME_LABEL, STAGING_DIR,
     VOLUME_STATE_DIR,
 };
+use std::cmp;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -3195,8 +3196,14 @@ impl ModelLibrary {
                 && std::fs::canonicalize(&path).is_ok_and(|real| !real.starts_with(&copy))
                 && self.is_the_file_of(journal, file, &path);
             let there = folder.join(file.there());
+            // One with the same time as the journal is told apart below.
             let changed = std::fs::symlink_metadata(&there).is_ok_and(|now| {
-                now.len() != file.size || self.volumes.journals.written_since(journal, &there)
+                now.len() != file.size
+                    || self
+                        .volumes
+                        .journals
+                        .written(journal, &there)
+                        .is_none_or(cmp::Ordering::is_gt)
             });
             if changed || !self.is_the_copied_file(journal, file, &there)? {
                 return Err(PumasError::Other(format!(
@@ -3224,7 +3231,7 @@ impl ModelLibrary {
         let journals = &self.volumes.journals;
         // A move that still runs put it there just now.
         let just_now = self.volumes.running_move(&journal.model_id).is_some()
-            && !journals.written_since(journal, path);
+            && journals.changed(journal, path) == Some(cmp::Ordering::Less);
         just_now
             || journals.untouched_since(journal, path)
             || hash_file(path, &self.volumes.closing).is_ok_and(|hash| hash == file.sha256)
@@ -3432,11 +3439,13 @@ impl ModelLibrary {
                 .chain(there.placed.keys())
                 .filter(|file| !of_the_system(file))
                 .find(|file| {
-                    (later && !known(file))
-                        || self
-                            .volumes
-                            .journals
-                            .changed_since(journal, &folder.join(file))
+                    let journals = &self.volumes.journals;
+                    match journals.changed(journal, &folder.join(file)) {
+                        Some(cmp::Ordering::Less) => later && !known(file),
+                        // Pumas may have written it itself in that moment.
+                        Some(cmp::Ordering::Equal) => !known(file),
+                        Some(cmp::Ordering::Greater) | None => true,
+                    }
                 })
                 .map(|file| file.display().to_string())
                 .or_else(|| {

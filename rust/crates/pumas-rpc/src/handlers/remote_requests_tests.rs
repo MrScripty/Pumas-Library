@@ -1536,7 +1536,7 @@ async fn a_request_waits_until_the_provider_can_be_asked_again() {
 
     let patient = pumas.request(None, &[], CHAT, Some(chat(&pumas.id)));
     let (patient, waiting) = tokio::join!(patient, pumas.until_waiting(1));
-    assert!(waiting[0].reason.contains("openai asked Pumas to wait"));
+    assert!(waiting[0].reason.contains("OpenAI asked Pumas to wait"));
     assert_eq!(waiting[0].profile_id, "openai");
     assert_eq!(patient.status(), 200);
     let waited = patient.headers()["x-pumas-waited-ms"].to_str().unwrap();
@@ -1706,7 +1706,10 @@ async fn the_owners_limit_for_a_provider_holds_for_everyone() {
     let first = pumas.ask(chat(&pumas.id));
     let cancel = async {
         let waiting = pumas.until_waiting(1).await;
-        assert!(waiting[0].reason.contains("as many as may"), "{waiting:?}");
+        assert_eq!(
+            waiting[0].reason,
+            "1 request runs at OpenAI, as many as may"
+        );
         let id = pumas_scheduler::RequestId(waiting[0].id);
         assert!(scheduler.cancel(id, &Caller::owner()));
     };
@@ -1849,7 +1852,7 @@ async fn a_key_is_told_of_its_own_waiting_requests_alone() {
             assert_eq!(waiting.len(), 1, "{queue}");
             assert_eq!(
                 waiting[0]["reason"],
-                "requests run at openai, as many as may"
+                "requests run at OpenAI, as many as may"
             );
             let scheduler = &pumas.state.request_scheduler;
             scheduler.set(Some(false), None).unwrap();

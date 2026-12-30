@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use pumas_library::access::OperationName;
 use pumas_library::remote_providers::DiscoveredRemoteModel;
 use pumas_scheduler::{
-    CloudRequest, CloudTurn, Decision, Millis, Priority, RequestId, ServingKey, Who,
+    CloudRequest, CloudTurn, Decision, Millis, Priority, RequestId, ServingKey, Who, Why,
 };
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
@@ -59,6 +59,8 @@ impl Core {
     /// Take over whether the provider asked to be left alone.
     fn look_at_provider(&mut self, now: Millis, model: &DiscoveredRemoteModel) {
         let provider = &model.provider_id;
+        let name = model.provider_name.clone();
+        self.provider_names.insert(provider.clone(), name);
         match RequestScheduler::provider_wait(model) {
             Some(left) => self.rules.provider_closed(provider, now + left),
             None => self.rules.provider_open(provider),
@@ -156,6 +158,12 @@ impl RequestScheduler {
             slot.refused(waited, refusal.clone());
             Err(refusal)
         };
+        let refused = |mut refusal: pumas_scheduler::Refusal| {
+            if let Why::ProviderClosed { provider, .. } = &mut refusal.why {
+                provider.clone_from(&model.provider_name);
+            }
+            refusal_for(caller, policy.as_ref(), refusal)
+        };
         if let Some(reason) = hints.unusable {
             let refusal = ScheduleRefusal::new(ErrorCode::InvalidRequest, reason);
             return refuse(None, refusal);
@@ -204,7 +212,7 @@ impl RequestScheduler {
                         }
                         Ok(turn)
                     }
-                    Err(refusal) => Err(refusal_for(caller, policy.as_ref(), refusal)),
+                    Err(refusal) => Err(refused(refusal)),
                 }
             }
         };
@@ -250,9 +258,7 @@ impl RequestScheduler {
                 slot.waited_for_cloud(waited);
                 Ok(true)
             }
-            Answer::Refused(refusal) => {
-                refuse(Some(waited), refusal_for(caller, policy.as_ref(), refusal))
-            }
+            Answer::Refused(refusal) => refuse(Some(waited), refused(refusal)),
             Answer::Denied(reason) => refuse(
                 Some(waited),
                 ScheduleRefusal::new(ErrorCode::AccessDenied, reason),

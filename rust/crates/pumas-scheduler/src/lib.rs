@@ -38,7 +38,7 @@ mod unload;
 pub use cloud::{CloudRequest, CloudTurn, ProviderStatus};
 pub use request::{
     Caller, LoadPlan, Memory, Millis, Needs, Priority, Refusal, RefusalCode, Request, RequestId,
-    ServingKey, Who,
+    ServingKey, Who, Why,
 };
 pub use scheduler::{Decision, LoadOutcome, LoadedModel, Observation, Scheduler, Settings};
 pub use status::{ActivityStatus, LoadedStatus, QueueStatus, WaitingFor, WaitingStatus};

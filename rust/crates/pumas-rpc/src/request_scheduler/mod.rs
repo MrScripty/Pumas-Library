@@ -129,6 +129,8 @@ pub(crate) struct Core {
     rules: Scheduler,
     waiters: HashMap<RequestId, Waiter>,
     cloud_waiters: HashMap<RequestId, cloud::CloudWaiter>,
+    /// The names of the cloud providers that requests went to, by id.
+    provider_names: HashMap<String, String>,
     /// The model the driver loads now.
     loading: Option<ServingKey>,
     /// The process of each runtime profile when it was last looked at.
@@ -363,6 +365,7 @@ impl RequestScheduler {
                 rules,
                 waiters: HashMap::new(),
                 cloud_waiters: HashMap::new(),
+                provider_names: HashMap::new(),
                 loading: None,
                 processes: HashMap::new(),
                 left_unknown: HashMap::new(),
@@ -759,6 +762,7 @@ impl RequestScheduler {
             true => key.model.clone(),
             false => "another model".to_owned(),
         };
+        let provider_name = |id: String| core.provider_names.get(&id).cloned().unwrap_or(id);
         let unload_reason = |reason: &UnloadReason| match reason {
             UnloadReason::MakesRoomFor(key) => format!("it makes room for {}", name(key)),
             UnloadReason::Idle => "no request used it for a while".to_owned(),
@@ -811,14 +815,18 @@ impl RequestScheduler {
                             format!("whether its model can be loaded gets no answer; {NO_ANSWER}")
                         }
                         WaitingFor::ProviderOpens { provider, left } => format!(
-                            "{provider} asked Pumas to wait for {} s more",
+                            "{} asked Pumas to wait for {} s more",
+                            provider_name(provider),
                             left.div_ceil(1000)
                         ),
                         WaitingFor::ProviderLimit { provider, limit } => {
                             // How much is asked of it is the owner's to know.
-                            let limit = caller.is_owner().then(|| format!("{limit} "));
-                            let limit = limit.unwrap_or_default();
-                            format!("{limit}requests run at {provider}, as many as may")
+                            let run = match caller.is_owner().then_some(limit) {
+                                Some(1) => "1 request runs".to_owned(),
+                                Some(limit) => format!("{limit} requests run"),
+                                None => "requests run".to_owned(),
+                            };
+                            format!("{run} at {}, as many as may", provider_name(provider))
                         }
                         WaitingFor::Money => {
                             "running requests hold what is left of a budget".to_owned()

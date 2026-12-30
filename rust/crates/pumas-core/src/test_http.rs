@@ -1,10 +1,9 @@
 //! What the small web servers of tests share. Compiled for tests only.
 
 use crate::discovery::HTTP_DISCOVERY_PATH;
-use std::future::{poll_fn, Future};
+use std::future::Future;
 use std::io::Result;
 use std::net::SocketAddr;
-use std::task::Poll;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -28,16 +27,21 @@ pub async fn accept(listener: &TcpListener) -> Result<(TcpStream, SocketAddr)> {
 
 /// Whether no connection waits. A program that looks for Pumas does not count;
 /// a connection without any request does.
+///
+/// The system may report a connection a little after it was made. So this makes
+/// one itself: all that were made before it are accepted before it.
 pub async fn nobody_connected(listener: &TcpListener) -> bool {
+    let last = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let last_address = last.local_addr().unwrap();
+    let mut nobody = true;
     loop {
-        match poll_fn(|context| Poll::Ready(listener.poll_accept(context))).await {
-            Poll::Pending => return true,
-            Poll::Ready(Err(_)) => return false,
-            Poll::Ready(Ok((mut socket, _))) => {
-                if !is_foreign(&mut socket).await {
-                    return false;
-                }
-            }
+        // Up to its own, or that would count for whoever accepts next.
+        match listener.accept().await {
+            Ok((_, peer)) if peer == last_address => return nobody,
+            Err(_) => return false,
+            Ok((mut socket, _)) => nobody &= is_foreign(&mut socket).await,
         }
     }
 }
@@ -147,9 +151,17 @@ mod tests {
         ] {
             let _first = send(address, &[foreign]).await;
             let _second = send(address, parts).await;
-            tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(nobody_connected(&listener).await, nobody, "{parts:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_was_not_reported_yet_is_noticed() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Without an await, the runtime has not heard of it.
+        let _socket = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert!(!nobody_connected(&listener).await);
+        assert!(nobody_connected(&listener).await);
     }
 
     #[tokio::test]

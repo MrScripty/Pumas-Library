@@ -517,8 +517,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   installed Pumas.
 - On Linux, `zbus` and `zvariant`, through which Pumas reaches the system
   keychain, are updated. They fix RUSTSEC-2026-0724, RUSTSEC-2026-0740 and
-  RUSTSEC-2026-0741: another program on the same computer could cut that
-  connection, or make Pumas use up memory. They give no access to stored keys.
+  RUSTSEC-2026-0741. Another program in your session could cut that connection,
+  and Pumas could then not read saved keys until it restarts. An oversized
+  answer from the keychain service could use up memory. None of them gives
+  access to stored keys.
 - The AWS SDK is updated, which brings in the `lru` release that fixes
   RUSTSEC-2026-0253. The advisory check has no exceptions left. The other Rust
   packages take their current compatible versions.

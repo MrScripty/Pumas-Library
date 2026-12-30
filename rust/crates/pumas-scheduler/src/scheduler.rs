@@ -43,8 +43,11 @@ pub struct LoadedModel {
 /// What the serving manager shows now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Observation {
+    /// When the look began. What happened since may not show in it.
+    pub began: Millis,
     pub loaded: Vec<LoadedModel>,
-    /// Models that are being loaded, by whomever.
+    /// Models that are being loaded, by whomever, and those whose runtime starts
+    /// again by itself. They will be there again, so they stay whose they were.
     pub loading: Vec<ServingKey>,
     /// Models on their way out. Their memory comes free, so nothing is loaded
     /// meanwhile.
@@ -81,7 +84,7 @@ pub enum Decision {
     SampleMemory,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Waiting {
     pub(crate) id: RequestId,
     pub(crate) request: Request,
@@ -89,7 +92,7 @@ pub(crate) struct Waiting {
 }
 
 /// The load that runs.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Loading {
     pub(crate) plan: LoadPlan,
     pub(crate) since: Millis,
@@ -115,7 +118,8 @@ pub(crate) const LOOK_AGAIN: Millis = 500;
 /// The least a client is told to wait before it asks again.
 const SOON: Millis = 1000;
 
-#[derive(Debug)]
+/// A clone answers what the scheduler would show or decide, without changing it.
+#[derive(Debug, Clone)]
 pub struct Scheduler {
     pub(crate) settings: Settings,
     last_id: u64,
@@ -264,12 +268,17 @@ impl Scheduler {
         self.waiting.retain(|waiting| waiting.id != id);
     }
 
+    /// What is served now. The looks have to be told in the order they were
+    /// made, and before the end of a load or unload that they may show: an
+    /// older one would take back what is known since.
     pub fn observe(&mut self, now: Millis, observed: Observation) {
-        let runs = |key: &ServingKey| observed.loaded.iter().any(|model| model.key == *key);
-        self.ours.retain(|key, _| runs(key));
-        self.last_used.retain(|key, _| runs(key));
+        let stays = |key: &ServingKey| {
+            observed.loaded.iter().any(|model| model.key == *key) || observed.loading.contains(key)
+        };
+        self.ours.retain(|key, _| stays(key));
+        self.last_used.retain(|key, _| stays(key));
         self.leases
-            .retain(|_, lease| runs(&lease.key) || observed.loading.contains(&lease.key));
+            .retain(|_, lease| stays(&lease.key) || lease.since >= observed.began);
         for model in &observed.loaded {
             self.last_used.entry(model.key.clone()).or_insert(now);
         }
@@ -284,6 +293,11 @@ impl Scheduler {
             request.joins |= others.any(|key| request.is_for(key));
         }
         self.observed = observed;
+    }
+
+    /// Whether the model is loaded, as far as is known.
+    pub fn is_loaded(&self, key: &ServingKey) -> bool {
+        self.observed.loaded.iter().any(|model| model.key == *key)
     }
 
     /// Whether nobody knows what became of the last load of the model.

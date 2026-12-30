@@ -18,6 +18,8 @@ pub struct LeaseId(pub u64);
 pub struct Lease {
     pub caller: Caller,
     pub key: ServingKey,
+    /// When it was asked for last.
+    pub since: Millis,
     pub until: Millis,
 }
 
@@ -61,8 +63,8 @@ pub enum UnloadReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnloadOutcome {
     Unloaded,
-    /// The runtime was working for somebody who did not come through Pumas, so
-    /// it was left alone.
+    /// The runtime was at work, so it was left alone: for somebody who did not
+    /// come through Pumas, or it still ends what a client that left had asked.
     InUse,
     /// It was not begun: [`Scheduler::confirm_unload`] no longer agreed.
     Withdrawn,
@@ -73,7 +75,7 @@ pub enum UnloadOutcome {
 }
 
 /// The unload that runs.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Unloading {
     pub(crate) key: ServingKey,
     pub(crate) reason: UnloadReason,
@@ -112,9 +114,11 @@ pub(crate) fn in_the_way(model: &LoadedModel, plan: &LoadPlan) -> bool {
 }
 
 impl Scheduler {
-    /// Whether the scheduler loaded it, and nobody else asked for it since.
+    /// Whether the scheduler loaded it, and nobody else asked for it since. The
+    /// model can show as loaded a moment before its load is told to have ended.
     pub(crate) fn is_ours(&self, key: &ServingKey) -> bool {
-        self.ours.contains_key(key) && !self.theirs.contains(key)
+        let loads = self.loading.as_ref().map(|loading| &loading.plan.key);
+        (self.ours.contains_key(key) || loads == Some(key)) && !self.theirs.contains(key)
     }
 
     pub(crate) fn protection(&self, now: Millis, key: &ServingKey) -> Option<Protection> {
@@ -373,7 +377,8 @@ impl Scheduler {
     /// has been idle for as long as the owner set.
     fn idle(&self) -> impl Iterator<Item = (Millis, &ServingKey)> {
         let after = self.settings.unload_idle_after;
-        let ours = self.ours.keys().filter(|key| self.is_ours(key));
+        let ours = self.ours.keys();
+        let ours = ours.filter(|key| self.is_ours(key) && self.is_loaded(key));
         ours.filter_map(move |key| {
             let at = self.last_used.get(key)?.saturating_add(after?);
             // Asked for that moment: a lease may have ended by then.
@@ -387,31 +392,36 @@ impl Scheduler {
         Some(self.unload(now, key, UnloadReason::Idle))
     }
 
-    /// Keep a loaded model for so long, at most as long as the owner allows.
-    /// The same app asking again for the same model renews its lease.
+    /// Keep a model for so long, at most as long as the owner allows. `loaded`
+    /// says whether the latest look shows it so, which the scheduler may not have
+    /// been told of while it had nothing to do. The same app asking again for the same model renews its lease.
     pub fn lease(
         &mut self,
         now: Millis,
         caller: Caller,
         key: ServingKey,
         time: Option<Millis>,
+        loaded: bool,
     ) -> Result<(LeaseId, Lease), Refusal> {
         let going = self.unloading.as_ref().is_some_and(|gone| gone.key == key);
-        let there = self.observed.loaded.iter().any(|model| model.key == key)
-            || self
-                .loading
-                .as_ref()
-                .is_some_and(|load| load.plan.key == key);
-        if going || !there {
+        let loads = self.loading.as_ref().map(|loading| &loading.plan.key);
+        if going || !(loaded || loads == Some(&key)) {
             let model = key.model;
             return Err(Refusal::new(
                 RefusalCode::NotLoaded,
                 Why::NotLoaded { model },
             ));
         }
+        // While nothing is decided, nobody else ends them.
+        self.leases.retain(|_, lease| lease.until > now);
         let longest = self.settings.longest_lease;
         let until = now.saturating_add(time.map_or(longest, |time| time.min(longest)));
-        let lease = Lease { caller, key, until };
+        let lease = Lease {
+            caller,
+            key,
+            since: now,
+            until,
+        };
         let same = self
             .leases
             .iter()
@@ -442,9 +452,11 @@ impl Scheduler {
 
     /// What a request for this model would take now, with this memory free.
     pub fn preview(&self, now: Millis, plan: &LoadPlan, free: Memory) -> Preview {
-        if self.observed.loaded.iter().any(|m| m.key == plan.key) {
+        if self.is_loaded(&plan.key) {
+            // One that is being unloaded is loaded again.
+            let going = self.unloading.as_ref().map(|gone| &gone.key);
             return Preview {
-                loaded: true,
+                loaded: going != Some(&plan.key),
                 ..Preview::default()
             };
         }

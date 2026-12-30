@@ -159,6 +159,13 @@ runtime is told to unload. From the decision on, no new request runs on the mode
 it waits, and has the model loaded again. If the owner starts a model during its
 unload, the start waits for the unload to end, so that it is not undone.
 
+A request is in flight until its answer has been delivered or its client has left.
+Work that goes on after the client left does not keep a model loaded: Pumas cancels
+it, and nobody gets its result. stable-diffusion.cpp is told to cancel the job.
+trellis.cpp cannot cancel, so Pumas restarts it; the model counts as loading until
+it is back, and stays whose it was. Torch refuses to unload while its device still
+ends such work, and the unload is then tried again.
+
 When only requests in flight or leases are in the way, the new request waits for
 them. When a pin or the owner's own model is, it is refused, and the refusal names
 the model. The status keeps the last loads and unloads with their reasons, in
@@ -283,6 +290,10 @@ work.
 with a time and answers with decisions. It has no I/O, no clock, no async and no
 other Pumas crate, so every rule is tested with simulated time. `pumas-rpc` holds
 one driver that observes, asks and carries out, and the place where requests wait.
+
+Only the driver tells the rules what is served, one look after the other, so that
+no older look can take back what is known since. The status, the preview and the
+page answer from a copy of the rules with a look of their own.
 
 A restart loses the queue: its clients lose their connection too. Nothing that
 was waiting or loading is taken up again.

@@ -177,6 +177,12 @@ pub async fn launch_runtime_profile(
     params: &Value,
 ) -> pumas_library::Result<Value> {
     let command: LaunchRuntimeProfileParams = parse_params("launch_runtime_profile", params)?;
+    if let Some(model_id) = &command.model_id {
+        let scheduler = &state.request_scheduler;
+        scheduler
+            .started_by_owner(model_id, &command.profile_id)
+            .await;
+    }
     // Ordered with an automatic trellis.cpp restart of the same profile.
     let _lifecycle = state.trellis_runtimes.lifecycle(&command.profile_id).await;
     let snapshot = state.api.get_runtime_profiles_snapshot().await?;

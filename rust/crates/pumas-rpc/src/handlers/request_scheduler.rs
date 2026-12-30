@@ -15,7 +15,12 @@ async fn outcome(state: &AppState, changed: Result<(), String>) -> pumas_library
     let usage = state.api.usage_ledger().map(drop).map_err(|error| {
         format!("requests are not scheduled, because their records cannot be kept: {error}")
     });
-    let mut scheduler = state.request_scheduler.state(usage);
+    let scheduler = &state.request_scheduler;
+    let queue = crate::request_scheduler::view(scheduler, state, |core, rules| {
+        scheduler.queue(core, &rules, &Caller::owner(), None)
+    })
+    .await;
+    let mut scheduler = scheduler.state(queue, usage);
     if let Some(loading) = &mut scheduler.queue.loading {
         let loads = state.api.get_serving_status().await?.snapshot.loads;
         loading.can_be_stopped = loads.iter().any(|load| {
@@ -35,7 +40,6 @@ pub(crate) async fn get_request_scheduler(
     state: &AppState,
     _params: &Value,
 ) -> pumas_library::Result<Value> {
-    crate::request_scheduler::observe(&state.request_scheduler, state).await;
     outcome(state, Ok(())).await
 }
 

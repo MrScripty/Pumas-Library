@@ -191,6 +191,7 @@ impl Computer {
                 holds: self.model(&key.model).plan.needs,
             });
             let observed = Observation {
+                began: self.now,
                 loaded: loaded.collect(),
                 loading: (self.ends_at.iter())
                     .map(|(_, model)| model.plan.key.clone())
@@ -1011,7 +1012,7 @@ fn a_model_in_use_or_leased_is_waited_for() {
     );
     let (_, lease) = pc
         .scheduler
-        .lease(pc.now, key("k"), a.clone(), Some(2 * MINUTE))
+        .lease(pc.now, key("k"), a.clone(), Some(2 * MINUTE), true)
         .unwrap();
     pc.scheduler.leave(pc.now, running);
     pc.drive();
@@ -1050,7 +1051,9 @@ fn a_request_for_a_model_that_is_being_unloaded_waits() {
     assert_eq!(pc.unloads, ["a"]);
     let a = pc.model("a").plan.key.clone();
     assert!(pc.scheduler.run(a.clone(), Some(Who::Owner)).is_none());
-    assert!(pc.scheduler.lease(pc.now, owner(), a, None).is_err());
+    let preview = (pc.scheduler).preview(pc.now, &pc.model("a").plan, Memory::default());
+    assert_eq!(preview, Preview::default(), "it is loaded again");
+    assert!(pc.scheduler.lease(pc.now, owner(), a, None, true).is_err());
     let again = pc.ask(owner(), "a");
     pc.pass(MINUTE);
     pc.ran_at(b);
@@ -1140,7 +1143,7 @@ fn an_idle_model_is_unloaded_after_the_time_the_owner_set() {
     pc.already_runs("owners");
     pc.drive();
     let a = pc.model("a").plan.key.clone();
-    let (id, _) = pc.scheduler.lease(pc.now, owner(), a, None).unwrap();
+    let (id, _) = pc.scheduler.lease(pc.now, owner(), a, None, true).unwrap();
     pc.pass(14 * MINUTE);
     assert!(pc.unloads.is_empty(), "it is leased");
     assert!(!pc.scheduler.release(id, |caller| *caller == key("k")));
@@ -1157,18 +1160,18 @@ fn a_lease_lasts_no_longer_than_allowed_and_is_renewed_by_asking_again() {
     let now = pc.now;
     let rules = &mut pc.scheduler;
     let (id, lease) = rules
-        .lease(now, key("k"), a.clone(), Some(60 * MINUTE))
+        .lease(now, key("k"), a.clone(), Some(60 * MINUTE), true)
         .unwrap();
     assert_eq!(lease.until, now + 15 * MINUTE);
     let (same, renewed) = rules
-        .lease(now + MINUTE, key("k"), a.clone(), None)
+        .lease(now + MINUTE, key("k"), a.clone(), None, true)
         .unwrap();
     assert_eq!((same, renewed.until), (id, now + 16 * MINUTE));
     // The names an app gives itself get it no more than its share.
     let mut named = |name: String| {
         let mut caller = key("k");
         caller.app = Some(name);
-        rules.lease(now, caller, a.clone(), None)
+        rules.lease(now, caller, a.clone(), None, true)
     };
     for number in 1..6 {
         named(format!("app {number}")).unwrap();
@@ -1177,8 +1180,14 @@ fn a_lease_lasts_no_longer_than_allowed_and_is_renewed_by_asking_again() {
         named("more".into()).unwrap_err().code,
         RefusalCode::QueueFull
     );
+    // One that has ended takes no place, although nothing was decided since.
+    let later = now + 15 * MINUTE;
+    assert_eq!(rules.status(later).leases.len(), 1, "the renewed one");
+    let mut more = key("k");
+    more.app = Some("more".into());
+    rules.lease(later, more, a.clone(), None, true).unwrap();
     let missing = ServingKey::new("gone", "nowhere");
-    let refused = rules.lease(now, owner(), missing, None).unwrap_err();
+    let refused = rules.lease(now, owner(), missing, None, false).unwrap_err();
     assert_eq!(refused.code, RefusalCode::NotLoaded);
 }
 
@@ -1508,4 +1517,92 @@ fn an_uncertain_load_is_taken_over_only_by_who_asked_the_runtime() {
     assert_eq!(scheduler.decide(0), [Decision::SampleMemory]);
     scheduler.memory_sampled(Memory::default());
     assert_eq!(scheduler.decide(0), [Decision::Load(plan.plan)]);
+}
+
+/// The runtime of some models starts again by itself after its work. The model is
+/// not there meanwhile, and nobody unloaded it.
+#[test]
+fn a_model_whose_runtime_starts_again_stays_the_schedulers() {
+    let models = [model("a", 20), model("b", 20)];
+    let mut pc = after_using(settings(), 24, &models, &["a"]);
+    let a = pc.model("a").plan.key.clone();
+    let rules = &mut pc.scheduler;
+    let (lease, _) = rules
+        .lease(pc.now, key("k"), a.clone(), None, true)
+        .unwrap();
+    rules.observe(pc.now + 1, looked(pc.now + 1, &[], &[&a]));
+    rules.arrive(pc.now, request_for("b")).unwrap();
+    assert_eq!(rules.decide(pc.now + 1), [], "its memory is on the move");
+    rules.observe(pc.now + 2, looked(pc.now + 2, &[&a], &[]));
+    let row = rules.status(pc.now + 2).loaded.remove(0);
+    assert_eq!((row.ours, row.idle), (true, 2));
+    assert_eq!(row.protection, Some(Protection::Leased));
+    assert!(rules.release(lease, |_| true));
+    // One that does not come back is gone.
+    rules.observe(pc.now + 3, looked(pc.now + 3, &[], &[&a]));
+    rules.observe(pc.now + 4, looked(pc.now + 4, &[], &[]));
+    rules.observe(pc.now + 5, looked(pc.now + 5, &[&a], &[]));
+    assert!(!rules.status(pc.now + 5).loaded[0].ours);
+}
+
+#[test]
+fn an_unload_is_withdrawn_when_the_runtime_starts_again_by_itself() {
+    for idle in [true, false] {
+        let mut settings = settings();
+        settings.unload_idle_after = idle.then_some(MINUTE);
+        let models = [model("a", 20), model("b", 20)];
+        let mut pc = after_using(settings, 24, &models, &["a"]);
+        let a = pc.model("a").plan.key.clone();
+        let now = pc.now + 2 * MINUTE;
+        let rules = &mut pc.scheduler;
+        if !idle {
+            let request = Request {
+                arrived: now,
+                ..request_for("b")
+            };
+            rules.arrive(now, request).unwrap();
+        }
+        let little = Memory {
+            gpu: Some(0),
+            system: None,
+        };
+        rules.memory_sampled(little);
+        let decided = rules.decide(now);
+        assert!(matches!(&decided[..], [Decision::Unload(key, _)] if *key == a));
+        assert!(rules.confirm_unload(now, little));
+        rules.observe(now, looked(now, &[], &[&a]));
+        assert!(!rules.confirm_unload(now, little), "idle: {idle}");
+    }
+}
+
+/// The driver looks before it tells that the load ended.
+#[test]
+fn a_model_that_shows_as_loaded_before_its_load_ended_is_the_schedulers() {
+    let mut pc = Computer::new(24, &[model("a", 10)]);
+    pc.ask(owner(), "a");
+    let a = pc.model("a").plan.key.clone();
+    pc.scheduler.observe(SECOND, looked(SECOND, &[&a], &[]));
+    assert!(pc.scheduler.status(SECOND).loaded[0].ours);
+}
+
+/// An app can take a lease before the scheduler has looked at the model, and
+/// while it looks.
+#[test]
+fn a_lease_outlives_a_look_that_began_before_it() {
+    let mut rules = Scheduler::new(settings());
+    let a = model("a", 1).plan.key;
+    rules.lease(5, key("k"), a.clone(), None, true).unwrap();
+    rules.observe(6, looked(4, &[], &[]));
+    assert_eq!(rules.status(6).leases.len(), 1);
+    rules.observe(7, looked(7, &[], &[]));
+    assert_eq!(rules.status(7).leases.len(), 0);
+}
+
+/// What a look that began then shows.
+fn looked(began: Millis, loaded: &[&ServingKey], loading: &[&ServingKey]) -> Observation {
+    let keys = |keys: &[&ServingKey]| -> Vec<_> { keys.iter().map(|key| (*key).clone()).collect() };
+    Observation {
+        began,
+        ..seen(&keys(loaded), &keys(loading))
+    }
 }

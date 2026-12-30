@@ -158,7 +158,7 @@ pub(crate) use openai_gateway_model_echo::{echo_in_json, SseModelEcho};
 #[cfg(feature = "inference-plugins")]
 pub(crate) use remote_requests::NO_RETRY;
 #[cfg(feature = "inference-plugins")]
-pub(crate) use serving::{request_with_effective_gateway_alias, serve, unserve_model};
+pub(crate) use serving::{request_with_effective_gateway_alias, serve, unserve};
 
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]

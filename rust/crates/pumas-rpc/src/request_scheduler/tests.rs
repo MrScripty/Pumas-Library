@@ -52,6 +52,40 @@ struct Runtime {
     unloads: Mutex<Vec<String>>,
 }
 
+/// Holds those who come by, when the test closes it.
+#[derive(Default)]
+pub(super) struct Gate {
+    closed: watch::Sender<bool>,
+    held: watch::Sender<usize>,
+}
+
+impl Gate {
+    pub(super) async fn pass(&self) {
+        let mut closed = self.closed.subscribe();
+        if *closed.borrow() {
+            self.held.send_modify(|held| *held += 1);
+            closed.wait_for(|closed| !closed).await.unwrap();
+        }
+    }
+
+    /// Hold the next one while `meanwhile` happens.
+    async fn hold<T>(
+        &self,
+        comes: impl std::future::Future<Output = T>,
+        meanwhile: impl std::future::Future<Output = ()>,
+    ) -> T {
+        self.closed.send_replace(true);
+        let mut held = self.held.subscribe();
+        let before = *held.borrow();
+        let meanwhile = async {
+            soon(held.wait_for(|held| *held > before)).await.unwrap();
+            meanwhile.await;
+            self.closed.send_replace(false);
+        };
+        tokio::join!(comes, meanwhile).0
+    }
+}
+
 pub(super) type FreeMemory = Box<dyn Fn() -> pumas_scheduler::Memory + Send + Sync>;
 /// What each model takes, as the library says.
 const MIB: u64 = 1 << 20;
@@ -290,6 +324,10 @@ impl Setup {
         self.set(json!({"settings": settings})).await;
     }
 
+    fn scheduler(&self) -> &RequestScheduler {
+        self.pumas.server.request_scheduler.as_ref().unwrap()
+    }
+
     async fn state(&self) -> Value {
         self.pumas.rpc("get_request_scheduler", json!({})).await["scheduler"].clone()
     }
@@ -333,6 +371,27 @@ impl Setup {
             }
         })
         .await
+    }
+
+    /// What the page shows when it looked before `meanwhile`, which ends a load.
+    async fn looks_before(&self, meanwhile: impl AsyncFnOnce()) -> Value {
+        let meanwhile = async {
+            let ended = self.scheduler().core().ended;
+            meanwhile().await;
+            // The request may run a moment before its load is told to have ended.
+            let ends = || {
+                let core = self.scheduler().core();
+                core.ended == ended || core.loading.is_some()
+            };
+            soon(async {
+                while ends() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await;
+        };
+        let views = &self.scheduler().0.views;
+        views.hold(self.state(), meanwhile).await["queue"].clone()
     }
 
     async fn until_waiting(&self, requests: usize) -> Value {
@@ -1283,15 +1342,20 @@ async fn a_connectors_call_is_never_scheduled() {
 fn what_is_saved_comes_back_and_a_broken_file_is_kept() {
     let root = tempfile::TempDir::new().unwrap();
     let open = || RequestScheduler::open(root.path());
-    let nothing_wrong = || Ok(());
+    let shown = |scheduler: &RequestScheduler| {
+        let core = scheduler.core();
+        let queue = scheduler.queue(&core, &core.rules, &Caller::owner(), None);
+        drop(core);
+        scheduler.state(queue, Ok(()))
+    };
     let first = open();
     assert!(!first.is_on(), "off until the owner turns it on");
-    let mut chosen = first.state(nothing_wrong()).settings;
+    let mut chosen = shown(&first).settings;
     assert_eq!((chosen.max_wait_seconds, chosen.places), (600, 47));
     chosen.places = 12;
     first.set(Some(true), Some(chosen.clone())).unwrap();
     first.set_key_may_load("laptop".into(), true).unwrap();
-    let state = open().state(nothing_wrong());
+    let state = shown(&open());
     assert!(state.enabled);
     assert_eq!(state.settings, chosen);
     assert_eq!(state.keys_that_load, ["laptop"]);
@@ -1300,7 +1364,7 @@ fn what_is_saved_comes_back_and_a_broken_file_is_kept() {
     std::fs::write(&file, "{\"version\": 9}").unwrap();
     let broken = open();
     assert!(!broken.is_on());
-    let problem = broken.state(nothing_wrong()).problem.unwrap();
+    let problem = shown(&broken).problem.unwrap();
     assert!(problem.contains("cannot be read"), "{problem}");
     assert!(broken.set(Some(true), None).is_err());
     assert_eq!(std::fs::read(&file).unwrap(), b"{\"version\": 9}");
@@ -1315,14 +1379,21 @@ fn a_profile_that_was_started_again_settles_what_was_unknown() {
     };
     let running = RuntimeLifecycleState::Running;
     let mut core = scheduler.core();
-    assert!(core.stopped(&[status("p", Some(7), running)]).is_empty());
+    let stopped = |core: &mut Core, status| {
+        let statuses = [status];
+        let processes = driver::processes(&statuses);
+        let stopped = core.stopped(&statuses, &processes);
+        core.saw_processes(processes);
+        stopped
+    };
+    assert!(stopped(&mut core, status("p", Some(7), running)).is_empty());
     core.left_unknown.insert("p".into(), 7);
-    assert!(core.stopped(&[status("p", Some(7), running)]).is_empty());
-    assert_eq!(core.stopped(&[status("p", Some(8), running)]), ["p"]);
+    assert!(stopped(&mut core, status("p", Some(7), running)).is_empty());
+    assert_eq!(stopped(&mut core, status("p", Some(8), running)), ["p"]);
     // It is told once; a later load there is another matter.
-    assert!(core.stopped(&[status("p", Some(8), running)]).is_empty());
+    assert!(stopped(&mut core, status("p", Some(8), running)).is_empty());
     let off = status("q", None, RuntimeLifecycleState::Stopped);
-    assert_eq!(core.stopped(&[off]), ["q"]);
+    assert_eq!(stopped(&mut core, off), ["q"]);
 }
 
 /// How many requests run on a model tells others about each other, so a key is
@@ -1347,7 +1418,11 @@ async fn a_key_is_told_only_of_its_own_running_requests() {
         assert!(runs.is_some());
     }
     let requests = |caller: &Caller| {
-        let loaded = scheduler.queue(caller, Some(&setup.pumas.policy)).loaded;
+        let loaded = {
+            let core = scheduler.core();
+            let policy = Some(&setup.pumas.policy);
+            scheduler.queue(&core, &core.rules, caller, policy).loaded
+        };
         let model = loaded.iter().find(|model| model.model_id == ALPHA);
         model.unwrap().requests
     };
@@ -1497,8 +1572,8 @@ async fn an_unload_is_not_begun_when_something_speaks_against_it_by_then() {
         ),
         (
             |scheduler| {
-                let id = scheduler.queue(&Caller::owner(), None).waiting[0].id;
-                assert!(scheduler.cancel(pumas_scheduler::RequestId(id), &Caller::owner()));
+                let id = scheduler.core().rules.status(0).waiting[0].id;
+                assert!(scheduler.cancel(id, &Caller::owner()));
             },
             "cancelled",
         ),
@@ -1683,6 +1758,19 @@ async fn a_preview_tells_a_caller_no_more_than_it_may_know() {
         (StatusCode::FORBIDDEN, "access_denied")
     );
     assert_eq!(setup.runtime.loads(), [ALPHA]);
+    // One that is being unloaded has to be loaded again, as for a request.
+    setup.runtime.lets_unload.send_replace(false);
+    let waits = tokio::spawn(send(setup.chat(BETA)));
+    soon(async {
+        while setup.runtime.unloads().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let going = send(preview(json!({"model": ALPHA}))).await.2;
+    assert_eq!(going["loaded"], false, "{going}");
+    setup.runtime.lets_unload.send_replace(true);
+    ok(waits.await.unwrap());
     setup.pumas.shut_down().await;
 }
 
@@ -1703,5 +1791,86 @@ async fn an_idle_model_is_unloaded_when_the_owner_set_a_time() {
     assert_eq!(setup.runtime.unloads(), [ALPHA]);
     // It is loaded again when it is asked for.
     ok(send(setup.chat(ALPHA)).await);
+    setup.pumas.shut_down().await;
+}
+
+fn row<'a>(queue: &'a Value, model: &str) -> Option<&'a Value> {
+    let mut rows = queue["loaded"].as_array().unwrap().iter();
+    rows.find(|row| row["model_id"] == model)
+}
+
+/// The Requests page reads what is served, and shows it only after a model was
+/// loaded.
+#[tokio::test]
+async fn a_look_from_before_a_load_does_not_make_the_model_the_owners() {
+    let setup = Setup::with_room_for_one().await;
+    let shown = setup
+        .looks_before(async || ok(send(setup.chat(ALPHA)).await))
+        .await;
+    // It is still the scheduler's, so it makes room.
+    ok(send(setup.chat(BETA)).await);
+    assert_eq!(setup.runtime.unloads(), [ALPHA]);
+    let shown = row(&shown, ALPHA).cloned().unwrap();
+    assert_eq!(shown["by_scheduler"], true, "{shown}");
+    setup.pumas.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_look_from_before_an_unload_does_not_bring_the_model_back() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    let shown = setup
+        .looks_before(async || ok(send(setup.chat(BETA)).await))
+        .await;
+    // The other one is still the scheduler's, so it makes room again.
+    ok(send(setup.chat(ALPHA)).await);
+    assert_eq!(setup.runtime.unloads(), [ALPHA, BETA]);
+    assert_eq!(row(&shown, ALPHA), None);
+    let shown = row(&shown, BETA).cloned().unwrap();
+    assert_eq!(shown["by_scheduler"], true, "{shown}");
+    setup.pumas.shut_down().await;
+}
+
+/// A profile that is started with the model is a start of the model.
+#[tokio::test]
+async fn a_model_the_owner_starts_with_its_profile_is_the_owners() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    let launch = json!({"profile_id": "router", "model_id": ALPHA});
+    // Pumas does not run this profile, so it cannot start it.
+    setup.pumas.rpc("launch_runtime_profile", launch).await;
+    let queue = setup.state().await["queue"].clone();
+    assert_eq!(row(&queue, ALPHA).unwrap()["kept"], "started_by_owner");
+    setup.pumas.shut_down().await;
+}
+
+/// What trellis.cpp's restart after a generation does: the model's row goes and
+/// comes back, and the owner did neither.
+#[tokio::test]
+async fn a_model_whose_runtime_restarts_stays_the_schedulers() {
+    let setup = Setup::with_room_for_one().await;
+    ok(send(setup.chat(ALPHA)).await);
+    let state = lock(&setup.scheduler().0.state).upgrade().unwrap();
+    let served = state.api.get_serving_status().await.unwrap().snapshot;
+    let mut served = served.served_models.into_iter();
+    let served = served.find(|model| model.model_id == ALPHA).unwrap();
+    let mark = state
+        .trellis_runtimes
+        .mark_restarting(ALPHA, &served.profile_id);
+    setup.unload(ALPHA).await;
+    // Another request makes the driver look, and waits: the memory it sees free
+    // is that of the model that comes back.
+    let waits = tokio::spawn(send(setup.chat(BETA)));
+    setup.until_waiting(1).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
+    crate::handlers::serve(&state, plan::request_of(&served, None))
+        .await
+        .unwrap();
+    drop(mark);
+    state.request_scheduler.look_again();
+    ok(waits.await.unwrap());
+    assert_eq!(setup.runtime.unloads(), [ALPHA, ALPHA], "and not refused");
+    drop(state);
     setup.pumas.shut_down().await;
 }

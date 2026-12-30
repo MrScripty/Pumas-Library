@@ -108,6 +108,7 @@ impl Scheduler {
             }),
             loaded: loaded.collect(),
             leases: (self.leases.iter())
+                .filter(|(_, lease)| lease.until > now)
                 .map(|(id, lease)| (*id, lease.clone()))
                 .collect(),
         }

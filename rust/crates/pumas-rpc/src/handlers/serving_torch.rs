@@ -1055,7 +1055,7 @@ pub(super) async fn unserve_torch_model(
     request: UnserveModelRequest,
     profile_id: RuntimeProfileId,
     model_alias: String,
-) -> pumas_library::Result<Value> {
+) -> pumas_library::Result<super::serving::Unserved> {
     let endpoint = state
         .api
         .resolve_model_runtime_profile_endpoint_for_operation(
@@ -1072,14 +1072,20 @@ pub(super) async fn unserve_torch_model(
         .iter()
         .filter(|slot| slot.model_name == request.model_id)
     {
-        if let Err(error) = client.unload_model(&slot.slot_id).await {
-            tracing::warn!(%error, "Torch unload failed");
-            return Ok(serde_json::to_value(UnserveModelResponse {
-                success: true,
-                error: Some("Image runtime is busy or unavailable".into()),
-                unloaded: false,
-                snapshot: Some(current_serving_snapshot(state).await?),
-            })?);
+        let unloaded = client.unload_model_unless_busy(&slot.slot_id).await;
+        if !matches!(unloaded, Ok(true)) {
+            if let Err(error) = &unloaded {
+                tracing::warn!(%error, "Torch unload failed");
+            }
+            return Ok(super::serving::Unserved {
+                told: serde_json::to_value(UnserveModelResponse {
+                    success: true,
+                    error: Some("Image runtime is busy or unavailable".into()),
+                    unloaded: false,
+                    snapshot: Some(current_serving_snapshot(state).await?),
+                })?,
+                busy: unloaded.is_ok(),
+            });
         }
     }
     let mut snapshot = state
@@ -1097,7 +1103,8 @@ pub(super) async fn unserve_torch_model(
         error: None,
         unloaded: true,
         snapshot: Some(snapshot),
-    })?)
+    })?
+    .into())
 }
 
 #[cfg(test)]
@@ -1230,6 +1237,23 @@ mod tests {
             "{reason}"
         );
         assert!(reason.contains("device is busy"), "{reason}");
+    }
+
+    /// The scheduler tries an unload again when the device is only at work.
+    #[tokio::test]
+    async fn an_unload_tells_a_busy_device_from_a_failure() {
+        for (status, code, busy) in [
+            (409, "runtime_busy", true),
+            (409, "slot_loading", false),
+            (500, "internal_error", false),
+        ] {
+            let refusal = format!(r#"{{"detail":{{"code":"{code}","message":"no"}}}}"#);
+            let (endpoint, _) = spawn_slot_stub(FAILED_SLOT, (status, refusal.leak())).await;
+            let client = TorchClient::new(Some(&endpoint));
+            let unloaded = client.unload_model_unless_busy("failed").await;
+            assert_eq!(matches!(unloaded, Ok(false)), busy, "{code}: {unloaded:?}");
+            assert_eq!(unloaded.is_err(), !busy, "{code}");
+        }
     }
 
     #[tokio::test]

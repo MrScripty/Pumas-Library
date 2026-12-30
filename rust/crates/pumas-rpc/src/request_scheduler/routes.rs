@@ -20,11 +20,14 @@ use std::sync::Arc;
 /// `GET /scheduler/status`.
 pub(crate) async fn handle_status(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
     let scheduler = &state.request_scheduler;
-    driver::observe(scheduler, &state).await;
     let policy = state.api.access_policy().ok();
+    let queue = driver::view(scheduler, &state, |core, rules| {
+        scheduler.queue(core, &rules, &caller, policy.as_ref())
+    })
+    .await;
     Json(SchedulerStatus {
         enabled: scheduler.is_on(),
-        queue: scheduler.queue(&caller, policy.as_ref()),
+        queue,
     })
     .into_response()
 }
@@ -77,6 +80,7 @@ async fn meant(
                 && (named.profile.as_deref())
                     .is_none_or(|profile| row.profile_id.as_str() == profile)
                 && row.load_state == ServedModelLoadState::Loaded
+                && !scheduler.unloads(&super::key_of(row))
                 && caller.decide(&policy, &row.model_id, &[]).is_allowed()
         });
         pumas_library::Result::Ok(row.map(|row| Meant::Loaded(super::key_of(&row))))
@@ -158,7 +162,10 @@ pub(crate) async fn handle_preview(
         }
         Err(refusal) => return refused("/scheduler/preview", &refusal),
     };
-    driver::observe(scheduler, &state).await;
+    let (rules, waiting) = driver::view(scheduler, &state, |core, rules| {
+        (rules, core.waiters.len() as u32)
+    })
+    .await;
     let free = driver::free_memory(&state).await;
     let policy = state.api.access_policy().ok();
     let names = |keys: Vec<ServingKey>| {
@@ -166,7 +173,7 @@ pub(crate) async fn handle_preview(
             .map(|key| sees(&caller, policy.as_ref(), &key.model).then_some(key.model))
             .collect()
     };
-    let (preview, waiting) = scheduler.preview(&plan, free);
+    let preview = rules.preview(scheduler.now(), &plan, free);
     Json(SchedulePreview {
         loaded: preview.loaded,
         unloads: names(preview.unloads),
@@ -236,8 +243,10 @@ pub(crate) async fn handle_lease(
         who,
         app: app.map(|app| app.as_str().to_owned()),
     };
-    driver::observe(scheduler, &state).await;
-    match scheduler.lease(caller_named, key, named.seconds) {
+    let lease = driver::view(scheduler, &state, |core, rules| {
+        scheduler.lease(core, &rules, caller_named, key, named.seconds)
+    });
+    match lease.await {
         Ok(lease) => Json(lease).into_response(),
         Err(refusal) => {
             let policy = state.api.access_policy().ok();

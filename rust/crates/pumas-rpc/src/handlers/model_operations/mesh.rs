@@ -590,6 +590,8 @@ impl Generation {
                     "trellis.cpp did not restart; serve the model again"
                 ),
             }
+            // It was neither loaded nor gone until now.
+            self.state.request_scheduler.look_again();
         }
         drop(admission);
     }

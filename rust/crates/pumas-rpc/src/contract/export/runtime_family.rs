@@ -23,7 +23,7 @@ use super::super::{
     LocalOllamaRemovalOutcome, LocalOllamaVersionsRemovedOutcome, ModelChange, ModelChangeKind,
     ModelLease, ModelRun, NetworkAddress, NetworkCertificate, NetworkEndpointOutcome,
     NetworkEndpointSettings, NetworkEndpointStatus, NetworkExample, NetworkFirewallAdvice,
-    OperationStatusOutcome, PluginsOutcome, Protection, Reach, RemoteCatalogOutcome,
+    OperationStatusOutcome, PluginsOutcome, Protection, ProviderQueue, Reach, RemoteCatalogOutcome,
     RemoteProviderOutcome, RemoteProvidersOutcome, RequestPriority, RequestSchedulerOutcome,
     RequestSchedulerSettings, RequestSchedulerState, RuntimeProfileStopOutcome, SchedulerQueue,
     UnloadingModel, UsageReportOutcome, UsageSettingsOutcome, WaitingRequest,

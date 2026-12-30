@@ -961,6 +961,31 @@ fn nothing_is_unloaded_for_a_model_that_cannot_be_loaded_any_more() {
     assert_eq!((pc.loaded.len(), pc.loads.len()), (1, 1));
 }
 
+/// Only who still needs the load is told that it cannot be.
+#[test]
+fn a_model_that_cannot_be_loaded_any_more_keeps_nobody_waiting() {
+    let mut pc = Computer::new(24, &[model("a", 20), model("b", 20)]);
+    let first = pc.ask(owner(), "a");
+    let b = pc.ask(key("one"), "b");
+    let of = |pc: &Computer, name: &str| pc.model(name).plan.key.clone();
+    let (a_key, b_key) = (of(&pc, "a"), of(&pc, "b"));
+    // The load that runs is not given up.
+    assert_eq!(pc.scheduler.still_to_load(), std::slice::from_ref(&b_key));
+    let gone = || "its drive is away".to_owned();
+    assert!(pc.scheduler.cannot_load(&a_key, gone()).is_empty());
+    pc.pass(20 * SECOND);
+    assert!(pc.ended.contains_key(&first));
+    // Nor is a model that is loaded, whatever became of its files.
+    assert!(pc.scheduler.cannot_load(&a_key, gone()).is_empty());
+    let told = pc.scheduler.cannot_load(&b_key, gone());
+    let [Decision::Refuse(id, refusal)] = &told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!((*id, refusal.code), (b, RefusalCode::NotLoadable));
+    assert!(pc.scheduler.still_to_load().is_empty());
+    pc.leave(first);
+}
+
 /// What was decided on is asked again before the runtime is told.
 #[test]
 fn an_unload_is_withdrawn_when_something_speaks_against_it_meanwhile() {

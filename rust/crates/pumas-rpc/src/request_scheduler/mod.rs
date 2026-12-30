@@ -36,6 +36,7 @@ use crate::contract::{
 };
 use crate::handlers::{ask_router, RouterWord};
 use crate::provider_clients::LlamaModelState;
+use crate::request_record::RequestRecord;
 use crate::saved_file::SavedFile;
 use crate::server::AppState;
 use plan::{Load, Planned};
@@ -297,6 +298,15 @@ fn sees(caller: &Caller, policy: Option<&AccessPolicy>, model: &str) -> bool {
     caller.is_owner() || policy.is_some_and(|policy| caller.decide(policy, model, &[]).is_allowed())
 }
 
+/// Why a loaded model takes no new request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeepsOut {
+    /// It is being unloaded, which its runtime may refuse.
+    Goes,
+    /// It makes way for another model once it is idle.
+    MakesWay,
+}
+
 impl RequestScheduler {
     pub(crate) fn open(metadata_dir: &Path) -> Self {
         let settings = SavedFile::<Settings>::open(metadata_dir);
@@ -385,8 +395,19 @@ impl RequestScheduler {
     /// Whether a request of this priority has to wait although the model is
     /// loaded: it is being unloaded, or makes way for another one.
     fn holds_back(&self, key: &ServingKey, priority: Priority) -> bool {
+        self.keeps_out(key, priority).is_some()
+    }
+
+    fn keeps_out(&self, key: &ServingKey, priority: Priority) -> Option<KeepsOut> {
         let now = self.now();
-        self.unloads(key) || self.core().rules.makes_way(now, key, priority)
+        let core = self.core();
+        match core.rules.is_going(key) {
+            true => Some(KeepsOut::Goes),
+            false => core
+                .rules
+                .makes_way(now, key, priority)
+                .then_some(KeepsOut::MakesWay),
+        }
     }
 
     /// Whether the scheduler unloads this model now.
@@ -469,7 +490,7 @@ impl RequestScheduler {
         let arrived = self.now();
         let mut in_memory = false;
         let mut failed_before = false;
-        let mut planned = plan::plan(self, state, &settings, asked).await?;
+        let mut planned = self.plan(state, &settings, asked, &record).await?;
         if let Planned::Load(load) = &planned {
             let key = load.plan.key.clone();
             if load.unknown || self.core().rules.is_unsettled(&key) {
@@ -477,14 +498,14 @@ impl RequestScheduler {
                 match ask_router(state, &load.start, false).await {
                     Ok(RouterWord::Model(LlamaModelState::Unloaded) | RouterWord::Gone) => {
                         self.core().rules.settled(&key);
-                        planned = plan::plan(self, state, &settings, asked).await?;
+                        planned = self.plan(state, &settings, asked, &record).await?;
                     }
                     // It has its memory already, or is taking it. So it is loaded
                     // there and nowhere else, unless that is done by now.
                     Ok(RouterWord::Model(_)) => {
                         in_memory = true;
                         failed_before = !load.unknown;
-                        let again = plan::plan(self, state, &settings, asked).await?;
+                        let again = self.plan(state, &settings, asked, &record).await?;
                         if matches!(again, Planned::Served) {
                             planned = again;
                         }
@@ -962,10 +983,30 @@ impl RequestScheduler {
         }
     }
 
-    /// A request found this model while the scheduler unloads it. One that can
-    /// have it loaded again waits for that, and one that wants no wait is answered
-    /// now. For any other, wait for the end of the unload, which its runtime may
-    /// refuse. Whether to look for the model again.
+    /// What can be done for a request. While the model it means is being unloaded
+    /// and cannot be loaded again, for whatever reason, that is only known when
+    /// the unload ends: its runtime may refuse it.
+    async fn plan(
+        &self,
+        state: &AppState,
+        settings: &Settings,
+        asked: Asked<'_>,
+        record: &RequestRecord,
+    ) -> pumas_library::Result<Planned> {
+        loop {
+            let plan::Plan { planned, going } = plan::plan(self, state, settings, asked).await?;
+            match (&planned, going) {
+                (Planned::Refused(_) | Planned::NotOurs, Some(key))
+                    if self.outlasts_unload(record, &key).await => {}
+                _ => return Ok(planned),
+            }
+        }
+    }
+
+    /// A request found this model while the scheduler unloads it. One that may
+    /// have it loaded again goes on to [`RequestScheduler::wait`], and one that
+    /// wants no wait is answered now. For any other, wait for the end of the
+    /// unload. Whether to look for the model again.
     pub(crate) async fn may_have_stayed(&self, caller: &Caller, model: &ServedModelStatus) -> bool {
         let Some(record) = caller.open_record() else {
             return false;
@@ -983,7 +1024,15 @@ impl RequestScheduler {
                 return false;
             }
         }
-        let (own, disconnect) = match hints {
+        self.outlasts_unload(&record, &key).await
+    }
+
+    /// Wait for the end of an unload as long as the request may, without a place
+    /// in the queue. False when its time is over, its client left or Pumas quits
+    /// before that.
+    async fn outlasts_unload(&self, record: &RequestRecord, key: &ServingKey) -> bool {
+        let slot = record.slot();
+        let (own, disconnect) = match slot.hints() {
             Some(hints) => (hints.max_wait, hints.disconnect),
             None => (None, None),
         };
@@ -998,7 +1047,7 @@ impl RequestScheduler {
             }
         };
         tokio::select! {
-            stays = self.unload_ended(&key) => stays,
+            ended = self.unload_ended(key) => ended,
             () = tokio::time::sleep_until(until) => false,
             () = gone => {
                 record.stopped();

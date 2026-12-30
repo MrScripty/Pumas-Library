@@ -95,18 +95,20 @@ async fn meant(
         profile: named.profile.as_deref(),
         endpoint: None,
     };
-    Ok(match plan(scheduler, state, &settings, asked).await? {
-        Planned::Load(load) => Ok(Meant::Loadable(Box::new(load.plan))),
-        Planned::Refused(refusal) => Err(refusal),
-        // It was loaded meanwhile, or its caller may not use it. Whether there
-        // is such a model is for its owner to know.
-        Planned::Served | Planned::NotOurs => loaded().await?.ok_or_else(|| {
-            ScheduleRefusal::new(
-                ErrorCode::ModelNotFound,
-                "there is no model of this name that this caller may use",
-            )
-        }),
-    })
+    Ok(
+        match plan(scheduler, state, &settings, asked).await?.planned {
+            Planned::Load(load) => Ok(Meant::Loadable(Box::new(load.plan))),
+            Planned::Refused(refusal) => Err(refusal),
+            // It was loaded meanwhile, or its caller may not use it. Whether there
+            // is such a model is for its owner to know.
+            Planned::Served | Planned::NotOurs => loaded().await?.ok_or_else(|| {
+                ScheduleRefusal::new(
+                    ErrorCode::ModelNotFound,
+                    "there is no model of this name that this caller may use",
+                )
+            }),
+        },
+    )
 }
 
 fn refused(path: &str, refused: &ScheduleRefusal) -> Response {

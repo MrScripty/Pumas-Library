@@ -660,6 +660,33 @@ impl Scheduler {
         self.refuse_all(&refusal, |waiting| waiting.request.plan.key == *key)
     }
 
+    /// The models that requests wait for and that still have to be loaded: not
+    /// those that somebody loads now, that are being unloaded and may stay, or
+    /// whose last load has an unknown outcome.
+    pub fn still_to_load(&self) -> Vec<ServingKey> {
+        let loading = self.loading.iter().map(|loading| &loading.plan.key);
+        let unloading = self.unloading.iter().map(|unloading| &unloading.key);
+        let open: BTreeSet<_> = loading
+            .chain(unloading)
+            .chain(&self.observed.loading)
+            .chain(&self.observed.unloading)
+            .chain(self.uncertain())
+            .collect();
+        let plans = self.to_load().into_iter().map(|(plan, _)| plan.key);
+        plans.filter(|key| !open.contains(key)).collect()
+    }
+
+    /// This model cannot be loaded any more, so nobody waits for it, unless
+    /// somebody loads it after all.
+    pub fn cannot_load(&mut self, key: &ServingKey, reason: String) -> Vec<Decision> {
+        if !self.still_to_load().contains(key) {
+            return Vec::new();
+        }
+        let model = key.model.clone();
+        let refusal = Refusal::new(RefusalCode::NotLoadable, Why::NotLoadable { model, reason });
+        self.refuse_all(&refusal, |waiting| waiting.request.plan.key == *key)
+    }
+
     /// The requests whose runtime profile is taken by another model.
     pub fn crowded_out(&self) -> Vec<RequestId> {
         let taken = |waiting: &&Waiting| {

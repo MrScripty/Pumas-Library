@@ -28,6 +28,14 @@ pub(crate) struct Asked<'a> {
     pub(crate) endpoint: Option<OpenAiGatewayEndpoint>,
 }
 
+/// What the scheduler can do for a request.
+pub(super) struct Plan {
+    pub(super) planned: Planned,
+    /// The model it means is loaded, and being unloaded this moment. It may stay
+    /// after all.
+    pub(super) going: Option<ServingKey>,
+}
+
 pub(super) enum Planned {
     /// Nothing the scheduler could load has this name, or the caller may not
     /// know that something has: the answer is the same as without it.
@@ -113,12 +121,14 @@ enum Named {
     },
 }
 
+/// `going`: set to the model that is meant, if it is being unloaded.
 async fn named(
     scheduler: &RequestScheduler,
     state: &AppState,
     policy: &AccessPolicy,
     profiles: &RuntimeProfilesSnapshot,
     asked: Asked<'_>,
+    going: &mut Option<ServingKey>,
 ) -> pumas_library::Result<Named> {
     let priority = asked
         .caller
@@ -133,26 +143,43 @@ async fn named(
         ..
     } = asked;
     let may_use = |id: &str| caller.decide(policy, id, operation).is_allowed();
+    let ended = scheduler.core().ended;
     let served = state.api.get_serving_status().await?.snapshot.served_models;
     let mut unsettled = None;
     let mut leaves = false;
+    let mut is_served = false;
+    *going = None;
     for row in served.into_iter().filter(|row| {
         (row.model_id == model || row.model_alias.as_deref() == Some(model))
             && profile.is_none_or(|profile| row.profile_id.as_str() == profile)
     }) {
         match row.load_state {
-            // It takes nobody now. If it goes, it is loaded again the way it was.
-            ServedModelLoadState::Loaded
-                if scheduler.holds_back(&super::key_of(&row), priority) =>
-            {
-                leaves = true
+            ServedModelLoadState::Loaded => {
+                let key = super::key_of(&row);
+                match scheduler.keeps_out(&key, priority) {
+                    None => is_served = true,
+                    // It takes nobody now. If it goes, it is loaded again the
+                    // way it was.
+                    Some(why) => {
+                        leaves = true;
+                        if why == super::KeepsOut::Goes && may_use(&row.model_id) {
+                            *going = Some(key);
+                        }
+                    }
+                }
             }
-            ServedModelLoadState::Loaded => return Ok(Named::Served),
             ServedModelLoadState::Failed if !super::outcome_unknown(&row) => {}
             // It is on its way out, so its next start is a new one.
             ServedModelLoadState::Unloading | ServedModelLoadState::Unloaded => {}
             _ => unsettled = Some(row),
         }
+    }
+    if scheduler.core().ended != ended {
+        // What was read may be from before an unload that ended.
+        return Box::pin(named(scheduler, state, policy, profiles, asked, going)).await;
+    }
+    if is_served {
+        return Ok(Named::Served);
     }
     if let Some(row) = unsettled {
         return Ok(match may_use(&row.model_id) {
@@ -208,11 +235,23 @@ pub(super) async fn plan(
     state: &AppState,
     settings: &Settings,
     asked: Asked<'_>,
+) -> pumas_library::Result<Plan> {
+    let mut going = None;
+    let planned = plan_now(scheduler, state, settings, asked, &mut going).await?;
+    Ok(Plan { planned, going })
+}
+
+async fn plan_now(
+    scheduler: &RequestScheduler,
+    state: &AppState,
+    settings: &Settings,
+    asked: Asked<'_>,
+    going: &mut Option<ServingKey>,
 ) -> pumas_library::Result<Planned> {
     let Asked { caller, model, .. } = asked;
     let policy = state.api.access_policy()?;
     let profiles = state.api.get_runtime_profiles_snapshot().await?.snapshot;
-    match named(scheduler, state, &policy, &profiles, asked).await? {
+    match named(scheduler, state, &policy, &profiles, asked, going).await? {
         Named::Nothing => Ok(Planned::NotOurs),
         Named::Served => Ok(Planned::Served),
         Named::Several => Ok(Planned::Refused(ScheduleRefusal::new(

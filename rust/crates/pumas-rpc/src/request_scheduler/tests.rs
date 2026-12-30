@@ -2032,6 +2032,131 @@ async fn a_model_that_stays_after_all_answers_those_who_cannot_load_it() {
     setup.pumas.shut_down().await;
 }
 
+/// On, with memory for one model, and where the files of each are.
+async fn with_files() -> (Setup, std::path::PathBuf) {
+    let mut root = std::path::PathBuf::new();
+    let setup = Setup::prepared(async |api| {
+        root = api.model_library().library_root().to_path_buf();
+    })
+    .await;
+    setup.set(json!({"enabled": true})).await;
+    (setup.room_for_one(), root)
+}
+
+/// The model's file is on a drive that is not there.
+fn drive_goes(library: &std::path::Path, model: &str) {
+    let file = library.join(model).join("model.gguf");
+    std::fs::remove_file(&file).unwrap();
+    #[cfg(unix)]
+    {
+        let drive = library.join("no such drive/.pumas-volume/library");
+        std::os::unix::fs::symlink(drive.join(model).join("model.gguf"), file).unwrap();
+    }
+}
+
+fn told_of_the_drive(got: &Got) {
+    assert_eq!(got.code(), "capability_unavailable", "{}", got.2);
+    let reason = got.reason();
+    assert!(reason.contains("cannot be loaded"), "{reason}");
+    if cfg!(unix) {
+        assert!(reason.contains("no such drive"), "{reason}");
+    }
+}
+
+/// The drive of a loaded model goes, before the request for it arrives or while
+/// it waits to have the model loaded again, and the model is being unloaded.
+async fn drive_goes_during_the_unload(idle: bool, stays: bool, queued: bool) {
+    let (setup, library) = with_files().await;
+    ok(send(setup.chat(ALPHA)).await);
+    setup.runtime.lets_unload.send_replace(false);
+    setup.runtime.keeps_loading.send_replace(stays);
+    let other = if idle {
+        let after = |settings: &mut Value| settings["unload_idle_seconds"] = json!(1);
+        setup.settings(after).await;
+        None
+    } else {
+        Some(tokio::spawn(send(setup.chat(BETA))))
+    };
+    soon(async {
+        while setup.runtime.unloads().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    if !queued {
+        drive_goes(&library, ALPHA);
+        // Nobody waits longer than it wants to.
+        let never = send(setup.chat(ALPHA).header(LOAD_HEADER, "never")).await;
+        assert_eq!(never.0, StatusCode::NOT_FOUND, "{}", never.2);
+        told_of_the_drive(&send(setup.chat(ALPHA).header(MAX_WAIT_HEADER, "1")).await);
+    }
+    let asked = tokio::spawn(send(setup.chat(ALPHA)));
+    if queued {
+        setup.until_waiting(1 + usize::from(!idle)).await;
+        drive_goes(&library, ALPHA);
+    } else {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let queue = setup.state().await["queue"].clone();
+        let waiting = queue["waiting"].as_array().unwrap().len();
+        assert_eq!(waiting, usize::from(!idle), "it takes no place");
+    }
+    assert!(!asked.is_finished());
+    setup.runtime.lets_unload.send_replace(true);
+    // Its own time would be ten minutes.
+    let got = soon(asked).await.unwrap();
+    match stays {
+        true => ok(got),
+        false => told_of_the_drive(&got),
+    }
+    if let Some(other) = other {
+        let other = soon(other).await.unwrap();
+        match stays {
+            true => assert_eq!(other.code(), "model_does_not_fit", "{}", other.2),
+            false => ok(other),
+        }
+    }
+    let loads = setup.runtime.loads();
+    assert_eq!(loads.iter().filter(|model| *model == ALPHA).count(), 1);
+    setup.pumas.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_model_that_stays_answers_although_its_drive_is_away() {
+    for idle in [false, true] {
+        for queued in [false, true] {
+            drive_goes_during_the_unload(idle, true, queued).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_model_that_went_with_its_drive_away_is_refused_soon() {
+    for idle in [false, true] {
+        for queued in [false, true] {
+            drive_goes_during_the_unload(idle, false, queued).await;
+        }
+    }
+}
+
+/// Nothing tells of the drive, and the model that is in the way stays in use.
+#[tokio::test]
+async fn nobody_waits_for_a_model_whose_drive_goes_meanwhile() {
+    let (setup, library) = with_files().await;
+    setup.runtime.lets_answer.send_replace(false);
+    let runs = tokio::spawn(send(setup.chat(ALPHA)));
+    setup
+        .until(|queue| row(queue, ALPHA).is_some_and(|row| row["requests"] == 1))
+        .await;
+    let waits = tokio::spawn(send(setup.chat(BETA)));
+    setup.until_waiting(1).await;
+    drive_goes(&library, BETA);
+    told_of_the_drive(&soon(waits).await.unwrap());
+    setup.runtime.lets_answer.send_replace(true);
+    ok(runs.await.unwrap());
+    assert_eq!(setup.runtime.loads(), [ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
 /// A profile that is started with the model is a start of the model.
 #[tokio::test]
 async fn a_model_the_owner_starts_with_its_profile_is_the_owners() {

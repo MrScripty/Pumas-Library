@@ -27,6 +27,10 @@ use tokio::task::JoinSet;
 /// moment.
 const READ_LIMIT: Duration = Duration::from_secs(10);
 
+/// How often to ask whether the models that requests wait for can still be
+/// loaded. Nobody tells of a drive that goes away.
+const CHECK_EVERY: Millis = 5_000;
+
 /// What the driver does beside deciding, one at a time.
 pub(super) enum Task {
     Load(Box<ServeModelRequest>),
@@ -57,6 +61,8 @@ pub(crate) async fn drive(state: Arc<AppState>) {
         .ok()
         .map(|policy| policy.subscribe());
     let mut work = JoinSet::new();
+    // When to check again what the requests wait for.
+    let mut check_at = 0;
     loop {
         let busy = scheduler.is_busy();
         let wake = match busy {
@@ -68,9 +74,14 @@ pub(crate) async fn drive(state: Arc<AppState>) {
                 }
                 let seen = tokio::select! {
                     () = &mut shutdown => break,
-                    seen = decide(&scheduler, &state, &mut work) => seen,
+                    seen = decide(&scheduler, &state, &mut work, &mut check_at) => seen,
                 };
-                let wake = scheduler.core().rules.wake_at();
+                let wake = {
+                    let core = scheduler.core();
+                    let checks = !core.rules.still_to_load().is_empty();
+                    let check_at = checks.then_some(check_at);
+                    core.rules.wake_at().into_iter().chain(check_at).min()
+                };
                 match seen {
                     true => wake,
                     // Look again soon, not at once: what else is due stays due.
@@ -151,6 +162,7 @@ pub(crate) async fn drive(state: Arc<AppState>) {
                         }
                         Ended::Unload(outcome) => {
                             core.unload_ended(&outcome);
+                            check_at = 0;
                             core.rules.unload_ended(now, outcome)
                         }
                     }
@@ -172,6 +184,7 @@ async fn decide(
     scheduler: &RequestScheduler,
     state: &Arc<AppState>,
     work: &mut JoinSet<Ended>,
+    check_at: &mut Millis,
 ) -> bool {
     let policy = state.api.access_policy().ok();
     loop {
@@ -179,6 +192,10 @@ async fn decide(
         // have started a model.
         let seen = observe(scheduler, state).await;
         plan_again(scheduler, state).await;
+        if seen && scheduler.now() >= *check_at {
+            refuse_what_is_gone(scheduler, state).await;
+            *check_at = scheduler.now() + CHECK_EVERY;
+        }
         let (sample, task) = {
             // Decided and done at once. A request that leaves in between would
             // take along how to start the model that was decided on.
@@ -253,6 +270,29 @@ async fn plan_again(scheduler: &RequestScheduler, state: &AppState) {
                 waiter.start = start;
                 core.rules.plan_again(id, plan);
             }
+        }
+    }
+}
+
+/// Refuse the requests for models that cannot be loaded any more, such as those
+/// whose drive went away since they arrived, before their turn or their time.
+async fn refuse_what_is_gone(scheduler: &RequestScheduler, state: &AppState) {
+    let starts: Vec<_> = {
+        let core = scheduler.core();
+        let keys = core.rules.still_to_load().into_iter();
+        keys.filter_map(|key| {
+            let mut waiters = core.waiters.values();
+            let start = waiters.find(|waiter| waiter.key == key)?.start.clone();
+            Some((key, start))
+        })
+        .collect()
+    };
+    for (key, start) in starts {
+        let reason = plan::not_loadable(state, &start);
+        if let Some(Some(reason)) = in_time("whether a model can be loaded", reason).await {
+            let mut core = scheduler.core();
+            let decisions = core.rules.cannot_load(&key, reason);
+            core.carry_out(decisions);
         }
     }
 }

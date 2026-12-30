@@ -23,8 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   another model. You can have idle models unloaded after a time. An endpoint key may
   cause loads only when you allow it. The page shows what loads, runs and waits, why
   a model is kept, and what was unloaded for what; it can cancel a wait. Waiting
-  requests take turns between you, your keys and their apps, and a model that others
-  need goes at the latest after eight more requests for it, or as many as you set.
+  requests take turns between you, your keys and their apps, and a model that Pumas
+  may unload and others need takes at most eight more requests first, or as many as
+  you set.
   An app can say that somebody is waiting for the answer, or that it can wait.
 - Community Tokens installs from the ready-made program on communitytokens.org,
   on Linux, macOS and Windows, and no longer needs git or Go. Pumas checks it

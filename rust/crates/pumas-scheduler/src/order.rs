@@ -18,6 +18,8 @@ pub(crate) struct History {
     pauses: BTreeMap<ServingKey, Millis>,
     /// How long the scheduler took to load each model.
     took: BTreeMap<ServingKey, Millis>,
+    /// The priority of the last request on each model.
+    priorities: BTreeMap<ServingKey, Priority>,
 }
 
 impl History {
@@ -33,6 +35,11 @@ impl History {
     pub(crate) fn forget_before(&mut self, then: Millis) {
         self.served.retain(|_, at| *at >= then);
         self.served_apps.retain(|_, at| *at >= then);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn callers(&self) -> usize {
+        self.served.len() + self.served_apps.len()
     }
 
     /// Until when the next request for an idle model is expected: when they have
@@ -70,12 +77,18 @@ impl Scheduler {
         id: RequestId,
         key: &ServingKey,
         caller: Option<&Caller>,
+        priority: Priority,
     ) {
+        // Here too, because nothing is decided while nobody waits.
+        let longest = self.settings.max_wait;
+        self.history.forget_before(now.saturating_sub(longest));
         let History {
             served,
             served_apps,
+            priorities,
             ..
         } = &mut self.history;
+        priorities.insert(key.clone(), priority);
         if let Some(caller) = caller {
             served.insert(caller.who.clone(), now);
             served_apps.insert(caller.clone(), now);
@@ -108,8 +121,13 @@ impl Scheduler {
             let mut leases = self.leases.values();
             leases.any(|lease| lease.key == *key && lease.until > now)
         };
+        // While something is loaded, nobody can go on but on what is there. So
+        // only one whose turn it is keeps others out then.
+        let unloads = self.unloading.as_ref().map(|unloading| &unloading.key);
+        let loads = self.loading.is_some() || !self.others_are_idle(unloads);
         let first = self.waiting.iter().find(|waiting| {
-            let goes_first = self.is_due(waiting) || waiting.request.priority > priority;
+            let matters_more = !loads && waiting.request.priority > priority;
+            let goes_first = self.is_due(waiting) || matters_more;
             let models = self.held_up.get(&waiting.request.plan.key);
             // While a lease is in the way, keeping others out would not help.
             goes_first && models.is_some_and(|all| all.contains(key) && !all.iter().any(leased))
@@ -188,10 +206,22 @@ impl Scheduler {
             .min()
     }
 
-    /// Until when it is worth waiting for more requests on these idle models.
-    pub(crate) fn expects_more_until(&self, now: Millis, models: &[ServingKey]) -> Option<Millis> {
+    /// Until when it is worth waiting for more requests on these idle models,
+    /// before one goes for `next`. Requests that matter less are none: they are
+    /// kept out.
+    pub(crate) fn expects_more_until(
+        &self,
+        now: Millis,
+        next: &ServingKey,
+        models: &[ServingKey],
+    ) -> Option<Millis> {
+        let its = self.waiting.iter().map(|waiting| &waiting.request);
+        let its = its.filter(|request| request.plan.key == *next);
+        let priority = its.map(|request| request.priority).max();
+        let last = |key| self.history.priorities.get(key).copied();
         let until = models
             .iter()
+            .filter(|key| last(key) >= priority)
             .filter_map(|key| self.history.expects_more_until(key));
         until.max().filter(|until| *until > now)
     }

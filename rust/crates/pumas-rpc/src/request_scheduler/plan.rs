@@ -102,6 +102,15 @@ pub(super) fn request_of(model: &ServedModelStatus, run: Option<&Run>) -> ServeM
     }
 }
 
+/// The same, with the last start there as it is recorded.
+fn started_as(scheduler: &RequestScheduler, row: &ServedModelStatus) -> ServeModelRequest {
+    let runs = scheduler.runs();
+    let runs = runs.current().map(Runs::all).unwrap_or_default();
+    let run = (runs.iter())
+        .find(|run| run.model_id == row.model_id && run.config.profile_id == row.profile_id);
+    request_of(row, run)
+}
+
 fn unavailable(reason: impl Into<String>) -> ScheduleRefusal {
     ScheduleRefusal::new(ErrorCode::CapabilityUnavailable, reason)
 }
@@ -115,7 +124,8 @@ enum Named {
     Started(Box<ServedModelStatus>),
     Library {
         model_id: String,
-        run: Option<Box<Run>>,
+        /// How it is started again.
+        start: Option<Box<ServeModelRequest>>,
         /// It is loaded, and takes nobody, so that it can go for another.
         leaves: bool,
     },
@@ -146,7 +156,7 @@ async fn named(
     let ended = scheduler.core().ended;
     let served = state.api.get_serving_status().await?.snapshot.served_models;
     let mut unsettled = None;
-    let mut leaves = false;
+    let mut leaves = None;
     let mut is_served = false;
     *going = None;
     for row in served.into_iter().filter(|row| {
@@ -158,13 +168,12 @@ async fn named(
                 let key = super::key_of(&row);
                 match scheduler.keeps_out(&key, priority) {
                     None => is_served = true,
-                    // It takes nobody now. If it goes, it is loaded again the
-                    // way it was.
+                    // It takes nobody now.
                     Some(why) => {
-                        leaves = true;
                         if why == super::KeepsOut::Goes && may_use(&row.model_id) {
                             *going = Some(key);
                         }
+                        leaves = Some(row);
                     }
                 }
             }
@@ -180,6 +189,18 @@ async fn named(
     }
     if is_served {
         return Ok(Named::Served);
+    }
+    // A loaded model is meant, whatever else ran by that name before. If it
+    // goes, it is loaded again the way it was.
+    if let Some(row) = leaves {
+        return Ok(match may_use(&row.model_id) {
+            true => Named::Library {
+                model_id: row.model_id.clone(),
+                start: Some(Box::new(started_as(scheduler, &row))),
+                leaves: true,
+            },
+            false => Named::Nothing,
+        });
     }
     if let Some(row) = unsettled {
         return Ok(match may_use(&row.model_id) {
@@ -218,11 +239,16 @@ async fn named(
         0 => Named::Nothing,
         1 => {
             let (model_id, run) = found.remove(0);
-            let run = run.map(Box::new);
+            let start = run.map(|run| {
+                Box::new(ServeModelRequest {
+                    model_id: run.model_id,
+                    config: run.config,
+                })
+            });
             Named::Library {
                 model_id,
-                run,
-                leaves,
+                start,
+                leaves: false,
             }
         }
         _ => Named::Several,
@@ -263,14 +289,7 @@ async fn plan_now(
         Named::Started(row) => Ok(match may_not_load(settings, caller, model) {
             Some(refusal) => Planned::Refused(refusal),
             None => {
-                let start = {
-                    let runs = scheduler.runs();
-                    let runs = runs.current().map(Runs::all).unwrap_or_default();
-                    let run = runs.iter().find(|run| {
-                        run.model_id == row.model_id && run.config.profile_id == row.profile_id
-                    });
-                    request_of(&row, run)
-                };
+                let start = started_as(scheduler, &row);
                 Planned::Load(Box::new(Load {
                     plan: load_plan(scheduler, state, &profiles, &start).await,
                     start,
@@ -286,13 +305,12 @@ async fn plan_now(
                 format!("{model} is making way for another model, and this endpoint key may not have it loaded again. The owner of this Pumas can allow it"),
             )))
         }
-        Named::Library { model_id, run, .. } => {
-            let recorded = run.map(|run| ServeModelRequest {
-                model_id: run.model_id,
-                config: run.config,
-            });
+        Named::Library {
+            model_id, start, ..
+        } => {
+            let start = start.map(|start| *start);
             plan_library(
-                scheduler, state, settings, asked, &profiles, model_id, recorded,
+                scheduler, state, settings, asked, &profiles, model_id, start,
             )
             .await
         }

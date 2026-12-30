@@ -2234,31 +2234,100 @@ async fn turns_go_to_callers_and_not_to_the_apps_they_name() {
     setup.pumas.shut_down().await;
 }
 
-/// The owner's leave decides at each request, whatever the key asks for.
+/// The owner's leave decides, whatever the key asks for, and also for a request
+/// that waits already.
 #[tokio::test]
 async fn a_key_goes_first_only_while_the_owner_allows_it() {
     let setup = Setup::on().await;
-    let key = setup.key(&[ALPHA], true).await;
-    let its_priority = async || {
-        let request = setup.chat(ALPHA).bearer_auth(&key);
-        let got = send(request.header(PRIORITY_HEADER, "interactive")).await;
-        let used = got.header(PRIORITY_HEADER).map(str::to_owned);
-        ok(got);
-        used.unwrap()
+    let key = setup.key(&[BETA], true).await;
+    let id = setup.state().await["keys_that_load"][0].clone();
+    let allow = async |may: bool| {
+        let change = json!({"key_id": id, "may_be_interactive": may});
+        let answer = setup.pumas.rpc("set_key_may_be_interactive", change);
+        assert_eq!(answer.await["success"], true);
     };
-    assert_eq!(its_priority().await, "normal");
-    let keys = setup.state().await["keys_that_load"].clone();
-    let change = |may: bool| json!({"key_id": keys[0], "may_be_interactive": may});
+    let callers = |queue: &Value| -> Vec<String> {
+        let waiting = queue["waiting"].as_array().unwrap().iter();
+        waiting
+            .map(|row| {
+                row["caller"]
+                    .as_str()
+                    .unwrap()
+                    .split(':')
+                    .next()
+                    .unwrap()
+                    .into()
+            })
+            .collect()
+    };
+    let urgent = || {
+        let request = setup.chat(BETA).bearer_auth(&key);
+        send(request.header(PRIORITY_HEADER, "interactive"))
+    };
+    setup.runtime.holds_loads(true);
+    let first = tokio::spawn(send(setup.chat(ALPHA)));
+    setup.until_waiting(1).await;
+    let without = tokio::spawn(urgent());
+    let queue = setup.until_waiting(2).await;
+    assert_eq!(callers(&queue), ["owner", "endpoint_key"]);
+    allow(true).await;
+    let with = tokio::spawn(urgent());
+    let queue = setup.until_waiting(3).await;
+    assert_eq!(callers(&queue), ["endpoint_key", "owner", "endpoint_key"]);
+    allow(false).await;
+    let queue = setup.state().await["queue"].clone();
+    assert_eq!(callers(&queue), ["owner", "endpoint_key", "endpoint_key"]);
+    setup.runtime.holds_loads(false);
+    ok(first.await.unwrap());
+    for got in [without.await.unwrap(), with.await.unwrap()] {
+        assert_eq!(got.header(PRIORITY_HEADER), Some("normal"));
+        ok(got);
+    }
+    // What nobody uses is not told either.
+    setup.set(json!({"enabled": false})).await;
+    let got = urgent().await;
+    assert_eq!(got.header(PRIORITY_HEADER), None);
+    ok(got);
+    setup.pumas.shut_down().await;
+}
+
+/// Its name means the loaded model, also while that takes nobody, and not
+/// another one that went by it before.
+#[tokio::test]
+async fn a_name_means_the_loaded_model_while_it_makes_way() {
+    let setup = Setup::with_room_for_one().await;
+    let quick = |model: &str| {
+        let config = json!({"provider": "llama_cpp", "profile_id": "router",
+            "device_mode": "cpu", "keep_loaded": true, "model_alias": "quick"});
+        json!({"model_id": model, "config": config})
+    };
+    let ran = async |model: &str| {
+        let run = serde_json::from_value(quick(model)).unwrap();
+        let scheduler = setup.scheduler();
+        scheduler.record_run(run, Duration::from_secs(1)).await;
+    };
+    ran(ALPHA).await;
+    ok(send(setup.chat("quick")).await);
+    ran("llm/acme/writer").await;
+    // How it was started is forgotten too.
+    let forget = json!({"model_id": ALPHA, "profile_id": "router"});
+    setup.pumas.rpc("forget_model_run", forget).await;
+    setup.runtime.lets_answer.send_replace(false);
+    let first = tokio::spawn(send(setup.chat("quick")));
     setup
-        .pumas
-        .rpc("set_key_may_be_interactive", change(true))
+        .until(|queue| row(queue, ALPHA).is_some_and(|row| row["requests"] == 1))
         .await;
-    assert_eq!(its_priority().await, "interactive");
-    setup
-        .pumas
-        .rpc("set_key_may_be_interactive", change(false))
-        .await;
-    assert_eq!(its_priority().await, "normal");
+    let urgent = setup.chat(BETA).header(PRIORITY_HEADER, "interactive");
+    let urgent = tokio::spawn(send(urgent));
+    setup.until_waiting(1).await;
+    let named = tokio::spawn(send(setup.chat("quick")));
+    let queue = setup.until_waiting(2).await;
+    assert_eq!(queue["waiting"][1]["model_id"], ALPHA);
+    setup.runtime.lets_answer.send_replace(true);
+    for got in [first, urgent, named] {
+        ok(got.await.unwrap());
+    }
+    assert_eq!(setup.runtime.loads(), [ALPHA, BETA, ALPHA]);
     setup.pumas.shut_down().await;
 }
 

@@ -230,12 +230,21 @@ never gives more than the caller has.
 memory, eight times by default; then it is that request's turn whatever its
 priority. From then on new requests for the loaded model wait too, so that it
 falls idle. If several models have to go, that holds for each of them, also for one
-that is idle already; otherwise they would hardly ever all be idle at once. They also wait at once when they matter less than the request that
-needs the memory. After the loaded model falls idle, the switch waits only if that
-model's requests have been following each other faster than it takes to load it
-again, and no longer than that load took. Both times are measured. While a lease is
-in the way, nobody is held back, because that would not help. A call through a
-connector is refused by a model that makes way, as by one that is not loaded.
+that is idle already; otherwise they would hardly ever all be idle at once. They
+also wait at once when they matter less than the request that needs the memory,
+except while something else is loaded, because nothing could go on then. A model
+that has to go is chosen anew each time something changes, a leased one last. After
+the loaded model falls idle, the switch waits only if that model's requests have
+been following each other faster than it takes to load it again, and no longer than
+that load took, and only if they matter as much as the request that waits. Both
+times are measured. While a lease is in the way, nobody is held back, because that
+would not help.
+
+A model for which there is room is loaded although others wait before it, unless one
+of them has its turn and would then lack the memory. In the same way a model that
+needs only others to go than those before it does not wait for them. A call through a
+connector, and one that does not want to wait, is refused by a model that makes way,
+as by one that is not loaded.
 *To change:* the count is a setting.
 
 **D19. Priority.** An endpoint key gets at most `normal`, unless the owner allows

@@ -1,7 +1,7 @@
 //! Which model makes room for another, and what keeps one loaded.
 
 use crate::request::{
-    Caller, LoadPlan, Memory, Millis, Needs, Refusal, RefusalCode, Request, ServingKey, Why,
+    Caller, LoadPlan, Memory, Millis, Refusal, RefusalCode, Request, ServingKey, Why,
 };
 use crate::scheduler::{Decision, LoadedModel, Observation, Scheduler, LOOK_AGAIN};
 use serde::Serialize;
@@ -202,10 +202,16 @@ impl Scheduler {
         }
         let must_go = going.len();
         let mut shortage = self.shortage(plan, free, &going);
-        // Least recently used first; those that are in use now come last.
+        // Least recently used first. Those in use come later, because they end
+        // sooner than a lease, whose app can renew it.
         others.sort_by_key(|model| {
             let used = self.last_used.get(&model.key).copied();
-            (protection(model).is_some(), used)
+            let later = match protection(model) {
+                None => 0,
+                Some(Protection::InUse) => 1,
+                Some(_) => 2,
+            };
+            (later, used)
         });
         for model in &others {
             if shortage.is_none() {
@@ -256,19 +262,15 @@ impl Scheduler {
     /// Why the model does not fit in the memory that is free, once these models
     /// have gone. What is not known does not stand in the way: the runtime
     /// decides then.
-    fn shortage(&self, plan: &LoadPlan, free: Memory, gone: &[&LoadedModel]) -> Option<Why> {
+    pub(crate) fn shortage(
+        &self,
+        plan: &LoadPlan,
+        free: Memory,
+        gone: &[&LoadedModel],
+    ) -> Option<Why> {
         let LoadPlan { key, needs, .. } = plan;
         let keep = self.settings.keep_free;
-        let given_back = |of: fn(&Needs) -> Option<u64>| {
-            gone.iter()
-                .map(|model| self.ours.get(&model.key).unwrap_or(&model.holds))
-                // Of a model that could lie in either memory, it is not known
-                // how much of one it gives back.
-                .filter(|holds| needs.spills || !holds.spills)
-                .fold(0, |sum: u64, holds| {
-                    sum.saturating_add(of(holds).unwrap_or(0))
-                })
-        };
+        let (gpu_back, system_back) = self.given_back(plan, gone);
         // What is free, what comes free, and what is to stay free. That is kept
         // of its own memory: none is held back in the RAM because the GPU has
         // less than is to stay free there.
@@ -277,8 +279,8 @@ impl Scheduler {
             let keep = keep.unwrap_or(0).min(free.saturating_add(back));
             Some((free, back, keep))
         };
-        let gpu = of(free.gpu, given_back(|holds| holds.gpu), keep.gpu);
-        let system = of(free.system, given_back(|holds| holds.system), keep.system);
+        let gpu = of(free.gpu, gpu_back, keep.gpu);
+        let system = of(free.system, system_back, keep.system);
         let kinds = if needs.spills {
             let both = gpu.zip(system).map(|(gpu, system)| {
                 (
@@ -303,6 +305,21 @@ impl Scheduler {
                 keep_free,
                 kept: Vec::new(),
             })
+        })
+    }
+
+    /// The memory that these give back for the plan, on the GPU and in RAM.
+    pub(crate) fn given_back(&self, plan: &LoadPlan, gone: &[&LoadedModel]) -> (u64, u64) {
+        let holds = gone.iter();
+        let holds = holds.map(|model| self.ours.get(&model.key).unwrap_or(&model.holds));
+        // Of a model that could lie in either memory, it is not known how much
+        // of one it gives back.
+        let holds = holds.filter(|holds| plan.needs.spills || !holds.spills);
+        holds.fold((0, 0), |(gpu, system): (u64, u64), holds| {
+            (
+                gpu.saturating_add(holds.gpu.unwrap_or(0)),
+                system.saturating_add(holds.system.unwrap_or(0)),
+            )
         })
     }
 

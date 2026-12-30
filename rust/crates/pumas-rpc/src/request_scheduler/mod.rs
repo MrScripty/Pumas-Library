@@ -387,7 +387,9 @@ impl RequestScheduler {
         let Some(id) = (self.core().rules).run(now, &key, its.as_ref(), priority) else {
             return false;
         };
-        slot.has_priority(priority);
+        if self.settings_in_use().is_some() {
+            slot.has_priority(priority);
+        }
         slot.set_turn(slot::Turn::new(self.clone(), id, key));
         true
     }
@@ -606,6 +608,8 @@ impl RequestScheduler {
         let waited = self.now().saturating_sub(arrived);
         match answer {
             Answer::Admitted { loaded, serving } => {
+                // The owner can have taken the leave for a higher one away.
+                slot.has_priority(self.priority_of(slot, asked.caller));
                 slot.admitted(waited, loaded, serving);
                 Ok(Waited::Admitted)
             }
@@ -709,6 +713,13 @@ impl RequestScheduler {
                         WaitingFor::InUse(keys) => {
                             let names: Vec<_> = keys.iter().map(name).collect();
                             format!("it needs the memory of {}, in use now", names.join(", "))
+                        }
+                        WaitingFor::ExpectsMore(keys) => {
+                            let names: Vec<_> = keys.iter().map(name).collect();
+                            format!(
+                                "it needs the memory of {}, for which more requests are expected",
+                                names.join(", ")
+                            )
                         }
                         WaitingFor::MakesWay(key) => {
                             format!("its model makes way for {} first", name(&key))
@@ -931,13 +942,20 @@ impl RequestScheduler {
     }
 
     pub(crate) fn set_key_may_be_interactive(&self, key: String, may: bool) -> Result<(), String> {
+        let who = Who::Key(key.clone());
         self.change(|settings| {
             match may {
                 true => settings.interactive_keys.insert(key),
                 false => settings.interactive_keys.remove(&key),
             };
             Ok(())
-        })
+        })?;
+        if !may {
+            // Also for those that wait already.
+            self.core().rules.lower_priority(&who, Priority::Normal);
+            self.0.changed.notify_one();
+        }
+        Ok(())
     }
 
     pub(crate) fn set_model_pinned(&self, model: String, pinned: bool) -> Result<(), String> {

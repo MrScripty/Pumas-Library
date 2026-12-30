@@ -20,6 +20,7 @@
 //! 3. Decide again at [`Scheduler::wake_at`] if nothing happened before.
 
 mod order;
+mod outlook;
 mod request;
 mod scheduler;
 mod status;

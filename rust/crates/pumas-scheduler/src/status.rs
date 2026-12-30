@@ -16,6 +16,9 @@ pub enum WaitingFor {
     /// These models are in use or leased, or expect more requests, and it needs
     /// their memory.
     InUse(Vec<ServingKey>),
+    /// These have to go first. They are idle, but more requests for them are
+    /// expected any moment.
+    ExpectsMore(Vec<ServingKey>),
     /// Its model is loaded, and makes way for this one first.
     MakesWay(ServingKey),
     /// The next decision.
@@ -139,8 +142,10 @@ impl Scheduler {
                     Some(all) => {
                         let used = |key: &&ServingKey| self.protection(now, key).is_some();
                         let used: Vec<_> = all.iter().filter(used).cloned().collect();
-                        // If none is, they expect more requests.
-                        WaitingFor::InUse(if used.is_empty() { all.clone() } else { used })
+                        match used.is_empty() {
+                            true => WaitingFor::ExpectsMore(all.clone()),
+                            false => WaitingFor::InUse(used),
+                        }
                     }
                     None => WaitingFor::ItsTurn,
                 },

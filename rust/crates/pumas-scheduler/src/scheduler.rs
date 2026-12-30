@@ -1,9 +1,10 @@
 use crate::order::History;
+use crate::outlook::{Next, Outlook};
 use crate::request::{
     Caller, LoadPlan, Memory, Millis, Needs, Priority, Refusal, RefusalCode, Request, RequestId,
     ServingKey, Who, Why,
 };
-use crate::unload::{in_the_way, Lease, LeaseId, Room, UnloadReason, Unloading};
+use crate::unload::{in_the_way, Lease, LeaseId, UnloadReason, Unloading};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the owner set. The limits are checked when a request arrives, so a
@@ -225,7 +226,7 @@ impl Scheduler {
         }
         let id = self.next_id();
         self.asks_for(now, key);
-        self.begins(now, id, key, caller);
+        self.begins(now, id, key, caller, priority);
         Some(id)
     }
 
@@ -479,63 +480,59 @@ impl Scheduler {
         self.is_idle() && self.waiting.is_empty()
     }
 
+    /// Load the model whose turn it is, or unload another for it. What has to go
+    /// is looked at anew first, and who was held back for nothing runs.
     fn make_room_and_load(&mut self, now: Millis, decisions: &mut Vec<Decision>) {
-        let mut held_up = BTreeMap::new();
-        // One that waits until a model is no longer in use keeps nobody from
-        // loading a model for which there is room.
-        let mut one_waits = false;
-        for (plan, is_due) in self.to_load() {
+        let next = loop {
+            if self.to_load().is_empty() {
+                self.held_up.clear();
+                self.admit_loaded(now, decisions);
+                return;
+            }
             let Some(free) = self.free else {
                 decisions.push(Decision::SampleMemory);
                 return;
             };
-            match self.room(now, &plan, free) {
-                // What an unload gave back can show late.
-                room if room != Room::Enough && self.settles_at.is_some_and(|at| now < at) => {
-                    self.look_again_at(now + LOOK_AGAIN);
-                    return;
-                }
-                Room::Enough | Room::Spills => {
-                    self.settles_at = None;
-                    self.claim(&plan.key);
-                    self.goes_first(&plan.key);
-                    self.loading = Some(Loading {
-                        plan: plan.clone(),
-                        since: now,
-                        free,
-                    });
-                    decisions.push(Decision::Load(plan));
-                    return;
-                }
-                Room::After(unload) if !one_waits => {
-                    let more = self.expects_more_until(now, &unload);
-                    if let Some(until) = more.filter(|_| !is_due) {
-                        self.look_again_at(until);
-                        one_waits = true;
-                        held_up.insert(plan.key, unload);
-                        continue;
-                    }
-                    decisions.extend(unload.first().map(|key| {
-                        self.unload(now, key.clone(), UnloadReason::MakesRoomFor(plan.key))
-                    }));
-                    return;
-                }
-                Room::After(_) => {}
-                Room::WhenFree { mut used, idle } => {
-                    let until = self.waits_for_gpu_until(&plan.key);
-                    if let Some(until) = until.filter(|at| plan.needs.spills && *at > now) {
-                        self.look_again_at(until);
-                    }
-                    one_waits = true;
-                    // With the idle ones: if they took requests meanwhile,
-                    // several models would hardly ever all be idle at once.
-                    used.extend(idle);
-                    held_up.insert(plan.key, used);
-                }
-                Room::Never(why) => decisions.extend(self.does_not_fit(&plan.key, why)),
+            let Outlook {
+                held_up,
+                next,
+                never,
+                look_again,
+            } = self.outlook(now, free);
+            if let Some(at) = look_again {
+                self.look_again_at(at);
             }
+            if let Some(held_up) = held_up {
+                self.held_up = held_up;
+            }
+            let is_over = never.is_empty();
+            for (key, why) in never {
+                decisions.extend(self.does_not_fit(&key, why));
+            }
+            let before = self.waiting.len();
+            self.admit_loaded(now, decisions);
+            // Whoever runs or left now changes what has to go.
+            if is_over && self.waiting.len() == before {
+                break next;
+            }
+        };
+        match next {
+            Some(Next::Load(plan, free)) => {
+                self.settles_at = None;
+                // It has its memory now, so nothing goes for it any more.
+                self.held_up.remove(&plan.key);
+                self.claim(&plan.key);
+                self.goes_first(&plan.key);
+                self.loading = Some(Loading {
+                    plan: plan.clone(),
+                    since: now,
+                    free,
+                });
+                decisions.push(Decision::Load(plan));
+            }
+            Some(Next::Unload(key, reason)) => decisions.push(self.unload(now, key, reason)),
+            None => {}
         }
-        self.held_up = held_up;
     }
 
     fn look_again_at(&mut self, at: Millis) {
@@ -598,9 +595,9 @@ impl Scheduler {
                 place += 1;
                 continue;
             };
-            let (id, caller) = (*id, request.caller.clone());
+            let (id, caller, priority) = (*id, request.caller.clone(), request.priority);
             self.waiting.remove(place);
-            self.begins(now, id, &serving, Some(&caller));
+            self.begins(now, id, &serving, Some(&caller), priority);
             decisions.push(Decision::Admit(id, serving));
         }
     }
@@ -685,6 +682,14 @@ impl Scheduler {
         let model = key.model.clone();
         let refusal = Refusal::new(RefusalCode::NotLoadable, Why::NotLoadable { model, reason });
         self.refuse_all(&refusal, |waiting| waiting.request.plan.key == *key)
+    }
+
+    /// The requests of this caller go no further ahead than this any more.
+    pub fn lower_priority(&mut self, who: &Who, at_most: Priority) {
+        let waiting = self.waiting.iter_mut().map(|waiting| &mut waiting.request);
+        for request in waiting.filter(|request| request.caller.who == *who) {
+            request.priority = request.priority.min(at_most);
+        }
     }
 
     /// The requests whose runtime profile is taken by another model.

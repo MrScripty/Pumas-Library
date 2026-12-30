@@ -43,6 +43,7 @@ impl ServingService {
                         && existing.model_id == row.model_id
                         && existing.provider == row.provider
                 });
+                let its_own = row.model_alias.clone();
                 if let Some(existing) = existing {
                     row.model_alias = existing.model_alias.clone();
                     row.device_mode = existing.device_mode;
@@ -56,6 +57,10 @@ impl ServingService {
                     // That start ended without its model being published. Its
                     // name still holds; how the model runs, the router says.
                     row.model_alias = start.model_alias.clone();
+                }
+                // While it was not loaded, another model can have got its name.
+                if state.name_is_anothers(&row) {
+                    row.model_alias = its_own;
                 }
                 state.retire_settled_failure(&row);
                 merged.push(row);

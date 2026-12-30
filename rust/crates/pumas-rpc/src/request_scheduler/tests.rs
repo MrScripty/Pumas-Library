@@ -9,9 +9,9 @@ use crate::access::unkeyed_tests::catalogue;
 use crate::network_listener::tests::Network;
 use pumas_library::access::{GrantRequest, ModelSelector};
 use pumas_library::models::{
-    RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeManagementMode,
-    RuntimeProfileConfig, RuntimeProfileId, RuntimeProviderId, RuntimeProviderMode,
-    ServedModelLoadState, ServedModelStatus,
+    ModelServeError, ModelServeErrorCode, RuntimeDeviceMode, RuntimeEndpointUrl,
+    RuntimeLifecycleState, RuntimeManagementMode, RuntimeProfileConfig, RuntimeProfileId,
+    RuntimeProviderId, RuntimeProviderMode, ServedModelLoadState, ServedModelStatus,
 };
 use pumas_library::PumasApi;
 use pumas_scheduler::Decision;
@@ -3072,4 +3072,42 @@ async fn an_unload_ends_when_the_router_cannot_tell_its_end() {
     setup.pumas.shut_down().await;
     let _ = unload.await.unwrap();
     assert!(began.elapsed() < Duration::from_secs(2));
+}
+
+/// A router's word that a load failed for certain does not keep the model from
+/// being started again, by hand or for a request.
+#[tokio::test]
+async fn a_model_whose_load_failed_can_be_started_again() {
+    let setup = Setup::on().await;
+    for by_hand in [true, false] {
+        for (model, code) in [
+            (ALPHA, ModelServeErrorCode::ProviderLoadFailed),
+            (BETA, ModelServeErrorCode::Unknown),
+        ] {
+            let error = ModelServeError::non_critical(code, "Router child reported failure");
+            let row: ServedModelStatus = serde_json::from_value(json!({
+                "model_id": model, "model_alias": model, "provider": "llama_cpp",
+                "profile_id": "router", "load_state": "failed", "device_mode": "auto",
+                "keep_loaded": false, "last_error": error,
+            }))
+            .unwrap();
+            app(&setup).api.record_served_model(row).await.unwrap();
+        }
+        if by_hand {
+            let started = setup.start(ALPHA, "router").await;
+            assert_eq!(started["loaded"], true, "{started}");
+            // What became of this one nobody knows.
+            let refused = setup.start(BETA, "router").await;
+            assert_eq!(refused["loaded"], false, "{refused}");
+        } else {
+            ok(send(setup.chat(ALPHA)).await);
+        }
+        assert_eq!(
+            state_of(&setup, ALPHA).await,
+            Some(ServedModelLoadState::Loaded)
+        );
+        setup.unload(ALPHA).await;
+    }
+    assert_eq!(setup.runtime.loads(), [ALPHA, ALPHA]);
+    setup.pumas.shut_down().await;
 }

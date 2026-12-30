@@ -1083,3 +1083,61 @@ async fn an_unloaded_model_is_not_brought_back_by_what_its_router_said_before() 
     assert_eq!(state(&shown), Some(ServedModelLoadState::Loaded));
     fixture.owner.stop(&id).await.unwrap();
 }
+
+/// A model that crashed while it was loaded is shown as failed until it is started
+/// again.
+#[tokio::test]
+async fn a_failure_the_router_reports_does_not_reserve_its_model() {
+    let fixture = Fixture::new();
+    let (serving, _library, id, _receipt) = start(&fixture).await;
+    let mut failed = response("unloaded");
+    failed["data"][0]["status"]["failed"] = true.into();
+    publish(fixture.root.path(), failed);
+    let snapshot = wait_snapshot(&serving, |s| {
+        s.served_models
+            .first()
+            .is_some_and(|row| row.load_state == ServedModelLoadState::Failed)
+    })
+    .await;
+    let reason = snapshot.served_models[0].last_error.as_ref().unwrap();
+    assert_eq!(reason.message, "Router child reported failure");
+    let request = |model: &str, alias: &str| crate::models::ServeModelRequest {
+        model_id: model.into(),
+        config: serde_json::from_value(serde_json::json!({
+            "provider": "llama_cpp", "profile_id": id, "device_mode": "cpu",
+            "keep_loaded": true, "model_alias": alias,
+        }))
+        .unwrap(),
+    };
+    // It fails again, by the name it was started with now. That is free for
+    // another model too.
+    let load = serving.begin_load(&request("model/a", "chat")).unwrap();
+    load.finish_failure(reason.clone());
+    drop(load);
+    let name = |s: &crate::models::ServingStatusSnapshot| {
+        let mut rows = s.served_models.iter();
+        let row = rows.find(|row| row.model_id == "model/a");
+        row.and_then(|row| row.model_alias.clone())
+    };
+    wait_snapshot(&serving, |s| name(s).as_deref() == Some("chat")).await;
+    let other = serving.begin_load(&request("model/b", "chat")).unwrap();
+    // The router loads the first one by itself, which cannot have it back.
+    publish(fixture.root.path(), response("loaded"));
+    let shown = wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    assert_eq!(name(&shown).as_deref(), Some("model/a"));
+    let mut failed = response("unloaded");
+    failed["data"][0]["status"]["failed"] = true.into();
+    publish(fixture.root.path(), failed);
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 0).await;
+    drop(other);
+    let load = serving.begin_load(&request("model/a", "quick")).unwrap();
+    let snapshot = serving.status().await.snapshot;
+    let rows = snapshot.served_models.iter();
+    let rows: Vec<_> = rows.filter(|row| row.model_id == "model/a").collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_ne!(rows[0].load_state, ServedModelLoadState::Failed);
+    // One that still runs does.
+    assert!(serving.begin_load(&request("model/a", "other")).is_err());
+    drop(load);
+    fixture.owner.stop(&id).await.unwrap();
+}

@@ -337,6 +337,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   gone, and until then no request goes to it. If the router keeps the model for
   more than 15 seconds, or does not answer, the model stays on the list and you are
   told why. That also holds when the program that asked for the unload hangs up.
+- A model whose load failed in a llama.cpp router that Pumas runs, such as for lack
+  of memory, can be started again. It was refused with "model already has a loaded
+  or unresolved serving operation on this profile" until the profile was restarted.
 - A large model on llama.cpp may take as long to load as it needs. Pumas gave up
   after 60 or 180 seconds although the server was still loading it, and left a
   router's model with an unknown outcome until its profile was stopped. Now the

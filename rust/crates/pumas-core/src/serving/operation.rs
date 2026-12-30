@@ -95,6 +95,15 @@ impl ServingState {
             .any(|load| load.valid && load.reserves_target() && same_target(&load.status, row))
     }
 
+    /// Whether another model has the name of this one, or is being loaded with it.
+    pub(super) fn name_is_anothers(&self, row: &ServedModelStatus) -> bool {
+        let loads = self.pending.iter().filter(|load| load.reserves_target());
+        let served = self.snapshot.served_models.iter().filter(|row| holds(row));
+        served
+            .chain(loads.map(|load| &load.status))
+            .any(|other| !same_target(other, row) && same_gateway_alias(other, row))
+    }
+
     /// A fresh provider observation supersedes a settled, known failure only.
     /// Active and uncertain receipts remain owned by their original invocation.
     pub(super) fn retire_settled_failure(&mut self, row: &ServedModelStatus) {
@@ -263,7 +272,8 @@ impl ServingService {
                 )
             })?;
             let status = pending_status(request);
-            let targets = state.snapshot.served_models.iter().chain(
+            let served = state.snapshot.served_models.iter().filter(|row| holds(row));
+            let targets = served.chain(
                 state
                     .pending
                     .iter()
@@ -306,6 +316,9 @@ impl ServingService {
             state
                 .pending
                 .retain(|load| !same_target(&load.status, &status));
+            // What is left of it there is a failure, shown until now.
+            let served = &mut state.snapshot.served_models;
+            served.retain(|row| !same_target(row, &status));
             let (stop, stopped) = watch::channel(false);
             state.pending.push(PendingLoad {
                 token,
@@ -463,6 +476,13 @@ fn stale_operation() -> crate::PumasError {
     crate::PumasError::Config {
         message: "serving load admission is no longer current".into(),
     }
+}
+
+/// Whether the row keeps others from its model and name. A load that failed for
+/// certain is over and holds nothing, so its model can be started again.
+fn holds(row: &ServedModelStatus) -> bool {
+    row.load_state != ServedModelLoadState::Failed
+        || (row.last_error.as_ref()).is_none_or(|error| error.code == ModelServeErrorCode::Unknown)
 }
 
 fn same_target(left: &ServedModelStatus, right: &ServedModelStatus) -> bool {

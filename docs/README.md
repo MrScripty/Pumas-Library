@@ -19,7 +19,7 @@ available through Git history rather than in the working tree.
 | [Cloud models](cloud-models.md) | First checks with a real key, and what stays charged |
 | [Local Ollama was removed](runtimes/local-ollama.md) | What an install that used it keeps, and where to go next |
 | [Package-facts fingerprint](package-facts-fingerprint-canonicalization.md) | Canonical package-facts fingerprint |
-| [Changelog](../CHANGELOG.md) and [0.9.1 release notes](release-notes-0.9.1.md) | What changed, per release |
+| [Changelog](../CHANGELOG.md) and [0.10.0 release notes](release-notes-0.10.0.md) | What changed, per release |
 
 ## Contracts
 

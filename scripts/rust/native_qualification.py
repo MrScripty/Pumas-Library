@@ -181,6 +181,9 @@ GROUPS = (
             f("test_http::tests"),
             # Whether the folder at a registered place is the volume.
             f("model_library::volumes::registry::tests::"),
+            # One lock and one marker at the top of a drive.
+            f("model_library::volumes::drive_lock::tests::"),
+            f("model_library::volumes::main_drive::tests::"),
             # Interrupted moves at every phase and their recovery (Unix).
             f("model_library::library::volume_moves::volume_moves_tests::", UNIX),
             # Models at home on a volume, stopped at every step (ADR 0019).
@@ -191,6 +194,8 @@ GROUPS = (
             f("model_library::library::volume_moves::volume_places_tests::"),
             # A drive that is gone for good.
             f("model_library::library::volume_moves::volume_forget_tests::"),
+            # A drive opened by itself, or added to another library.
+            f("model_library::library::volume_moves::volume_alone_tests::"),
             # Downloads that go straight to a drive.
             f("api::volume_download_tests::"),
             f("model_library::download_recovery::volume_identity::tests", UNIX),

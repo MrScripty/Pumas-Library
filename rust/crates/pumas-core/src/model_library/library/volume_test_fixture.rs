@@ -204,6 +204,22 @@ pub(super) async fn restart(fixture: &mut Fixture) {
     fixture.library = library;
 }
 
+/// Close `library`, of which the caller holds no other copy, as when its
+/// process ends. Windows moves and removes no folder with an open file in it,
+/// and a move that has just finished may still hold the library for a moment.
+pub(super) async fn close(library: ModelLibrary) {
+    let open = Arc::downgrade(&library.volumes);
+    drop(library);
+    let closed = async {
+        while open.strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), closed)
+        .await
+        .expect("something still holds the library");
+}
+
 /// Folders of models at home on the drive, and payloads of v0.9.0.
 pub(super) fn copies_on(drive: &Path) -> usize {
     let payloads = std::fs::read_dir(payloads_root(drive)).map_or(0, |entries| entries.count());

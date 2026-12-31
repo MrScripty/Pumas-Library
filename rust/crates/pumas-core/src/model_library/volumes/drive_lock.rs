@@ -66,18 +66,21 @@ impl DriveLock {
     ) -> Result<Self, DriveLockError> {
         let until = Instant::now() + patience;
         loop {
-            let file = open(state)?;
-            match try_lock(&file) {
-                // Removed and made again since it was opened: this lock is on
-                // a folder nobody else will look at.
-                Ok(()) if !still_named(state, &file) => return Err(DriveLockError::Gone),
-                Ok(()) => return Ok(Self { file: Some(file) }),
-                Err(error) if held(&error) => {}
-                Err(error) if no_locks(&error) => {
-                    tracing::debug!(%error, folder = %state.display(), "This drive has no locks");
-                    return Ok(Self { file: None });
-                }
-                Err(error) => return Err(DriveLockError::Io(error)),
+            match open(state) {
+                Ok(file) => match try_lock(&file) {
+                    // Removed and made again since it was opened: this lock is
+                    // on a folder nobody else will look at.
+                    Ok(()) if !still_named(state, &file) => return Err(DriveLockError::Gone),
+                    Ok(()) => return Ok(Self { file: Some(file) }),
+                    Err(error) if held(&error) => {}
+                    Err(error) if no_locks(&error) => {
+                        tracing::debug!(%error, folder = %state.display(), "This drive has no locks");
+                        return Ok(Self { file: None });
+                    }
+                    Err(error) => return Err(DriveLockError::Io(error)),
+                },
+                Err(DriveLockError::Held) => {}
+                Err(error) => return Err(error),
             }
             if Instant::now() >= until {
                 return Err(DriveLockError::Held);
@@ -98,12 +101,18 @@ impl DriveLock {
     /// waits for the lock finds it gone, and never holds one of a removed
     /// folder.
     pub(super) fn remove_empty_folder(self, state: &Path) {
-        // Windows can remove neither while the file is open.
+        // Windows can remove neither while the file is open. The file stays with
+        // a folder that stays: whoever comes next needs it.
         #[cfg(windows)]
         {
+            let empty = std::fs::read_dir(state).is_ok_and(|mut entries| {
+                entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == LOCK_FILENAME))
+            });
             drop(self);
-            let _ = std::fs::remove_file(lock_file(state));
-            let _ = std::fs::remove_dir(state);
+            if empty {
+                let _ = std::fs::remove_file(lock_file(state));
+                let _ = std::fs::remove_dir(state);
+            }
         }
         #[cfg(not(windows))]
         let _ = std::fs::remove_dir(state);
@@ -149,6 +158,13 @@ fn no_locks(error: &std::io::Error) -> bool {
 }
 
 fn problem(error: std::io::Error) -> DriveLockError {
+    // Another Pumas is just removing the lock file with its folder.
+    #[cfg(windows)]
+    if error.raw_os_error()
+        == i32::try_from(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION).ok()
+    {
+        return DriveLockError::Held;
+    }
     if error.kind() == std::io::ErrorKind::NotFound {
         DriveLockError::Gone
     } else {
@@ -252,6 +268,54 @@ mod tests {
             Err(DriveLockError::Gone)
         ));
         assert!(!state.exists());
+    }
+
+    /// One that made the folder may find that another library marked the drive
+    /// first. What that one left stays, on Windows with its lock file.
+    #[test]
+    fn a_folder_with_something_else_in_it_stays_as_it_is() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let lock = || DriveLock::alone(&state, Duration::ZERO).unwrap();
+        let names = || {
+            let entries = std::fs::read_dir(&state).unwrap();
+            let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+            names.sort();
+            names
+        };
+        std::fs::write(state.join("volume.json"), "{}").unwrap();
+        let held = lock();
+        let before = names();
+        held.remove_empty_folder(&state);
+        assert_eq!(names(), before);
+        std::fs::remove_file(state.join("volume.json")).unwrap();
+        lock().remove_empty_folder(&state);
+        assert!(!state.exists());
+    }
+
+    /// While a program removes the lock file, Windows lets nobody open it.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_file_that_is_being_removed_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        let temp = tempfile::tempdir().unwrap();
+        drop(DriveLock::alone(temp.path(), Duration::ZERO).unwrap());
+        let removing = std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .open(lock_file(temp.path()))
+            .unwrap();
+        assert!(matches!(
+            DriveLock::alone(temp.path(), Duration::ZERO),
+            Err(DriveLockError::Held)
+        ));
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| DriveLock::alone(temp.path(), Duration::from_secs(60)));
+            std::thread::sleep(3 * RETRY);
+            drop(removing);
+            waiting.join().unwrap().unwrap();
+        });
     }
 
     #[cfg(unix)]

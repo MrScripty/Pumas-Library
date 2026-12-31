@@ -119,17 +119,25 @@ impl ServingState {
             .map(|load| &load.status)
     }
 
+    /// The loads on a profile that ended without anyone knowing their outcome.
+    pub(super) fn unknown_loads(&self, profile_id: &RuntimeProfileId) -> Vec<UnknownLoad> {
+        let ended = self.pending.iter().filter(|load| {
+            load.status.profile_id == *profile_id && !load.active && load.reserves_target()
+        });
+        ended
+            .map(|load| UnknownLoad {
+                token: load.token,
+                model_id: load.status.model_id.clone(),
+            })
+            .collect()
+    }
+
     /// The runtime told what became of a load that ended without anyone knowing.
     /// It failed, as far as its caller goes, and reserves nothing any more.
-    pub(super) fn settle_unknown_load(
-        &mut self,
-        profile_id: &RuntimeProfileId,
-        model_id: &str,
-    ) -> bool {
+    pub(super) fn settle_unknown_load(&mut self, unknown: &UnknownLoad) -> bool {
         let mut settled = false;
         for load in &mut self.pending {
-            let its = load.status.profile_id == *profile_id && load.status.model_id == model_id;
-            if its && !load.active && load.reserves_target() {
+            if load.token == unknown.token && !load.active && load.reserves_target() {
                 if let Some(error) = &mut load.status.last_error {
                     error.code = ModelServeErrorCode::ProviderLoadFailed;
                 }
@@ -152,6 +160,13 @@ impl ServingState {
         });
         changed
     }
+}
+
+/// A load that ended without anyone knowing its outcome.
+#[derive(Debug)]
+pub(super) struct UnknownLoad {
+    token: u64,
+    pub(super) model_id: String,
 }
 
 /// A model whose runtime was told to unload it.

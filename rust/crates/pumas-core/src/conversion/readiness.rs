@@ -366,7 +366,8 @@ mod tests {
     }
     async fn started(path: &std::path::Path) {
         tokio::time::timeout(Duration::from_secs(3), async {
-            while !path.exists() {
+            // The shell makes the file a moment before it writes the number.
+            while std::fs::read_to_string(path).map_or(true, |pid| pid.trim().is_empty()) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })

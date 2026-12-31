@@ -1437,17 +1437,18 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
         }
     });
     let setup_pid = version.join("setup.pid");
+    // The shell makes the file a moment before it writes the number.
+    let mut started = None;
     for _ in 0..600 {
-        if setup_pid.is_file() {
+        started = std::fs::read_to_string(&setup_pid)
+            .ok()
+            .and_then(|pid| pid.trim().parse::<u32>().ok());
+        if started.is_some() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    let pid: u32 = std::fs::read_to_string(&setup_pid)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid = started.expect("setup started");
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     let lock = prepare_lock(&data);

@@ -41,8 +41,6 @@ SPEECH_TASKS = (SPEECH_RECOGNITION, SPEECH_SYNTHESIS, SPEECH_ANY)
 MAX_NEW_TOKENS = 512
 _DECODER_PROMPT_ROOM = 32
 _MAX_CONFIG_BYTES = 1024 * 1024
-# Where a package says how a recording is prepared; one of them is enough.
-_RECORDING_CONFIGS = ("preprocessor_config.json", "processor_config.json")
 # Speech output must fit the 32 MiB typed response once base64 encoded.
 MAX_SPEECH_BYTES = 24 * 1024 * 1024
 # The names under which Transformers' processors declare the spoken language.
@@ -388,6 +386,27 @@ def _generate_language(model, call: TranscriptionCall, language: str) -> str | N
     return None
 
 
+def _missing_recording_settings(root: Path) -> str | None:
+    """Which file with the recording settings a readable package lacks, if any.
+
+    Transformers reads them from ``preprocessor_config.json``, or from a section
+    of ``processor_config.json`` that not every package's file has.
+    """
+    # A package that is gone altogether (a drive went away) is not incomplete.
+    if not (root / "config.json").is_file() or (root / "preprocessor_config.json").is_file():
+        return None
+    combined = root / "processor_config.json"
+    if not combined.is_file():
+        return "neither preprocessor_config.json nor processor_config.json"
+    try:
+        settings = json.loads(combined.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(settings, dict) or {"feature_extractor", "audio_processor"} & set(settings):
+        return None
+    return "no preprocessor_config.json, and no recording settings in its processor_config.json"
+
+
 def load_speech_model(model_path: Path, device: Any, task: str) -> SpeechModel:
     """Load a package for ``task`` from local files, without repository code."""
     _supported_device(device)
@@ -402,10 +421,11 @@ def load_speech_model(model_path: Path, device: Any, task: str) -> SpeechModel:
         logger.warning("A speech model needs a package this runtime lacks", exc_info=error)
         raise SpeechRuntimeUnsupported(_missing_package(missing)) from error
     except OSError as error:
-        if kind != "waveform" and not any((root / name).is_file() for name in _RECORDING_CONFIGS):
+        missing = _missing_recording_settings(root) if kind != "waveform" else None
+        if missing is not None:
             raise ModelLoadRefusal(
-                f"This package has neither {' nor '.join(_RECORDING_CONFIGS)}, one of which says "
-                "how to prepare a recording for the model; get a complete copy of the model"
+                f"This package has {missing}, so nothing says how to prepare a recording for "
+                "the model; get a complete copy of the model"
             ) from error
         raise ModelLoadRefusal(
             "The installed Transformers could not read this package's processor or weights; "

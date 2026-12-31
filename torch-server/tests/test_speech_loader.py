@@ -246,29 +246,54 @@ class ArchitectureTests(unittest.TestCase):
                 load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
         weights.from_pretrained.assert_not_called()
 
-    def test_a_package_without_processor_files_is_refused_by_their_names(self):
-        self.config("whisper")
+    def test_a_package_without_recording_settings_is_refused_by_the_missing_files(self):
         module = types.ModuleType("transformers")
-        module.AutoProcessor = Mock()
-        module.AutoProcessor.from_pretrained.side_effect = OSError("no file in /private/path")
+        failing = Mock(side_effect=OSError("no file in /private/path"))
+        module.AutoProcessor = types.SimpleNamespace(from_pretrained=failing)
         module.AutoModelForSpeechSeq2Seq = module.AutoModelForCTC = Mock()
+        module.pipeline = failing
 
-        def refusal():
+        def refusal(task=SPEECH_RECOGNITION):
             with patch.dict(sys.modules, {"transformers": module}):
                 with self.assertRaises(ModelLoadRefusal) as refused:
-                    load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+                    load_speech_model(self.root, "cpu", task)
             self.assertNotIn("/private/path", str(refused.exception))
             return str(refused.exception)
 
-        self.assertIn("neither preprocessor_config.json nor processor_config.json", refusal())
-        # With either file there, something else is wrong, and no file is blamed.
-        for name in ("preprocessor_config.json", "processor_config.json"):
-            present = self.root / name
-            present.write_text("{}")
-            reason = refusal()
-            present.unlink()
-            self.assertIn("could not read", reason)
-            self.assertNotIn("processor_config.json", reason)
+        neither = "neither preprocessor_config.json nor processor_config.json"
+        for model_type in ("whisper", "wav2vec2"):
+            self.config(model_type)
+            self.assertIn(neither, refusal())
+        combined = self.root / "processor_config.json"
+        combined.write_text(json.dumps({"processor_class": "GraniteSpeechProcessor"}))
+        self.assertIn("no preprocessor_config.json, and no recording settings", refusal())
+
+        # With the settings there, something else is wrong, and no file is blamed.
+        for section in ("feature_extractor", "audio_processor"):
+            combined.write_text(json.dumps({section: {}}))
+            self.assertNotIn("_config.json", refusal())
+        combined.unlink()
+        preprocessor = self.root / "preprocessor_config.json"
+        preprocessor.write_text("{}")
+        self.assertNotIn("_config.json", refusal())
+        preprocessor.unlink()
+        # Text-to-speech packages load without them.
+        self.config("vits")
+        self.assertNotIn("_config.json", refusal(SPEECH_SYNTHESIS))
+
+    def test_a_package_whose_drive_went_away_is_not_called_incomplete(self):
+        self.config("whisper")
+        module = types.ModuleType("transformers")
+
+        def gone(*args, **kwargs):
+            (self.root / "config.json").unlink()
+            raise OSError("no such device")
+
+        module.AutoProcessor = types.SimpleNamespace(from_pretrained=gone)
+        module.AutoModelForSpeechSeq2Seq = module.AutoModelForCTC = Mock()
+        with patch.dict(sys.modules, {"transformers": module}):
+            with self.assertRaisesRegex(ModelLoadRefusal, "could not read"):
+                load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
 
     def test_a_model_that_takes_the_language_under_another_name_is_refused(self):
         class TranslationModel:

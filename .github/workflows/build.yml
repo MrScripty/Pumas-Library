@@ -959,6 +959,8 @@ jobs:
   # minutes on macOS, while the tests themselves run in about three. On
   # Windows, compiling the tests alone took 81 minutes with most dependencies
   # cached, and one job for both reached its limit of 150.
+  # On Linux, four compile jobs at once need more than the runner's 16 GB, and
+  # GitHub then shuts the runner down without naming a reason. Two jobs fit.
   rust-release-tests:
     name: Rust release tests (${{ matrix.os }})
     needs: lint-workflows
@@ -984,6 +986,8 @@ jobs:
           key: release-tests
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Test release workspace
+        env:
+          CARGO_BUILD_JOBS: ${{ runner.os == 'Linux' && '2' || 'default' }}
         run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test --no-fail-fast
 
   build-electron:

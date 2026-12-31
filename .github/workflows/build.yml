@@ -956,7 +956,9 @@ jobs:
   # The ci-test profile shares no build output with the LTO release build, so
   # the two cold compiles run in separate jobs, in parallel when a runner is
   # free, instead of back to back. In one job they took 73 to over 120
-  # minutes on macOS, while the tests themselves run in about three.
+  # minutes on macOS, while the tests themselves run in about three. On
+  # Windows, compiling the tests alone took 81 minutes with most dependencies
+  # cached, and one job for both reached its limit of 150.
   rust-release-tests:
     name: Rust release tests (${{ matrix.os }})
     needs: lint-workflows
@@ -967,8 +969,9 @@ jobs:
         include:
           - os: ubuntu-24.04
           - os: macos-15
+          - os: windows-2025
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1218,7 +1221,7 @@ jobs:
     needs: [lint-workflows, build-frontend, release-attribution]
     if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
     runs-on: windows-2025
-    timeout-minutes: 150
+    timeout-minutes: 120
     env:
       PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT: '1'
     steps:
@@ -1301,8 +1304,6 @@ jobs:
         run: pnpm --dir electron exec electron-builder --win --publish never
       - name: Verify installed and portable Windows applications
         run: python scripts/release/smoke-windows-packages.py electron/release
-      - name: Run Windows release tests
-        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test --no-fail-fast
       - name: Verify and assemble Windows release
         run: node scripts/release/check-artifacts.mjs electron/release win windows-release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

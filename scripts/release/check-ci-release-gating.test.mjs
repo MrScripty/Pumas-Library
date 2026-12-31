@@ -94,14 +94,14 @@ test('manual candidate dispatch is opt-in, source-pinned and cannot publish', ()
   }
 });
 
-test('Linux and macOS release tests run beside the release build and gate the candidate', () => {
+test('release tests of every platform run beside the release build and gate the candidate', () => {
   const tests = job('rust-release-tests');
   const test = 'cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test --no-fail-fast';
   assert.ok(tests.includes(test));
-  assert.match(tests, /^          - os: ubuntu-24.04\n          - os: macos-15$/m);
+  assert.match(tests, /^          - os: ubuntu-24.04\n          - os: macos-15\n          - os: windows-2025$/m);
   assert.match(tests, /^    needs: lint-workflows$/m);
   // Not after the release build: the profiles share no output.
-  assert.doesNotMatch(job('build-rust'), /cargo test/);
+  for (const name of ['build-rust', 'windows-release']) assert.doesNotMatch(job(name), /cargo test/);
   assert.match(job('release-candidate'), /^    needs: \[[^\]]*\brust-release-tests\b[^\]]*\]$/m);
 });
 

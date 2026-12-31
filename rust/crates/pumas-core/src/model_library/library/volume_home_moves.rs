@@ -301,6 +301,7 @@ impl ModelLibrary {
         let folder = home_dir(root, &journal.model_id);
         // Without the folder, a person has finished this.
         if folder.is_dir() {
+            self.volumes.stop("move back: files switched")?;
             // The drive may have been elsewhere since the switch.
             let here = MoveJournal {
                 volume_root: root.to_path_buf(),
@@ -410,6 +411,7 @@ pub(super) fn two_versions(relative: &Path, model_id: &str) -> String {
 /// Files of a move back on both sides, as they were before they were read.
 /// Reading weights takes long, and a person may put another version in place of
 /// one that was read already.
+#[derive(Default)]
 pub(super) struct AsRead(BTreeMap<PathBuf, Option<Look>>);
 
 impl AsRead {
@@ -442,8 +444,8 @@ impl AsRead {
         }
     }
 
-    /// Pumas has just written the file at `path`.
-    fn written(&mut self, path: PathBuf) {
+    /// Pumas has just written the file at `path`, or put it there.
+    pub(super) fn written(&mut self, path: PathBuf) {
         let now = look(&path);
         self.0.insert(path, now);
     }

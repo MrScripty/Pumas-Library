@@ -672,6 +672,9 @@ pub(crate) async fn ask_router(
         .await?;
     let model = provider_request_model_id(request, &state.provider_registry);
     let owned = state.api.observe_owned_runtime_profile(profile_id)?;
+    let owned = owned.as_ref();
+    // Of a load that ends unknown from here on, the answer tells nothing.
+    let unknown = state.api.unknown_router_loads(profile_id, owned)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let answer = state
         .llama_cpp_router_client
@@ -693,8 +696,8 @@ pub(crate) async fn ask_router(
     let ended = word != RouterWord::Model(LlamaModelState::Loading)
         && word != RouterWord::Model(LlamaModelState::Loaded);
     if take_over || ended {
-        let owned = owned.as_ref();
-        state.api.settle_router_load(profile_id, owned, &model)?;
+        let api = &state.api;
+        api.settle_router_load(profile_id, owned, &unknown, &model)?;
     }
     Ok(word)
 }

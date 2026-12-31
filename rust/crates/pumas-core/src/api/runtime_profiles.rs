@@ -107,28 +107,40 @@ impl PumasApi {
             .begin_router_model_operation(profile_id, expected)
     }
 
-    /// Take a router back into use after a load with an unknown outcome, for one
-    /// who just heard from this router what state `model_id` is in. `owned` is
+    /// The loads on a router that ended with an unknown outcome. Look them up
+    /// before the router is asked, for [`Self::settle_router_load`]. `owned` is
     /// its process, when Pumas started it.
+    pub fn unknown_router_loads(
+        &self,
+        profile_id: &RuntimeProfileId,
+        owned: Option<&crate::runtime_profiles::OwnedRuntimeProfileObservation>,
+    ) -> Result<crate::serving::UnknownRouterLoads> {
+        self.try_primary()?;
+        let primary = self.primary();
+        let owner = &primary.runtime_profile_service.process_owner;
+        let owned = owned.map(|owned| (&**owner, owned));
+        primary
+            .serving_service
+            .unknown_router_loads(profile_id, owned)
+    }
+
+    /// Take a router back into use after a load with an unknown outcome, for one
+    /// who has since asked this router what state `model_id` is in, and was told.
     pub fn settle_router_load(
         &self,
         profile_id: &RuntimeProfileId,
         owned: Option<&crate::runtime_profiles::OwnedRuntimeProfileObservation>,
+        unknown: &crate::serving::UnknownRouterLoads,
         model_id: &str,
     ) -> Result<()> {
         self.try_primary()?;
         let primary = self.primary();
-        let all_settled = match owned {
-            Some(owned) => primary
-                .runtime_profile_service
-                .process_owner
-                .settle_router_load(profile_id, owned, |unsettled| unsettled == model_id)?,
-            None => true,
-        };
+        let owner = &primary.runtime_profile_service.process_owner;
+        let owned = owned.map(|owned| (&**owner, owned));
+        let told = |model: &str| model == model_id;
         primary
             .serving_service
-            .settle_unknown_load(profile_id, model_id, all_settled);
-        Ok(())
+            .settle_unknown_router_loads(profile_id, owned, unknown, told)
     }
 
     /// Observe the retained process identity of a managed binary profile.

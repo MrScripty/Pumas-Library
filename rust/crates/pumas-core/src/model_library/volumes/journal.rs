@@ -17,6 +17,7 @@ use crate::error::{PumasError, Result};
 use crate::metadata::{atomic_read_json, atomic_write_json};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::cmp;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -266,41 +267,40 @@ impl JournalStore {
         atomic_write_json(&self.journal_path(&journal.move_id), journal, false)
     }
 
-    /// Whether the file at `path` was written after `journal` was, or that
-    /// cannot be told. Copies keep no older time, so a file that the move put
-    /// in place is older than the journal's last step.
-    pub(crate) fn written_since(&self, journal: &MoveJournal, path: &Path) -> bool {
+    /// When the file at `path` was written, compared with `journal`. `None`
+    /// when that cannot be told. Copies keep no older time, so a file that the
+    /// move put in place is older than the journal's last step.
+    ///
+    /// File times move in steps, of some milliseconds on Linux, so `Equal`
+    /// does not tell which one was first.
+    pub(crate) fn written(&self, journal: &MoveJournal, path: &Path) -> Option<cmp::Ordering> {
         let written = |path: &Path| std::fs::metadata(path).and_then(|now| now.modified());
-        match (written(path), written(&self.journal_path(&journal.move_id))) {
-            (Ok(file), Ok(journal)) => file > journal,
-            _ => true,
-        }
+        let journal = written(&self.journal_path(&journal.move_id)).ok()?;
+        Some(written(path).ok()?.cmp(&journal))
     }
 
-    /// Whether the file at `path` was written, or put there, after `journal`
-    /// was written. A file that was copied there with its time of writing is
-    /// told by its time of change, which only Unix has.
-    pub(crate) fn changed_since(&self, journal: &MoveJournal, path: &Path) -> bool {
+    /// When the file at `path` was written, or put there, compared with
+    /// `journal`, as [`Self::written`] tells it. A file that was copied there
+    /// with its time of writing is told by its time of change, which only Unix
+    /// has.
+    pub(crate) fn changed(&self, journal: &MoveJournal, path: &Path) -> Option<cmp::Ordering> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let (Ok(journal), Ok(now)) = (
-                std::fs::metadata(self.journal_path(&journal.move_id)),
-                std::fs::symlink_metadata(path),
-            ) else {
-                return true;
-            };
-            let written = (journal.mtime(), journal.mtime_nsec());
-            (now.mtime(), now.mtime_nsec()) > written || (now.ctime(), now.ctime_nsec()) > written
+            let journal = std::fs::metadata(self.journal_path(&journal.move_id)).ok()?;
+            let now = std::fs::symlink_metadata(path).ok()?;
+            let last = (now.mtime(), now.mtime_nsec()).max((now.ctime(), now.ctime_nsec()));
+            Some(last.cmp(&(journal.mtime(), journal.mtime_nsec())))
         }
         #[cfg(not(unix))]
-        self.written_since(journal, path)
+        self.written(journal, path)
     }
 
     /// Whether nobody can have put another file at `path`, on the drive of
     /// the journals, since `journal` was written. A file that was moved there
     /// keeps an older time of writing; only Unix tells when that happened. A
-    /// folder that was moved there says so itself, and its files do not.
+    /// folder that was moved there says so itself, and its files do not. An
+    /// equal time proves nothing, as [`Self::written`] says.
     pub(crate) fn untouched_since(&self, journal: &MoveJournal, path: &Path) -> bool {
         #[cfg(unix)]
         {
@@ -314,8 +314,8 @@ impl JournalStore {
                 .take_while(|step| Some(*step) != library)
                 .all(|step| {
                     std::fs::symlink_metadata(step).is_ok_and(|now| {
-                        (now.ctime(), now.ctime_nsec()) <= written
-                            && (now.mtime(), now.mtime_nsec()) <= written
+                        (now.ctime(), now.ctime_nsec()) < written
+                            && (now.mtime(), now.mtime_nsec()) < written
                     })
                 })
         }

@@ -2972,6 +2972,47 @@ async fn a_model_that_its_router_keeps_is_still_shown_as_loaded() {
     setup.pumas.shut_down().await;
 }
 
+/// The same when the owner stops it just as its load ends.
+#[tokio::test]
+async fn a_model_that_its_router_keeps_as_its_load_ends_stays_the_schedulers() {
+    let setup = Setup::with_room_for_one().await;
+    let (runtime, scheduler) = (&setup.runtime, setup.scheduler());
+    runtime.lets_unload.send_replace(false);
+    runtime.keeps_loading.send_replace(true);
+    // It answers before the scheduler is told that it is loaded.
+    let answers = send(setup.chat(ALPHA));
+    let loads = scheduler
+        .0
+        .saves
+        .hold(answers, runtime.until_told_to_unload());
+    let stops = async {
+        soon(async {
+            while runtime.asked.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        setup.stop(ALPHA, "router").await
+    };
+    let ends = async {
+        ok(loads.await);
+        soon(async {
+            while scheduler.core().loading.is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        runtime.lets_unload.send_replace(true);
+    };
+    let (answer, ()) = tokio::join!(stops, ends);
+    assert_eq!(answer["unloaded"], false, "{answer}");
+    runtime.keeps_loading.send_replace(false);
+    // It is the scheduler's, so it makes room.
+    ok(send(setup.chat(BETA)).await);
+    assert_eq!(runtime.unloads(), [ALPHA, ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
 /// The scheduler knows nothing of an unload by hand, on or off.
 #[tokio::test]
 async fn no_request_goes_to_a_model_that_is_unloaded_by_hand() {

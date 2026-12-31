@@ -100,6 +100,8 @@ impl Gate {
 pub(super) struct Drives {
     hanging: watch::Sender<Vec<Of>>,
     began: Mutex<HashMap<Of, usize>>,
+    /// Those that have read, whether or not the answer was let out yet.
+    ended: Mutex<HashMap<Of, usize>>,
     /// How long every read of files takes.
     takes: Mutex<Duration>,
 }
@@ -110,6 +112,7 @@ impl Drives {
     }
 
     pub(super) async fn answers(&self, of: &Of) {
+        *super::lock(&self.ended).entry(of.clone()).or_default() += 1;
         let takes = *super::lock(&self.takes);
         if matches!(of, Of::Model(_)) && !takes.is_zero() {
             tokio::time::sleep(takes).await;
@@ -126,6 +129,10 @@ impl Drives {
 
     pub(super) fn began(&self, of: &Of) -> usize {
         super::lock(&self.began).get(of).copied().unwrap_or(0)
+    }
+
+    fn ended(&self, of: &Of) -> usize {
+        super::lock(&self.ended).get(of).copied().unwrap_or(0)
     }
 }
 
@@ -1537,7 +1544,9 @@ async fn the_model_that_was_not_used_makes_room_for_the_one_that_is_asked_for() 
     assert_eq!(got.header(LOADED_HEADER), Some("true"));
     ok(got);
     assert_eq!(setup.runtime.unloads(), [ALPHA]);
-    let queue = setup.state().await["queue"].clone();
+    // The request may run a moment before its load is told to have ended.
+    let all_told = |queue: &Value| queue["changes"].as_array().unwrap().len() == 3;
+    let queue = setup.until(all_told).await;
     let told: Vec<_> = (queue["changes"].as_array().unwrap().iter())
         .map(|change| (change["change"].clone(), change["model_id"].clone()))
         .collect();
@@ -2305,15 +2314,14 @@ async fn a_drive_that_goes_between_two_looks_at_the_model_is_named() {
         }
         let drives = setup.scheduler().reads().drives.clone();
         let of = Of::Model(BETA.into());
-        let before = drives.began(&of);
+        let before = drives.ended(&of);
         drives.hang(std::slice::from_ref(&of));
         let asked = tokio::spawn(send(setup.chat(BETA)));
+        // It has found the files, and nobody was told yet.
         soon(async {
-            while drives.began(&of) == before {
+            while drives.ended(&of) == before {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            // It has found the files by now, and nobody was told yet.
-            tokio::time::sleep(Duration::from_millis(300)).await;
         })
         .await;
         drive_goes(&library, BETA);

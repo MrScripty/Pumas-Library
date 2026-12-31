@@ -415,13 +415,17 @@ async fn a_load_with_an_unknown_outcome_settles_once_the_router_tells_it() {
         begin().unwrap().finish().unwrap();
     }
     // Another doubt than about a load is not for the router to end.
+    let load = serving.begin_load(&start).unwrap();
     let mut operation = begin().unwrap();
     operation.mark_loading("model/a").unwrap();
     operation.mark_mutating().unwrap();
-    drop(operation);
+    publish(root, response("loaded"));
+    drop((operation, load));
     wait_snapshot(&serving, uncertain).await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
     assert!(begin().is_err());
+    // Nor is the model free to be started elsewhere.
+    assert!(serving.begin_load(&start).is_err());
     fixture.owner.stop(&id).await.unwrap();
 }
 

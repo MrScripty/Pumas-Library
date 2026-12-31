@@ -20,6 +20,25 @@ pub struct UnknownRouterLoads {
     loads: Vec<UnknownLoad>,
 }
 
+impl UnknownRouterLoads {
+    /// Take the router back into use when `told` covers what is uncertain about
+    /// it. Whether that ended it.
+    pub(crate) fn settle_owned_router(
+        &self,
+        owner: &RuntimeProfileProcessOwner,
+        profile_id: &RuntimeProfileId,
+        receipt: &OwnedRuntimeProfileObservation,
+        told: impl Fn(&str) -> bool,
+    ) -> crate::Result<bool> {
+        match &self.unsettled {
+            Some(load) if told(&load.model_id) => {
+                owner.settle_router_load(profile_id, receipt, load)
+            }
+            _ => Ok(false),
+        }
+    }
+}
+
 impl ServingService {
     pub(crate) fn publish_router_observation(
         &self,
@@ -121,17 +140,26 @@ impl ServingService {
         unknown: &UnknownRouterLoads,
         told: impl Fn(&str) -> bool,
     ) -> crate::Result<()> {
-        let unsettled = unknown.unsettled.as_ref();
-        let nothing_else = match (owned, unsettled.filter(|load| told(&load.model_id))) {
-            (Some((owner, receipt)), Some(load)) => {
-                owner.settle_router_load(profile_id, receipt, load)?
+        let all_settled = match owned {
+            Some((owner, receipt)) => {
+                unknown.settle_owned_router(owner, profile_id, receipt, &told)?
             }
-            (Some(_), None) => false,
-            (None, _) => true,
+            None => true,
         };
-        let loads = unknown.loads.iter().filter(|load| told(&load.model_id));
-        self.publish_settled_loads(profile_id, loads, nothing_else);
+        self.settle_unknown_loads(profile_id, unknown, told, all_settled);
         Ok(())
+    }
+
+    /// The second half of [`Self::settle_unknown_router_loads`].
+    pub(crate) fn settle_unknown_loads(
+        &self,
+        profile_id: &RuntimeProfileId,
+        unknown: &UnknownRouterLoads,
+        told: impl Fn(&str) -> bool,
+        all_settled: bool,
+    ) {
+        let loads = unknown.loads.iter().filter(|load| told(&load.model_id));
+        self.publish_settled_loads(profile_id, loads, all_settled);
     }
 
     /// `all_settled`: nothing else about the router is uncertain.

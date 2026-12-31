@@ -259,6 +259,9 @@ struct Inner {
     /// Holds an unload before anything of it is done.
     #[cfg(test)]
     unloads: tests::Gate,
+    /// Holds a start whose model is loaded, before it ends.
+    #[cfg(test)]
+    saves: tests::Gate,
     #[cfg(test)]
     state: Mutex<std::sync::Weak<AppState>>,
 }
@@ -391,6 +394,8 @@ impl RequestScheduler {
             views: tests::Gate::default(),
             #[cfg(test)]
             unloads: tests::Gate::default(),
+            #[cfg(test)]
+            saves: tests::Gate::default(),
             #[cfg(test)]
             state: Mutex::default(),
         }))
@@ -1238,6 +1243,8 @@ impl RequestScheduler {
     ) {
         let key = ServingKey::new(&request.model_id, request.config.profile_id.as_str());
         self.core().rules.settled(&key);
+        #[cfg(test)]
+        self.0.saves.pass().await;
         let this = self.clone();
         let saved = tokio::task::spawn_blocking(move || {
             let mut saved = this.runs();

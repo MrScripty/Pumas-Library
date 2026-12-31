@@ -789,6 +789,7 @@ async fn load(state: &AppState, request: ServeModelRequest) -> LoadOutcome {
             let mut served = status.snapshot.served_models.into_iter();
             served.find(|model| model.model_id == model_id && model.profile_id == profile_id)
         });
+    let loaded = matches!(&response, Ok(told) if told.loaded && told.load_error.is_none());
     let reason = match &response {
         Ok(ServeModelResponse {
             load_error: Some(error),
@@ -805,6 +806,9 @@ async fn load(state: &AppState, request: ServeModelRequest) -> LoadOutcome {
         .and_then(|response| response.load_error)
         .is_some_and(|error| error.code == ModelServeErrorCode::Unknown);
     match row {
+        // Somebody may have it unloaded already. That is not how its load ended,
+        // and its runtime can keep it after all.
+        _ if loaded => LoadOutcome::Loaded,
         Some(row) if row.load_state == ServedModelLoadState::Loaded => LoadOutcome::Loaded,
         Some(row) if outcome_unknown(&row) => LoadOutcome::Unknown(reason),
         _ if known

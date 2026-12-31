@@ -441,7 +441,6 @@ fn not_written(top: &Path, error: &str) -> NotMarked {
 
 #[cfg(test)]
 mod tests {
-    use super::super::found_test_fixture;
     use super::super::mounts::{Mount, MountKind};
     use super::*;
     use std::path::PathBuf;
@@ -751,7 +750,10 @@ mod tests {
     }
 
     /// An empty marker made just now is another Pumas's: its library is seen
-    /// once the marker is whole.
+    /// once the marker is whole. Windows always has the rename that refuses,
+    /// so no Pumas makes an empty marker there first. It would also not let
+    /// one be replaced in the moment in which it is read.
+    #[cfg(not(windows))]
     #[test]
     fn an_empty_marker_made_just_now_is_waited_for() {
         let (_temp, top, mounts) = drive();
@@ -764,7 +766,7 @@ mod tests {
         let other = VolumeMarker {
             library_path: Some("other/models".into()),
             set_id: Some(uuid::Uuid::new_v4().to_string()),
-            ..found_test_fixture::marker(&uuid::Uuid::new_v4().to_string())
+            ..super::super::found_test_fixture::marker(&uuid::Uuid::new_v4().to_string())
         };
         let bytes = serde_json::to_vec(&other).unwrap();
         let whole = written(&state, &bytes).unwrap();

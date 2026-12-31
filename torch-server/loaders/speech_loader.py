@@ -41,6 +41,8 @@ SPEECH_TASKS = (SPEECH_RECOGNITION, SPEECH_SYNTHESIS, SPEECH_ANY)
 MAX_NEW_TOKENS = 512
 _DECODER_PROMPT_ROOM = 32
 _MAX_CONFIG_BYTES = 1024 * 1024
+# Where a package says how a recording is prepared; one of them is enough.
+_RECORDING_CONFIGS = ("preprocessor_config.json", "processor_config.json")
 # Speech output must fit the 32 MiB typed response once base64 encoded.
 MAX_SPEECH_BYTES = 24 * 1024 * 1024
 # The names under which Transformers' processors declare the spoken language.
@@ -400,9 +402,14 @@ def load_speech_model(model_path: Path, device: Any, task: str) -> SpeechModel:
         logger.warning("A speech model needs a package this runtime lacks", exc_info=error)
         raise SpeechRuntimeUnsupported(_missing_package(missing)) from error
     except OSError as error:
+        if kind != "waveform" and not any((root / name).is_file() for name in _RECORDING_CONFIGS):
+            raise ModelLoadRefusal(
+                f"This package has neither {' nor '.join(_RECORDING_CONFIGS)}, one of which says "
+                "how to prepare a recording for the model; get a complete copy of the model"
+            ) from error
         raise ModelLoadRefusal(
-            "The installed Transformers could not read this package's processor or weights "
-            "(for example a missing preprocessor_config.json); inspect the runtime log"
+            "The installed Transformers could not read this package's processor or weights; "
+            "inspect the runtime log"
         ) from error
 
 

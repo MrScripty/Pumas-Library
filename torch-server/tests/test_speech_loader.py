@@ -246,6 +246,30 @@ class ArchitectureTests(unittest.TestCase):
                 load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
         weights.from_pretrained.assert_not_called()
 
+    def test_a_package_without_processor_files_is_refused_by_their_names(self):
+        self.config("whisper")
+        module = types.ModuleType("transformers")
+        module.AutoProcessor = Mock()
+        module.AutoProcessor.from_pretrained.side_effect = OSError("no file in /private/path")
+        module.AutoModelForSpeechSeq2Seq = module.AutoModelForCTC = Mock()
+
+        def refusal():
+            with patch.dict(sys.modules, {"transformers": module}):
+                with self.assertRaises(ModelLoadRefusal) as refused:
+                    load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+            self.assertNotIn("/private/path", str(refused.exception))
+            return str(refused.exception)
+
+        self.assertIn("neither preprocessor_config.json nor processor_config.json", refusal())
+        # With either file there, something else is wrong, and no file is blamed.
+        for name in ("preprocessor_config.json", "processor_config.json"):
+            present = self.root / name
+            present.write_text("{}")
+            reason = refusal()
+            present.unlink()
+            self.assertIn("could not read", reason)
+            self.assertNotIn("processor_config.json", reason)
+
     def test_a_model_that_takes_the_language_under_another_name_is_refused(self):
         class TranslationModel:
             def generate(self, input_features=None, tgt_lang=None, **kwargs):

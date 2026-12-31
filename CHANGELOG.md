@@ -415,6 +415,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A Torch speech model that fails while speaking a text is answered with a reason
   written by Pumas. The answer could contain the library's own error text, which
   is now only in the runtime log.
+- A Torch speech model whose folder lacks its processor files is refused with the
+  names of the missing files. Before, the reason only gave them as an example and
+  pointed to the runtime log.
 - `/v1/images/generations` takes OpenAI's `size`, such as `512x512`, for local
   models, also from a connector's callers. Apps that send only `size`, such as
   Open WebUI, were refused. A `size` that contradicts `width` or `height` is

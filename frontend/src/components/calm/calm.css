@@ -548,6 +548,11 @@
 
 /* Cloud models: a provider's page and its catalog. */
 .calm .sec-h .search.end { flex: 0 1 260px; height: 32px; margin-left: auto; }
+.calm .cloud-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.calm .cloud-choice { display: flex; align-items: center; gap: 8px; }
+.calm .cloud-choice.end { margin-left: auto; }
+.calm .cloud-choice .lbl { white-space: nowrap; }
+.calm .cloud-count { margin: 8px 0 4px; }
 .calm .cloud-model > summary {
   display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto auto; align-items: center; gap: 12px;
   min-height: 52px; padding: 6px 8px; border-bottom: 1px solid var(--rule-soft); cursor: pointer; list-style: none;

@@ -6,6 +6,8 @@ import { ExternalLink } from '../../ui/ExternalLink';
 import { TryPanel } from '../TryPanel';
 import { RemoteBadge } from './RemoteBadge';
 import { FormResult, useAction } from './FormResult';
+import { CatalogControls } from './CatalogControls';
+import { EVERYTHING, matching, offered, offerOf, type CatalogChoice } from './catalogView';
 import { ageText, headlineText, priceNotes, priceText, sentence, sourceText } from './cloudText';
 
 /** Rows drawn at first and with each "Show more"; every model stays searchable. */
@@ -24,17 +26,17 @@ interface CatalogProps {
 export function ProviderCatalog({ provider, busy, change, access, onTried }: CatalogProps) {
   const version = JSON.stringify([provider.catalog_observed_at, provider.status, provider.pricing_failure]);
   const { catalog, error, reload } = useRemoteCatalog(provider.id, version);
-  const [query, setQuery] = useState('');
+  const [chosen, setChosen] = useState<CatalogChoice>(EVERYTHING);
   const [shown, setShown] = useState(PAGE);
-  const wanted = useDeferredValue(query.trim().toLowerCase());
-  const matches = useMemo(
-    () => (catalog?.models ?? []).filter(
-      (model) => !wanted
-        || model.provider_model_id.toLowerCase().includes(wanted)
-        || Boolean(model.name?.toLowerCase().includes(wanted)),
-    ),
-    [catalog, wanted],
-  );
+  const models = useMemo(() => catalog?.models ?? [], [catalog]);
+  const offer = useMemo(() => offerOf(models), [models]);
+  const choice = useMemo(() => offered(chosen, offer), [chosen, offer]);
+  const wanted = useDeferredValue(choice);
+  const { models: matches, unstated } = useMemo(() => matching(models, wanted), [models, wanted]);
+  const choose = (next: Partial<CatalogChoice>) => {
+    setChosen((current) => ({ ...current, ...next }));
+    setShown(PAGE);
+  };
 
   return (
     <section className="section" aria-labelledby="cloud-models-h" data-testid="cloud-models">
@@ -46,24 +48,29 @@ export function ProviderCatalog({ provider, busy, change, access, onTried }: Cat
             <Search className="i sm" aria-hidden="true" />
             <input
               type="search"
-              value={query}
+              value={choice.query}
               placeholder="Search"
               aria-label={`Search ${provider.display_name} models`}
               data-testid="cloud-search"
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setShown(PAGE);
-              }}
+              onChange={(event) => choose({ query: event.target.value })}
             />
           </label>
         )}
       </div>
+      {models.length > 0 && (
+        <CatalogControls
+          choice={choice}
+          offer={offer}
+          count={{ matches: matches.length, all: models.length, unstated }}
+          onChange={choose}
+        />
+      )}
       {error && <p className="message error" role="alert">{error}</p>}
       {!catalog ? (
         !error && <p className="note" role="status">Loading…</p>
       ) : matches.length === 0 ? (
         <p className="note" role="status">
-          {wanted
+          {models.length > 0
             ? 'No model matches.'
             : catalog.observed_at ? 'The provider lists no models.' : 'No models have been read yet.'}
         </p>

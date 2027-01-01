@@ -614,6 +614,18 @@ pub struct HeadlinePrice {
 }
 
 impl ModelPricing {
+    /// Whether requests cost nothing, as far as the source says: it prices
+    /// both what goes in and what comes out at zero, and states no other
+    /// charge, not even one that Pumas could not read.
+    pub fn charges_nothing(&self) -> bool {
+        let states = |unit| (self.prices.iter()).any(|price| price.unit == unit);
+        self.source == PriceOrigin::Free
+            || (self.unread.is_empty()
+                && states(PriceUnit::InputToken)
+                && states(PriceUnit::OutputToken)
+                && self.prices.iter().all(Price::is_zero))
+    }
+
     /// Whether the prices a request is judged by were read last time.
     pub fn is_current(&self, now: DateTime<Utc>) -> bool {
         if self.source == PriceOrigin::Free {
@@ -1039,6 +1051,27 @@ mod tests {
         let free = pricing(vec![price(PriceUnit::InputToken, "0", None)]).headline(Utc::now());
         assert_eq!(free.input.unwrap().amount, "0");
         assert_eq!(free.other, None);
+    }
+
+    #[test]
+    fn only_a_model_without_any_charge_costs_nothing() {
+        use PriceUnit::{InputToken, OutputToken};
+        let zero = || vec![price(InputToken, "0", None), price(OutputToken, "0", None)];
+        assert!(pricing(zero()).charges_nothing());
+        let mut nothing = pricing(Vec::new());
+        assert!(!nothing.charges_nothing());
+        nothing.source = PriceOrigin::Free;
+        assert!(nothing.charges_nothing());
+        // A charge beside the tokens, now or under a condition.
+        let request = Price::new(PriceUnit::Request, 1, Amount::parse("0.1").unwrap(), None);
+        for other in [request.unwrap(), price(OutputToken, "2", Some("priority"))] {
+            assert!(!pricing([zero(), vec![other]].concat()).charges_nothing());
+        }
+        // One that could not be read, or that is not stated.
+        let mut unread = pricing(zero());
+        unread.unread.push("image: ask us".into());
+        assert!(!unread.charges_nothing());
+        assert!(!pricing(vec![price(InputToken, "0", None)]).charges_nothing());
     }
 
     #[test]

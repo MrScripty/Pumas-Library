@@ -19,6 +19,8 @@ editing. It includes all fixes of 0.9.1.
 - **Six providers:** OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and
   Community Tokens. Nothing is contacted until you accept a provider's notice and
   turn it on. API keys are kept in the system's keychain.
+- **Find the right model.** Show only free models, filter by what a model takes or
+  makes, and sort by price, age or context length.
 - **Always marked as cloud.** Models that don't run on this computer carry a badge
   with the name of who runs them.
 - **Costs and budgets.** The new **Usage** page shows what requests cost and where

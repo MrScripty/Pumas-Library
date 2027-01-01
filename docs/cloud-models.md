@@ -16,6 +16,14 @@ Do them for each provider you want to use. They should cost a few cents.
 6. **Try what you will use:** a tool call and its result, an image in a prompt, or a model that thinks before it answers.
 7. **Compare the sums after a day**, before you raise the budget. If the provider shows more than Pumas, turn the provider off and report it with both figures. Leave out the key.
 
+## Finding a model
+
+Above a provider's models you can filter and sort them. Each control appears only when the provider's list states what it needs.
+
+- **Free** shows models whose every price is zero. A model that charges per request, per image or for a price Pumas could not read is not free, even if its tokens cost nothing. Providers can still limit how often you may use a free model.
+- **Takes** and **Makes** filter by text, images, audio, video, embeddings, or scores and decisions. For a free language model on OpenRouter, choose **Free** and set **Makes** to **Text**. OpenAI and Gemini do not say what their models take or make, and Pumas does not guess it from a name.
+- **Sort by** orders by input price, output price, age or context length. Free models come first in both price orders. Models priced in another way, such as per image, come after those with a token price, and models without a price come last.
+
 ## Sharing a model with a network
 
 The **Sharing** page can offer single cloud models to the callers of a connector such as Community Tokens. **They are strangers, and you pay for what they ask.** Prompts go to the provider under your account, and to the provider you answer for them. Many providers forbid sharing or reselling access: read the provider's terms, which the page links, before you accept its notice. Accept it for each provider.

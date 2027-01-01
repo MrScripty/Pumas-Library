@@ -65,7 +65,7 @@ function pricing(overrides: Partial<ModelPricing> = {}): ModelPricing {
 }
 
 function entry(id: string, overrides: Partial<RemoteCatalogEntry> = {}): RemoteCatalogEntry {
-  return { id: `openrouter:${id}`, provider_model_id: id, ...overrides };
+  return { id: `openrouter:${id}`, provider_model_id: id, free: false, ...overrides };
 }
 
 const priced = (overrides: Partial<ModelPricing> = {}) => entry('lab/priced', {
@@ -205,7 +205,7 @@ describe('CloudPage', () => {
   });
 
   it('says a provider is free only when the backend does', async () => {
-    install([on({ price_source: 'free' })], [entry('shared', { pricing: pricing({ source: 'free', prices: [] }) })]);
+    install([on({ price_source: 'free' })], [entry('shared', { free: true, pricing: pricing({ source: 'free', prices: [] }) })]);
     render(<CloudPage theme="light" />);
     expect(await screen.findByTestId('cloud-price')).toHaveTextContent('Free');
   });
@@ -245,6 +245,41 @@ describe('CloudPage', () => {
     expect(screen.getAllByTestId('cloud-model')).toHaveLength(151);
     fireEvent.change(screen.getByTestId('cloud-search'), { target: { value: 'NEEDLE' } });
     await waitFor(() => expect(screen.getAllByTestId('cloud-model')).toHaveLength(1));
+  });
+
+  it('finds a free language model: filters, sorts and counts', async () => {
+    const zero = { input: { unit: 'input_token' as const, per: 1_000_000, amount: '0' }, output: { unit: 'output_token' as const, per: 1_000_000, amount: '0' }, varies: false };
+    const text = { input_modalities: ['text' as const], output_modalities: ['text' as const] };
+    install([on()], [
+      { ...priced(), ...text },
+      entry('lab/cheap', { ...text, pricing: pricing(), headline_price: { ...zero, input: { ...zero.input, amount: '0.2' }, output: { ...zero.output, amount: '0.4' } } }),
+      entry('lab/draws', { input_modalities: ['text'], output_modalities: ['image'], free: true, pricing: pricing(), headline_price: zero }),
+      entry('lab/free', { ...text, free: true, pricing: pricing(), headline_price: zero }),
+    ]);
+    render(<CloudPage theme="light" />);
+    const names = () => screen.getAllByTestId('cloud-model').map((row) => row.querySelector('.n1')?.textContent);
+    await screen.findAllByTestId('cloud-model');
+    expect(screen.getByTestId('cloud-count')).toHaveTextContent(/^4 models$/);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort by' }), { target: { value: 'input' } });
+    await waitFor(() => expect(names()).toEqual(['lab/draws', 'lab/free', 'lab/cheap', 'Priced']));
+    fireEvent.change(screen.getByRole('combobox', { name: 'Makes' }), { target: { value: 'text' } });
+    await waitFor(() => expect(names()).toEqual(['lab/free', 'lab/cheap', 'Priced']));
+    fireEvent.click(screen.getByRole('button', { name: 'Free' }));
+    await waitFor(() => expect(names()).toEqual(['lab/free']));
+    expect(screen.getByRole('button', { name: 'Free' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('cloud-price')).toHaveTextContent('Free');
+    expect(screen.getByTestId('cloud-count')).toHaveTextContent('1 of 4 models');
+    // Every model takes text, so there is nothing to choose.
+    expect(screen.queryByTestId('cloud-takes')).not.toBeInTheDocument();
+  });
+
+  it('offers no filter for what a provider does not say', async () => {
+    install([on()], [entry('lab/one'), entry('lab/two')]);
+    render(<CloudPage theme="light" />);
+    await screen.findAllByTestId('cloud-model');
+    for (const id of ['cloud-free', 'cloud-takes', 'cloud-makes', 'cloud-sort']) {
+      expect(screen.queryByTestId(id)).not.toBeInTheDocument();
+    }
   });
 
   it('shows a refusal beside the form that was refused', async () => {

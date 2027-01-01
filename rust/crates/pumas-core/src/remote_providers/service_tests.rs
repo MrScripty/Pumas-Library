@@ -600,6 +600,33 @@ async fn only_a_charge_that_a_request_can_meet_leaves_it_without_a_bound() {
 }
 
 #[tokio::test]
+async fn a_model_is_free_only_when_no_request_to_it_can_cost_anything() {
+    let bench = Bench::new(shipped!("openrouter")).await;
+    let model = |id: &str, pricing: serde_json::Value| json!({"id": id, "pricing": pricing, "architecture": {"output_modalities": ["text"]}});
+    let list = json!({"data": [
+        model("a/free", json!({"prompt": "0", "completion": "0"})),
+        model("a/song", json!({"prompt": "0", "completion": "0", "request": "0.08"})),
+        model("a/unknown", json!({"prompt": "0", "completion": "0", "per_message": "0.05"})),
+        model("a/router", json!({"prompt": "-1", "completion": "-1"})),
+        model("a/paid", json!({"prompt": "0.000001", "completion": "0"})),
+    ]});
+    bench
+        .api
+        .on("/api/v1/models", ok(list))
+        .on("/api/v1/key", ok(json!({"data": {}})));
+    bench.turned_on().await;
+    for (id, free) in [
+        ("a/free", true),
+        ("a/song", false),
+        ("a/unknown", false),
+        ("a/router", false),
+        ("a/paid", false),
+    ] {
+        assert_eq!(bench.entry(id).free, free, "{id}");
+    }
+}
+
+#[tokio::test]
 async fn ollama_cloud_reads_tags_prices_and_balance() {
     let bench = Bench::new(shipped!("ollama-cloud")).await;
     bench

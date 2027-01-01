@@ -104,6 +104,9 @@ pub(super) fn request(
             // knows the field.
             "think" if *value == Value::Bool(false) => continue,
             "reasoning_effort" if value.as_str() == Some("none") => continue,
+            // The same, as a gateway writes it for a model whose name it knows.
+            // A provider has no chat template to give it to.
+            "chat_template_kwargs" if is_no_thinking(value) => continue,
             "response_format" => response_format(value)?,
             "tools" | "tool_choice" | "parallel_tool_calls" if !allow_tools => {
                 return Err(Unfit::Tools)
@@ -137,6 +140,15 @@ pub(super) fn request(
         out.insert("max_tokens".into(), json!(most_output.min(room)));
     }
     Ok(out)
+}
+
+/// Whether chat template variables only turn reasoning off.
+fn is_no_thinking(variables: &Value) -> bool {
+    variables.as_object().is_some_and(|variables| {
+        variables.iter().all(|(name, value)| {
+            ["enable_thinking", "thinking"].contains(&name.as_str()) && *value == Value::Bool(false)
+        })
+    })
 }
 
 fn is_texts(value: &Value) -> bool {

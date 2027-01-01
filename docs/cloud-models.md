@@ -2,7 +2,7 @@
 
 Pumas can use models that a provider runs: OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and Community Tokens' gateway. The provider bills your account. The decisions are in [ADR 0018](adr/0018-remote-providers-access-policy.md), and the API is in [model operations v1](contracts/model-operations-v1.md).
 
-> **No live provider has been used yet.** Requests, streaming, prices, costs and budgets were built from the providers' public documentation and tested against servers on the developer's machine that answer in the documented form. Nobody has sent a request with a real key. Make the checks below with a small budget before you rely on the figures.
+> **Only OpenRouter has been used with a real account, and only its free models** (December 31, 2026 and January 1, 2027). Whole and streamed answers came through Pumas's `/v1` address and through Community Tokens, and Pumas recorded the cost of $0.00 that OpenRouter reported. Not yet checked with a real account: what a paid request costs, a stopped answer, tool calls, images, and every other provider. Those were built from the providers' public documentation and tested against servers that answer in the documented form. Make the checks below with a small budget before you rely on the figures.
 
 ## First checks with a real key
 
@@ -10,7 +10,7 @@ Do them for each provider you want to use. They should cost a few cents.
 
 1. **Limit the key at the provider first.** If the provider offers a spending limit for a key or a project, use a new key with a limit of a few dollars. That limit holds even if Pumas counts wrongly.
 2. **Turn the provider on** on the **Cloud models** page, enter the key, and set a budget of $1 a month there. Compare the price of one or two models with the provider's own price page.
-3. **Ask one short question.** Turn on **Use its models here**, open a cheap model, set **Max tokens** to 50 and choose **Run**. On the **Usage** page, compare the tokens, the cost and where the cost comes from with the provider's own usage page. Some providers show a request there only after minutes or hours.
+3. **Ask one short question.** Turn on **Use its models here**, open a cheap model, set **Max tokens** to 2,000 and choose **Run**. Many models think before they answer, and that counts too: with a limit of 50 they stop before the answer begins. On the **Usage** page, compare the tokens, the cost and where the cost comes from with the provider's own usage page. Some providers show a request there only after minutes or hours.
 4. **Stream an answer, and stop one in the middle**, from an app that uses Pumas's `/v1` address. The stopped one should count as unsettled, with its whole reservation charged. The provider's figure should be the same or lower.
 5. **Let a budget refuse.** Set the budget to $0.000001 and ask again. Pumas should refuse with `budget_exceeded`, and the provider's usage page should show no new request. Community Tokens charges nothing, so there use a budget of 1 request and ask twice.
 6. **Try what you will use:** a tool call and its result, an image in a prompt, or a model that thinks before it answers.
@@ -30,6 +30,7 @@ The **Sharing** page can offer single cloud models to the callers of a connector
 
 - **Set a budget in US dollars for the network itself**, as much as you are ready to lose. A limit on the key at the provider holds even if Pumas counts wrongly.
 - **A model leaves the network** when the budget has no room for its longest request, and returns when the budget starts again. A caller who leaves early is charged at all the request could have cost, so a few of them can use up a small budget.
+- **Callers can send text only**, and cannot choose how much a model thinks. A request with an image, or one that asks for more or less thinking, is refused with `field_not_allowed`. Asking for none is allowed, but the model may think anyway.
 - **Some models cannot be shared**, and the page says why: those without a known price or length, those that search the web at a price, and those that answer with more than text.
 - **OpenRouter:** if your account has the web plugin on with **Prevent overrides**, Pumas cannot turn it off for shared requests. Turn that off before you share (see [Web searches](#web-searches)).
 - **To stop at once**, turn off sharing, the model, the provider or the budget.

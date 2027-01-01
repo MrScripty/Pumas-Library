@@ -1724,6 +1724,13 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
         ("reasoning", json!({"effort": "high"})),
         ("reasoning_effort", json!("high")),
         ("think", json!(true)),
+        ("chat_template_kwargs", json!({"enable_thinking": true})),
+        ("chat_template_kwargs", json!({"enable_thinking": "false"})),
+        (
+            "chat_template_kwargs",
+            json!({"enable_thinking": false, "chat_template": "x"}),
+        ),
+        ("chat_template_kwargs", json!("no")),
         ("max_cost", json!("900")),
         ("max_tokens", json!(0)),
         ("max_tokens", json!("many")),
@@ -1779,6 +1786,7 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
         .chat(cloudy(
             json!({"max_tokens": 4096, "n": 1, "think": false, "seed": null,
             "reasoning_effort": "none", "temperature": 0.5, "stop": ["x"],
+            "chat_template_kwargs": {"enable_thinking": false, "thinking": false},
             "messages": [{"role": "user", "content": "hi"},
                 {"role": "assistant", "content": "a", "reasoning": "b"}]}),
         ))

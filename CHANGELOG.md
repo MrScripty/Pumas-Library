@@ -84,14 +84,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   budget is refused with `budget_exceeded` before anything is sent, and the
   headers `X-Pumas-Max-Cost`, `X-Pumas-Group-Max-Cost` and
   `X-Pumas-App-Max-Cost` let a caller limit its own spending.
-  **No live provider has been used yet:** this was tested only against servers
-  that answer as the providers document. Before you rely on it, use a key with
-  a spending limit of its own and a budget of $1, compare the price of a model,
-  the cost of one short answer and that of a stopped one with the provider's
-  page, and see a budget refuse. [Cloud models](docs/cloud-models.md) lists the
-  checks. A request that a provider refuses with 503 is not charged here but may
-  still be on its bill, so the record of a refusal that is not charged keeps the
-  HTTP status.
+  **Only OpenRouter has been used with a real account, and only its free
+  models.** The rest was tested against servers that answer as the providers
+  document. Before you rely on it, use a key with a spending limit of its own
+  and a budget of $1, compare the price of a model, the cost of one short answer
+  and that of a stopped one with the provider's page, and see a budget refuse.
+  [Cloud models](docs/cloud-models.md) lists the checks. A request that a
+  provider refuses with 503 is not charged here but may still be on its bill, so
+  the record of a refusal that is not charged keeps the HTTP status.
 - A web search that a provider makes by itself cannot pass a budget unseen. A
   budget in dollars or tokens refuses the models that search whatever they are
   asked, such as OpenAI's search models and Perplexity's on OpenRouter, and

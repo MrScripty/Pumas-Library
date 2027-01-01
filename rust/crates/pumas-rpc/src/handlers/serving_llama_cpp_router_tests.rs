@@ -1150,10 +1150,9 @@ async fn an_external_router_needs_no_installed_llama_cpp_and_keeps_the_routes_na
     server.await.unwrap();
 }
 
-/// Time that runs out while the router is being asked is not an answer of the
-/// router: what it said before still counts.
-#[tokio::test]
-async fn an_unload_keeps_the_routers_last_answer_when_time_runs_out() {
+/// What an unload makes of a router that says once that the model is loaded, and
+/// then nothing more. `ended`: as `until_unloaded` takes it.
+async fn after_one_answer(seconds: u64, ended: Option<bool>) -> AfterUnload {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let asked = std::sync::Arc::new(AtomicUsize::new(0));
     let count = asked.clone();
@@ -1175,10 +1174,24 @@ async fn an_unload_keeps_the_routers_last_answer_when_time_runs_out() {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
     let client = crate::provider_clients::LlamaCppRouterClient::new(reqwest::Client::new());
-    // Less than one question may take, so that only this ends the second one.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    let after = until_unloaded(&client, &endpoint, "model", deadline, || Some(false)).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    let after = until_unloaded(&client, &endpoint, "model", deadline, || ended).await;
     server.abort();
-    assert_eq!(asked.load(Ordering::SeqCst), 2);
-    assert_eq!(after, AfterUnload::Stays);
+    assert!(asked.load(Ordering::SeqCst) > 1);
+    after
+}
+
+/// Time that runs out while the router is being asked is not an answer of the
+/// router: what it said before still counts, until it was silent for too long.
+#[tokio::test]
+async fn an_unload_keeps_the_routers_last_answer_when_time_runs_out() {
+    // A question may take 3 seconds. One router is Pumas's own, one is not.
+    let (own, other, own_silent, other_silent) = tokio::join!(
+        after_one_answer(2, Some(false)),
+        after_one_answer(2, None),
+        after_one_answer(5, Some(false)),
+        after_one_answer(5, None),
+    );
+    assert_eq!([own, other], [AfterUnload::Stays; 2]);
+    assert_eq!([own_silent, other_silent], [AfterUnload::Unknown; 2]);
 }

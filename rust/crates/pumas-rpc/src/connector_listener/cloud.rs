@@ -61,8 +61,8 @@ pub(super) enum Unfit {
 }
 
 pub(super) const FIELD_REASON: &str = "This model takes text only, with these fields: messages, \
-     stream, max_tokens, temperature, top_p, stop, seed, presence_penalty, frequency_penalty and \
-     response_format.";
+     stream, max_tokens, temperature, top_p, stop, seed, presence_penalty, frequency_penalty, \
+     response_format and reasoning_effort (none, minimal or low).";
 
 type Checked<T> = Result<T, Unfit>;
 
@@ -101,12 +101,34 @@ pub(super) fn request(
             // One answer is what a request gets anyway.
             "n" if value.as_u64() == Some(1) => continue,
             // Asking for no reasoning costs nothing, and not every provider
-            // knows the field.
+            // knows the field. A gateway also writes it as a variable of the
+            // chat template, for a model whose name it knows.
             "think" if *value == Value::Bool(false) => continue,
             "reasoning_effort" if value.as_str() == Some("none") => continue,
-            // The same, as a gateway writes it for a model whose name it knows.
-            // A provider has no chat template to give it to.
-            "chat_template_kwargs" if is_no_thinking(value) => continue,
+            "reasoning"
+                if is_only(
+                    value,
+                    &[("effort", json!("none")), ("enabled", json!(false))],
+                ) =>
+            {
+                continue
+            }
+            "chat_template_kwargs"
+                if is_only(
+                    value,
+                    &[
+                        ("enable_thinking", json!(false)),
+                        ("thinking", json!(false)),
+                    ],
+                ) =>
+            {
+                continue
+            }
+            // Less than a model does by itself. The gateway asks for it where a
+            // model always thinks.
+            "reasoning_effort" if matches!(value.as_str(), Some("low" | "minimal")) => {
+                value.clone()
+            }
             "response_format" => response_format(value)?,
             "tools" | "tool_choice" | "parallel_tool_calls" if !allow_tools => {
                 return Err(Unfit::Tools)
@@ -142,12 +164,12 @@ pub(super) fn request(
     Ok(out)
 }
 
-/// Whether chat template variables only turn reasoning off.
-fn is_no_thinking(variables: &Value) -> bool {
-    variables.as_object().is_some_and(|variables| {
-        variables.iter().all(|(name, value)| {
-            ["enable_thinking", "thinking"].contains(&name.as_str()) && *value == Value::Bool(false)
-        })
+/// Whether `object` says nothing but some of `facts`.
+fn is_only(object: &Value, facts: &[(&str, Value)]) -> bool {
+    object.as_object().is_some_and(|object| {
+        object
+            .iter()
+            .all(|(name, value)| facts.iter().any(|(known, is)| name == known && value == is))
     })
 }
 

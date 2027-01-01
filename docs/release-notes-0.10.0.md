@@ -114,8 +114,9 @@ Besides those of 0.9.1:
 
 ## Known limits
 
-- **No cloud provider has been used with a real account yet.** Start with a key that
-  has its own spending limit, and a budget of $1.
+- **Only OpenRouter has been used with a real account, and only its free models.**
+  For anything else, start with a key that has its own spending limit, and a
+  budget of $1.
 - Drives formatted with FAT or exFAT keep the layout of 0.9.x.
 - Cloud models of OpenAI and Ollama Cloud can't be shared, because the providers
   don't say how long a request can be.

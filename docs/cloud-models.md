@@ -30,7 +30,7 @@ The **Sharing** page can offer single cloud models to the callers of a connector
 
 - **Set a budget in US dollars for the network itself**, as much as you are ready to lose. A limit on the key at the provider holds even if Pumas counts wrongly.
 - **A model leaves the network** when the budget has no room for its longest request, and returns when the budget starts again. A caller who leaves early is charged at all the request could have cost, so a few of them can use up a small budget.
-- **Callers can send text only**, and cannot choose how much a model thinks. A request with an image, or one that asks for more or less thinking, is refused with `field_not_allowed`. Asking for none is allowed, but the model may think anyway.
+- **Callers can send text only**, and cannot make a model think more than it does by itself. A request with an image, or one that asks for more thinking, is refused with `field_not_allowed`. Asking for little thinking is passed on. Asking for none is accepted but not passed on, so the model may think anyway.
 - **Some models cannot be shared**, and the page says why: those without a known price or length, those that search the web at a price, and those that answer with more than text.
 - **OpenRouter:** if your account has the web plugin on with **Prevent overrides**, Pumas cannot turn it off for shared requests. Turn that off before you share (see [Web searches](#web-searches)).
 - **To stop at once**, turn off sharing, the model, the provider or the budget.

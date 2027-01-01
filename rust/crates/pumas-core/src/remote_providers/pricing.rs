@@ -623,12 +623,15 @@ impl ModelPricing {
             PriceOrigin::Free => true,
             PriceOrigin::Owner => false,
             PriceOrigin::Catalog | PriceOrigin::PriceList => {
+                // A zero under a condition says nothing of the price outside it.
+                let always =
+                    |price: Option<Price>| price.is_some_and(|price| price.condition.is_none());
                 let headline = self.headline(now);
                 self.is_current(now)
                     && self.unread.is_empty()
                     && self.unread_prices.is_empty()
-                    && headline.input.is_some()
-                    && headline.output.is_some()
+                    && always(headline.input)
+                    && always(headline.output)
                     && self.prices.iter().all(Price::is_zero)
             }
         }
@@ -1079,14 +1082,15 @@ mod tests {
         for other in [request.unwrap(), price(OutputToken, "2", Some("priority"))] {
             assert!(!pricing([zero(), vec![other]].concat()).charges_nothing(now));
         }
-        // Zeros for what goes in only, for a batch only, or for the past.
-        let dated = PriceCondition {
-            valid_through: Some("2020-01-01".into()),
-            ..PriceCondition::default()
-        };
-        let over = |price: Price| Price {
-            condition: Some(dated.clone()),
-            ..price
+        // Zeros for what goes in only, for a batch, for the past or off-peak.
+        let under = |condition: PriceCondition| {
+            let condition = Some(condition);
+            (zero().into_iter())
+                .map(|price| Price {
+                    condition: condition.clone(),
+                    ..price
+                })
+                .collect()
         };
         for prices in [
             vec![price(InputToken, "0", None)],
@@ -1094,7 +1098,14 @@ mod tests {
                 price(InputToken, "0", Some("batch")),
                 price(OutputToken, "0", Some("batch")),
             ],
-            zero().into_iter().map(over).collect(),
+            under(PriceCondition {
+                valid_through: Some("2020-01-01".into()),
+                ..PriceCondition::default()
+            }),
+            under(PriceCondition {
+                description: "off-peak".into(),
+                ..PriceCondition::default()
+            }),
         ] {
             assert!(!pricing(prices).charges_nothing(now));
         }

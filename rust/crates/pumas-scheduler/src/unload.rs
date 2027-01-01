@@ -181,7 +181,7 @@ impl Scheduler {
                 Room::WhenFree { used, .. } => {
                     let in_use = |key| {
                         self.protection(now, key) == Some(Protection::InUse)
-                            && !self.is_leased(now, key)
+                            && (self.leaves(key) || !self.is_leased(now, key))
                     };
                     self.waits_for_gpu_until(&plan.key)
                         .is_none_or(|until| now < until)
@@ -242,6 +242,15 @@ impl Scheduler {
             }
         }
         if let Some(mut why) = shortage {
+            // What one that goes anyway gives back may not be known.
+            let leaving = self.observed.loaded.iter().filter(|model| model.leaves);
+            let leaving: Vec<_> = leaving.map(|model| model.key.clone()).collect();
+            if !leaving.is_empty() {
+                return Room::WhenFree {
+                    used: leaving,
+                    idle: Vec::new(),
+                };
+            }
             if let Why::TooLittleMemory { kept, .. } = &mut why {
                 *kept = others
                     .iter()

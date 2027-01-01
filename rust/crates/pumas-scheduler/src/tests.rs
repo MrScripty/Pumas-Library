@@ -3127,7 +3127,13 @@ fn a_model_the_owner_unloads_keeps_nobody_else_waiting() {
         pinned: ["a".to_owned()].into(),
         ..settings()
     };
-    for settings in [settings(), pinned] {
+    let known = model("a", 10).plan.needs;
+    // What it gives back is not always known before it is gone.
+    for (settings, holds) in [
+        (settings(), known),
+        (pinned, known),
+        (settings(), Needs::default()),
+    ] {
         let mut scheduler = Scheduler::new(settings);
         let plan = |name: &str, gb| request_of(&model(name, gb), 0);
         let look = |leaves| Observation {
@@ -3135,7 +3141,7 @@ fn a_model_the_owner_unloads_keeps_nobody_else_waiting() {
                 leaves,
                 key: plan("a", 10).plan.key,
                 takes_whole_profile: false,
-                holds: plan("a", 10).plan.needs,
+                holds,
             }],
             ..Observation::default()
         };

@@ -102,9 +102,26 @@ impl ServingState {
                     && row.profile_id == failed.profile_id
             })
         });
-        snapshot.failed_unloads = failed.cloned().collect();
+        let mut failed_unloads: Vec<_> = failed.cloned().collect();
+        for failed in &mut failed_unloads {
+            // Others may have come or gone since.
+            if !failed.force_also_stops.is_empty() {
+                failed.force_also_stops =
+                    snapshot.others_in_runtime(&failed.model_id, &failed.profile_id);
+            }
+        }
+        snapshot.failed_unloads = failed_unloads;
         super::refresh_endpoint(&mut snapshot);
         snapshot
+    }
+
+    /// A model that comes again is not one that stayed.
+    pub(super) fn forget_failed_unloads_of_gone(&mut self) {
+        let rows = &self.snapshot.served_models;
+        self.failed_unloads.retain(|failed| {
+            let mut rows = rows.iter();
+            rows.any(|row| row.model_id == failed.model_id && row.profile_id == failed.profile_id)
+        });
     }
 
     fn forget_failed_unload(&mut self, model_id: &str, profile_id: &RuntimeProfileId) {
@@ -269,6 +286,7 @@ impl ServingUnload {
             });
         // The end of the unload publishes it.
         state.failed_unloads.extend(failed);
+        state.forget_failed_unloads_of_gone();
     }
 }
 
@@ -698,14 +716,26 @@ mod tests {
             snapshot.served_models[0].load_state,
             ServedModelLoadState::Loaded
         );
-        // Whoever asked may not have waited for the answer.
-        let failed = &snapshot.failed_unloads[0];
+        // Whoever asked may not have waited for the answer. The model named then
+        // has left the runtime since, and another came.
+        let other = service.begin_load(&self::request("three", "three"));
+        let failed = &service.status().await.snapshot.failed_unloads[0];
         assert_eq!(failed.reason, "the runtime does not react");
-        assert_eq!(failed.force_also_stops, ["two"]);
+        assert_eq!(failed.force_also_stops, ["three"]);
+        drop(other);
 
-        drop(service.begin_unload("one", &request.config.profile_id));
-        let snapshot = service.status().await.snapshot;
-        assert!(snapshot.failed_unloads.is_empty());
+        let profile_id = &request.config.profile_id;
+        let failures = async || service.status().await.snapshot.failed_unloads.len();
+        drop(service.begin_unload("one", profile_id));
+        assert_eq!(failures().await, 0);
+        (service.begin_unload("one", profile_id)).failed("busy", &[]);
+        assert_eq!(failures().await, 1);
+        // Its runtime lets go of it after all, and loads it again by itself.
+        service
+            .record_unloaded_model("one", None, Some(profile_id), None)
+            .await;
+        service.record_loaded_model(loaded(&request)).await;
+        assert_eq!(failures().await, 0);
     }
 
     #[tokio::test]

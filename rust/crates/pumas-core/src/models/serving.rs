@@ -582,6 +582,23 @@ impl ServingStatusSnapshot {
             failed_unloads: Vec::new(),
         }
     }
+
+    /// The models that the runtime process of this one holds besides it.
+    pub fn others_in_runtime(&self, model_id: &str, profile_id: &RuntimeProfileId) -> Vec<String> {
+        use ServedModelLoadState::{Failed, Unloaded};
+        let rows = self.served_models.iter().filter(|row| {
+            row.profile_id == *profile_id
+                && row.model_id != model_id
+                && match row.load_state {
+                    Unloaded => false,
+                    // What became of the load is not known.
+                    Failed => (row.last_error.as_ref())
+                        .is_some_and(|error| error.code == ModelServeErrorCode::Unknown),
+                    _ => true,
+                }
+        });
+        rows.map(|row| row.model_id.clone()).collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

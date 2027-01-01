@@ -16,6 +16,8 @@ use pumas_library::models::{
 use pumas_library::serving::ServingUnload;
 use pumas_scheduler::ServingKey;
 use serde_json::Value;
+use std::future::Future;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -96,10 +98,19 @@ async fn carry_out(
 ) -> pumas_library::Result<UnserveModelResponse> {
     // Before the requests are counted, so that none comes unseen.
     let marker = (state.api).begin_serving_unload(&model.model_id, &model.profile_id);
-    requests_end(state, model, unload, &marker).await?;
-    let answer = match let_go(state, request, model, unload, &marker).await {
-        Ok(None) => told(None),
-        Ok(Some(reason)) => end_runtime(state, model, unload, reason).await?,
+    let ends = async {
+        requests_end(state, model, unload, &marker).await?;
+        let waits_for = AtomicU32::new(0);
+        let goes = async {
+            match let_go(state, request, model, unload, &waits_for).await? {
+                None => Ok(told(None)),
+                Some(reason) => end_runtime(state, model, unload, reason).await,
+            }
+        };
+        while_shown(state, model, unload, &marker, &waits_for, goes).await
+    };
+    let answer = match ends.await {
+        Ok(answer) => answer,
         Err(error) => {
             marker.failed(&shown(&error), &[]);
             return Err(error);
@@ -113,6 +124,31 @@ async fn carry_out(
         snapshot: Some(current_serving_snapshot(state).await?),
         ..answer
     })
+}
+
+/// Show how the unload stands until this is done: whether it is forced, and what
+/// else the runtime holds, which can change at any time.
+async fn while_shown<T>(
+    state: &AppState,
+    model: &ServedModelStatus,
+    unload: &OwnerUnload,
+    marker: &ServingUnload,
+    waits_for: &AtomicU32,
+    goes: impl Future<Output = T>,
+) -> T {
+    let mut goes = std::pin::pin!(goes);
+    loop {
+        let forced = unload.is_forced();
+        if let Ok(others) = also_stops(state, model).await {
+            marker.tell(waits_for.load(Ordering::Relaxed), others, forced);
+        }
+        tokio::select! {
+            biased;
+            done = &mut goes => return done,
+            () = unload.forced(), if !forced => {}
+            () = tokio::time::sleep(LOOKS_AGAIN) => {}
+        }
+    }
 }
 
 fn shown(error: &pumas_library::PumasError) -> String {
@@ -184,13 +220,8 @@ async fn also_stops(
     if !is_ours(state, model)? {
         return Ok(Vec::new());
     }
-    let mut served = state.api.get_serving_status().await?.snapshot.served_models;
-    served.retain(|row| {
-        row.profile_id == model.profile_id
-            && row.model_id != model.model_id
-            && (holds_memory(row) || crate::request_scheduler::outcome_unknown(row))
-    });
-    Ok(served.into_iter().map(|row| row.model_id).collect())
+    let served = state.api.get_serving_status().await?.snapshot;
+    Ok(served.others_in_runtime(&model.model_id, &model.profile_id))
 }
 
 fn is_ours(state: &AppState, model: &ServedModelStatus) -> pumas_library::Result<bool> {
@@ -210,6 +241,14 @@ async fn is_there(state: &AppState, model: &ServedModelStatus) -> pumas_library:
     }))
 }
 
+/// It is not there, and does not come back: trellis.cpp is started again by
+/// itself, with the same model.
+async fn is_gone(state: &AppState, model: &ServedModelStatus) -> pumas_library::Result<bool> {
+    let restarts = state.trellis_runtimes.restarts_of(&model.model_id);
+    let comes_back = restarts.running && restarts.profile.as_ref() == Some(&model.profile_id);
+    Ok(!comes_back && !is_there(state, model).await?)
+}
+
 /// Have the runtime let go of the model, as often as it is busy with something
 /// else. Why it did not, if it did not.
 async fn let_go(
@@ -217,7 +256,7 @@ async fn let_go(
     request: &UnserveModelRequest,
     model: &ServedModelStatus,
     unload: &OwnerUnload,
-    marker: &ServingUnload,
+    waits_for: &AtomicU32,
 ) -> pumas_library::Result<Option<String>> {
     let request = UnserveModelRequest {
         model_id: model.model_id.clone(),
@@ -250,15 +289,12 @@ async fn let_go(
                 });
             }
             // It works for another model, which is waited for too.
-            marker.tell(1, also_stops(state, model).await?, unload.is_forced());
+            waits_for.store(1, Ordering::Relaxed);
             tokio::time::sleep(LOOKS_AGAIN).await;
         }
     };
     let overdue = async {
         unload.forced().await;
-        if let Ok(others) = also_stops(state, model).await {
-            marker.tell(0, others, true);
-        }
         tokio::time::sleep(LETS_GO_WITHIN).await;
     };
     tokio::select! {
@@ -303,13 +339,11 @@ async fn end_runtime(
         if state.shutdown_request.is_requested() {
             return Ok(told(Some(reason)));
         }
-        let is_there = is_there(state, model).await?;
-        if is_there && !is_ours(state, model)? {
-            return Ok(told(Some(reason)));
-        }
-        // Only trellis.cpp is started again by itself, with the same model.
-        if !is_there && model.provider != RuntimeProviderId::TrellisCpp {
+        if is_gone(state, model).await? {
             return Ok(told(None));
+        }
+        if !is_ours(state, model)? && is_there(state, model).await? {
+            return Ok(told(Some(reason)));
         }
         // What else happens on the profile comes first: a load, which can bring
         // another model, or a restart, which brings this one back. An owner who
@@ -325,9 +359,8 @@ async fn end_runtime(
                 return Ok(told(Some(reason)));
             }
         }
-        // Nothing of the former is certain any more.
-        if is_last && !self::is_there(state, model).await? {
-            // It ended meanwhile, by itself or with its runtime.
+        // It can have ended meanwhile, and the runtime be another's.
+        if is_gone(state, model).await? {
             return Ok(told(None));
         }
         let owned = state.api.observe_owned_runtime_profile(profile_id)?;

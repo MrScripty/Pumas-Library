@@ -1722,8 +1722,18 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
         ("prompt_cache_retention", json!("24h")),
         ("cache_control", json!({"type": "ephemeral"})),
         ("reasoning", json!({"effort": "high"})),
+        ("reasoning", json!({"enabled": true})),
+        ("reasoning", json!({"effort": "none", "max_tokens": 9000})),
         ("reasoning_effort", json!("high")),
+        ("reasoning_effort", json!("medium")),
         ("think", json!(true)),
+        ("chat_template_kwargs", json!({"enable_thinking": true})),
+        ("chat_template_kwargs", json!({"enable_thinking": "false"})),
+        (
+            "chat_template_kwargs",
+            json!({"enable_thinking": false, "chat_template": "x"}),
+        ),
+        ("chat_template_kwargs", json!("no")),
         ("max_cost", json!("900")),
         ("max_tokens", json!(0)),
         ("max_tokens", json!("many")),
@@ -1779,6 +1789,8 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
         .chat(cloudy(
             json!({"max_tokens": 4096, "n": 1, "think": false, "seed": null,
             "reasoning_effort": "none", "temperature": 0.5, "stop": ["x"],
+            "chat_template_kwargs": {"enable_thinking": false, "thinking": false},
+            "reasoning": {"effort": "none", "enabled": false},
             "messages": [{"role": "user", "content": "hi"},
                 {"role": "assistant", "content": "a", "reasoning": "b"}]}),
         ))
@@ -1793,6 +1805,18 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
             "max_tokens": MOST_OUTPUT, "temperature": 0.5, "stop": ["x"]})
     );
     assert_eq!(seen.origin.as_deref(), Some("plugin:community-tokens:box"));
+
+    // Asking for little reasoning reaches the provider.
+    for effort in ["low", "minimal"] {
+        fixture.stub.seen.lock().unwrap().clear();
+        let asked = json!({"reasoning_effort": effort, "max_tokens": 5});
+        let (status, body) = fixture.chat(cloudy(asked)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let seen = fixture.stub.seen.lock().unwrap()[0].clone();
+        let sent: Value = serde_json::from_slice(&seen.body).unwrap();
+        assert_eq!(sent["reasoning_effort"], effort);
+        assert_eq!(sent["max_tokens"], 5);
+    }
 
     // Without a limit it is the counted one, or what fits beside the prompt
     // in the 2000 tokens that the model takes.

@@ -347,6 +347,7 @@ fn remote_provider_fixtures() -> anyhow::Result<Value> {
             "alias_target": "one-1", "absent": ["name"], "unread": ["file"], "pricing": pricing,
             "pricing_reason": "fixture",
             "headline_price": {"input": price, "output": price, "other": price, "varies": true},
+            "free": true,
             "owner_price": {"mode": "fallback", "prices": [price], "entered_at": at},
             "provider_pricing": pricing,
         }],

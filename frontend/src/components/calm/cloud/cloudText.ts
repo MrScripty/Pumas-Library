@@ -51,7 +51,7 @@ export function priceText(price: Price, currency: string): string {
 export function headlineText(entry: RemoteCatalogEntry): string | null {
   const { pricing, headline_price: headline } = entry;
   if (!pricing) return null;
-  if (pricing.source === 'free') return 'Free';
+  if (entry.free) return 'Free';
   const parts = [
     headline?.input && `${money(headline.input.amount, pricing.currency)} in`,
     headline?.output && `${money(headline.output.amount, pricing.currency)} out`,
@@ -75,7 +75,7 @@ export function priceNotes(entry: RemoteCatalogEntry): string {
   const old = oldSince(entry);
   return [
     entry.pricing?.source === 'owner' && 'your price',
-    entry.headline_price?.varies && 'varies',
+    !entry.free && entry.headline_price?.varies && 'varies',
     entry.pricing?.unread?.length && 'partly read',
     old && `old, read ${ageText(old)}`,
   ].filter(Boolean).join(' · ');

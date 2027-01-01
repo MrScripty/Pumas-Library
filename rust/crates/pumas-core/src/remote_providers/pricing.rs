@@ -614,6 +614,29 @@ pub struct HeadlinePrice {
 }
 
 impl ModelPricing {
+    /// Whether the provider charges nothing, as far as it says: its current
+    /// standard prices for what goes in and what comes out are both zero, and
+    /// it states no other charge, not even one that Pumas could not read. The
+    /// owner's own price says nothing of what the provider charges.
+    pub fn charges_nothing(&self, now: DateTime<Utc>) -> bool {
+        match self.source {
+            PriceOrigin::Free => true,
+            PriceOrigin::Owner => false,
+            PriceOrigin::Catalog | PriceOrigin::PriceList => {
+                // A zero under a condition says nothing of the price outside it.
+                let always =
+                    |price: Option<Price>| price.is_some_and(|price| price.condition.is_none());
+                let headline = self.headline(now);
+                self.is_current(now)
+                    && self.unread.is_empty()
+                    && self.unread_prices.is_empty()
+                    && always(headline.input)
+                    && always(headline.output)
+                    && self.prices.iter().all(Price::is_zero)
+            }
+        }
+    }
+
     /// Whether the prices a request is judged by were read last time.
     pub fn is_current(&self, now: DateTime<Utc>) -> bool {
         if self.source == PriceOrigin::Free {
@@ -1039,6 +1062,75 @@ mod tests {
         let free = pricing(vec![price(PriceUnit::InputToken, "0", None)]).headline(Utc::now());
         assert_eq!(free.input.unwrap().amount, "0");
         assert_eq!(free.other, None);
+    }
+
+    #[test]
+    fn only_a_model_without_any_charge_costs_nothing() {
+        use PriceUnit::{InputToken, OutputToken};
+        let now = Utc::now();
+        let zero = || vec![price(InputToken, "0", None), price(OutputToken, "0", None)];
+        let free = pricing(zero());
+        assert!(free.charges_nothing(now));
+        let stated = |source| ModelPricing {
+            source,
+            ..pricing(Vec::new())
+        };
+        assert!(stated(PriceOrigin::Free).charges_nothing(now));
+        assert!(!stated(PriceOrigin::Catalog).charges_nothing(now));
+        // A charge beside the tokens, now or under a condition.
+        let request = Price::new(PriceUnit::Request, 1, Amount::parse("0.1").unwrap(), None);
+        for other in [request.unwrap(), price(OutputToken, "2", Some("priority"))] {
+            assert!(!pricing([zero(), vec![other]].concat()).charges_nothing(now));
+        }
+        // Zeros for what goes in only, for a batch, for the past or off-peak.
+        let under = |condition: PriceCondition| {
+            let condition = Some(condition);
+            (zero().into_iter())
+                .map(|price| Price {
+                    condition: condition.clone(),
+                    ..price
+                })
+                .collect()
+        };
+        for prices in [
+            vec![price(InputToken, "0", None)],
+            vec![
+                price(InputToken, "0", Some("batch")),
+                price(OutputToken, "0", Some("batch")),
+            ],
+            under(PriceCondition {
+                valid_through: Some("2020-01-01".into()),
+                ..PriceCondition::default()
+            }),
+            under(PriceCondition {
+                description: "off-peak".into(),
+                ..PriceCondition::default()
+            }),
+        ] {
+            assert!(!pricing(prices).charges_nothing(now));
+        }
+        // One that could not be read, and zeros kept because the new prices
+        // could not be.
+        let mut unread = free.clone();
+        unread.unread.push("image: ask us".into());
+        assert!(!unread.charges_nothing(now));
+        let mut missing = free.clone();
+        missing.unread_prices.push(UnreadPrice {
+            unit: Some(PriceUnit::InputImage),
+            tier: None,
+            only_media: true,
+            reason: "the table is gone".into(),
+        });
+        assert!(!missing.charges_nothing(now));
+        let mut stale = free.clone();
+        stale.stale_reason = Some("prompt: 0.5 USD".into());
+        assert!(!stale.charges_nothing(now));
+        // The owner's word, whatever the provider charges.
+        let owners = ModelPricing {
+            source: PriceOrigin::Owner,
+            ..free
+        };
+        assert!(!owners.charges_nothing(now));
     }
 
     #[test]

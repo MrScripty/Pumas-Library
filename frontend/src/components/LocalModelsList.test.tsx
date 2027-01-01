@@ -603,6 +603,34 @@ describe('LocalModelsList', () => {
     expect(onServeModel).toHaveBeenCalledExactlyOnceWith(firstModel);
   });
 
+  it('keeps the stop control, and not the removal, while a model is being unloaded', () => {
+    render(
+      <LocalModelsList
+        modelGroups={modelGroups}
+        starredModels={new Set()}
+        excludedModels={new Set()}
+        onToggleStar={vi.fn()}
+        onToggleLink={vi.fn()}
+        selectedAppId="llama-cpp"
+        servedModels={[{
+          model_id: 'llm/llama/test-model', provider: 'llama_cpp', profile_id: 'default',
+          load_state: 'unloading', device_mode: 'cpu', keep_loaded: true,
+        }]}
+        totalModels={1}
+        hasFilters={false}
+        relatedModelsById={{}}
+        expandedRelated={new Set()}
+        onToggleRelated={vi.fn()}
+        onOpenRelatedUrl={vi.fn()}
+        onServeModel={vi.fn()}
+        onDeleteModel={vi.fn()}
+        renderStopControl={(_model, served) => <span>{served.load_state}</span>}
+      />
+    );
+    expect(screen.getByText('unloading')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Run|Try|Delete)/ })).not.toBeInTheDocument();
+  });
+
   it.each(['loaded-first', 'loading-first'] as const)(
     'keeps Loaded actionable and also shows Loading with concurrent instances (%s)',
     (order) => {

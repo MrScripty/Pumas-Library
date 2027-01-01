@@ -2,6 +2,7 @@ import type { RouterProfileSyncStatus, ServedModelStatus } from '../types/api-se
 import type { ServingControlObservation } from '../hooks/useServingStatus';
 
 export interface ModelServingState {
+  /** In memory: ready for requests, or being unloaded. */
   loadedById: Map<string, ServedModelStatus>;
   loadingIds: Set<string>;
   unavailableIds: Set<string>;
@@ -26,7 +27,12 @@ export function projectServingState(
       unavailableIds.add(status.model_id);
       continue;
     }
-    if (status.load_state === 'loaded' && !loadedById.has(status.model_id)) {
+    // One that is being unloaded is in memory until that is over.
+    const known = loadedById.get(status.model_id);
+    if (
+      (status.load_state === 'loaded' && known?.load_state !== 'loaded') ||
+      (status.load_state === 'unloading' && !known)
+    ) {
       loadedById.set(status.model_id, status);
     }
     if (status.load_state === 'requested' || status.load_state === 'loading') {

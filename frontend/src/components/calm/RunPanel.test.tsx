@@ -11,7 +11,7 @@ const { getRunOptions, getParts, serveModel, setUpEngine, profileState, actionSt
   setUpEngine: vi.fn(),
   serveModel: vi.fn(),
   profileState: { profiles: [] as RuntimeProfileConfig[], statuses: [] as Array<Record<string, unknown>> },
-  servingState: { rows: [] as Array<Record<string, unknown>>, loads: [] as Array<Record<string, unknown>> },
+  servingState: { rows: [] as Array<Record<string, unknown>>, loads: [] as Array<Record<string, unknown>>, unloads: [] as Array<Record<string, unknown>> },
   actionState: { phase: 'idle', message: null as string | null, messageSource: null as 'action' | 'loaded' | null, servedStatus: null as Record<string, unknown> | null },
 }));
 
@@ -35,7 +35,7 @@ vi.mock('../../hooks/useRuntimeProfiles', () => ({
 }));
 vi.mock('../../hooks/useServingStatus', () => ({
   useServingStatus: () => ({
-    snapshot: { loads: servingState.loads },
+    snapshot: { loads: servingState.loads, unloads: servingState.unloads },
     servedModels: [],
     routerProfiles: [],
     controlObservation: { kind: 'known', rows: servingState.rows },
@@ -159,6 +159,7 @@ describe('RunPanel', () => {
     profileState.statuses = [];
     servingState.rows = [];
     servingState.loads = [];
+    servingState.unloads = [];
   });
 
   it('connects the parts an engine still needs before it runs the model', async () => {
@@ -221,6 +222,17 @@ describe('RunPanel', () => {
     mount();
     expect(await screen.findByRole('button', { name: 'Stop loading Qwen' })).toBeInTheDocument();
     expect(screen.getByText(/^6 min \d+ s$/)).toBeInTheDocument();
+  });
+
+  it('says what an unload waits for, and offers not to wait', async () => {
+    actionState.phase = 'uncertain';
+    servingState.unloads = [
+      { model_id: 'llm/qwen', profile_id: 'gpu-preset', waits_for: 1, forced: false, started_at: new Date().toISOString() },
+    ];
+    mount();
+    expect(await screen.findByRole('heading', { name: /Unloading from llama\.cpp/ })).toBeInTheDocument();
+    expect(screen.getByText('Unloading, waiting for 1 response. It takes no new requests.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Force stop Qwen' })).toBeEnabled();
   });
 
   it('blocks another run while the last request is unconfirmed', async () => {

@@ -3,7 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 const { unloadModel, actionState } = vi.hoisted(() => ({
   unloadModel: vi.fn(),
-  actionState: { phase: 'idle', message: null as string | null },
+  actionState: {
+    phase: 'idle', message: null as string | null,
+    stopFailure: null as { reason: string; alsoStops: string[] } | null,
+  },
 }));
 
 vi.mock('../model-serve/useModelServingActions', () => ({
@@ -11,6 +14,7 @@ vi.mock('../model-serve/useModelServingActions', () => ({
     actionPhase: actionState.phase,
     message: actionState.message,
     serveError: null,
+    stopFailure: actionState.stopFailure,
     unloadModel,
   }),
 }));
@@ -54,5 +58,31 @@ describe('StopServedButton', () => {
     actionState.message = 'The runtime did not answer';
     mount();
     expect(screen.getByRole('status')).toHaveTextContent('Could not stop Model A: The runtime did not answer');
+  });
+
+  it('offers to force a stop that the engine did not carry out', () => {
+    actionState.phase = 'idle';
+    actionState.stopFailure = { reason: 'The engine kept it', alsoStops: ['llm/b'] };
+    mount();
+    expect(screen.getByText('Could not stop Model A: The engine kept it')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Force stop Model A' }));
+    expect(screen.getByText('llm/b runs in the same engine and can stop too.')).toBeInTheDocument();
+  });
+
+  it('shows what an unload waits for', () => {
+    actionState.stopFailure = null;
+    render(
+      <StopServedButton
+        modelName="Model A"
+        served={{ ...row, load_state: 'unloading' }}
+        unload={{ model_id: 'llm/a', profile_id: 'gpu', started_at: '', waits_for: 2, forced: false }}
+        profiles={[]}
+        servedModels={[]}
+        observation={{ kind: 'known', rows: [] }}
+        onSettled={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('Unloading, waiting for 2 responses');
+    expect(screen.getByRole('button', { name: 'Force stop Model A' })).toBeEnabled();
   });
 });

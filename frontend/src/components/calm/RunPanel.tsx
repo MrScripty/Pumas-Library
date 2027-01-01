@@ -56,6 +56,7 @@ import { ModelPartsPanel } from '../ModelPartsPanel';
 import { useModelParts } from '../useModelParts';
 import { useModelRunOptions } from './useModelRunOptions';
 import { StopLoading } from './StopLoading';
+import { ForceStop, unloadText } from './ForceStop';
 import { TryPanel } from './TryPanel';
 
 
@@ -76,6 +77,8 @@ interface RunPanelProps {
   onSetUpEngine: (provider: Engine['provider'], need: EngineSetupNeed) => void;
   onCopy: (text: string, what: string) => void;
   onPreviewChange?: (preview: MemoryPreview | null) => void;
+  /** What another model is called. */
+  nameOf?: (modelId: string) => string;
 }
 
 function placementIcon(mode: RuntimeDeviceMode) {
@@ -152,6 +155,7 @@ export function RunPanel({
   onSetUpEngine,
   onCopy,
   onPreviewChange,
+  nameOf = (modelId) => modelId,
 }: RunPanelProps) {
   const runtimeProfiles = useRuntimeProfiles();
   const servingStatus = useServingStatus();
@@ -402,9 +406,18 @@ export function RunPanel({
       row.load_state === 'loaded'
   );
   const load = servingStatus.snapshot?.loads?.find((row) => row.model_id === model.id && row.profile_id === profileId);
+  const unload = servingStatus.snapshot?.unloads?.find(
+    (row) => row.model_id === model.id && row.profile_id === profileId
+  );
   const isRunning = served?.load_state === 'loaded';
   const isLoading = actions.isLoading || actions.actionPhase === 'starting';
-  const phase: 'setup' | 'loading' | 'running' = isRunning ? 'running' : isLoading ? 'loading' : 'setup';
+  const phase: 'setup' | 'loading' | 'running' | 'unloading' = unload
+    ? 'unloading'
+    : isRunning
+      ? 'running'
+      : isLoading
+        ? 'loading'
+        : 'setup';
 
   // The band previews what this run would add while it is being set up.
   useEffect(() => {
@@ -542,7 +555,13 @@ export function RunPanel({
       )}
       {/* While running, the card above already names the preset serving it;
           an action's result, such as a failed stop, is still shown. */}
-      {actions.message && !errorText && !(phase === 'running' && actions.messageSource === 'loaded') && (
+      {actions.stopFailure && !errorText && phase === 'running' && (
+        <p className="message warn" role="status">
+          <TriangleAlert className="i sm" aria-hidden="true" />
+          Could not stop {model.name}: {actions.stopFailure.reason}
+        </p>
+      )}
+      {actions.message && !errorText && actions.message !== actions.stopFailure?.reason && !(phase === 'running' && actions.messageSource === 'loaded') && (
         <p className="message" role="status">
           {actions.message}
         </p>
@@ -575,11 +594,17 @@ export function RunPanel({
               ) : (
                 <LoaderCircle className="i animate-spin" aria-hidden="true" />
               )}
-              {phase === 'running' ? `Running on ${engine.name}` : `Loading on ${engine.name}`}
+              {phase === 'running'
+                ? `Running on ${engine.name}`
+                : unload
+                  ? `Unloading from ${engine.name}`
+                  : `Loading on ${engine.name}`}
             </h3>
             <div className="note" role="status">
               {phase === 'running'
                 ? `Ready for requests${servedRow?.memory_bytes ? `, using ${formatGb(servedRow.memory_bytes)}` : ''}.`
+                : unload
+                  ? `${unloadText(unload)}. It takes no new requests.`
                 : engine.state === 'running'
                   ? 'Reading weights into memory.'
                   : `Starting ${engine.name} first, then loading the model.`}
@@ -590,7 +615,7 @@ export function RunPanel({
                 {runtimeVersion ? `, ${engine.name} ${runtimeVersion}` : ''}
               </p>
             )}
-            {phase === 'loading' && (
+            {(phase === 'loading' || phase === 'unloading') && (
               <div className="loadbar" style={{ marginTop: 14 }} aria-hidden="true">
                 <div />
               </div>
@@ -628,6 +653,28 @@ export function RunPanel({
                 <Square className="i sm" aria-hidden="true" />
                 {actions.actionPhase === 'stopping' ? 'Stopping' : 'Stop model'}
               </button>
+              {actions.stopFailure && actions.stopFailure.alsoStops.length > 0 && served && (
+                <ForceStop
+                  modelId={served.model_id}
+                  profileId={served.profile_id}
+                  modelName={model.name}
+                  alsoStops={actions.stopFailure.alsoStops.map(nameOf)}
+                />
+              )}
+            </>
+          ) : unload ? (
+            <>
+              <button type="button" className="btn" onClick={onClose}>
+                Close; unloading continues
+              </button>
+              {!unload.forced && (
+                <ForceStop
+                  modelId={model.id}
+                  profileId={profileId}
+                  modelName={model.name}
+                  alsoStops={(unload.also_stops ?? []).map(nameOf)}
+                />
+              )}
             </>
           ) : (
             <>

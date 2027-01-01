@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelInfo } from '../../../types/apps';
+import type { UnloadInProgress } from '../../../types/api-serving';
 import type { RequestSchedulerState } from '../../../types/api-access';
 import { RequestsPage } from './RequestsPage';
 
@@ -56,7 +57,7 @@ const PROVIDERS = [
   { id: 'google-gemini', display_name: 'Google Gemini', enabled: false },
 ];
 
-function open(scheduler: RequestSchedulerState, next = scheduler, reason: string | null = null) {
+function open(scheduler: RequestSchedulerState, next = scheduler, reason: string | null = null, unloads: UnloadInProgress[] = []) {
   const answer = vi.fn(() => Promise.resolve({ success: reason === null, reason, scheduler: next }));
   const api = {
     get_request_scheduler: vi.fn(() => Promise.resolve({ success: true, reason: null, scheduler })),
@@ -74,7 +75,7 @@ function open(scheduler: RequestSchedulerState, next = scheduler, reason: string
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
   const models = [{ id: 'llm/acme/alpha', name: 'Alpha' }, { id: 'llm/acme/beta', name: 'Beta' }] as unknown as ModelInfo[];
-  render(<RequestsPage libraryModels={models} />);
+  render(<RequestsPage libraryModels={models} unloads={unloads} />);
   return { api, user: userEvent.setup() };
 }
 
@@ -190,6 +191,18 @@ describe('RequestsPage', () => {
     open({ ...busy, queue });
     expect(await screen.findByRole('listitem', { name: 'Unloading Beta' })).toBeInTheDocument();
     expect(screen.getAllByRole('listitem', { name: 'Beta is loaded' })).toHaveLength(1);
+  });
+
+  it('shows a model that the owner stopped, and can force it', async () => {
+    const queue = { ...busy.queue, loaded: busy.queue.loaded.slice(0, 1) };
+    const [model_id, profile_id] = queue.loaded.flatMap((beta) => [beta.model_id, beta.profile_id]) as [string, string];
+    const { api, user } = open({ ...busy, queue }, undefined, null, [
+      { model_id, profile_id, started_at: '', waits_for: 1, forced: false },
+    ]);
+    expect(await screen.findByRole('listitem', { name: 'Unloading Beta' })).toHaveTextContent('waiting for 1 response');
+    expect(screen.queryByRole('listitem', { name: 'Beta is loaded' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Force stop Beta' }));
+    expect(api.unserve_model).toHaveBeenCalledWith({ model_id, profile_id, force: true });
   });
 
   it('shows what runs at cloud providers, and limits one', async () => {

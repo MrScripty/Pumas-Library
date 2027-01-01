@@ -543,6 +543,8 @@
 .calm .fact-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-left: -6px; }
 .calm .fact-actions:empty { display: none; }
 .calm .btn.slim { height: 24px; padding: 0 6px; }
+/* An unload that waits, in any row: what for, and the way not to wait. */
+.calm .meta.unload, .calm .unload { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 10px; color: var(--text-2); font-size: 12.5px; white-space: normal; }
 .calm .fact-actions .btn.slim { color: var(--hue); }
 .calm .fact dd > .prog { flex: 1 0 100%; min-width: 0; }
 

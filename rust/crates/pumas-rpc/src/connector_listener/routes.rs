@@ -727,6 +727,8 @@ async fn shared_call(
     let (tell, preempt) = watch::channel(false);
     let preempted = Arc::new(AtomicBool::new(false));
     let (signal, disconnect) = watch::channel(false);
+    let disconnect = RequestDisconnect::from_signal(disconnect);
+    usage.record.slot().set_end(disconnect.clone());
     let caller = parts.extensions.get::<RequestDisconnect>().cloned();
     let watcher = tokio::spawn({
         let shared = shared.clone();
@@ -759,7 +761,7 @@ async fn shared_call(
         let files = request_rules::files(body_rules(endpoint), object);
         let read = tokio::select! {
             biased;
-            () = RequestDisconnect::from_signal(disconnect.clone()).disconnected() => None,
+            () = disconnect.clone().disconnected() => None,
             () = shared.admission_closed() => None,
             read = crate::handlers::rewrite_files(files, arrived, &READERS) => Some(read),
         };
@@ -790,10 +792,7 @@ async fn shared_call(
         alias: model.alias.clone(),
         retold: model.is_cloud.then(|| Retold::new(model.alias.clone())),
         preempted: preempted.clone(),
-        ending: Ending::new(
-            Some(RequestDisconnect::from_signal(disconnect.clone())),
-            Default::default(),
-        ),
+        ending: Ending::new(Some(disconnect.clone()), Default::default()),
         watcher: watcher.abort_handle(),
         preempt: preempt.clone(),
     };
@@ -804,9 +803,7 @@ async fn shared_call(
         .header(header::CONTENT_TYPE, content_type)
         .body(Body::from(body))
         .expect("a valid forwarded request");
-    forwarded
-        .extensions_mut()
-        .insert(RequestDisconnect::from_signal(disconnect));
+    forwarded.extensions_mut().insert(disconnect);
     forwarded
         .extensions_mut()
         .insert(Caller::connector(&config.connector_id).with_record(usage.record.clone()));

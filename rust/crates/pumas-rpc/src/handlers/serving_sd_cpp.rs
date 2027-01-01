@@ -564,6 +564,7 @@ pub(super) async fn unserve_sd_cpp_model(
             )
         }),
         unloaded: stopped.unwrap_or(false),
+        force_also_stops: Vec::new(),
         snapshot: Some(current_serving_snapshot(state).await?),
     })?)
 }

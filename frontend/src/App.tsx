@@ -240,6 +240,7 @@ export default function InferencePluginsApp() {
 
   const libraryModels = useMemo(() => modelGroups.flatMap((group) => group.models), [modelGroups]);
   const modelNames = useMemo(() => new Map(libraryModels.map((model) => [model.id, model.name])), [libraryModels]);
+  const nameOfModel = useCallback((modelId: string) => modelNames.get(modelId) ?? modelId, [modelNames]);
   const engineInfo = useCallback(
     (provider: string) => {
       const engine = engineByProvider.get(provider as Engine['provider']);
@@ -269,11 +270,18 @@ export default function InferencePluginsApp() {
         (candidate) => candidate.model_id === row.model_id && candidate.profile_id === row.profile_id
       );
       if (load) return <StopLoading load={load} modelName={modelName} />;
-      if (row.load_state !== 'loaded') return <span />;
+      if (row.load_state !== 'loaded' && row.load_state !== 'unloading') return <span />;
       return (
         <StopServedButton
           modelName={modelName}
           served={row}
+          unload={servingStatus.snapshot?.unloads?.find(
+            (candidate) => candidate.model_id === row.model_id && candidate.profile_id === row.profile_id
+          )}
+          failed={servingStatus.snapshot?.failed_unloads?.find(
+            (candidate) => candidate.model_id === row.model_id && candidate.profile_id === row.profile_id
+          )}
+          nameOf={nameOfModel}
           profiles={runtimeProfiles.profiles}
           servedModels={servingStatus.servedModels}
           observation={servingStatus.controlObservation}
@@ -281,7 +289,7 @@ export default function InferencePluginsApp() {
         />
       );
     },
-    [modelNames, refreshServing, runtimeProfiles.profiles, servingStatus.controlObservation, servingStatus.snapshot, servingStatus.servedModels]
+    [modelNames, nameOfModel, refreshServing, runtimeProfiles.profiles, servingStatus.controlObservation, servingStatus.snapshot, servingStatus.servedModels]
   );
 
   const navigate = useCallback((next: CalmView) => {
@@ -424,7 +432,7 @@ export default function InferencePluginsApp() {
         ) : view.kind === 'access' ? (
           <AccessPage libraryModels={libraryModels} onCopy={copy} onShowSharing={() => setView({ kind: 'sharing' })} />
         ) : view.kind === 'requests' ? (
-          <RequestsPage libraryModels={libraryModels} />
+          <RequestsPage libraryModels={libraryModels} unloads={servingStatus.snapshot?.unloads} failedUnloads={servingStatus.snapshot?.failed_unloads} />
         ) : view.kind === 'usage' ? (
           <UsagePage libraryModels={libraryModels} engineNames={engineNames} />
         ) : view.kind === 'engine' ? (
@@ -474,6 +482,7 @@ export default function InferencePluginsApp() {
             engines={engines}
             initialProvider={runTarget.provider}
             initialProfileId={runTarget.profileId ?? null}
+            nameOf={nameOfModel}
             onClose={() => setRunTarget(null)}
             onOpenEngine={(provider) => {
               setRunTarget(null);

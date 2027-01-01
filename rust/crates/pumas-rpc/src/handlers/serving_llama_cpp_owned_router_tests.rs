@@ -14,6 +14,7 @@ use std::sync::Arc;
 /// The router's command line (a no-op test unless the launcher script sets it).
 const ROUTER_ARGS: &str = "PUMAS_FAKE_ROUTER_ARGS";
 const MODEL: &str = "llm/test/llama";
+const OTHER: &str = "llm/test/other";
 
 #[test]
 fn fake_router_entry() {
@@ -81,10 +82,10 @@ fn answer(mut socket: std::net::TcpStream, preset: &Path) {
                 id = line.trim_matches(['[', ']']).to_owned();
             }
             if let Some(path) = line.strip_prefix("model = ") {
-                let value = if id == MODEL {
-                    says(files)
-                } else {
-                    "unloaded".into()
+                let value = match id == MODEL {
+                    true => says(files),
+                    false if files.join("has-another").exists() => "loaded".into(),
+                    false => "unloaded".into(),
                 };
                 rows.push(json!({"id": id, "status": {"value": value, "args": ["--model", path]}}));
             }
@@ -114,25 +115,27 @@ impl Router {
         let root = tempfile::tempdir().unwrap();
         let state = crate::handlers::test_support::build_test_app_state(root.path()).await;
         let library = state.api.model_library();
-        let directory = library.library_root().join(MODEL);
-        std::fs::create_dir_all(&directory).unwrap();
-        // A GGUF v3 header with no tensors and no keys.
-        let mut gguf = b"GGUF".to_vec();
-        gguf.extend(3u32.to_le_bytes());
-        gguf.extend([0u8; 16]);
-        std::fs::write(directory.join("llama.gguf"), gguf).unwrap();
-        let record = ModelRecord {
-            id: MODEL.into(),
-            path: directory.display().to_string(),
-            cleaned_name: "llama".into(),
-            official_name: "llama".into(),
-            model_type: "llm".into(),
-            tags: vec![],
-            hashes: Default::default(),
-            metadata: json!({"task_type_primary": "text-generation"}),
-            updated_at: "fixture".into(),
-        };
-        library.index().upsert(&record).unwrap();
+        for id in [MODEL, OTHER] {
+            let directory = library.library_root().join(id);
+            std::fs::create_dir_all(&directory).unwrap();
+            // A GGUF v3 header with no tensors and no keys.
+            let mut gguf = b"GGUF".to_vec();
+            gguf.extend(3u32.to_le_bytes());
+            gguf.extend([0u8; 16]);
+            std::fs::write(directory.join("llama.gguf"), gguf).unwrap();
+            let record = ModelRecord {
+                id: id.into(),
+                path: directory.display().to_string(),
+                cleaned_name: "llama".into(),
+                official_name: "llama".into(),
+                model_type: "llm".into(),
+                tags: vec![],
+                hashes: Default::default(),
+                metadata: json!({"task_type_primary": "text-generation"}),
+                updated_at: "fixture".into(),
+            };
+            library.index().upsert(&record).unwrap();
+        }
         let version = root.path().join("llama-cpp-versions/fake");
         std::fs::create_dir_all(&version).unwrap();
         let server = version.join("llama-server");
@@ -199,21 +202,64 @@ impl Router {
             .map(|row| row.load_state)
     }
 
+    /// The router is asked to unload it, and not ended if it does not.
     async fn unload(&self) -> UnserveModelResponse {
-        let request = json!({"request": {"model_id": MODEL, "provider": "llama_cpp",
-            "profile_id": self.profile_id}});
+        let request = json!({"model_id": MODEL, "provider": "llama_cpp",
+            "profile_id": self.profile_id});
+        let request = serde_json::from_value(request).unwrap();
+        let told = crate::handlers::unserve(&self.state, request, false, async || true).await;
+        serde_json::from_value(told.unwrap().told).unwrap()
+    }
+
+    /// The owner unloads it.
+    async fn unload_by_owner(&self, force: bool) -> UnserveModelResponse {
+        let request = json!({"request": {"model_id": MODEL, "force": force}});
         let told = crate::handlers::serving::unserve_model(&self.state, &request).await;
         serde_json::from_value(told.unwrap()).unwrap()
     }
 
     /// Unload it, and do this once the router was told to.
     async fn unload_and(&self, then: impl AsyncFnOnce()) -> UnserveModelResponse {
+        self.both(self.unload(), then).await
+    }
+
+    async fn both(
+        &self,
+        unload: impl Future<Output = UnserveModelResponse>,
+        then: impl AsyncFnOnce(),
+    ) -> UnserveModelResponse {
         let _ = std::fs::remove_file(self.files.join("told"));
         let then = async {
             assert!(within(LIMIT, async || self.files.join("told").exists()).await);
             then().await;
         };
-        tokio::join!(self.unload(), then).0
+        tokio::join!(unload, then).0
+    }
+
+    async fn stop(&self) {
+        let stopped = (self.state.api).stop_runtime_profile(self.profile_id.clone());
+        stopped.await.unwrap();
+    }
+
+    fn runs(&self) -> bool {
+        let now = (self.state.api).observe_owned_runtime_profile(&self.profile_id);
+        now.unwrap().is_some_and(|now| now.pid.is_some())
+    }
+
+    /// The router has another model.
+    async fn has_another(&self) {
+        std::fs::write(self.files.join("has-another"), b"").unwrap();
+        // Any event has the router looked at.
+        self.says("loading");
+        let status = async || self.state.api.get_serving_status().await.unwrap();
+        let there = async || {
+            let rows = status().await.snapshot.served_models;
+            rows.iter().any(|row| row.model_id == OTHER)
+        };
+        assert!(within(LIMIT, there).await);
+        self.says("loaded");
+        let loaded = Some(ServedModelLoadState::Loaded);
+        assert!(within(LIMIT, async || self.shown().await == loaded).await);
     }
 
     /// The list says this for a while.
@@ -243,7 +289,7 @@ async fn an_unload_from_an_owned_router_ends_with_the_model() {
     let told = router
         .unload_and(async || {
             // The router still calls it loaded.
-            router.keeps(Some(ServedModelLoadState::Unloading)).await;
+            router.keeps(loaded).await;
             router.says("unloaded");
         })
         .await;
@@ -314,25 +360,87 @@ async fn an_unload_that_an_owned_router_leaves_open_is_settled_by_its_next_word(
         .unwrap();
 }
 
+/// Whoever asks for it while the model is being unloaded is told what becomes of it.
 #[tokio::test]
-async fn a_second_unload_does_not_get_in_the_way_of_the_first() {
+async fn two_who_unload_a_model_get_one_unload() {
     let router = Router::start(true).await;
-    let told = router
-        .unload_and(async || {
-            let again = router.unload().await;
-            assert!(!again.unloaded);
-            let reason = "the model is already being unloaded";
-            assert_eq!(again.error.as_deref(), Some(reason));
-            router.keeps(Some(ServedModelLoadState::Unloading)).await;
+    let first = router.both(router.unload_by_owner(false), async || {
+        let unloading = Some(ServedModelLoadState::Unloading);
+        router.keeps(unloading).await;
+        let ends = async {
+            router.keeps(unloading).await;
             router.says("unloaded");
-        })
-        .await;
-    assert!(told.unloaded && told.error.is_none(), "{told:?}");
+        };
+        let (second, ()) = tokio::join!(router.unload_by_owner(false), ends);
+        assert!(second.unloaded && second.error.is_none(), "{second:?}");
+    });
+    let first = first.await;
+    assert!(first.unloaded && first.error.is_none(), "{first:?}");
     router.keeps(None).await;
-    let api = &router.state.api;
-    api.stop_runtime_profile(router.profile_id.clone())
+    // It goes on for other models.
+    assert!(router.runs());
+    router.stop().await;
+}
+
+/// The owner wants the memory back: a router that keeps the model, refuses, or
+/// says nothing ends.
+#[tokio::test]
+async fn a_router_that_does_not_let_go_of_its_only_model_ends() {
+    for says in ["loaded", "nothing", "refuses"] {
+        let router = Router::start(true).await;
+        let told = if says == "refuses" {
+            std::fs::write(router.files.join("refuses"), b"").unwrap();
+            router.unload_by_owner(false).await
+        } else {
+            let unload = router.unload_by_owner(false);
+            let shown = async || {
+                // Nothing runs on it, and the owner still need not wait.
+                let status = router.state.api.get_serving_status().await.unwrap();
+                let [unload] = &status.snapshot.unloads[..] else {
+                    panic!("{:?}", status.snapshot.unloads);
+                };
+                assert_eq!((unload.waits_for, unload.forced), (0, false));
+                router.says(says);
+            };
+            router.both(unload, shown).await
+        };
+        assert!(told.unloaded && told.error.is_none(), "{says}: {told:?}");
+        assert!(!router.runs(), "{says}");
+        router.keeps(None).await;
+    }
+}
+
+/// Another model in the same router is only ended when the owner says so.
+#[tokio::test]
+async fn a_router_with_another_model_ends_only_by_force() {
+    let router = Router::start(true).await;
+    router.has_another().await;
+    std::fs::write(router.files.join("refuses"), b"").unwrap();
+    let told = router.unload_by_owner(false).await;
+    assert!(!told.unloaded && told.error.is_some(), "{told:?}");
+    assert_eq!(told.force_also_stops, [OTHER]);
+    assert!(router.runs());
+    // Also for a window that did not wait for the answer.
+    let shown = router
+        .state
+        .api
+        .get_serving_status()
         .await
-        .unwrap();
+        .unwrap()
+        .snapshot;
+    let [failed] = &shown.failed_unloads[..] else {
+        panic!("{:?}", shown.failed_unloads);
+    };
+    assert_eq!(
+        (&failed.model_id[..], Some(&failed.reason)),
+        (MODEL, told.error.as_ref())
+    );
+    assert_eq!(failed.force_also_stops, [OTHER]);
+    router.keeps(Some(ServedModelLoadState::Loaded)).await;
+    let told = router.unload_by_owner(true).await;
+    assert!(told.unloaded && told.error.is_none(), "{told:?}");
+    assert!(!router.runs());
+    router.keeps(None).await;
 }
 
 /// After an unload that its router refused, the router can be used again soon.
@@ -345,7 +453,8 @@ async fn an_unload_that_an_owned_router_refuses_leaves_nothing_in_doubt() {
         let told =
             unserve_llama_cpp_router_model(&router.state, keeps_requests_out, MODEL, id, MODEL)
                 .await;
-        let told: UnserveModelResponse = serde_json::from_value(told.unwrap().unwrap()).unwrap();
+        let told = told.unwrap().unwrap().told;
+        let told: UnserveModelResponse = serde_json::from_value(told).unwrap();
         assert!(!told.unloaded);
         let reason = "llama.cpp router could not unload the selected model";
         assert_eq!(told.error.as_deref(), Some(reason));

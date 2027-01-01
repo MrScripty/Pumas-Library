@@ -206,6 +206,7 @@ impl Computer {
 
     fn look(&self) -> Observation {
         let loaded = self.loaded.keys().map(|key| LoadedModel {
+            leaves: false,
             key: key.clone(),
             takes_whole_profile: self.model(&key.model).plan.takes_whole_profile,
             holds: self.model(&key.model).plan.needs,
@@ -722,9 +723,15 @@ fn running_requests_are_counted_until_they_leave() {
     let owner = Some(Who::Owner);
     let both = vec![owner.clone(), Some(theirs)];
     assert_eq!(running(&pc), [(key.clone(), both)]);
+    let mut ids = pc.scheduler.runs_on(&key);
+    ids.sort();
+    let mut expected = vec![waited, *direct.as_ref().unwrap()];
+    expected.sort();
+    assert_eq!(ids, expected);
     pc.scheduler.leave(pc.now, direct.unwrap());
     assert_eq!(running(&pc), [(key.clone(), vec![owner])]);
     pc.scheduler.leave(pc.now, waited);
+    assert!(pc.scheduler.runs_on(&key).is_empty());
     assert_eq!(running(&pc), [(key, Vec::new())]);
 }
 
@@ -767,6 +774,7 @@ fn a_load_somebody_else_began_is_waited_for() {
     assert_eq!(reasons, [&WaitingFor::ItsModel, &theirs]);
 
     let loaded = LoadedModel {
+        leaves: false,
         key: key("theirs"),
         takes_whole_profile: false,
         holds: Needs::default(),
@@ -996,6 +1004,7 @@ fn a_model_that_is_not_seen_as_loaded_for_a_while_stays_its_own() {
         scheduler.observe(0, meanwhile);
         assert!(!scheduler.is_loaded(&key));
         let loaded = LoadedModel {
+            leaves: false,
             key: key.clone(),
             takes_whole_profile: false,
             holds: Needs::default(),
@@ -1548,6 +1557,7 @@ pub(crate) fn request_for(name: &str) -> Request {
 /// A model loaded here, and one that is on its way.
 fn seen(loaded: &[ServingKey], loading: &[ServingKey]) -> Observation {
     let loaded = loaded.iter().map(|key| LoadedModel {
+        leaves: false,
         key: key.clone(),
         takes_whole_profile: true,
         holds: Needs::default(),
@@ -3048,6 +3058,7 @@ fn nothing_is_refused_or_unloaded_before_what_is_loaded_is_measured() {
     let theirs = model("theirs", 20).plan;
     let looked = |measuring: bool| Observation {
         loaded: vec![LoadedModel {
+            leaves: false,
             key: theirs.key.clone(),
             takes_whole_profile: false,
             holds: match measuring {
@@ -3105,5 +3116,64 @@ fn memory_settles_on_while_another_model_loads() {
         pc.ran_at(w);
         let key = pc.model("w").plan.key.clone();
         assert_eq!(pc.scheduler.ours[&key].gpu, Some(20 * GIB), "{spills}");
+    }
+}
+
+/// The owner unloads a model that still answers. Others go on meanwhile, one that
+/// needs its memory waits for it, and nobody new gets it, pinned or not.
+#[test]
+fn a_model_the_owner_unloads_keeps_nobody_else_waiting() {
+    let pinned = Settings {
+        pinned: ["a".to_owned()].into(),
+        ..settings()
+    };
+    let known = model("a", 10).plan.needs;
+    // What it gives back is not always known before it is gone.
+    for (settings, holds) in [
+        (settings(), known),
+        (pinned, known),
+        (settings(), Needs::default()),
+    ] {
+        let mut scheduler = Scheduler::new(settings);
+        let plan = |name: &str, gb| request_of(&model(name, gb), 0);
+        let look = |leaves| Observation {
+            loaded: vec![LoadedModel {
+                leaves,
+                key: plan("a", 10).plan.key,
+                takes_whole_profile: false,
+                holds,
+            }],
+            ..Observation::default()
+        };
+        scheduler.observe(0, look(true));
+        let again = scheduler.arrive(0, plan("a", 10)).unwrap();
+        scheduler.arrive(0, plan("large", 20)).unwrap();
+        let free = Memory {
+            gpu: Some(14 * GIB),
+            system: None,
+        };
+        assert_eq!(scheduler.decide(0), [Decision::SampleMemory]);
+        scheduler.memory_sampled(free);
+        assert_eq!(scheduler.decide(0), [], "large waits for the memory of a");
+        let status = scheduler.status(0);
+        let reasons: Vec<_> = status.waiting.iter().map(|w| &w.waiting_for).collect();
+        let a = plan("a", 10).plan.key;
+        assert_eq!(
+            reasons,
+            [
+                &WaitingFor::Unload(a.clone()),
+                &WaitingFor::InUse(vec![a.clone()])
+            ]
+        );
+
+        scheduler.arrive(0, plan("small", 10)).unwrap();
+        scheduler.memory_sampled(free);
+        let [Decision::Load(small)] = &scheduler.decide(0)[..] else {
+            panic!("there is room for the small one");
+        };
+        assert_eq!(small.key.model, "small");
+        // The unload failed, so it is there again.
+        scheduler.observe(1, look(false));
+        assert_eq!(scheduler.decide(1), [Decision::Admit(again, a)]);
     }
 }

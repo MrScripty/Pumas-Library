@@ -180,6 +180,27 @@ for up to 15 seconds, and only then looks at the memory. A model that stays is
 loaded as before and stays whose it was, and the reason is told. This goes on when
 the client that asked for the unload has left.
 
+**D9a. The owner's own unload always ends.** An unload by `unserve_model` is not
+refused because the model is in use. From that moment the model takes no new
+request, and the unload waits for those that run on it, also for shared connector
+calls and for what the runtime says it does for others. The serving status shows it
+under `unloads`, with the number it waits for. There is no time limit, because only
+the owner knows whether an answer is worth the wait. With `force`, at once or later
+while it waits, the running requests are ended: each gets an error that says so.
+Meanwhile the scheduler counts the model as in use, so other models are still loaded
+where there is room, and one that needs its memory waits for it.
+
+If a runtime that Pumas started then does not let go of the model, Pumas ends its
+process. When other models run in it, that takes `force`, and the answer to an
+unload without it names them (`force_also_stops`). Pumas never ends a server it did
+not start; there the owner is told why the model stayed. Until the model is loaded
+or unloaded anew, the serving status keeps that reason (`failed_unloads`), for a
+window that did not wait for the answer. A forced unload does not wait for a load on
+the same runtime either: it is ended with the runtime. Two who unload the same
+model get the same answer, and one of them can force it for both. With loading on
+demand, a request that came during the unload waits for its end and then has the
+model loaded again, as after any other unload.
+
 A request is in flight until its answer has been delivered or its client has left.
 Work that goes on after the client left does not keep a model loaded: Pumas cancels
 it, and nobody gets its result. stable-diffusion.cpp is told to cancel the job.

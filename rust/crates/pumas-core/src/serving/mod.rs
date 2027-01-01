@@ -207,6 +207,7 @@ impl ServingService {
                 profile_id,
                 model_alias,
             );
+            state.forget_failed_unloads_of_gone();
             (state.project(), event)
         };
         self.publish_event(event);
@@ -229,6 +230,7 @@ impl ServingService {
                 Some(profile_id),
                 Some(model_alias),
             );
+            state.forget_failed_unloads_of_gone();
             (state.project(), event)
         })?;
         self.publish_event(event);
@@ -332,6 +334,8 @@ impl ServingService {
             return None;
         }
 
+        state.forget_failed_unloads_of_gone();
+        let snapshot = &mut state.snapshot;
         refresh_endpoint(snapshot);
         bump_snapshot_cursor(snapshot);
         let cursor = snapshot.cursor.clone();

@@ -2016,7 +2016,14 @@ impl TorchClient {
     /// then: the sidecar still computes, also for a client that has left until
     /// that work has stopped.
     pub async fn unload_model_unless_busy(&self, slot_id: &str) -> Result<bool> {
-        match self.unload(slot_id).await? {
+        self.unload_model_when_idle(slot_id, Duration::ZERO).await
+    }
+
+    /// Unload a model from a slot once its device is idle, which the sidecar
+    /// waits for this long. It takes nothing new for the slot meanwhile, and the
+    /// unload goes before later work for other slots of the device.
+    pub async fn unload_model_when_idle(&self, slot_id: &str, wait: Duration) -> Result<bool> {
+        match self.unload_waiting(slot_id, wait).await? {
             Ok(()) => Ok(true),
             Err(refusal) if sidecar_code(&refusal.body).as_deref() == Some("runtime_busy") => {
                 Ok(false)
@@ -2040,14 +2047,26 @@ impl TorchClient {
     }
 
     async fn unload(&self, slot_id: &str) -> Result<std::result::Result<(), UnloadRefusal>> {
+        self.unload_waiting(slot_id, Duration::ZERO).await
+    }
+
+    async fn unload_waiting(
+        &self,
+        slot_id: &str,
+        wait: Duration,
+    ) -> Result<std::result::Result<(), UnloadRefusal>> {
         let url = format!("{}/api/unload", self.base_url);
         info!("Unloading Torch model slot '{}'", slot_id);
 
-        let body = serde_json::json!({ "slot_id": slot_id });
+        let mut body = serde_json::json!({ "slot_id": slot_id });
+        if !wait.is_zero() {
+            body["wait_seconds"] = wait.as_secs_f64().into();
+        }
 
         let response = self
             .client
             .post(&url)
+            .timeout(API_TIMEOUT + wait)
             .json(&body)
             .send()
             .await

@@ -200,13 +200,22 @@ pub(super) fn progressive_response(
                 Upstream::Open(stream) => stream,
                 // The provider's end was seen; the echo's held line was flushed.
                 Upstream::Ended => return Ok(None),
-                Upstream::Lost => return Err(transport_error()),
+                Upstream::Lost => {
+                    // The server drops what it has not written when the body
+                    // fails, so the last event gets a turn to be written first.
+                    tokio::task::yield_now().await;
+                    return Err(transport_error());
+                }
             };
             let chunk = tokio::select! {
                 biased;
                 () = lifetime.cancelled() => {
                     caller.record(RequestRecord::stopped);
-                    let Some(event) = engine_exit_event(&lifetime, &sent).await else {
+                    let event = match stopped_event(&lifetime, &sent) {
+                        Some(event) => Some(event),
+                        None => engine_exit_event(&lifetime, &sent).await,
+                    };
+                    let Some(event) = event else {
                         return Err(transport_error());
                     };
                     return Ok(Some((event, (Upstream::Lost, lifetime, count, echo, caller, sent))));
@@ -279,6 +288,20 @@ impl SentEnd {
     pub(super) fn is_whole(&self) -> bool {
         self.0.is_empty() || self.0.ends_with(b"\n\n") || self.0.ends_with(b"\r\n\r\n")
     }
+}
+
+/// The `error` event for a stream that the owner ended with its model. `None`
+/// when that is not so, or when it would land inside an unfinished event.
+fn stopped_event(lifetime: &GenerationTransport, sent: &SentEnd) -> Option<Bytes> {
+    let stopped = lifetime.disconnect.as_ref()?.is_stopped();
+    (stopped && sent.is_whole()).then(|| {
+        let error = serde_json::json!({"error": {
+            "message": "the owner of this Pumas stopped the model before the answer was complete",
+            "type": "pumas_error",
+            "code": "cancelled",
+        }});
+        Bytes::from(format!("data: {error}\n\n"))
+    })
 }
 
 /// The `error` event for a stream whose engine died, in the shape of the

@@ -441,8 +441,13 @@ class ModelManager:
             None, self._load_sync, model_path, device, model_type, declarations
         )
 
-    async def unload(self, slot_id: str) -> None:
-        """Unload a model from a slot."""
+    async def unload(self, slot_id: str, wait_seconds: float = 0) -> None:
+        """Unload a model from a slot.
+
+        While its device computes, for whichever model, the unload is refused
+        after ``wait_seconds``. The slot takes no new work meanwhile, and the
+        unload has the device before any work that comes after it.
+        """
         async with self._registry_lock:
             slot = self.slots.get(slot_id)
             if slot is None:
@@ -456,10 +461,30 @@ class ModelManager:
                 del self.slots[slot_id]
                 logger.info("Released failed slot %s (%s)", slot_id, slot.model_name)
                 return
-            if self._get_device_lock(slot.device).locked():
+            lock = self._get_device_lock(slot.device)
+            state = slot.state
+            if state == SlotState.UNLOADING or (lock.locked() and wait_seconds <= 0):
                 raise SlotConflict("runtime_busy", "Cannot unload a model while its device is busy")
             slot.state = SlotState.UNLOADING
 
+        try:
+            await asyncio.wait_for(lock.acquire(), wait_seconds if lock.locked() else None)
+        except BaseException as error:
+            # Nothing was freed, so the model is there as before.
+            slot.state = state
+            if isinstance(error, asyncio.TimeoutError):
+                raise SlotConflict(
+                    "runtime_busy", "Cannot unload a model while its device is busy"
+                ) from None
+            raise
+        try:
+            await self._free_slot(slot)
+        finally:
+            lock.release()
+
+    async def _free_slot(self, slot: ModelSlot) -> None:
+        """Free what a slot holds, with its device lease held."""
+        slot_id = slot.slot_id
         try:
             if slot._loaded is not None:
                 device = slot._loaded.device
@@ -497,9 +522,9 @@ class ModelManager:
         return [slot.model_name for slot in self.slots.values() if slot.state == SlotState.READY]
 
     def _active_slot_count(self) -> int:
-        return sum(
-            1 for slot in self.slots.values() if slot.state in (SlotState.READY, SlotState.LOADING)
-        )
+        # One that waits to be unloaded holds its model, and may keep it.
+        active = (SlotState.READY, SlotState.LOADING, SlotState.UNLOADING)
+        return sum(1 for slot in self.slots.values() if slot.state in active)
 
     async def _mark_slot_error(self, slot_id: str) -> None:
         async with self._registry_lock:

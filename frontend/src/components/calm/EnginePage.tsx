@@ -331,7 +331,7 @@ export function EnginePage({
                   {model ? <KindIcon category={model.category} /> : <span />}
                   <span className="name">
                     <span className="n1">{model?.name ?? row.model_alias ?? row.model_id}</span>
-                    <span className="n2">{row.load_state === 'loaded' ? 'Ready' : row.load_state}</span>
+                    <span className="n2">{row.load_state === 'loaded' ? 'Ready' : row.load_state === 'unloading' ? 'Takes no new requests' : row.load_state}</span>
                   </span>
                   <span className="meta">
                     <span>

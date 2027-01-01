@@ -384,6 +384,7 @@ pub(super) async fn unserve_trellis_model(
             .is_err()
             .then(|| "trellis.cpp runtime profile could not be stopped".to_string()),
         unloaded: stopped.is_ok(),
+        force_also_stops: Vec::new(),
         snapshot: Some(current_serving_snapshot(state).await?),
     })?)
 }

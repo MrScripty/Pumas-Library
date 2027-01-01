@@ -10,6 +10,7 @@
 
 mod cloud;
 mod driver;
+mod owner_unload;
 mod plan;
 mod reads;
 mod routes;
@@ -19,6 +20,7 @@ mod slot;
 mod tests;
 
 pub(crate) use driver::{drive, view};
+pub(crate) use owner_unload::{OwnerUnload, OwnerUnloads};
 use plan::may_load;
 pub(crate) use plan::{unloaded_models, Asked, UnloadedModel};
 pub(crate) use routes::{
@@ -153,6 +155,8 @@ pub(crate) struct Core {
     holds: HashMap<ServingKey, driver::Holds>,
     /// What it loaded and unloaded last, latest first.
     changes: VecDeque<Change>,
+    /// How the requests that run or wait are ended.
+    ends: HashMap<RequestId, crate::http_transport::RequestDisconnect>,
     /// Pumas is quitting: nobody waits any more.
     closed: bool,
 }
@@ -250,6 +254,10 @@ struct Inner {
     changed: Notify,
     /// An unload ended, or none will any more.
     unload_ended: Notify,
+    /// A request ended.
+    left: Notify,
+    /// The unloads the owner asked for, which go on now.
+    owner_unloads: Mutex<HashMap<ServingKey, owner_unload::Running>>,
     began: Instant,
     /// The free memory of a test, instead of this computer's.
     #[cfg(test)]
@@ -379,6 +387,7 @@ impl RequestScheduler {
                 loaded: BTreeSet::new(),
                 holds: HashMap::new(),
                 changes: VecDeque::new(),
+                ends: HashMap::new(),
                 closed: false,
             }),
             reads: Reads::default(),
@@ -387,6 +396,8 @@ impl RequestScheduler {
             runs: Mutex::new(runs),
             changed: Notify::new(),
             unload_ended: Notify::new(),
+            left: Notify::new(),
+            owner_unloads: Mutex::default(),
             began: Instant::now(),
             #[cfg(test)]
             memory: Mutex::default(),
@@ -427,6 +438,12 @@ impl RequestScheduler {
             .cloned()
     }
 
+    /// Whether the request was let onto this model already. An unload by the owner
+    /// waits for it then, also before it is sent.
+    pub(crate) fn has_let_on(&self, slot: &Slot, model: &ServedModelStatus) -> bool {
+        slot.counts_for(&key_of(model))
+    }
+
     /// The request runs on this served model. Counted whether or not scheduling
     /// is on, so that it is right when it is turned on. False when nothing new may
     /// run on the model: it is being unloaded, or makes way for another one.
@@ -441,8 +458,13 @@ impl RequestScheduler {
         });
         let priority = self.priority_of(slot, caller);
         let now = self.now();
-        let Some(id) = (self.core().rules).run(now, &key, its.as_ref(), priority) else {
-            return false;
+        let id = {
+            let mut core = self.core();
+            let Some(id) = core.rules.run(now, &key, its.as_ref(), priority) else {
+                return false;
+            };
+            core.ends.extend(slot.end().map(|end| (id, end)));
+            id
         };
         if self.settings_in_use().is_some() {
             slot.has_priority(priority);
@@ -510,10 +532,12 @@ impl RequestScheduler {
         let mut core = self.core();
         core.waiters.remove(&id);
         core.cloud_waiters.remove(&id);
+        core.ends.remove(&id);
         core.rules.leave(now, id);
         core.cloud_goes_on(now);
         drop(core);
         self.0.changed.notify_one();
+        self.0.left.notify_waiters();
     }
 
     /// A request asks for a model that is not served. Wait until it is, if the
@@ -647,6 +671,7 @@ impl RequestScheduler {
                             answer,
                         };
                         core.waiters.insert(id, waiter);
+                        core.ends.extend(slot.end().map(|end| (id, end)));
                         Ok(id)
                     }
                     Err(refusal) => Err(refusal_for(asked.caller, policy.as_ref(), refusal)),
@@ -934,7 +959,7 @@ impl RequestScheduler {
         seconds: Option<u32>,
     ) -> Result<ModelLease, Refusal> {
         let time = seconds.map(|seconds| u64::from(seconds) * 1000);
-        let loaded = rules.is_loaded(&key);
+        let loaded = rules.is_loaded(&key) && rules.takes_requests(&key);
         let leased = (core.rules).lease(self.now(), caller, key, time, loaded);
         // One that is renewed can end sooner than before.
         self.0.changed.notify_one();

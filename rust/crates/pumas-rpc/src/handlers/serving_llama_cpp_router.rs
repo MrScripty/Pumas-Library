@@ -2,7 +2,7 @@
 
 use super::serving::{
     current_serving_snapshot, decorate_serving_snapshot, effective_gateway_alias_from_config,
-    non_critical_failure_response, serving_error,
+    non_critical_failure_response, serving_error, Unserved,
 };
 use super::serving_llama_cpp_shared::{
     called_off, llama_cpp_runtime_support_error, profile_llama_cpp_runtime,
@@ -391,6 +391,12 @@ pub(super) async fn serve_llama_cpp_router_model(
     })?)
 }
 
+/// The router loads or unloads another model.
+fn router_is_busy(error: &pumas_library::PumasError) -> bool {
+    matches!(error, pumas_library::PumasError::Other(message)
+        if message == "Router model operation is busy")
+}
+
 fn router_operation_admission_message(error: &pumas_library::PumasError) -> &'static str {
     match error {
         pumas_library::PumasError::Other(message)
@@ -399,9 +405,7 @@ fn router_operation_admission_message(error: &pumas_library::PumasError) -> &'st
         {
             "llama.cpp router model state is uncertain; explicitly stop and restart the profile"
         }
-        pumas_library::PumasError::Other(message)
-            if message == "Router model operation is busy" =>
-        {
+        _ if router_is_busy(error) => {
             "this llama.cpp router is loading or unloading a model; wait until it is done, or stop that load"
         }
         _ => "llama.cpp router model operation ownership is unavailable",
@@ -538,15 +542,17 @@ async fn load_router_model(
 }
 
 /// The answer to an unload after which the model is loaded as before.
-async fn still_there(state: &AppState, why: &str) -> pumas_library::Result<Option<Value>> {
-    Ok(Some(serde_json::to_value(
-        pumas_library::models::UnserveModelResponse {
+async fn still_there(state: &AppState, why: &str) -> pumas_library::Result<Option<Unserved>> {
+    Ok(Some(
+        serde_json::to_value(pumas_library::models::UnserveModelResponse {
             success: true,
             error: Some(why.to_string()),
             unloaded: false,
+            force_also_stops: Vec::new(),
             snapshot: Some(current_serving_snapshot(state).await?),
-        },
-    )?))
+        })?
+        .into(),
+    ))
 }
 
 /// How long an unload may take after the router accepted it. The router ends the
@@ -774,15 +780,15 @@ fn ensure_router_context_change_allowed(
     Ok(())
 }
 
-/// `keeps_requests_out`: nobody else does it meanwhile, as the scheduler does for
-/// its own unloads.
+/// `by_owner`: the caller holds the model's [`pumas_library::serving::ServingUnload`]
+/// for the whole unload. The scheduler keeps requests out itself.
 pub(super) async fn unserve_llama_cpp_router_model(
     state: &AppState,
-    keeps_requests_out: bool,
+    by_owner: bool,
     request_model_id: &str,
     profile_id: &pumas_library::models::RuntimeProfileId,
     model_alias: &str,
-) -> pumas_library::Result<Option<Value>> {
+) -> pumas_library::Result<Option<Unserved>> {
     let endpoint = match state
         .api
         .resolve_model_runtime_profile_endpoint(
@@ -795,17 +801,19 @@ pub(super) async fn unserve_llama_cpp_router_model(
         Ok(endpoint) => endpoint,
         Err(_) => {
             warn!("failed to resolve llama.cpp router unload endpoint");
-            return Ok(Some(serde_json::to_value(
-                pumas_library::models::UnserveModelResponse {
+            return Ok(Some(
+                serde_json::to_value(pumas_library::models::UnserveModelResponse {
                     success: true,
                     error: Some("llama.cpp router endpoint is not available".to_string()),
                     unloaded: false,
+                    force_also_stops: Vec::new(),
                     snapshot: Some(current_serving_snapshot(state).await?),
-                },
-            )?));
+                })?
+                .into(),
+            ));
         }
     };
-    if (state.api).is_serving_unload(request_model_id, profile_id) {
+    if !by_owner && (state.api).is_serving_unload(request_model_id, profile_id) {
         return still_there(state, "the model is already being unloaded").await;
     }
     let owned = state.api.observe_owned_runtime_profile(profile_id)?;
@@ -837,14 +845,17 @@ pub(super) async fn unserve_llama_cpp_router_model(
         {
             Ok(operation) => Some(operation),
             Err(error) => {
-                return Ok(Some(serde_json::to_value(
-                    pumas_library::models::UnserveModelResponse {
-                        success: true,
-                        error: Some(router_operation_admission_message(&error).into()),
-                        unloaded: false,
-                        snapshot: Some(current_serving_snapshot(state).await?),
-                    },
-                )?))
+                let told = serde_json::to_value(pumas_library::models::UnserveModelResponse {
+                    success: true,
+                    error: Some(router_operation_admission_message(&error).into()),
+                    unloaded: false,
+                    force_also_stops: Vec::new(),
+                    snapshot: Some(current_serving_snapshot(state).await?),
+                })?;
+                return Ok(Some(Unserved {
+                    told,
+                    busy: router_is_busy(&error),
+                }));
             }
         }
     } else {
@@ -855,10 +866,8 @@ pub(super) async fn unserve_llama_cpp_router_model(
         // If it is left in doubt, the router's word about the model settles it.
         operation.mark_loading(router_model_id)?;
     }
-    // A request that reaches the router now would have it load the model again.
-    let begin = || (state.api).begin_serving_unload(request_model_id, profile_id);
-    // Its end also has the router looked at again, which settles what is in doubt.
-    let takes_no_requests = keeps_requests_out.then(begin);
+    // Has the router looked at again, which settles what is in doubt.
+    let look_again = || drop((state.api).begin_serving_unload(request_model_id, profile_id));
     // Whether it was accepted. Without an answer it may have been.
     let accepted = tokio::select! {
         told = state
@@ -869,7 +878,7 @@ pub(super) async fn unserve_llama_cpp_router_model(
     if accepted.is_err() {
         warn!("llama.cpp router model unload failed");
         drop(operation);
-        drop(takes_no_requests.unwrap_or_else(begin));
+        look_again();
         return still_there(
             state,
             "llama.cpp router could not unload the selected model",
@@ -913,19 +922,21 @@ pub(super) async fn unserve_llama_cpp_router_model(
             }
             operation => drop(operation),
         }
-        drop(takes_no_requests.unwrap_or_else(begin));
+        look_again();
         return still_there(state, error).await;
     }
     if managed && after == AfterUnload::RouterEnded {
         // Its models are taken off the list with it.
-        return Ok(Some(serde_json::to_value(
-            pumas_library::models::UnserveModelResponse {
+        return Ok(Some(
+            serde_json::to_value(pumas_library::models::UnserveModelResponse {
                 success: true,
                 error: None,
                 unloaded: true,
+                force_also_stops: Vec::new(),
                 snapshot: Some(current_serving_snapshot(state).await?),
-            },
-        )?));
+            })?
+            .into(),
+        ));
     }
     if let Some(owned) = owned.as_ref().filter(|_| managed) {
         if state
@@ -971,14 +982,16 @@ pub(super) async fn unserve_llama_cpp_router_model(
         operation.finish()?;
     }
     decorate_serving_snapshot(state, &mut snapshot);
-    Ok(Some(serde_json::to_value(
-        pumas_library::models::UnserveModelResponse {
+    Ok(Some(
+        serde_json::to_value(pumas_library::models::UnserveModelResponse {
             success: true,
             error: None,
             unloaded: true,
+            force_also_stops: Vec::new(),
             snapshot: Some(snapshot),
-        },
-    )?))
+        })?
+        .into(),
+    ))
 }
 
 async fn managed_router_session(

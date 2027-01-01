@@ -145,6 +145,10 @@ impl Scheduler {
 
     fn waiting_for(&self, now: Millis, waiting: &Waiting) -> WaitingFor {
         let request = &waiting.request;
+        let mut loaded = self.observed.loaded.iter();
+        if let Some(left) = loaded.find(|model| model.leaves && request.is_for(&model.key)) {
+            return WaitingFor::Unload(left.key.clone());
+        }
         let mut loaded = self.observed.loaded.iter().map(|model| &model.key);
         let first = loaded
             .find(|key| request.is_for(key))

@@ -451,6 +451,34 @@ describe('useModelServingActions', () => {
     }
   );
 
+  it("is free again when somebody else's unload is over", () => {
+    const unloading = servedModels().map((row) => ({ ...row, load_state: 'unloading' as const }));
+    const { result, rerender } = renderHook(
+      ({ rows }: { rows: ServedModelStatus[] }) =>
+        useModelServingActions('models/chat', { profileId: 'llama-cpu' }, rows),
+      { initialProps: { rows: unloading } }
+    );
+    expect(result.current.actionPhase).toBe('uncertain');
+    rerender({ rows: [] });
+    expect(result.current.actionPhase).toBe('idle');
+  });
+
+  it('keeps why a stop failed while the model stays loaded', async () => {
+    unserveModelMock.mockResolvedValueOnce({
+      success: true, unloaded: false, error: 'the engine kept it',
+    });
+    const { result, rerender } = renderHook(
+      ({ rows }: { rows: ServedModelStatus[] }) =>
+        useModelServingActions('models/chat', { profileId: 'llama-cpu' }, rows),
+      { initialProps: { rows: servedModels() } }
+    );
+    await act(() => result.current.unloadModel());
+    rerender({ rows: servedModels() });
+    expect(result.current.stopFailure).toBe('the engine kept it');
+    rerender({ rows: [] });
+    expect(result.current.stopFailure).toBeNull();
+  });
+
   it('keeps an exact interrupted target unavailable without affecting another target', () => {
     const interrupted: ServedModelStatus = {
       model_id: 'models/chat',

@@ -302,6 +302,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Stopping a model waits for the responses that run on it. From that moment the
+  model takes no new requests, and once the last response is complete it is
+  unloaded, for every engine and also for shared calls. The model's row, its run
+  panel and the Requests page show how many responses it waits for, with **Force
+  stop** to end them and unload at once. If an engine that Pumas runs does not let
+  go of a model, Pumas ends the engine; when other models run in it, you are told
+  which and asked first. A server that Pumas does not run is never ended, and you
+  are told why the model stayed. Before, an unload could cut off a response, or be
+  refused because the model was busy.
+- For API clients: `unserve_model` takes `force` and can answer `force_also_stops`,
+  the models that a forced unload ends too. It can now take as long as the running
+  responses do. The serving status lists the unloads in progress as `unloads`, each
+  with `waits_for`, `also_stops` and `forced`, and under `failed_unloads` why a
+  model stayed.
 - The details of a model cannot be changed while its drive is not connected or
   is write-protected, and the model cannot be deleted. The refusal says why, in
   the app and over the API. Such a model is still listed, and one on a

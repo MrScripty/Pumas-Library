@@ -49,6 +49,9 @@ pub struct LoadedModel {
     /// The memory it is expected to give back, for one that somebody else
     /// started. The scheduler knows what it loaded itself.
     pub holds: Needs,
+    /// The owner unloads it: it takes no new requests, and goes once those that
+    /// run on it have ended.
+    pub leaves: bool,
 }
 
 /// What the serving manager shows now.
@@ -60,8 +63,8 @@ pub struct Observation {
     /// Models that are being loaded, by whomever, and those whose runtime starts
     /// again by itself. They will be there again, so they stay whose they were.
     pub loading: Vec<ServingKey>,
-    /// Models on their way out. Their memory comes free, so nothing is loaded
-    /// meanwhile.
+    /// Models that their runtime lets go of now. Their memory comes free, so
+    /// nothing is loaded meanwhile.
     pub unloading: Vec<ServingKey>,
     /// Models with a load whose outcome is not known.
     pub uncertain: Vec<ServingKey>,
@@ -320,6 +323,12 @@ impl Scheduler {
         })
     }
 
+    /// The requests that run on this model now.
+    pub fn runs_on(&self, key: &ServingKey) -> Vec<RequestId> {
+        let running = self.running.iter().filter(|(_, it)| it.key == *key);
+        running.map(|(id, _)| *id).collect()
+    }
+
     /// The request ended, or its caller left. A load that runs for it goes on.
     pub fn leave(&mut self, now: Millis, id: RequestId) {
         if let Some(Running { key, .. }) = self.running.remove(&id) {
@@ -441,6 +450,7 @@ impl Scheduler {
                     key: plan.key,
                     takes_whole_profile: plan.takes_whole_profile,
                     holds,
+                    leaves: false,
                 });
                 return Vec::new();
             }
@@ -621,7 +631,7 @@ impl Scheduler {
             let Waiting { id, request, .. } = waiting;
             let loaded = || {
                 let keys = self.observed.loaded.iter().map(|model| &model.key);
-                keys.filter(|key| !self.is_going(key))
+                keys.filter(|key| self.takes_requests(key))
             };
             let serving = loaded()
                 .find(|key| **key == request.plan.key)

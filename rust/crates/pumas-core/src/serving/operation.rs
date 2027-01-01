@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use super::{bump_snapshot_cursor, ServingService};
 use crate::models::{
-    LoadInProgress, ModelServeError, ModelServeErrorCode, RuntimeProfileId, ServeModelRequest,
-    ServedModelLoadState, ServedModelStatus, ServingStatusSnapshot, ServingStatusUpdateFeed,
+    FailedUnload, LoadInProgress, ModelServeError, ModelServeErrorCode, RuntimeProfileId,
+    ServeModelRequest, ServedModelLoadState, ServedModelStatus, ServingStatusSnapshot,
+    ServingStatusUpdateFeed, UnloadInProgress,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -16,6 +17,8 @@ pub(super) struct ServingState {
     pub snapshot: ServingStatusSnapshot,
     pending: Vec<PendingLoad>,
     unloading: Vec<Unload>,
+    /// The last of each model, until it is loaded or unloaded anew.
+    failed_unloads: Vec<FailedUnload>,
     next_token: u64,
 }
 
@@ -48,6 +51,7 @@ impl ServingState {
             snapshot: ServingStatusSnapshot::empty(),
             pending: Vec::new(),
             unloading: Vec::new(),
+            failed_unloads: Vec::new(),
             next_token: 0,
         }
     }
@@ -85,8 +89,44 @@ impl ServingState {
                 can_be_stopped: load.can_be_stopped,
             })
             .collect();
+        let told = self
+            .unloading
+            .iter()
+            .filter_map(|unload| unload.told.clone());
+        snapshot.unloads = told.collect();
+        let failed = self.failed_unloads.iter().filter(|failed| {
+            let mut rows = snapshot.served_models.iter();
+            rows.any(|row| {
+                row.load_state == ServedModelLoadState::Loaded
+                    && row.model_id == failed.model_id
+                    && row.profile_id == failed.profile_id
+            })
+        });
+        let mut failed_unloads: Vec<_> = failed.cloned().collect();
+        for failed in &mut failed_unloads {
+            // Others may have come or gone since.
+            if !failed.force_also_stops.is_empty() {
+                failed.force_also_stops =
+                    snapshot.others_in_runtime(&failed.model_id, &failed.profile_id);
+            }
+        }
+        snapshot.failed_unloads = failed_unloads;
         super::refresh_endpoint(&mut snapshot);
         snapshot
+    }
+
+    /// A model that comes again is not one that stayed.
+    pub(super) fn forget_failed_unloads_of_gone(&mut self) {
+        let rows = &self.snapshot.served_models;
+        self.failed_unloads.retain(|failed| {
+            let mut rows = rows.iter();
+            rows.any(|row| row.model_id == failed.model_id && row.profile_id == failed.profile_id)
+        });
+    }
+
+    fn forget_failed_unload(&mut self, model_id: &str, profile_id: &RuntimeProfileId) {
+        self.failed_unloads
+            .retain(|failed| failed.model_id != model_id || failed.profile_id != *profile_id);
     }
 
     pub(super) fn reserves_target(&self, row: &ServedModelStatus) -> bool {
@@ -169,12 +209,15 @@ pub(super) struct UnknownLoad {
     pub(super) model_id: String,
 }
 
-/// A model whose runtime was told to unload it.
+/// A model that is being unloaded.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Unload {
     token: u64,
     model_id: String,
     profile_id: RuntimeProfileId,
+    started_at: String,
+    /// What is shown of one that waits for responses.
+    told: Option<UnloadInProgress>,
 }
 
 impl Unload {
@@ -192,6 +235,59 @@ pub struct ServingUnload {
     state: Arc<Mutex<ServingState>>,
     updates: broadcast::Sender<ServingStatusUpdateFeed>,
     token: u64,
+}
+
+impl ServingUnload {
+    /// Show what the unload waits for, and whether it was forced. `also_stops`:
+    /// the other models in the same runtime process.
+    pub fn tell(&self, waits_for: u32, also_stops: Vec<String>, forced: bool) {
+        let cursor = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            let mut unloads = state.unloading.iter_mut();
+            let Some(unload) = unloads.find(|unload| unload.token == self.token) else {
+                return;
+            };
+            let now = Some(UnloadInProgress {
+                model_id: unload.model_id.clone(),
+                profile_id: unload.profile_id.clone(),
+                started_at: unload.started_at.clone(),
+                waits_for,
+                also_stops,
+                forced,
+            });
+            if unload.told == now {
+                return;
+            }
+            unload.told = now;
+            bump_snapshot_cursor(&mut state.snapshot);
+            state.snapshot.cursor.clone()
+        };
+        let _ = self
+            .updates
+            .send(ServingStatusUpdateFeed::snapshot_required(cursor));
+    }
+
+    /// The model stays. Why is shown until it is loaded or unloaded anew.
+    pub fn failed(self, reason: &str, force_also_stops: &[String]) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let mut unloads = state.unloading.iter();
+        let failed = unloads
+            .find(|unload| unload.token == self.token)
+            .map(|unload| FailedUnload {
+                model_id: unload.model_id.clone(),
+                profile_id: unload.profile_id.clone(),
+                failed_at: chrono::Utc::now().to_rfc3339(),
+                reason: reason.to_owned(),
+                force_also_stops: force_also_stops.to_vec(),
+            });
+        // The end of the unload publishes it.
+        state.failed_unloads.extend(failed);
+        state.forget_failed_unloads_of_gone();
+    }
 }
 
 impl Drop for ServingUnload {
@@ -245,16 +341,19 @@ impl ServingService {
         true
     }
 
-    /// Its runtime is about to be told to unload this model.
+    /// This model is about to be unloaded.
     pub fn begin_unload(&self, model_id: &str, profile_id: &RuntimeProfileId) -> ServingUnload {
         let (token, cursor) = {
             let mut state = self.state.lock().expect("serving state poisoned");
             state.next_token += 1;
             let token = state.next_token;
+            state.forget_failed_unload(model_id, profile_id);
             state.unloading.push(Unload {
                 token,
                 model_id: model_id.to_owned(),
                 profile_id: profile_id.clone(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                told: None,
             });
             bump_snapshot_cursor(&mut state.snapshot);
             (token, state.snapshot.cursor.clone())
@@ -331,6 +430,7 @@ impl ServingService {
             state
                 .pending
                 .retain(|load| !same_target(&load.status, &status));
+            state.forget_failed_unload(&status.model_id, &status.profile_id);
             // What is left of it there is a failure, shown until now.
             let served = &mut state.snapshot.served_models;
             served.retain(|row| !same_target(row, &status));
@@ -576,6 +676,66 @@ mod tests {
         let mut status = pending_status(request);
         status.load_state = ServedModelLoadState::Loaded;
         status
+    }
+
+    #[tokio::test]
+    async fn an_unload_tells_what_it_waits_for_until_it_ends() {
+        let service = service();
+        let request = request("one", "one");
+        let operation = service.begin_load(&request).unwrap();
+        service
+            .record_loaded_model_for_operation(&operation, loaded(&request), None)
+            .unwrap();
+        drop(operation);
+        let unload = service.begin_unload("one", &request.config.profile_id);
+        assert!(service.status().await.snapshot.unloads.is_empty());
+
+        let mut updates = service.subscribe_updates();
+        unload.tell(2, vec!["two".into()], false);
+        assert!(updates.try_recv().unwrap().snapshot_required);
+        let snapshot = service.status().await.snapshot;
+        assert_eq!(
+            snapshot.served_models[0].load_state,
+            ServedModelLoadState::Unloading
+        );
+        let told = &snapshot.unloads[0];
+        assert_eq!((told.model_id.as_str(), told.waits_for), ("one", 2));
+        assert_eq!(told.also_stops, ["two"]);
+        assert!(!told.forced);
+
+        // The same again is no news.
+        unload.tell(2, vec!["two".into()], false);
+        assert!(updates.try_recv().is_err());
+        unload.tell(1, Vec::new(), true);
+        assert!(service.status().await.snapshot.unloads[0].forced);
+
+        unload.failed("the runtime does not react", &["two".to_owned()]);
+        let snapshot = service.status().await.snapshot;
+        assert!(snapshot.unloads.is_empty());
+        assert_eq!(
+            snapshot.served_models[0].load_state,
+            ServedModelLoadState::Loaded
+        );
+        // Whoever asked may not have waited for the answer. The model named then
+        // has left the runtime since, and another came.
+        let other = service.begin_load(&self::request("three", "three"));
+        let failed = &service.status().await.snapshot.failed_unloads[0];
+        assert_eq!(failed.reason, "the runtime does not react");
+        assert_eq!(failed.force_also_stops, ["three"]);
+        drop(other);
+
+        let profile_id = &request.config.profile_id;
+        let failures = async || service.status().await.snapshot.failed_unloads.len();
+        drop(service.begin_unload("one", profile_id));
+        assert_eq!(failures().await, 0);
+        (service.begin_unload("one", profile_id)).failed("busy", &[]);
+        assert_eq!(failures().await, 1);
+        // Its runtime lets go of it after all, and loads it again by itself.
+        service
+            .record_unloaded_model("one", None, Some(profile_id), None)
+            .await;
+        service.record_loaded_model(loaded(&request)).await;
+        assert_eq!(failures().await, 0);
     }
 
     #[tokio::test]

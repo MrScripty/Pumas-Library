@@ -133,7 +133,10 @@ impl Scheduler {
 
     pub(crate) fn protection(&self, now: Millis, key: &ServingKey) -> Option<Protection> {
         let settings = &self.settings;
-        if settings.pinned.contains(&key.model) {
+        if self.leaves(key) {
+            // Whoever started or pinned it: the owner wants it to go.
+            Some(Protection::InUse)
+        } else if settings.pinned.contains(&key.model) {
             Some(Protection::Pinned)
         } else if !settings.unload_all && !self.is_ours(key) {
             Some(Protection::StartedByOwner)
@@ -178,7 +181,7 @@ impl Scheduler {
                 Room::WhenFree { used, .. } => {
                     let in_use = |key| {
                         self.protection(now, key) == Some(Protection::InUse)
-                            && !self.is_leased(now, key)
+                            && (self.leaves(key) || !self.is_leased(now, key))
                     };
                     self.waits_for_gpu_until(&plan.key)
                         .is_none_or(|until| now < until)
@@ -239,6 +242,15 @@ impl Scheduler {
             }
         }
         if let Some(mut why) = shortage {
+            // What one that goes anyway gives back may not be known.
+            let leaving = self.observed.loaded.iter().filter(|model| model.leaves);
+            let leaving: Vec<_> = leaving.map(|model| model.key.clone()).collect();
+            if !leaving.is_empty() {
+                return Room::WhenFree {
+                    used: leaving,
+                    idle: Vec::new(),
+                };
+            }
             if let Why::TooLittleMemory { kept, .. } = &mut why {
                 *kept = others
                     .iter()
@@ -358,6 +370,17 @@ impl Scheduler {
     pub fn is_going(&self, key: &ServingKey) -> bool {
         let mut unloading = self.unloading.iter();
         unloading.any(|gone| gone.begun && gone.key == *key)
+    }
+
+    /// Whether the owner unloads the model, which waits for its requests.
+    pub(crate) fn leaves(&self, key: &ServingKey) -> bool {
+        let mut loaded = self.observed.loaded.iter();
+        loaded.any(|model| model.leaves && model.key == *key)
+    }
+
+    /// Whether a loaded model takes new requests, as far as is known.
+    pub fn takes_requests(&self, key: &ServingKey) -> bool {
+        !self.is_going(key) && !self.leaves(key)
     }
 
     /// Whether the unload that was decided on is still right, with what is served
@@ -548,7 +571,7 @@ impl Scheduler {
         if self.is_loaded(&plan.key) {
             // One that is being unloaded is loaded again.
             return Preview {
-                loaded: !self.is_going(&plan.key),
+                loaded: self.takes_requests(&plan.key),
                 ..Preview::default()
             };
         }

@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Box, Clock, Cloud, LoaderCircle, Pin, PinOff, Play, Square, TriangleAlert, X, type LucideIcon } from 'lucide-react';
 import type { ModelInfo } from '../../../types/apps';
+import type { FailedUnload, UnloadInProgress } from '../../../types/api-serving';
 import type { RequestSchedulerSettings, RequestSchedulerState } from '../../../types/api-access';
 import { useCallers } from '../../../hooks/useCallers';
 import { useRemoteProviders, type RemoteProvidersState } from '../../../hooks/useRemoteProviders';
 import { useRequestScheduler } from '../../../hooks/useRequestScheduler';
 import { formatDay } from '../access/accessText';
 import { formatTokens } from '../format';
+import { ForceStop, UnloadProgress } from '../ForceStop';
 import { RowAct } from '../RowAct';
 import { durationText } from '../usage/usageText';
 
@@ -30,7 +32,16 @@ function withNames(reason: string, { loading, loaded, waiting }: RequestSchedule
  * may cause a load, and the limits. A projection of the backend, which decides
  * everything and gives each reason shown here.
  */
-export function RequestsPage({ libraryModels }: { libraryModels: readonly ModelInfo[] }) {
+const NO_UNLOADS: readonly UnloadInProgress[] = [];
+const NO_FAILED_UNLOADS: readonly FailedUnload[] = [];
+
+export function RequestsPage({ libraryModels, unloads = NO_UNLOADS, failedUnloads = NO_FAILED_UNLOADS }: {
+  libraryModels: readonly ModelInfo[];
+  /** The models that the owner unloads now. */
+  unloads?: readonly UnloadInProgress[] | undefined;
+  /** The models that stayed when the owner unloaded them. */
+  failedUnloads?: readonly FailedUnload[] | undefined;
+}) {
   const { scheduler, refusal, busy, change } = useRequestScheduler();
   const names = useMemo(() => new Map(libraryModels.map((model) => [model.id, model.name])), [libraryModels]);
   const name: Name = (id) => names.get(id) ?? id;
@@ -49,7 +60,7 @@ export function RequestsPage({ libraryModels }: { libraryModels: readonly ModelI
         )}
       </div>
       {scheduler ? (
-        <Scheduler scheduler={scheduler} name={name} busy={busy} change={change} />
+        <Scheduler scheduler={scheduler} unloads={unloads} failedUnloads={failedUnloads} name={name} busy={busy} change={change} />
       ) : (
         !refusal && <p className="note" role="status">Loading…</p>
       )}
@@ -57,8 +68,10 @@ export function RequestsPage({ libraryModels }: { libraryModels: readonly ModelI
   );
 }
 
-function Scheduler({ scheduler, name, busy, change }: {
+function Scheduler({ scheduler, unloads, failedUnloads, name, busy, change }: {
   scheduler: RequestSchedulerState;
+  unloads: readonly UnloadInProgress[];
+  failedUnloads: readonly FailedUnload[];
   name: Name;
   busy: boolean;
   change: Change;
@@ -90,8 +103,8 @@ function Scheduler({ scheduler, name, busy, change }: {
           />
         </div>
       </section>
-      {(enabled || queue.loading || queue.unloading) && (
-        <Queue queue={queue} cloud={providers} pinned={scheduler.pinned_models} name={name} busy={busy} change={change} />
+      {(enabled || queue.loading || queue.unloading || unloads.length + failedUnloads.length > 0) && (
+        <Queue queue={queue} unloads={unloads} failedUnloads={failedUnloads} cloud={providers} pinned={scheduler.pinned_models} name={name} busy={busy} change={change} />
       )}
       {enabled && <Unloading scheduler={scheduler} name={name} busy={busy} change={change} />}
       {enabled && (
@@ -132,8 +145,10 @@ function stays(model: Loaded): string {
   return `Not used for ${waited(model.idle_ms)}`;
 }
 
-function Queue({ queue, cloud, pinned, name, busy, change }: {
+function Queue({ queue, unloads, failedUnloads, cloud, pinned, name, busy, change }: {
   queue: RequestSchedulerState['queue'];
+  unloads: readonly UnloadInProgress[];
+  failedUnloads: readonly FailedUnload[];
   cloud: RemoteProvidersState['providers'];
   pinned: readonly string[];
   name: Name;
@@ -142,13 +157,16 @@ function Queue({ queue, cloud, pinned, name, busy, change }: {
 }) {
   const callers = useCallers();
   const { loading, unloading, waiting, loaded, leases, changes, providers } = queue;
+  const leaves = (model: Loaded) => [...unloads, ...(unloading ? [unloading] : [])].some(
+    (unload) => unload.model_id === model.model_id && unload.profile_id === model.profile_id
+  );
   const providerName = (id: string) => cloud?.find((provider) => provider.id === id)?.display_name ?? id;
   return (
     <section className="section" aria-labelledby="requests-now-h" data-testid="requests-queue">
       <div className="sec-h">
         <h2 id="requests-now-h">Now</h2>
       </div>
-      {!loading && !unloading && waiting.length + loaded.length + providers.length === 0 ? (
+      {!loading && !unloading && waiting.length + loaded.length + providers.length + unloads.length + failedUnloads.length === 0 ? (
         <p className="note">Nothing is loaded and nothing waits.</p>
       ) : (
         <ul className="list">
@@ -190,7 +208,37 @@ function Queue({ queue, cloud, pinned, name, busy, change }: {
               <span className="meta">{waited(unloading.elapsed_ms)}</span>
             </li>
           )}
-          {loaded.filter((model) => model.model_id !== unloading?.model_id || model.profile_id !== unloading.profile_id).map((model) => {
+          {unloads.map((unload) => (
+            <li key={`${unload.model_id} ${unload.profile_id}`} className="li" aria-label={`Unloading ${name(unload.model_id)}`}>
+              <LoaderCircle className="i sm spin" aria-hidden="true" />
+              <span className="name">
+                <span className="n1">{name(unload.model_id)}</span>
+                <span className="n2">You stopped it</span>
+              </span>
+              <UnloadProgress unload={unload} modelName={name(unload.model_id)} nameOf={name} />
+            </li>
+          ))}
+          {failedUnloads.map((failed) => (
+            <li key={`${failed.model_id} ${failed.profile_id}`} className="li" aria-label={`Could not unload ${name(failed.model_id)}`}>
+              <TriangleAlert className="i sm" aria-hidden="true" />
+              <span className="name">
+                <span className="n1">{name(failed.model_id)}</span>
+                <span className="n2" role="status">Could not unload it: {failed.reason}</span>
+              </span>
+              {failed.force_also_stops && failed.force_also_stops.length > 0 && (
+                <span className="meta unload">
+                  <ForceStop
+                    modelId={failed.model_id}
+                    profileId={failed.profile_id}
+                    modelName={name(failed.model_id)}
+                    alsoStops={failed.force_also_stops.map(name)}
+                    slim
+                  />
+                </span>
+              )}
+            </li>
+          ))}
+          {loaded.filter((model) => !leaves(model)).map((model) => {
             const isPinned = pinned.includes(model.model_id);
             return (
               <li key={`${model.model_id} ${model.profile_id}`} className="li" aria-label={`${name(model.model_id)} is loaded`}>

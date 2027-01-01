@@ -97,6 +97,7 @@ impl ServingService {
                 merged.push(row);
             }
             state.snapshot.served_models = merged;
+            state.forget_failed_unloads_of_gone();
             set_sync(&mut state.snapshot, sync);
             refresh_endpoint(&mut state.snapshot);
             Some(changed_feed(&mut state.snapshot, &before))

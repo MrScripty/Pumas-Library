@@ -80,15 +80,16 @@ guidance scale), and `memory_policy` is `model_cpu_offload` on a GPU preset and
 `cpu` on a CPU preset. Seed and settings aid reproducibility but do not promise
 bitwise deterministic GPU output.
 
-The runtime admits one image operation per device and rejects additional work as
-busy. Unload is refused while that device is busy. Admitted generation follows
-the shared [generation lifetime](generation-lifetime.md): it has no total,
-response-read, idle, or elapsed deadline and may remain silent until its
-terminal result; only connection establishment is bounded. A disconnected
-operation requests cancellation at a denoising checkpoint and retains the device
-lease until its worker and CUDA work stop. Transport loss before a terminal
-result is an unknown outcome. Clients must not automatically retry after an
-uncertain result. A controlled TCP integration test verifies gateway disconnect
+The runtime admits one image operation per device and rejects additional work
+as busy. An unload by the owner waits for the generation or ends it; any other
+is refused while that device is busy. Admitted generation follows the shared
+[generation lifetime](generation-lifetime.md): it has no total, response-read,
+idle, or elapsed deadline and may remain silent until its terminal result;
+only connection establishment is bounded. A disconnected operation requests
+cancellation at a denoising checkpoint and retains the device lease until its
+worker and CUDA work stop. Transport loss before a terminal result is an
+unknown outcome. Clients must not automatically retry after an uncertain
+result. A controlled TCP integration test verifies gateway disconnect
 propagation. TIPC-04 also passed real GPU cancellation and reuse acceptance:
 the following request succeeded after cancellation cleanup completed.
 

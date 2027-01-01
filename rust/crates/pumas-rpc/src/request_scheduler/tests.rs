@@ -2267,7 +2267,13 @@ async fn a_model_that_makes_way_with_its_drive_away_may_stay() {
                 setup.until_waiting(0).await;
             }
             "goes" => {}
-            _ => setup.unload(ALPHA).await,
+            _ => {
+                let answers = async {
+                    until_unload_waits(&setup, 1, false).await;
+                    setup.runtime.lets_answer.send_replace(true);
+                };
+                tokio::join!(setup.unload(ALPHA), answers);
+            }
         }
         setup.runtime.lets_answer.send_replace(true);
         ok(soon(first).await.unwrap());
@@ -2637,6 +2643,7 @@ fn without_a_driver() -> (
         request.plan.takes_whole_profile = true;
         let id = core.rules.arrive(0, request).unwrap();
         let taken = pumas_scheduler::LoadedModel {
+            leaves: false,
             key: ServingKey::new(ALPHA, "router"),
             takes_whole_profile: true,
             holds: Needs::default(),
@@ -3072,11 +3079,6 @@ async fn an_unload_goes_on_when_its_caller_leaves() {
             let state = state_of(&setup, ALPHA).await;
             assert_eq!(state, Some(ServedModelLoadState::Unloading));
         }
-        // A second unload does not get in the way of the first.
-        let answer = setup.stop(ALPHA, "router").await;
-        assert_eq!(answer["unloaded"], false, "{answer}");
-        assert_eq!(answer["error"], "the model is already being unloaded");
-        assert_eq!(setup.runtime.unloads(), [ALPHA]);
         let asks = tokio::spawn(send(setup.chat(ALPHA)));
         let asks = match on {
             true => {
@@ -3194,5 +3196,164 @@ async fn a_model_whose_load_failed_can_be_started_again() {
         setup.unload(ALPHA).await;
     }
     assert_eq!(setup.runtime.loads(), [ALPHA, ALPHA]);
+    setup.pumas.shut_down().await;
+}
+
+/// Until the unload of ALPHA waits for so many responses.
+async fn until_unload_waits(setup: &Setup, responses: u64, forced: bool) {
+    soon(async {
+        loop {
+            let status = setup.pumas.rpc("get_serving_status", json!({})).await;
+            let unload = &status["snapshot"]["unloads"][0];
+            if unload["waits_for"] == responses && unload["forced"] == forced {
+                assert_eq!(unload["model_id"], ALPHA);
+                // Nobody else is in a runtime that Pumas does not end.
+                assert!(unload.get("also_stops").is_none(), "{unload}");
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+async fn until_answering(setup: &Setup) {
+    soon(async {
+        while setup.runtime.asked.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+}
+
+/// The owner unloads a model while it answers, with scheduling off and on.
+#[tokio::test]
+async fn an_unload_by_hand_waits_for_the_answer_and_takes_no_new_request() {
+    for on in [false, true] {
+        let setup = Setup::off().await;
+        setup.start(ALPHA, "router").await;
+        setup.set(json!({"enabled": on})).await;
+        setup.runtime.lets_answer.send_replace(false);
+        let asks = tokio::spawn(send(setup.chat(ALPHA)));
+        until_answering(&setup).await;
+        let goes_on = async {
+            until_unload_waits(&setup, 1, false).await;
+            let now = state_of(&setup, ALPHA).await;
+            assert_eq!(now, Some(ServedModelLoadState::Unloading));
+            let late = setup.chat(ALPHA).header(LOAD_HEADER, "never");
+            assert_eq!(send(late).await.0, StatusCode::NOT_FOUND);
+            assert!(setup.runtime.unloads().is_empty());
+            // However long that takes, another model is loaded meanwhile.
+            let other = on.then(|| tokio::spawn(send(setup.chat(BETA))));
+            if on {
+                soon(async {
+                    while setup.runtime.loads() != [ALPHA, BETA] {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await;
+            }
+            setup.runtime.lets_answer.send_replace(true);
+            ok(asks.await.unwrap());
+            if let Some(other) = other {
+                ok(other.await.unwrap());
+            }
+        };
+        tokio::join!(setup.unload(ALPHA), goes_on);
+        assert_eq!(
+            setup.runtime.asked.load(Ordering::SeqCst),
+            1 + usize::from(on)
+        );
+        assert_eq!(setup.runtime.unloads(), [ALPHA]);
+        assert_eq!(state_of(&setup, ALPHA).await, None);
+        setup.pumas.shut_down().await;
+    }
+}
+
+/// The owner does not want to wait any more, or did not from the start.
+#[tokio::test]
+async fn a_forced_unload_ends_the_answer() {
+    for waits_first in [true, false] {
+        let setup = Setup::off().await;
+        setup.start(ALPHA, "router").await;
+        setup.runtime.lets_answer.send_replace(false);
+        let asks = tokio::spawn(send(setup.chat(ALPHA)));
+        until_answering(&setup).await;
+        let force = async {
+            if waits_first {
+                until_unload_waits(&setup, 1, false).await;
+            }
+            let request = json!({"model_id": ALPHA, "profile_id": "router", "force": true});
+            let request = json!({"request": request});
+            let answer = soon(setup.pumas.rpc("unserve_model", request)).await;
+            assert_eq!(answer["unloaded"], true, "{answer}");
+        };
+        match waits_first {
+            // Both are told the same.
+            true => _ = tokio::join!(setup.unload(ALPHA), force),
+            false => force.await,
+        }
+        let got = asks.await.unwrap();
+        assert_eq!(got.0, StatusCode::BAD_GATEWAY, "{}", got.2);
+        assert!(
+            got.reason().contains("stopped the model"),
+            "{}",
+            got.reason()
+        );
+        assert_eq!(setup.runtime.unloads(), [ALPHA]);
+        assert_eq!(state_of(&setup, ALPHA).await, None);
+        setup.pumas.shut_down().await;
+    }
+}
+
+/// Pumas quits while an unload waits for an answer.
+#[tokio::test]
+async fn an_unload_that_waits_ends_when_pumas_quits() {
+    let setup = Setup::off().await;
+    setup.start(ALPHA, "router").await;
+    setup.runtime.lets_answer.send_replace(false);
+    let asks = tokio::spawn(send(setup.chat(ALPHA)));
+    until_answering(&setup).await;
+    let state = app(&setup);
+    let unload = tokio::spawn(async move {
+        let request = json!({"request": {"model_id": ALPHA}});
+        crate::handlers::unserve_model(&state, &request).await
+    });
+    until_unload_waits(&setup, 1, false).await;
+    let began = std::time::Instant::now();
+    setup.pumas.shut_down().await;
+    let _ = unload.await.unwrap();
+    let _ = asks.await;
+    assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+/// A request that no scheduler knows is ended with its model too: a connector's.
+#[tokio::test]
+async fn a_connectors_call_counts_for_an_unload_and_can_be_ended() {
+    let setup = Setup::off().await;
+    setup.start(ALPHA, "router").await;
+    let state = app(&setup);
+    let served = state.api.get_serving_status().await.unwrap();
+    let served = served.snapshot.served_models[0].clone();
+    let caller = Caller::connector("community-tokens");
+    let start = crate::request_record::start(&state, &caller, "/v1/chat/completions", None);
+    let ledger = state.api.usage_ledger().unwrap();
+    let record = crate::request_record::RequestRecord::begin(&ledger, start);
+    let (_caller_is_there, signal) = watch::channel(false);
+    let end = crate::http_transport::RequestDisconnect::from_signal(signal);
+    record.slot().set_end(end.clone());
+    assert!(setup.scheduler().runs_on(record.slot(), &caller, &served));
+    let OwnerUnloads::Begun(unload) = (setup.scheduler()).unload_by_owner(key_of(&served), false)
+    else {
+        panic!("nobody else unloads it");
+    };
+    assert_eq!(unload.running(), 1);
+    assert!(!end.is_stopped());
+    unload.stop_requests();
+    soon(end.disconnected()).await;
+    let ended = unload.a_request_ends();
+    drop(record);
+    soon(ended).await;
+    assert_eq!(unload.running(), 0);
     setup.pumas.shut_down().await;
 }

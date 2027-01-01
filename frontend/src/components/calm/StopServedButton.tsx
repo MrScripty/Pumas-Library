@@ -1,5 +1,5 @@
 import { Square, TriangleAlert } from 'lucide-react';
-import type { ServedModelStatus, UnloadInProgress } from '../../types/api-serving';
+import type { FailedUnload, ServedModelStatus, UnloadInProgress } from '../../types/api-serving';
 import type { RuntimeProfileConfig } from '../../types/api-runtime-profiles';
 import type { ServingControlObservation } from '../../hooks/useServingStatus';
 import { useModelServingActions } from '../model-serve/useModelServingActions';
@@ -11,6 +11,8 @@ interface StopServedButtonProps {
   served: ServedModelStatus;
   /** The model is being unloaded, by whomever. */
   unload?: UnloadInProgress | undefined;
+  /** The last unload, when the model stayed. */
+  failed?: FailedUnload | undefined;
   nameOf?: (modelId: string) => string;
   profiles: readonly RuntimeProfileConfig[];
   servedModels: ServedModelStatus[];
@@ -26,7 +28,7 @@ const sameName = (modelId: string) => modelId;
  * action hook the run panel uses, so pending and uncertain stops keep their
  * accepted semantics.
  */
-export function StopServedButton({ modelName, served, unload, nameOf = sameName, profiles, servedModels, observation, onSettled }: StopServedButtonProps) {
+export function StopServedButton({ modelName, served, unload, failed, nameOf = sameName, profiles, servedModels, observation, onSettled }: StopServedButtonProps) {
   const profile = profiles.find((candidate) => candidate.profile_id === served.profile_id);
   const actions = useModelServingActions(
     served.model_id,
@@ -43,9 +45,10 @@ export function StopServedButton({ modelName, served, unload, nameOf = sameName,
   const label = stopping ? `Stopping ${modelName}` : `Stop ${modelName} and free its memory`;
   const failure =
     actions.serveError?.message ??
-    actions.stopFailure?.reason ??
+    failed?.reason ??
+    actions.stopFailure ??
     (actions.actionPhase === 'uncertain' ? (actions.message ?? 'The engine did not confirm the stop.') : null);
-  const alsoStops = actions.stopFailure?.alsoStops ?? [];
+  const alsoStops = failed?.force_also_stops ?? [];
 
   // The button stays mounted meanwhile, so it can tell how the unload ended.
   if (unload) return <UnloadProgress unload={unload} modelName={modelName} nameOf={nameOf} />;

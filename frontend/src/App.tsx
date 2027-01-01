@@ -278,6 +278,9 @@ export default function InferencePluginsApp() {
           unload={servingStatus.snapshot?.unloads?.find(
             (candidate) => candidate.model_id === row.model_id && candidate.profile_id === row.profile_id
           )}
+          failed={servingStatus.snapshot?.failed_unloads?.find(
+            (candidate) => candidate.model_id === row.model_id && candidate.profile_id === row.profile_id
+          )}
           nameOf={nameOfModel}
           profiles={runtimeProfiles.profiles}
           servedModels={servingStatus.servedModels}
@@ -429,7 +432,7 @@ export default function InferencePluginsApp() {
         ) : view.kind === 'access' ? (
           <AccessPage libraryModels={libraryModels} onCopy={copy} onShowSharing={() => setView({ kind: 'sharing' })} />
         ) : view.kind === 'requests' ? (
-          <RequestsPage libraryModels={libraryModels} unloads={servingStatus.snapshot?.unloads ?? []} />
+          <RequestsPage libraryModels={libraryModels} unloads={servingStatus.snapshot?.unloads} failedUnloads={servingStatus.snapshot?.failed_unloads} />
         ) : view.kind === 'usage' ? (
           <UsagePage libraryModels={libraryModels} engineNames={engineNames} />
         ) : view.kind === 'engine' ? (

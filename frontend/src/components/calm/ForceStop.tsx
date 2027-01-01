@@ -32,7 +32,8 @@ export function ForceStop({ modelId, profileId, modelName, alsoStops, slim = fal
     setRefusal(null);
     try {
       const answer = await getElectronAPI()?.unserve_model({ model_id: modelId, profile_id: profileId, force: true });
-      if (!answer?.unloaded) setRefusal(answer?.error ?? 'The model was not stopped.');
+      // Why a model stays is in the serving status.
+      if (!answer) setRefusal('The model was not stopped.');
     } catch (error) {
       setRefusal(error instanceof Error ? error.message : 'The model was not stopped.');
     } finally {

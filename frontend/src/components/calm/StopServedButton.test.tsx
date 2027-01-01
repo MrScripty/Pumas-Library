@@ -5,7 +5,7 @@ const { unloadModel, actionState } = vi.hoisted(() => ({
   unloadModel: vi.fn(),
   actionState: {
     phase: 'idle', message: null as string | null,
-    stopFailure: null as { reason: string; alsoStops: string[] } | null,
+    stopFailure: null as string | null,
   },
 }));
 
@@ -19,6 +19,7 @@ vi.mock('../model-serve/useModelServingActions', () => ({
   }),
 }));
 
+import type { FailedUnload } from '../../types/api-serving';
 import { StopServedButton } from './StopServedButton';
 
 const row = {
@@ -30,11 +31,12 @@ const row = {
   keep_loaded: true,
 };
 
-function mount(onSettled = vi.fn()) {
+function mount(onSettled = vi.fn(), failed?: FailedUnload) {
   render(
     <StopServedButton
       modelName="Model A"
       served={row}
+      failed={failed}
       profiles={[]}
       servedModels={[row]}
       observation={{ kind: 'known', rows: [] }}
@@ -61,16 +63,18 @@ describe('StopServedButton', () => {
   });
 
   it('offers to force a stop that the engine did not carry out', () => {
+    // Another window, or this one before it was closed, asked for it.
     actionState.phase = 'idle';
-    actionState.stopFailure = { reason: 'The engine kept it', alsoStops: ['llm/b'] };
-    mount();
+    actionState.message = null;
+    mount(undefined, {
+      model_id: 'llm/a', profile_id: 'gpu', failed_at: '', reason: 'The engine kept it', force_also_stops: ['llm/b'],
+    });
     expect(screen.getByText('Could not stop Model A: The engine kept it')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Force stop Model A' }));
     expect(screen.getByText('llm/b runs in the same engine and can stop too.')).toBeInTheDocument();
   });
 
   it('shows what an unload waits for', () => {
-    actionState.stopFailure = null;
     render(
       <StopServedButton
         modelName="Model A"

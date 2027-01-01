@@ -11,7 +11,7 @@ const { getRunOptions, getParts, serveModel, setUpEngine, profileState, actionSt
   setUpEngine: vi.fn(),
   serveModel: vi.fn(),
   profileState: { profiles: [] as RuntimeProfileConfig[], statuses: [] as Array<Record<string, unknown>> },
-  servingState: { rows: [] as Array<Record<string, unknown>>, loads: [] as Array<Record<string, unknown>>, unloads: [] as Array<Record<string, unknown>> },
+  servingState: { rows: [] as Array<Record<string, unknown>>, loads: [] as Array<Record<string, unknown>>, unloads: [] as Array<Record<string, unknown>>, failedUnloads: [] as Array<Record<string, unknown>> },
   actionState: { phase: 'idle', message: null as string | null, messageSource: null as 'action' | 'loaded' | null, servedStatus: null as Record<string, unknown> | null },
 }));
 
@@ -35,7 +35,7 @@ vi.mock('../../hooks/useRuntimeProfiles', () => ({
 }));
 vi.mock('../../hooks/useServingStatus', () => ({
   useServingStatus: () => ({
-    snapshot: { loads: servingState.loads, unloads: servingState.unloads },
+    snapshot: { loads: servingState.loads, unloads: servingState.unloads, failed_unloads: servingState.failedUnloads },
     servedModels: [],
     routerProfiles: [],
     controlObservation: { kind: 'known', rows: servingState.rows },
@@ -160,6 +160,7 @@ describe('RunPanel', () => {
     servingState.rows = [];
     servingState.loads = [];
     servingState.unloads = [];
+    servingState.failedUnloads = [];
   });
 
   it('connects the parts an engine still needs before it runs the model', async () => {
@@ -233,6 +234,19 @@ describe('RunPanel', () => {
     expect(await screen.findByRole('heading', { name: /Unloading from llama\.cpp/ })).toBeInTheDocument();
     expect(screen.getByText('Unloading, waiting for 1 response. It takes no new requests.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Force stop Qwen' })).toBeEnabled();
+  });
+
+  it('says why a model stayed, also when it was stopped before the panel was opened', async () => {
+    const row = { model_id: 'llm/qwen', profile_id: 'gpu-preset', provider: 'llama_cpp', load_state: 'loaded' };
+    servingState.rows = [row];
+    actionState.servedStatus = row;
+    servingState.failedUnloads = [
+      { model_id: 'llm/qwen', profile_id: 'gpu-preset', failed_at: '', reason: 'the runtime does not react', force_also_stops: ['llm/b'] },
+    ];
+    mount();
+    expect(await screen.findByText('Could not stop Qwen: the runtime does not react')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Force stop Qwen' }));
+    expect(screen.getByText('llm/b runs in the same engine and can stop too.')).toBeInTheDocument();
   });
 
   it('blocks another run while the last request is unconfirmed', async () => {

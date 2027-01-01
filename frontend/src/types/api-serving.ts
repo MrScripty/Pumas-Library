@@ -134,6 +134,8 @@ export interface ServingStatusSnapshot {
   loads?: LoadInProgress[];
   /** The unloads Pumas is busy with now. */
   unloads?: UnloadInProgress[];
+  /** Loaded models that the owner wanted to unload, and that stayed. */
+  failed_unloads?: FailedUnload[];
 }
 
 /** A model start that is under way. It can take as long as its engine says that it goes on. */
@@ -143,6 +145,16 @@ export interface LoadInProgress {
   started_at: string;
   /** `unserve_model` ends it. */
   can_be_stopped: boolean;
+}
+
+/** The owner's last unload of a model that is still loaded. */
+export interface FailedUnload {
+  model_id: string;
+  profile_id: string;
+  failed_at: string;
+  reason: string;
+  /** A forced unload ends the engine, and these models with it. */
+  force_also_stops?: string[];
 }
 
 /** An unload that waits for the responses that run on the model. */

@@ -136,12 +136,6 @@ function matchesServingTarget(
   return true;
 }
 
-export interface StopFailure {
-  reason: string;
-  /** The engine still has the model. A forced stop ends it, with these models. */
-  alsoStops: string[];
-}
-
 export function useModelServingActions(
   modelId: string,
   target: ModelServingActionTarget = {},
@@ -152,7 +146,7 @@ export function useModelServingActions(
   const [message, setMessage] = useState<ServingMessage | null>(null);
   const [serveError, setServeError] = useState<ModelServeError | null>(null);
   const [servedStatus, setServedStatus] = useState<ServingControlStatus | null>(null);
-  const [stopFailure, setStopFailure] = useState<StopFailure | null>(null);
+  const [stopFailure, setStopFailure] = useState<string | null>(null);
   const invocationRef = useRef(0);
   const pendingStartRef = useRef<number | null>(null);
   const targetKey = [modelId, target.profileId, target.provider, target.providerMode, target.modelAlias]
@@ -336,14 +330,14 @@ export function useModelServingActions(
       if (!response.unloaded) {
         const reason = response.error ?? 'Model was not loaded';
         setMessage(actionMessage(reason));
-        setStopFailure({ reason, alsoStops: response.force_also_stops ?? [] });
+        setStopFailure(reason);
         setActionPhase('uncertain');
       }
     } catch (caught) {
       if (invocation !== invocationRef.current || invocationTarget !== targetKeyRef.current) return;
       const reason = caught instanceof Error ? caught.message : 'Unload request failed';
       setMessage(actionMessage(reason));
-      setStopFailure({ reason, alsoStops: [] });
+      setStopFailure(reason);
       setActionPhase('uncertain');
     }
   }, [servedStatus, targetKey]);
@@ -366,7 +360,8 @@ export function useModelServingActions(
     /** Whether `message` is the loaded-model status or an action's result. */
     messageSource: message?.source ?? null,
     serveError,
-    /** Why the last stop failed. It stays while the model is loaded. */
+    /** Why this stop failed, also when Pumas did not answer. The serving status
+     * tells of every stop, and what else a forced one ends. */
     stopFailure,
     servedStatus,
     serveModel,

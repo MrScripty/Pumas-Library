@@ -411,6 +411,10 @@ export function RunPanel({
   );
   const isRunning = served?.load_state === 'loaded';
   const isLoading = actions.isLoading || actions.actionPhase === 'starting';
+  const failedUnload = servingStatus.snapshot?.failed_unloads?.find(
+    (row) => row.model_id === model.id && row.profile_id === profileId
+  );
+  const stopFailure = failedUnload?.reason ?? actions.stopFailure;
   const phase: 'setup' | 'loading' | 'running' | 'unloading' = unload
     ? 'unloading'
     : isRunning
@@ -555,13 +559,13 @@ export function RunPanel({
       )}
       {/* While running, the card above already names the preset serving it;
           an action's result, such as a failed stop, is still shown. */}
-      {actions.stopFailure && !errorText && phase === 'running' && (
+      {stopFailure && !errorText && phase === 'running' && (
         <p className="message warn" role="status">
           <TriangleAlert className="i sm" aria-hidden="true" />
-          Could not stop {model.name}: {actions.stopFailure.reason}
+          Could not stop {model.name}: {stopFailure}
         </p>
       )}
-      {actions.message && !errorText && actions.message !== actions.stopFailure?.reason && !(phase === 'running' && actions.messageSource === 'loaded') && (
+      {actions.message && !errorText && actions.message !== stopFailure && !(phase === 'running' && actions.messageSource === 'loaded') && (
         <p className="message" role="status">
           {actions.message}
         </p>
@@ -653,12 +657,12 @@ export function RunPanel({
                 <Square className="i sm" aria-hidden="true" />
                 {actions.actionPhase === 'stopping' ? 'Stopping' : 'Stop model'}
               </button>
-              {actions.stopFailure && actions.stopFailure.alsoStops.length > 0 && served && (
+              {failedUnload?.force_also_stops && failedUnload.force_also_stops.length > 0 && served && (
                 <ForceStop
                   modelId={served.model_id}
                   profileId={served.profile_id}
                   modelName={model.name}
-                  alsoStops={actions.stopFailure.alsoStops.map(nameOf)}
+                  alsoStops={failedUnload.force_also_stops.map(nameOf)}
                 />
               )}
             </>

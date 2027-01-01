@@ -465,7 +465,7 @@ describe('useModelServingActions', () => {
 
   it('keeps why a stop failed while the model stays loaded', async () => {
     unserveModelMock.mockResolvedValueOnce({
-      success: true, unloaded: false, error: 'the engine kept it', force_also_stops: ['models/other'],
+      success: true, unloaded: false, error: 'the engine kept it',
     });
     const { result, rerender } = renderHook(
       ({ rows }: { rows: ServedModelStatus[] }) =>
@@ -474,7 +474,7 @@ describe('useModelServingActions', () => {
     );
     await act(() => result.current.unloadModel());
     rerender({ rows: servedModels() });
-    expect(result.current.stopFailure).toEqual({ reason: 'the engine kept it', alsoStops: ['models/other'] });
+    expect(result.current.stopFailure).toBe('the engine kept it');
     rerender({ rows: [] });
     expect(result.current.stopFailure).toBeNull();
   });

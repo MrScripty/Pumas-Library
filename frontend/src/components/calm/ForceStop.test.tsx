@@ -22,14 +22,14 @@ afterEach(() => {
 
 it('says what an unload waits for, and stops waiting when asked to', async () => {
   const unserve = api(vi.fn()
-    .mockResolvedValueOnce({ unloaded: false, error: 'the engine does not react' })
+    .mockRejectedValueOnce(new Error('Pumas does not answer'))
     .mockResolvedValue({ unloaded: true }));
   const { rerender } = render(show());
   expect(screen.getByRole('status')).toHaveTextContent('Unloading, waiting for 1 response');
   const force = screen.getByRole('button', { name: 'Force stop Model A' });
   await userEvent.click(force);
   expect(unserve).toHaveBeenCalledWith({ model_id: 'llm/a', profile_id: 'router', force: true });
-  expect(await screen.findByText('the engine does not react')).toBeInTheDocument();
+  expect(await screen.findByText('Pumas does not answer')).toBeInTheDocument();
 
   rerender(show({ waits_for: 3 }));
   expect(screen.getByText('Unloading, waiting for 3 responses')).toBeInTheDocument();

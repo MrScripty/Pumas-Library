@@ -1,8 +1,8 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelInfo } from '../../../types/apps';
-import type { UnloadInProgress } from '../../../types/api-serving';
+import type { FailedUnload, UnloadInProgress } from '../../../types/api-serving';
 import type { RequestSchedulerState } from '../../../types/api-access';
 import { RequestsPage } from './RequestsPage';
 
@@ -57,7 +57,7 @@ const PROVIDERS = [
   { id: 'google-gemini', display_name: 'Google Gemini', enabled: false },
 ];
 
-function open(scheduler: RequestSchedulerState, next = scheduler, reason: string | null = null, unloads: UnloadInProgress[] = []) {
+function open(scheduler: RequestSchedulerState, next = scheduler, reason: string | null = null, unloads: UnloadInProgress[] = [], failedUnloads: FailedUnload[] = []) {
   const answer = vi.fn(() => Promise.resolve({ success: reason === null, reason, scheduler: next }));
   const api = {
     get_request_scheduler: vi.fn(() => Promise.resolve({ success: true, reason: null, scheduler })),
@@ -75,7 +75,7 @@ function open(scheduler: RequestSchedulerState, next = scheduler, reason: string
   };
   (window as unknown as { electronAPI: unknown }).electronAPI = api;
   const models = [{ id: 'llm/acme/alpha', name: 'Alpha' }, { id: 'llm/acme/beta', name: 'Beta' }] as unknown as ModelInfo[];
-  render(<RequestsPage libraryModels={models} unloads={unloads} />);
+  render(<RequestsPage libraryModels={models} unloads={unloads} failedUnloads={failedUnloads} />);
   return { api, user: userEvent.setup() };
 }
 
@@ -191,6 +191,16 @@ describe('RequestsPage', () => {
     open({ ...busy, queue });
     expect(await screen.findByRole('listitem', { name: 'Unloading Beta' })).toBeInTheDocument();
     expect(screen.getAllByRole('listitem', { name: 'Beta is loaded' })).toHaveLength(1);
+  });
+
+  it('says why a model stayed that the owner stopped, also with the scheduler off', async () => {
+    open(off(), undefined, null, [], [{
+      model_id: 'llm/acme/alpha', profile_id: 'router', failed_at: '', reason: 'the runtime does not react', force_also_stops: ['llm/acme/beta'],
+    }]);
+    const row = await screen.findByRole('listitem', { name: 'Could not unload Alpha' });
+    expect(row).toHaveTextContent('Could not unload it: the runtime does not react');
+    fireEvent.click(screen.getByRole('button', { name: 'Force stop Alpha' }));
+    expect(row).toHaveTextContent('Beta runs in the same engine and can stop too.');
   });
 
   it('shows a model that the owner stopped, and can force it', async () => {

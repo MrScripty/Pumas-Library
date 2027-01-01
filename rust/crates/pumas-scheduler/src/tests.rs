@@ -722,9 +722,15 @@ fn running_requests_are_counted_until_they_leave() {
     let owner = Some(Who::Owner);
     let both = vec![owner.clone(), Some(theirs)];
     assert_eq!(running(&pc), [(key.clone(), both)]);
+    let mut ids = pc.scheduler.runs_on(&key);
+    ids.sort();
+    let mut expected = vec![waited, *direct.as_ref().unwrap()];
+    expected.sort();
+    assert_eq!(ids, expected);
     pc.scheduler.leave(pc.now, direct.unwrap());
     assert_eq!(running(&pc), [(key.clone(), vec![owner])]);
     pc.scheduler.leave(pc.now, waited);
+    assert!(pc.scheduler.runs_on(&key).is_empty());
     assert_eq!(running(&pc), [(key, Vec::new())]);
 }
 

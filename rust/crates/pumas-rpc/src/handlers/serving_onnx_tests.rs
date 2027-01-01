@@ -210,6 +210,7 @@ async fn unserve_onnx_model_removes_stale_status_when_session_is_absent() {
             provider: Some(RuntimeProviderId::OnnxRuntime),
             profile_id: Some(request.config.profile_id.clone()),
             model_alias: request.config.model_alias.clone(),
+            force: false,
         },
         request.config.profile_id,
         "public-nomic".to_string(),

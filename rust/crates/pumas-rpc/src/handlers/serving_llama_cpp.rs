@@ -300,11 +300,11 @@ async fn wait_for_dedicated_readiness(
 
 pub(super) async fn unserve_llama_cpp_model(
     state: &AppState,
-    keeps_requests_out: bool,
+    by_owner: bool,
     request: UnserveModelRequest,
     profile_id: RuntimeProfileId,
     model_alias: String,
-) -> pumas_library::Result<Value> {
+) -> pumas_library::Result<super::serving::Unserved> {
     let provider_mode = state
         .api
         .get_runtime_profiles_snapshot()
@@ -318,7 +318,7 @@ pub(super) async fn unserve_llama_cpp_model(
     if provider_mode == Some(RuntimeProviderMode::LlamaCppRouter) {
         if let Some(response) = unserve_llama_cpp_router_model(
             state,
-            keeps_requests_out,
+            by_owner,
             &request.model_id,
             &profile_id,
             &model_alias,
@@ -334,8 +334,10 @@ pub(super) async fn unserve_llama_cpp_model(
             success: true,
             error: Some("selected llama.cpp runtime profile mode is not supported".to_string()),
             unloaded: false,
+            force_also_stops: Vec::new(),
             snapshot: Some(current_serving_snapshot(state).await?),
-        })?);
+        })?
+        .into());
     }
 
     if state
@@ -349,8 +351,10 @@ pub(super) async fn unserve_llama_cpp_model(
             success: true,
             error: Some("llama.cpp runtime profile could not be stopped".to_string()),
             unloaded: false,
+            force_also_stops: Vec::new(),
             snapshot: Some(current_serving_snapshot(state).await?),
-        })?);
+        })?
+        .into());
     }
 
     // The process owner removes only the stopped generation's served state.
@@ -359,8 +363,10 @@ pub(super) async fn unserve_llama_cpp_model(
         success: true,
         error: None,
         unloaded: true,
+        force_also_stops: Vec::new(),
         snapshot: Some(snapshot),
-    })?)
+    })?
+    .into())
 }
 
 #[cfg(test)]

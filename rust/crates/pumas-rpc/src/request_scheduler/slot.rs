@@ -145,6 +145,8 @@ impl Drop for Turn {
 struct State {
     /// Absent for a request that is never scheduled, such as a connector's.
     hints: Option<Hints>,
+    /// The way to end a request without hints.
+    ends: Option<RequestDisconnect>,
     turn: Option<Turn>,
     /// How long it waited, and whether a model was loaded for it.
     waited: Option<(Millis, bool)>,
@@ -178,6 +180,20 @@ impl Slot {
     /// The request may be scheduled, with these wishes.
     pub(crate) fn set_hints(&self, hints: Hints) {
         self.state().hints = Some(hints);
+    }
+
+    /// The request is never scheduled, and ends with this.
+    pub(crate) fn set_end(&self, end: RequestDisconnect) {
+        self.state().ends = Some(end);
+    }
+
+    /// The way to end the request.
+    pub(super) fn end(&self) -> Option<RequestDisconnect> {
+        let state = self.state();
+        let hints = state.hints.as_ref();
+        hints
+            .and_then(|hints| hints.disconnect.clone())
+            .or_else(|| state.ends.clone())
     }
 
     pub(super) fn hints(&self) -> Option<Hints> {
@@ -216,6 +232,12 @@ impl Slot {
         let former = self.state().turn.replace(turn);
         // Its end is told to the scheduler, outside this lock.
         drop(former);
+    }
+
+    /// The request does not run on its model after all.
+    pub(crate) fn leave(&self) {
+        let turn = self.state().turn.take();
+        drop(turn);
     }
 
     pub(super) fn has_priority(&self, priority: Priority) {

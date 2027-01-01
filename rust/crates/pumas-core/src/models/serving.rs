@@ -252,6 +252,11 @@ pub struct UnserveModelRequest {
     pub profile_id: Option<RuntimeProfileId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_alias: Option<String>,
+    /// End the responses that run on the model instead of waiting for them, and
+    /// its runtime process if that does not let go of the model. Also hurries an
+    /// unload that waits already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -469,6 +474,9 @@ pub struct ServingStatusSnapshot {
     /// The starts Pumas is busy with now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loads: Vec<LoadInProgress>,
+    /// The unloads Pumas is busy with now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unloads: Vec<UnloadInProgress>,
 }
 
 /// A model start Pumas is busy with. It can take as long as the runtime says
@@ -483,6 +491,26 @@ pub struct LoadInProgress {
     pub started_at: String,
     /// `unserve_model` ends it. A load that cannot be stopped has a time limit.
     pub can_be_stopped: bool,
+}
+
+/// An unload Pumas is busy with. The model takes no new requests, and those that
+/// run on it finish first, unless the owner forces the unload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub struct UnloadInProgress {
+    pub model_id: String,
+    pub profile_id: RuntimeProfileId,
+    /// RFC 3339.
+    pub started_at: String,
+    /// The responses it waits for.
+    pub waits_for: u32,
+    /// The other models in the same runtime process. They end too if the
+    /// process has to be ended because it does not react to a forced unload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_stops: Vec<String>,
+    /// The owner does not wait for its responses.
+    pub forced: bool,
 }
 
 /// Where a served model's request capacity was read.
@@ -532,6 +560,7 @@ impl ServingStatusSnapshot {
             router_profiles: Vec::new(),
             last_errors: Vec::new(),
             loads: Vec::new(),
+            unloads: Vec::new(),
         }
     }
 }
@@ -664,6 +693,10 @@ pub struct UnserveModelResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub unloaded: bool,
+    /// The runtime did not let go of the model, and Pumas did not end it because
+    /// of these other models in it. The same request with `force` ends them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub force_also_stops: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<ServingStatusSnapshot>,
 }
@@ -714,9 +747,14 @@ mod tests {
             provider: Some(RuntimeProviderId::LlamaCpp),
             profile_id: Some(RuntimeProfileId::parse("llama-router").unwrap()),
             model_alias: Some("local-model".to_string()),
+            force: false,
         };
         let encoded = serde_json::to_value(&request).unwrap();
 
+        // A client from before it can be forced says nothing of that.
+        assert!(encoded.get("force").is_none());
+        let old: UnserveModelRequest = serde_json::from_value(encoded.clone()).unwrap();
+        assert!(!old.force);
         assert_eq!(encoded["model_id"], json!("models/example"));
         assert_eq!(encoded["provider"], json!("llama_cpp"));
         assert_eq!(encoded["profile_id"], json!("llama-router"));

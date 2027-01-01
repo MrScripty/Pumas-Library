@@ -82,6 +82,11 @@ See [Cloud models](https://github.com/MrScripty/Pumas-Library/blob/main/docs/clo
   for a model that isn't loaded waits while Pumas loads it. When memory is short,
   Pumas unloads models it loaded this way that nobody is using. Models you started
   stay, unless you allow that, and you can pin any model so that it always stays.
+- **Unloading waits for the answer.** When you stop a model, it takes no new requests,
+  finishes the responses it is working on and then unloads. Pumas shows how many it
+  waits for. **Force stop** ends them and unloads at once. If an engine that Pumas
+  runs doesn't react, Pumas ends it, and first names any other models that would
+  stop with it.
 - **Fair turns.** Waiting requests take turns between you, your keys and their apps.
   An app can say that somebody is waiting for the answer, or that its request can
   wait. A model that many ask for can't hold up the others forever.

@@ -174,6 +174,13 @@ anything.
 runs and which requests wait. The owner sees all requests, an endpoint key its
 own. `DELETE /scheduler/requests/{id}` cancels one that waits.
 
+When the owner unloads a model (`unserve_model`), running requests finish first and
+new ones are treated as for a model that is not loaded. The owner can also force the
+unload, which ends the running requests. A stream of an OpenAI route then closes with
+an `error` event whose code is `cancelled`. Any other request fails with status 502,
+on `POST /v1/model-operations` with `transport_lost` and the outcome `unknown`. The
+message names this as a possible reason.
+
 When memory is needed, Pumas unloads a model that it loaded for a request and that
 nobody uses, least recently used first. The status says of each loaded model why it
 is kept (`kept`): it is `pinned`, `started_by_owner`, `in_use` or `leased`. A key

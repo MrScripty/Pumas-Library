@@ -320,6 +320,12 @@ impl Scheduler {
         })
     }
 
+    /// The requests that run on this model now.
+    pub fn runs_on(&self, key: &ServingKey) -> Vec<RequestId> {
+        let running = self.running.iter().filter(|(_, it)| it.key == *key);
+        running.map(|(id, _)| *id).collect()
+    }
+
     /// The request ended, or its caller left. A load that runs for it goes on.
     pub fn leave(&mut self, now: Millis, id: RequestId) {
         if let Some(Running { key, .. }) = self.running.remove(&id) {

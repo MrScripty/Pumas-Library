@@ -44,7 +44,7 @@ const OPENAI_CHAT_COMPLETIONS_BODY_BYTES: usize = 32 * 1024 * 1024;
 const OPENAI_COMPLETIONS_BODY_BYTES: usize = 32 * 1024 * 1024;
 const OPENAI_EMBEDDINGS_BODY_BYTES: usize = 32 * 1024 * 1024;
 const OPENAI_GATEWAY_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
-const GENERATION_CANCELLED: &str = "The generation ended before a result: the caller disconnected, Pumas is shutting down or the model's serving session stopped. The provider outcome is unknown; do not assume it was not run.";
+const GENERATION_CANCELLED: &str = "The generation ended before a result: the caller disconnected, the owner of this Pumas stopped the model, or Pumas is shutting down. The provider outcome is unknown; do not assume it was not run.";
 /// Total timeout for non-generation gateway routes (models, embeddings, rerank).
 /// Generation routes never use this budget.
 const OPENAI_GATEWAY_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -2429,6 +2429,12 @@ pub(super) async fn find_selected_served_model(
                 access.caller.record(|record| {
                     let scheduler = &state.request_scheduler;
                     goes = !scheduler.runs_on(record.slot(), access.caller, model);
+                    // An unload that began since the list was read may have
+                    // looked for requests before this one was counted.
+                    if !goes && (state.api).is_serving_unload(&model.model_id, &model.profile_id) {
+                        record.slot().leave();
+                        goes = true;
+                    }
                     if !goes {
                         record.started();
                     }

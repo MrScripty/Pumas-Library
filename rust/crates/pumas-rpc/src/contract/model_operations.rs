@@ -759,7 +759,7 @@ impl ErrorCode {
             Self::InvalidProviderResult => "the inference provider returned an invalid result",
             Self::RequestLimit => "the request exceeds the accepted size",
             Self::ResponseLimit => "the provider response exceeds the accepted size",
-            Self::TransportLost => "the connection to the caller or provider was lost",
+            Self::TransportLost => "the connection to the caller or provider was lost, or the owner of this Pumas stopped the model",
             Self::AccessDenied => "the caller may not use this model",
             Self::Unauthenticated => "the endpoint key is missing or not valid",
             Self::BudgetExceeded => "the request does not fit a spending limit",

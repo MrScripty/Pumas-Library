@@ -1,5 +1,6 @@
 use super::*;
 use crate::http_transport::{self, HttpShutdownPolicy};
+use crate::request_scheduler::OwnerUnloads;
 use axum::{routing::post, Router};
 use futures::StreamExt;
 use tokio::sync::{oneshot, Semaphore};
@@ -13,6 +14,10 @@ async fn start_public_gateway(
     let app = Router::new()
         .route("/v1/chat/completions", post(handle_openai_proxy))
         .route("/v1/completions", post(handle_openai_proxy))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::request_record::record_request,
+        ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::access::authenticate,
@@ -98,6 +103,58 @@ async fn public_http_stream_delivers_progress_before_provider_eof() {
             .unwrap()
             .unwrap();
     }
+}
+
+/// The owner stops the model of a stream: its client is told so.
+#[tokio::test]
+async fn a_stream_that_ends_with_its_model_says_why() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let backend = tokio::spawn(async move {
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
+        read_test_backend_request(&mut socket).await;
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
+        write_chunk(&mut socket, b"data: first\n\n").await;
+        provider_eof(&mut socket).await;
+    });
+    let (_root, state) = gateway_test_state().await;
+    record_llama_served_model(&state, &endpoint).await;
+    let model = state.api.get_serving_status().await.unwrap();
+    let model = &model.snapshot.served_models[0];
+    let key = pumas_scheduler::ServingKey::new(&model.model_id, model.profile_id.as_str());
+    let (public, owner) = start_public_gateway(state.clone()).await;
+    let response = reqwest::Client::new()
+        .post(format!("{public}/v1/chat/completions"))
+        .json(&json!({"model":"llama","messages":[],"stream":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.bytes_stream();
+    assert_eq!(body.next().await.unwrap().unwrap(), "data: first\n\n");
+    let OwnerUnloads::Begun(unload) = state.request_scheduler.unload_by_owner(key, true) else {
+        panic!("nobody else unloads it");
+    };
+    assert_eq!(unload.running(), 1);
+    unload.stop_requests();
+    // Over a connection, where an event is lost when the end comes too soon.
+    let last = body.next().await.unwrap().unwrap();
+    let last: serde_json::Value = serde_json::from_slice(&last[b"data: ".len()..]).unwrap();
+    assert_eq!(last["error"]["code"], "cancelled");
+    let reason = last["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("stopped the model"), "{reason}");
+    // It is not taken for a whole answer.
+    assert!(body.next().await.unwrap().is_err());
+    state.shutdown_request.request();
+    tokio::time::timeout(Duration::from_secs(5), owner)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), backend)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[tokio::test]

@@ -333,8 +333,8 @@ impl PumasApi {
         self.primary().serving_service.begin_load(request)
     }
 
-    /// The runtime is about to be told to unload the model: until the end of what
-    /// this returns, the model takes no requests.
+    /// The model is about to be unloaded: until the end of what this returns, it
+    /// takes no requests.
     pub fn begin_serving_unload(
         &self,
         model_id: &str,

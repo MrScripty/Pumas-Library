@@ -247,8 +247,7 @@ async fn unknown_outcomes(
 
 pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let command: UnserveModelParams = parse_params("unserve_model", params)?;
-    let unserved = unserve(state, command.request, true, async || true).await?;
-    Ok(unserved.told)
+    super::serving_unload::unserve_for_owner(state, command.request).await
 }
 
 /// How an unload ended.
@@ -265,9 +264,9 @@ impl From<Value> for Unserved {
     }
 }
 
-/// Unload the model, for whomever. A load that still runs is ended only with
-/// `stops_loads`. A loaded one stays if `still_right` says no, which is asked when
-/// nothing else happens on its profile any more.
+/// Have the runtime unload the model now, for whomever. A load that still runs is
+/// ended only with `stops_loads`. A loaded one stays if `still_right` says no, which
+/// is asked when nothing else happens on its profile any more.
 pub(crate) async fn unserve(
     state: &AppState,
     request: UnserveModelRequest,
@@ -333,6 +332,7 @@ pub(crate) async fn unserve(
             success: true,
             error: unconfirmed,
             unloaded: stopped,
+            force_also_stops: Vec::new(),
             snapshot: Some(current_serving_snapshot(state).await?),
         })?
         .into());
@@ -342,6 +342,7 @@ pub(crate) async fn unserve(
             success: true,
             error: Some("the model is needed after all".into()),
             unloaded: false,
+            force_also_stops: Vec::new(),
             snapshot: None,
         };
         return Ok(serde_json::to_value(told)?.into());
@@ -370,12 +371,19 @@ pub(crate) async fn unserve(
     {
         Some(ProviderUnloadBehavior::RouterPreset) => {
             // By hand it also ends a load.
-            unserve_llama_cpp_model(state, stops_loads, command.request, profile_id, model_alias)
-                .await
+            return unserve_llama_cpp_model(
+                state,
+                stops_loads,
+                command.request,
+                profile_id,
+                model_alias,
+            )
+            .await;
         }
         Some(ProviderUnloadBehavior::TorchSlot) => {
             return super::serving_torch::unserve_torch_model(
                 state,
+                stops_loads,
                 command.request,
                 profile_id,
                 model_alias,
@@ -423,6 +431,7 @@ pub(crate) async fn unserve(
                     .err()
                     .map(|_| "The owned runtime profile could not be stopped".into()),
                 unloaded: stopped.unwrap_or(false),
+                force_also_stops: Vec::new(),
                 snapshot: Some(current_serving_snapshot(state).await?),
             })?)
         }
@@ -433,6 +442,7 @@ pub(crate) async fn unserve(
             success: true,
             error: Some("served model provider is not registered".to_string()),
             unloaded: false,
+            force_also_stops: Vec::new(),
             snapshot: Some(current_serving_snapshot(state).await?),
         })?),
     };

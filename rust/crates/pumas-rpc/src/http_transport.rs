@@ -97,26 +97,49 @@ struct OwnedRequest {
 #[derive(Clone)]
 pub struct RequestDisconnect {
     _signal: watch::Receiver<bool>,
+    /// The owner stops the model that the request runs on. That ends the request
+    /// as its caller's leaving does, so every handler that heeds one heeds both.
+    _stop: watch::Sender<bool>,
 }
 
 impl RequestDisconnect {
+    fn new(signal: watch::Receiver<bool>) -> Self {
+        Self {
+            _signal: signal,
+            _stop: watch::Sender::new(false),
+        }
+    }
+
+    /// End the request, and its clones, because the owner stops its model.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) fn stop(&self) {
+        self._stop.send_replace(true);
+    }
+
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) fn is_stopped(&self) -> bool {
+        *self._stop.borrow()
+    }
+
     /// A disconnect signal raised by its sender: a connector listener joins
     /// the caller's disconnect with its own cancellation.
     #[cfg(feature = "inference-plugins")]
     pub(crate) fn from_signal(signal: watch::Receiver<bool>) -> Self {
-        Self { _signal: signal }
+        Self::new(signal)
     }
 
     #[cfg(any(feature = "inference-plugins", test))]
     pub(crate) async fn disconnected(mut self) {
-        loop {
-            if *self._signal.borrow_and_update() {
-                return;
-            }
-            if self._signal.changed().await.is_err() {
-                // Normal handler completion closes the sender without a loss.
+        let mut stop = self._stop.subscribe();
+        let raised = async |signal: &mut watch::Receiver<bool>| {
+            // Normal handler completion closes the sender without a loss.
+            if signal.wait_for(|raised| *raised).await.is_err() {
                 std::future::pending::<()>().await;
             }
+        };
+        tokio::select! {
+            () = raised(&mut self._signal) => {}
+            () = raised(&mut stop) => {}
         }
     }
 }
@@ -139,7 +162,7 @@ fn spawn_request(
         let (disconnected, receiver) = watch::channel(false);
         request
             .extensions_mut()
-            .insert(RequestDisconnect { _signal: receiver });
+            .insert(RequestDisconnect::new(receiver));
         let handler = app.oneshot(request.map(Body::new));
         tokio::pin!(handler);
         let result = tokio::select! {

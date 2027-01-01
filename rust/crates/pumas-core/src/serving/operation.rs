@@ -8,6 +8,7 @@ use super::{bump_snapshot_cursor, ServingService};
 use crate::models::{
     LoadInProgress, ModelServeError, ModelServeErrorCode, RuntimeProfileId, ServeModelRequest,
     ServedModelLoadState, ServedModelStatus, ServingStatusSnapshot, ServingStatusUpdateFeed,
+    UnloadInProgress,
 };
 use tokio::sync::{broadcast, watch};
 
@@ -85,6 +86,11 @@ impl ServingState {
                 can_be_stopped: load.can_be_stopped,
             })
             .collect();
+        let told = self
+            .unloading
+            .iter()
+            .filter_map(|unload| unload.told.clone());
+        snapshot.unloads = told.collect();
         super::refresh_endpoint(&mut snapshot);
         snapshot
     }
@@ -169,12 +175,15 @@ pub(super) struct UnknownLoad {
     pub(super) model_id: String,
 }
 
-/// A model whose runtime was told to unload it.
+/// A model that is being unloaded.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Unload {
     token: u64,
     model_id: String,
     profile_id: RuntimeProfileId,
+    started_at: String,
+    /// What is shown of one that waits for responses.
+    told: Option<UnloadInProgress>,
 }
 
 impl Unload {
@@ -192,6 +201,39 @@ pub struct ServingUnload {
     state: Arc<Mutex<ServingState>>,
     updates: broadcast::Sender<ServingStatusUpdateFeed>,
     token: u64,
+}
+
+impl ServingUnload {
+    /// Show what the unload waits for, and whether it was forced. `also_stops`:
+    /// the other models in the same runtime process.
+    pub fn tell(&self, waits_for: u32, also_stops: Vec<String>, forced: bool) {
+        let cursor = {
+            let Ok(mut state) = self.state.lock() else {
+                return;
+            };
+            let mut unloads = state.unloading.iter_mut();
+            let Some(unload) = unloads.find(|unload| unload.token == self.token) else {
+                return;
+            };
+            let now = Some(UnloadInProgress {
+                model_id: unload.model_id.clone(),
+                profile_id: unload.profile_id.clone(),
+                started_at: unload.started_at.clone(),
+                waits_for,
+                also_stops,
+                forced,
+            });
+            if unload.told == now {
+                return;
+            }
+            unload.told = now;
+            bump_snapshot_cursor(&mut state.snapshot);
+            state.snapshot.cursor.clone()
+        };
+        let _ = self
+            .updates
+            .send(ServingStatusUpdateFeed::snapshot_required(cursor));
+    }
 }
 
 impl Drop for ServingUnload {
@@ -245,7 +287,7 @@ impl ServingService {
         true
     }
 
-    /// Its runtime is about to be told to unload this model.
+    /// This model is about to be unloaded.
     pub fn begin_unload(&self, model_id: &str, profile_id: &RuntimeProfileId) -> ServingUnload {
         let (token, cursor) = {
             let mut state = self.state.lock().expect("serving state poisoned");
@@ -255,6 +297,8 @@ impl ServingService {
                 token,
                 model_id: model_id.to_owned(),
                 profile_id: profile_id.clone(),
+                started_at: chrono::Utc::now().to_rfc3339(),
+                told: None,
             });
             bump_snapshot_cursor(&mut state.snapshot);
             (token, state.snapshot.cursor.clone())
@@ -576,6 +620,46 @@ mod tests {
         let mut status = pending_status(request);
         status.load_state = ServedModelLoadState::Loaded;
         status
+    }
+
+    #[tokio::test]
+    async fn an_unload_tells_what_it_waits_for_until_it_ends() {
+        let service = service();
+        let request = request("one", "one");
+        let operation = service.begin_load(&request).unwrap();
+        service
+            .record_loaded_model_for_operation(&operation, loaded(&request), None)
+            .unwrap();
+        drop(operation);
+        let unload = service.begin_unload("one", &request.config.profile_id);
+        assert!(service.status().await.snapshot.unloads.is_empty());
+
+        let mut updates = service.subscribe_updates();
+        unload.tell(2, vec!["two".into()], false);
+        assert!(updates.try_recv().unwrap().snapshot_required);
+        let snapshot = service.status().await.snapshot;
+        assert_eq!(
+            snapshot.served_models[0].load_state,
+            ServedModelLoadState::Unloading
+        );
+        let told = &snapshot.unloads[0];
+        assert_eq!((told.model_id.as_str(), told.waits_for), ("one", 2));
+        assert_eq!(told.also_stops, ["two"]);
+        assert!(!told.forced);
+
+        // The same again is no news.
+        unload.tell(2, vec!["two".into()], false);
+        assert!(updates.try_recv().is_err());
+        unload.tell(1, Vec::new(), true);
+        assert!(service.status().await.snapshot.unloads[0].forced);
+
+        drop(unload);
+        let snapshot = service.status().await.snapshot;
+        assert!(snapshot.unloads.is_empty());
+        assert_eq!(
+            snapshot.served_models[0].load_state,
+            ServedModelLoadState::Loaded
+        );
     }
 
     #[tokio::test]

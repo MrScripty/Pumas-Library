@@ -77,6 +77,8 @@ mod serving_strata;
 mod serving_torch;
 #[cfg(feature = "inference-plugins")]
 mod serving_trellis;
+#[cfg(feature = "inference-plugins")]
+mod serving_unload;
 mod shared;
 mod status;
 #[cfg(test)]
@@ -157,6 +159,8 @@ pub(crate) use openai_gateway_images::check as check_image_request;
 pub(crate) use openai_gateway_model_echo::{echo_in_json, SseModelEcho};
 #[cfg(feature = "inference-plugins")]
 pub(crate) use remote_requests::NO_RETRY;
+#[cfg(all(test, feature = "inference-plugins"))]
+pub(crate) use serving::unserve_model;
 #[cfg(feature = "inference-plugins")]
 pub(crate) use serving::{request_with_effective_gateway_alias, serve, unserve};
 

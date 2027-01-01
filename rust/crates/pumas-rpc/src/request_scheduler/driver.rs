@@ -702,6 +702,7 @@ async fn unload(
         provider: Some(model.provider),
         profile_id: Some(model.profile_id),
         model_alias: model.model_alias,
+        force: false,
     };
     let mut right = None;
     // Asked when nothing else runs on the profile any more, such as a restart.
@@ -1050,6 +1051,7 @@ mod unload_tests {
                 success: true,
                 error: error.map(str::to_owned),
                 unloaded,
+                force_also_stops: Vec::new(),
                 snapshot: None,
             })
         };

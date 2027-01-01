@@ -39,7 +39,7 @@ use pumas_library::models::{
     ReleaseSize, RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeManagementMode, RuntimePort,
     RuntimeProfileConfig, RuntimeProfileId, RuntimeProfileMutationResponse, RuntimeProviderId,
     RuntimeProviderMode, ServeModelRequest, ServeModelResponse, ServedModelStatus,
-    ServedOutputParsing, ServingStatusSnapshot, UnserveModelResponse,
+    ServedOutputParsing, ServingStatusSnapshot, UnloadInProgress, UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
 use pumas_library::remote_providers::pricing::PriceOrigin;
@@ -368,9 +368,17 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
     let root = tempfile::TempDir::new()?;
     let profile = profile_fixture("llama-cpp-default")?;
     let profile_id = profile.profile_id.clone();
-    let serving: ServingStatusSnapshot = serde_json::from_value(
+    let mut serving: ServingStatusSnapshot = serde_json::from_value(
         super::pull_snapshot_fixtures()?["serving_status"]["snapshot"].take(),
     )?;
+    serving.unloads = vec![UnloadInProgress {
+        model_id: "llm/example/model".into(),
+        profile_id: profile_id.clone(),
+        started_at: "2026-12-31T00:00:00Z".into(),
+        waits_for: 1,
+        also_stops: vec!["llm/example/other".into()],
+        forced: false,
+    }];
     let served: ServedModelStatus = serving
         .served_models
         .first()
@@ -608,6 +616,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             success: true,
             error: Some("The owned runtime profile could not be stopped".into()),
             unloaded: true,
+            force_also_stops: vec!["llm/example/other".into()],
             snapshot: Some(serving),
         },
         "model_operation_replies": [

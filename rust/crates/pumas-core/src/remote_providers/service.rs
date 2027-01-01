@@ -304,8 +304,8 @@ pub struct RemoteCatalogEntry {
     pub model: RemoteModel,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headline_price: Option<HeadlinePrice>,
-    /// Requests cost nothing by the price that applies. A model that does
-    /// paid work nobody asked for is never free.
+    /// The provider charges nothing, as far as it says: not by a price of the
+    /// owner's, and not for a model that does paid work nobody asked for.
     #[serde(default)]
     pub free: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1388,7 +1388,9 @@ impl Provider {
                 .filter(|pricing| pricing.source != PriceOrigin::Free)
                 .map(|pricing| pricing.headline(Utc::now())),
             free: model.charges_unasked.is_none()
-                && pricing.as_ref().is_some_and(ModelPricing::charges_nothing),
+                && pricing
+                    .as_ref()
+                    .is_some_and(|pricing| pricing.charges_nothing(Utc::now())),
             owner_price: owner.cloned(),
             provider_pricing: model.pricing.clone().filter(|_| owners),
             model: RemoteModel {

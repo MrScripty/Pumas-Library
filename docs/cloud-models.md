@@ -20,7 +20,7 @@ Do them for each provider you want to use. They should cost a few cents.
 
 Above a provider's models you can filter and sort them. Each control appears only when the provider's list states what it needs.
 
-- **Free** shows models whose every price is zero. A model that charges per request, per image or for a price Pumas could not read is not free, even if its tokens cost nothing. Providers can still limit how often you may use a free model.
+- **Free** shows models whose provider charges nothing for input and output and states no other charge. A model that charges per request or per image is not free, even if its tokens cost nothing. Neither is one with a price that Pumas could not read, or one that only your own price sets to zero. Extras that a request asks for, such as OpenRouter's web search, can still cost money, and providers can limit how often you may use a free model.
 - **Takes** and **Makes** filter by text, images, audio, video, embeddings, or scores and decisions. For a free language model on OpenRouter, choose **Free** and set **Makes** to **Text**. OpenAI and Gemini do not say what their models take or make, and Pumas does not guess it from a name.
 - **Sort by** orders by input price, output price, age or context length. Free models come first in both price orders. Models priced in another way, such as per image, come after those with a token price, and models without a price come last.
 

@@ -137,8 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   notice, enter its API key, see its state, and browse its models with their
   prices and how old those are. Show only free models, or those that take or make
   text, images, audio, video or embeddings, and sort them by input or output
-  price, age or context length. A model counts as free only when no request to it
-  can cost anything; `get_remote_catalog` says so in `free`. What a provider's
+  price, age or context length. A model counts as free only when its provider
+  charges nothing for input and output and states no other charge;
+  `get_remote_catalog` says so in `free`. What a provider's
   list does not say cannot be filtered: OpenAI and Gemini do not state what their
   models take or make. Models that do not run on this machine carry a badge with
   the name of who runs them.

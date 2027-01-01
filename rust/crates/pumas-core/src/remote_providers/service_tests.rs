@@ -624,6 +624,14 @@ async fn a_model_is_free_only_when_no_request_to_it_can_cost_anything() {
     ] {
         assert_eq!(bench.entry(id).free, free, "{id}");
     }
+
+    // Its new price cannot be read, so the old zeros are kept, marked.
+    let list = json!({"data": [model("a/free", json!({"prompt": "0.5 USD", "completion": "0"}))]});
+    bench.api.on("/api/v1/models", ok(list));
+    bench.refreshed().await;
+    let entry = bench.entry("a/free");
+    assert!(entry.model.pricing.unwrap().stale_reason.is_some());
+    assert!(!entry.free);
 }
 
 #[tokio::test]

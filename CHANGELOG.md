@@ -532,6 +532,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and Pumas could then not read saved keys until it restarts. An oversized
   answer from the keychain service could use up memory. None of them gives
   access to stored keys.
+  The update also has the fix for RUSTSEC-2026-0752, which affects only programs
+  that offer a D-Bus service. Pumas offers none.
 - The AWS SDK is updated, which brings in the `lru` release that fixes
   RUSTSEC-2026-0253. The advisory check has no exceptions left. The other Rust
   packages take their current compatible versions.

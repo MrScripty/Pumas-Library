@@ -1103,6 +1103,14 @@ mod tests {
         let mut unread = free.clone();
         unread.unread.push("image: ask us".into());
         assert!(!unread.charges_nothing(now));
+        let mut missing = free.clone();
+        missing.unread_prices.push(UnreadPrice {
+            unit: Some(PriceUnit::InputImage),
+            tier: None,
+            only_media: true,
+            reason: "the table is gone".into(),
+        });
+        assert!(!missing.charges_nothing(now));
         let mut stale = free.clone();
         stale.stale_reason = Some("prompt: 0.5 USD".into());
         assert!(!stale.charges_nothing(now));

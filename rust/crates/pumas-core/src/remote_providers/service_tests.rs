@@ -600,7 +600,7 @@ async fn only_a_charge_that_a_request_can_meet_leaves_it_without_a_bound() {
 }
 
 #[tokio::test]
-async fn a_model_is_free_only_when_no_request_to_it_can_cost_anything() {
+async fn a_model_is_free_only_while_its_provider_states_no_charge() {
     let bench = Bench::new(shipped!("openrouter")).await;
     let model = |id: &str, pricing: serde_json::Value| json!({"id": id, "pricing": pricing, "architecture": {"output_modalities": ["text"]}});
     let list = json!({"data": [

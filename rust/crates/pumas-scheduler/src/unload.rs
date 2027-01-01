@@ -133,7 +133,10 @@ impl Scheduler {
 
     pub(crate) fn protection(&self, now: Millis, key: &ServingKey) -> Option<Protection> {
         let settings = &self.settings;
-        if settings.pinned.contains(&key.model) {
+        if self.leaves(key) {
+            // Whoever started or pinned it: the owner wants it to go.
+            Some(Protection::InUse)
+        } else if settings.pinned.contains(&key.model) {
             Some(Protection::Pinned)
         } else if !settings.unload_all && !self.is_ours(key) {
             Some(Protection::StartedByOwner)
@@ -360,6 +363,17 @@ impl Scheduler {
         unloading.any(|gone| gone.begun && gone.key == *key)
     }
 
+    /// Whether the owner unloads the model, which waits for its requests.
+    pub(crate) fn leaves(&self, key: &ServingKey) -> bool {
+        let mut loaded = self.observed.loaded.iter();
+        loaded.any(|model| model.leaves && model.key == *key)
+    }
+
+    /// Whether a loaded model takes new requests, as far as is known.
+    pub fn takes_requests(&self, key: &ServingKey) -> bool {
+        !self.is_going(key) && !self.leaves(key)
+    }
+
     /// Whether the unload that was decided on is still right, with what is served
     /// and this memory free now. To be asked immediately before the runtime is
     /// told: since the decision a request can have begun on the model, the owner
@@ -548,7 +562,7 @@ impl Scheduler {
         if self.is_loaded(&plan.key) {
             // One that is being unloaded is loaded again.
             return Preview {
-                loaded: !self.is_going(&plan.key),
+                loaded: self.takes_requests(&plan.key),
                 ..Preview::default()
             };
         }

@@ -2643,6 +2643,7 @@ fn without_a_driver() -> (
         request.plan.takes_whole_profile = true;
         let id = core.rules.arrive(0, request).unwrap();
         let taken = pumas_scheduler::LoadedModel {
+            leaves: false,
             key: ServingKey::new(ALPHA, "router"),
             takes_whole_profile: true,
             holds: Needs::default(),
@@ -3242,11 +3243,27 @@ async fn an_unload_by_hand_waits_for_the_answer_and_takes_no_new_request() {
             let late = setup.chat(ALPHA).header(LOAD_HEADER, "never");
             assert_eq!(send(late).await.0, StatusCode::NOT_FOUND);
             assert!(setup.runtime.unloads().is_empty());
+            // However long that takes, another model is loaded meanwhile.
+            let other = on.then(|| tokio::spawn(send(setup.chat(BETA))));
+            if on {
+                soon(async {
+                    while setup.runtime.loads() != [ALPHA, BETA] {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await;
+            }
             setup.runtime.lets_answer.send_replace(true);
             ok(asks.await.unwrap());
+            if let Some(other) = other {
+                ok(other.await.unwrap());
+            }
         };
         tokio::join!(setup.unload(ALPHA), goes_on);
-        assert_eq!(setup.runtime.asked.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            setup.runtime.asked.load(Ordering::SeqCst),
+            1 + usize::from(on)
+        );
         assert_eq!(setup.runtime.unloads(), [ALPHA]);
         assert_eq!(state_of(&setup, ALPHA).await, None);
         setup.pumas.shut_down().await;

@@ -192,6 +192,10 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         unloads = [asyncio.create_task(manager.unload(slot, 5)) for slot in ("text", "other")]
         await asyncio.sleep(0.05)
         self.assertFalse(any(unload.done() for unload in unloads))
+        # Both still hold their models.
+        with self.assertRaises(SlotConflict) as full:
+            await manager.set_max_loaded_models(1)
+        self.assertEqual(full.exception.code, "slot_limit_conflict")
         with self.assertRaises(HTTPException) as gone:
             await openai_api.completions(_completion(), request)
         self.assertEqual(gone.exception.status_code, 404)

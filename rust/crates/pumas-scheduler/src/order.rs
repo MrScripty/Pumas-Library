@@ -205,13 +205,15 @@ impl Scheduler {
     }
 
     /// Whether a model stays even if it takes no more requests: it is leased, is
-    /// not to be unloaded, or works for somebody whom Pumas does not know.
+    /// not to be unloaded, or works for somebody whom Pumas does not know. None of
+    /// that keeps one that the owner unloads.
     pub(crate) fn stays_anyway(&self, now: Millis, key: &ServingKey) -> bool {
-        self.is_leased(now, key)
+        let stays = self.is_leased(now, key)
             || self.is_used_by_others(now, key)
             || self
                 .protection(now, key)
-                .is_some_and(|because| !because.passes())
+                .is_some_and(|because| !because.passes());
+        stays && !self.leaves(key)
     }
 
     /// Whether a request of this priority has to wait although the model is

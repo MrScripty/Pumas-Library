@@ -314,7 +314,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - For API clients: `unserve_model` takes `force` and can answer `force_also_stops`,
   the models that a forced unload ends too. It can now take as long as the running
   responses do. The serving status lists the unloads in progress as `unloads`, each
-  with `waits_for`, `also_stops` and `forced`.
+  with `waits_for`, `also_stops` and `forced`, and under `failed_unloads` why a
+  model stayed.
 - The details of a model cannot be changed while its drive is not connected or
   is write-protected, and the model cannot be deleted. The refusal says why, in
   the app and over the API. Such a model is still listed, and one on a

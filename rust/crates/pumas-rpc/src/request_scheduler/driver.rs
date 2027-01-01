@@ -592,6 +592,13 @@ async fn look(scheduler: &RequestScheduler, state: &AppState) -> Option<Look> {
             router.profile_id == model.profile_id
                 && router.catalog_state == RouterCatalogState::Uncertain
         });
+        // One that waits for its requests gives nothing back yet.
+        let leaves = model.load_state == ServedModelLoadState::Unloading
+            && served.unloads.iter().any(|unload| {
+                unload.waits_for > 0
+                    && unload.model_id == model.model_id
+                    && unload.profile_id == model.profile_id
+            });
         match model.load_state {
             _ if uncertain || outcome_unknown(model) => {
                 // Stopping the profile settled it.
@@ -599,29 +606,32 @@ async fn look(scheduler: &RequestScheduler, state: &AppState) -> Option<Look> {
                     observed.uncertain.push(key);
                 }
             }
-            ServedModelLoadState::Loaded => observed.loaded.push(LoadedModel {
-                takes_whole_profile: takes_whole_profile(
-                    &state.provider_registry,
-                    &profiles,
-                    model.provider,
-                    &model.profile_id,
-                ),
-                // Of interest only for one that may be unloaded.
-                holds: match scheduler.may_unload(&key) {
-                    true => {
-                        let start = request_of(model, None);
-                        let holds = scheduler.what_it_holds(state, &key, start);
-                        observed.measuring |= holds.is_none();
-                        holds.unwrap_or_default()
-                    }
-                    false => Needs::default(),
-                },
-                key,
-            }),
+            ServedModelLoadState::Unloading if !leaves => observed.unloading.push(key),
+            ServedModelLoadState::Loaded | ServedModelLoadState::Unloading => {
+                observed.loaded.push(LoadedModel {
+                    takes_whole_profile: takes_whole_profile(
+                        &state.provider_registry,
+                        &profiles,
+                        model.provider,
+                        &model.profile_id,
+                    ),
+                    // Of interest only for one that goes or may be unloaded.
+                    holds: match leaves || scheduler.may_unload(&key) {
+                        true => {
+                            let start = request_of(model, None);
+                            let holds = scheduler.what_it_holds(state, &key, start);
+                            observed.measuring |= holds.is_none();
+                            holds.unwrap_or_default()
+                        }
+                        false => Needs::default(),
+                    },
+                    leaves,
+                    key,
+                })
+            }
             ServedModelLoadState::Requested | ServedModelLoadState::Loading => {
                 observed.loading.push(key)
             }
-            ServedModelLoadState::Unloading => observed.unloading.push(key),
             ServedModelLoadState::Failed => {
                 let error = model.last_error.as_ref();
                 (observed.failed).extend(error.map(|error| (key, error.message.clone())));

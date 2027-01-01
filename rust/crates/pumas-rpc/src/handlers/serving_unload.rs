@@ -10,8 +10,8 @@ use super::serving::{current_serving_snapshot, unless_llama_cpp, unserve};
 use crate::request_scheduler::{OwnerUnload, OwnerUnloads};
 use crate::server::AppState;
 use pumas_library::models::{
-    RuntimeProviderId, ServedModelLoadState, ServedModelStatus, UnserveModelRequest,
-    UnserveModelResponse,
+    RuntimeProfileId, RuntimeProviderId, ServedModelLoadState, ServedModelStatus,
+    UnserveModelRequest, UnserveModelResponse,
 };
 use pumas_library::serving::ServingUnload;
 use pumas_scheduler::ServingKey;
@@ -24,6 +24,8 @@ const REQUESTS_END_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } el
 /// How long a runtime may take to let go of its model once the owner does not want
 /// to wait. A llama.cpp router ends the process of a model after 10 seconds.
 const LETS_GO_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 15 });
+/// How long a load or restart on the same profile may keep a forced unload waiting.
+const PROFILE_IS_FREE_WITHIN: Duration = Duration::from_secs(1);
 const LOOKS_AGAIN: Duration = Duration::from_millis(250);
 
 pub(super) async fn unserve_for_owner(
@@ -33,7 +35,16 @@ pub(super) async fn unserve_for_owner(
     loop {
         let Some(model) = loaded(state, &request).await? else {
             // It may still be loading, or be restarted.
-            return Ok(unserve(state, request, true, async || true).await?.told);
+            let mut is_loaded = false;
+            let unserved = unserve(state, request.clone(), true, async || {
+                is_loaded = true;
+                false
+            });
+            let unserved = unserved.await?;
+            if is_loaded {
+                continue;
+            }
+            return Ok(unserved.told);
         };
         let key = ServingKey::new(&model.model_id, model.profile_id.as_str());
         match state.request_scheduler.unload_by_owner(key, request.force) {
@@ -88,16 +99,24 @@ async fn carry_out(
     requests_end(state, model, unload, &marker).await?;
     let answer = match let_go(state, request, model, unload, &marker).await {
         Ok(None) => told(None),
-        // It ended meanwhile, by itself or with its runtime.
-        Ok(Some(_)) if !is_there(state, model).await? => told(None),
         Ok(Some(reason)) => end_runtime(state, model, unload, reason).await?,
-        Err(error) => return Err(error),
+        Err(error) => {
+            marker.failed(&shown(&error), &[]);
+            return Err(error);
+        }
     };
-    drop(marker);
+    match &answer.error {
+        Some(reason) => marker.failed(reason, &answer.force_also_stops),
+        None => drop(marker),
+    }
     Ok(UnserveModelResponse {
         snapshot: Some(current_serving_snapshot(state).await?),
         ..answer
     })
+}
+
+fn shown(error: &pumas_library::PumasError) -> String {
+    crate::public_text::public_reason_within(&error.to_string(), 512)
 }
 
 /// The answer, without what is served now. Without a reason it is unloaded.
@@ -130,10 +149,10 @@ async fn requests_end(
         if running == 0 && !forced {
             running = others_requests(state, model).await;
         }
+        marker.tell(running, also_stops(state, model).await?, forced);
         if running == 0 || ends_by.is_some_and(|ends_by| ends_by <= Instant::now()) {
             return Ok(());
         }
-        marker.tell(running, also_stops(state, model).await?, forced);
         tokio::select! {
             () = one_ends => {}
             () = unload.forced(), if !forced => {}
@@ -237,6 +256,9 @@ async fn let_go(
     };
     let overdue = async {
         unload.forced().await;
+        if let Ok(others) = also_stops(state, model).await {
+            marker.tell(0, others, true);
+        }
         tokio::time::sleep(LETS_GO_WITHIN).await;
     };
     tokio::select! {
@@ -250,6 +272,23 @@ async fn let_go(
     }
 }
 
+/// Wait until nothing else happens on the profile, and keep it so. None when it
+/// takes longer than the owner wants to wait.
+async fn profile_is_free(
+    state: &AppState,
+    profile_id: &RuntimeProfileId,
+    unload: &OwnerUnload,
+) -> pumas_library::Result<Option<Option<tokio::sync::OwnedMutexGuard<()>>>> {
+    tokio::select! {
+        biased;
+        lifecycle = unless_llama_cpp(state, profile_id) => lifecycle.map(Some),
+        () = async {
+            unload.forced().await;
+            tokio::time::sleep(PROFILE_IS_FREE_WITHIN).await;
+        } => Ok(None),
+    }
+}
+
 /// The runtime did not let go of the model. Pumas ends its own, and with that the
 /// model, unless others are in it and the owner did not say that they may end too.
 async fn end_runtime(
@@ -258,39 +297,113 @@ async fn end_runtime(
     unload: &OwnerUnload,
     reason: String,
 ) -> pumas_library::Result<UnserveModelResponse> {
-    if state.shutdown_request.is_requested() || !is_ours(state, model)? {
-        return Ok(told(Some(reason)));
-    }
-    let others = also_stops(state, model).await?;
-    if !unload.is_forced() && !others.is_empty() {
-        return Ok(UnserveModelResponse {
-            force_also_stops: others,
-            ..told(Some(reason))
-        });
-    }
     let profile_id = &model.profile_id;
-    // As for any other stop, a restart of the runtime ends first.
-    let _lifecycle = unless_llama_cpp(state, profile_id).await?;
-    let Some(owned) = state.api.observe_owned_runtime_profile(profile_id)? else {
-        return Ok(told(None));
-    };
-    tracing::warn!(
-        model_id = %model.model_id,
-        profile_id = %profile_id.as_str(),
-        %reason,
-        "A runtime did not let go of its model, so it is ended"
-    );
-    let stopped = (state.api)
-        .stop_runtime_profile_if_generation(profile_id.clone(), owned.generation)
-        .await;
-    if let Err(error) = stopped {
-        let error = crate::public_text::public_reason_within(&error.to_string(), 512);
-        return Ok(told(Some(format!(
-            "{reason}, and it could not be ended: {error}"
-        ))));
+    let mut gives_up = None;
+    loop {
+        if state.shutdown_request.is_requested() {
+            return Ok(told(Some(reason)));
+        }
+        let is_there = is_there(state, model).await?;
+        if is_there && !is_ours(state, model)? {
+            return Ok(told(Some(reason)));
+        }
+        // Only trellis.cpp is started again by itself, with the same model.
+        if !is_there && model.provider != RuntimeProviderId::TrellisCpp {
+            return Ok(told(None));
+        }
+        // What else happens on the profile comes first: a load, which can bring
+        // another model, or a restart, which brings this one back. An owner who
+        // does not want to wait ends it with the runtime.
+        let lifecycle = tokio::select! {
+            lifecycle = profile_is_free(state, profile_id, unload) => lifecycle?,
+            () = state.shutdown_request.clone().requested() => continue,
+        };
+        let is_last = lifecycle.is_some();
+        if !is_last {
+            let by = *gives_up.get_or_insert_with(|| Instant::now() + LETS_GO_WITHIN);
+            if by <= Instant::now() {
+                return Ok(told(Some(reason)));
+            }
+        }
+        // Nothing of the former is certain any more.
+        if is_last && !self::is_there(state, model).await? {
+            // It ended meanwhile, by itself or with its runtime.
+            return Ok(told(None));
+        }
+        let owned = state.api.observe_owned_runtime_profile(profile_id)?;
+        let Some(owned) = owned.filter(|owned| owned.pid.is_some()) else {
+            if is_last {
+                return Ok(told(Some(reason)));
+            }
+            // It is being started again.
+            tokio::time::sleep(LOOKS_AGAIN).await;
+            continue;
+        };
+        let others = also_stops(state, model).await?;
+        if !unload.is_forced() && !others.is_empty() {
+            return Ok(UnserveModelResponse {
+                force_also_stops: others,
+                ..told(Some(reason))
+            });
+        }
+        tracing::warn!(
+            model_id = %model.model_id,
+            profile_id = %profile_id.as_str(),
+            %reason,
+            "A runtime did not let go of its model, so it is ended"
+        );
+        let stopped = (state.api)
+            .stop_runtime_profile_if_generation(profile_id.clone(), owned.generation)
+            .await;
+        if let Err(error) = stopped {
+            let error = shown(&error);
+            return Ok(told(Some(format!(
+                "{reason}, and it could not be ended: {error}"
+            ))));
+        }
+        if model.provider == RuntimeProviderId::SdCpp {
+            state.sd_cpp_runtimes.forget(profile_id);
+        }
+        if is_last {
+            return Ok(told(None));
+        }
+        // Whatever had the profile fails now, or began anew.
     }
-    if model.provider == RuntimeProviderId::SdCpp {
-        state.sd_cpp_runtimes.forget(profile_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumas_library::models::{RuntimeProfileConfig, RuntimeProviderMode};
+
+    /// A long load on the same runtime does not keep a forced unload waiting.
+    #[tokio::test]
+    async fn only_a_forced_unload_goes_on_while_its_profile_is_busy() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::handlers::test_support::build_test_app_state(root.path()).await;
+        let id = RuntimeProfileId::parse("busy-torch").unwrap();
+        let profile = RuntimeProfileConfig::managed(
+            id.clone(),
+            RuntimeProviderId::Torch,
+            RuntimeProviderMode::TorchServe,
+            "Busy Torch",
+        );
+        state.api.upsert_runtime_profile(profile).await.unwrap();
+        let key = ServingKey::new("llm/acme/alpha", id.as_str());
+        let begin = |force| (state.request_scheduler).unload_by_owner(key.clone(), force);
+        let OwnerUnloads::Begun(unload) = begin(false) else {
+            panic!("nobody else unloads it");
+        };
+        let load = state.trellis_runtimes.lifecycle(&id).await;
+        let free = profile_is_free(&state, &id, &unload);
+        let mut free = std::pin::pin!(free);
+        let soon = PROFILE_IS_FREE_WITHIN + Duration::from_millis(500);
+        assert!(tokio::time::timeout(soon, &mut free).await.is_err());
+        assert!(matches!(begin(true), OwnerUnloads::Joined(_)));
+        let got = tokio::time::timeout(soon * 4, free).await.unwrap();
+        assert!(got.unwrap().is_none());
+        drop(load);
+        let got = profile_is_free(&state, &id, &unload).await.unwrap();
+        assert!(got.is_some_and(|lifecycle| lifecycle.is_some()));
     }
-    Ok(told(None))
 }

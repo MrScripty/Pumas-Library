@@ -477,6 +477,9 @@ pub struct ServingStatusSnapshot {
     /// The unloads Pumas is busy with now.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unloads: Vec<UnloadInProgress>,
+    /// Loaded models that the owner wanted to unload, and that stayed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_unloads: Vec<FailedUnload>,
 }
 
 /// A model start Pumas is busy with. It can take as long as the runtime says
@@ -511,6 +514,21 @@ pub struct UnloadInProgress {
     pub also_stops: Vec<String>,
     /// The owner does not wait for its responses.
     pub forced: bool,
+}
+
+/// The owner's last unload of a model that is still loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub struct FailedUnload {
+    pub model_id: String,
+    pub profile_id: RuntimeProfileId,
+    /// RFC 3339.
+    pub failed_at: String,
+    pub reason: String,
+    /// A forced unload ends the runtime process, and these models with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub force_also_stops: Vec<String>,
 }
 
 /// Where a served model's request capacity was read.
@@ -561,6 +579,7 @@ impl ServingStatusSnapshot {
             last_errors: Vec::new(),
             loads: Vec::new(),
             unloads: Vec::new(),
+            failed_unloads: Vec::new(),
         }
     }
 }

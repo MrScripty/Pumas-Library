@@ -54,6 +54,7 @@ fn snapshot(served_models: Vec<ServedModelStatus>) -> ServingStatusSnapshot {
         last_errors: Vec::new(),
         loads: Vec::new(),
         unloads: Vec::new(),
+        failed_unloads: Vec::new(),
     }
 }
 
@@ -1128,6 +1129,54 @@ async fn a_request_is_not_sent_to_a_model_whose_unload_began_meanwhile() {
     assert!(reason.contains("being unloaded"), "{reason}");
     drop(unload);
     let (_, _, body) = ask().await;
+    assert!(!body.to_string().contains("being unloaded"), "{body}");
+}
+
+/// The unload waits for it, so its model is there for it until it has ended.
+#[tokio::test]
+async fn a_request_that_an_unload_waits_for_still_finds_its_model() {
+    let (_temp, state) = gateway_test_state().await;
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    let status = state.api.get_serving_status().await.unwrap();
+    let served = status.snapshot.served_models[0].clone();
+    let path = "/v1/chat/completions";
+    let names = operation_names(path).unwrap();
+    let caller = || {
+        let owner = crate::access::Caller::owner();
+        let start = crate::request_record::start(&state, &owner, path, None);
+        let ledger = state.api.usage_ledger().unwrap();
+        owner.with_record(RequestRecord::begin(&ledger, start))
+    };
+    let finds = async |caller: &crate::access::Caller| {
+        let access = AccessTo {
+            caller,
+            operation: &names,
+        };
+        let found = find_selected_served_model(&state, access, "llama", None).await;
+        matches!(found.unwrap(), OpenAiServedModelLookup::Found(_))
+    };
+    let (before, after) = (caller(), caller());
+    assert!(finds(&before).await);
+    let _unload = (state.api).begin_serving_unload(&served.model_id, &served.profile_id);
+    assert!(finds(&before).await);
+    assert!(!finds(&after).await);
+    let access = AccessTo {
+        caller: &before,
+        operation: &names,
+    };
+    let answer = dispatch_served(
+        state.clone(),
+        access,
+        Box::new(served),
+        "llama".into(),
+        openai_gateway_policy_for_path(path).unwrap(),
+        OriginalUri(path.parse().unwrap()),
+        None,
+        json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}]}),
+        None,
+        None,
+    );
+    let (_, _, body) = json_response(answer.await).await;
     assert!(!body.to_string().contains("being unloaded"), "{body}");
 }
 
@@ -2581,6 +2630,15 @@ fn image_admission_rejects_same_endpoint_process_replacement() {
 
 #[tokio::test]
 async fn image_client_disconnect_closes_backend_request() {
+    image_request_ends(false).await;
+}
+
+#[tokio::test]
+async fn an_image_request_ends_when_the_owner_stops_its_model() {
+    image_request_ends(true).await;
+}
+
+async fn image_request_ends(stopped_by_owner: bool) {
     // Dropping the Pumas image future closes the sidecar request: the stub
     // observes EOF on the held generation socket with exactly one admission.
     // This proves Pumas-boundary disconnect propagation and retained admission
@@ -2596,11 +2654,13 @@ async fn image_client_disconnect_closes_backend_request() {
     .await;
     let (_root, state) = gateway_test_state().await;
     record_torch_image_model(&state, endpoint.as_str()).await;
+    let (_caller_is_there, signal) = tokio::sync::watch::channel(false);
+    let end = crate::http_transport::RequestDisconnect::from_signal(signal);
     let request = tokio::spawn(handle_openai_proxy(
         State(state),
         crate::access::Caller::owner(),
         OriginalUri("/v1/images/generations".parse().unwrap()),
-        None,
+        Some(axum::Extension(end.clone())),
         Bytes::from(
             json!({"model": "image", "prompt": "a bird", "width": 512, "height": 512}).to_string(),
         ),
@@ -2612,8 +2672,15 @@ async fn image_client_disconnect_closes_backend_request() {
     })
     .await
     .expect("gateway never admitted the image request");
-    request.abort();
-    let _ = request.await;
+    if stopped_by_owner {
+        end.stop();
+        let (code, _, body) = json_response(request.await.unwrap()).await;
+        assert_eq!(code, StatusCode::BAD_GATEWAY);
+        assert!(body.to_string().contains("stopped the model"), "{body}");
+    } else {
+        request.abort();
+        let _ = request.await;
+    }
     tokio::time::timeout(Duration::from_secs(10), disconnected_rx)
         .await
         .expect("gateway retained the sidecar request after Pumas disconnect")

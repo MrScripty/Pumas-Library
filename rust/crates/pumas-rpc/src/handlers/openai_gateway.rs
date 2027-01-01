@@ -1090,7 +1090,8 @@ pub(super) async fn dispatch_openai(
                 );
             }
         };
-        return handle_image_generation(&state, access, request, profile, admission).await;
+        return handle_image_generation(&state, access, disconnect, request, profile, admission)
+            .await;
     }
 
     let Some(requested_model) = body
@@ -1343,8 +1344,12 @@ async fn dispatch_served(
             );
         }
     }
-    // Its router would load it again for this request.
-    if (state.api).is_serving_unload(&served.model_id, &served.profile_id) {
+    // Its router would load it again for a request that the unload does not wait for.
+    let mut is_awaited = false;
+    access.caller.record(|record| {
+        is_awaited = (state.request_scheduler).has_let_on(record.slot(), &served);
+    });
+    if !is_awaited && (state.api).is_serving_unload(&served.model_id, &served.profile_id) {
         return unroutable_target_response(UnroutableTarget {
             reason: "the model is being unloaded; retry the request",
             retryable: true,
@@ -1531,6 +1536,7 @@ pub(super) async fn generation_session_stop(
 async fn handle_image_generation(
     state: &Arc<AppState>,
     access: AccessTo<'_>,
+    disconnect: Option<Extension<RequestDisconnect>>,
     request: super::openai_gateway_images::PublicImageGenerationRequest,
     profile: Option<&str>,
     admission: Option<&OperationAdmission<'_>>,
@@ -1688,9 +1694,9 @@ async fn handle_image_generation(
         }
     }
 
-    // Awaiting inline keeps disconnect propagation: dropping this future
-    // drops the sidecar request at a denoising checkpoint, which requests
-    // cancellation without proving that sidecar work stopped. A lost
+    // Dropping the call drops the sidecar request at a denoising checkpoint,
+    // which requests cancellation without proving that sidecar work stopped: when
+    // the caller leaves, and when the owner stops the model. A lost
     // transport before a terminal result is an unknown outcome and is never
     // replayed here.
     if let Some(marker) = admission {
@@ -1698,18 +1704,23 @@ async fn handle_image_generation(
     }
     access.caller.record(RequestRecord::sent);
     let engine = EngineWatch::new(state, &served);
-    match torch_client
-        .generate_image(&TorchImageRequest {
-            model_id: provider_request_model_id(&served, &state.provider_registry),
-            prompt: request.prompt,
-            width: request.width,
-            height: request.height,
-            seed,
-            sampling,
-            edit,
-        })
-        .await
-    {
+    let image = TorchImageRequest {
+        model_id: provider_request_model_id(&served, &state.provider_registry),
+        prompt: request.prompt,
+        width: request.width,
+        height: request.height,
+        seed,
+        sampling,
+        edit,
+    };
+    let made = tokio::select! {
+        biased;
+        () = async { match disconnect { Some(Extension(signal)) => signal.disconnected().await, None => std::future::pending().await } } => {
+            return generation_cancelled(access.caller);
+        }
+        made = torch_client.generate_image(&image) => made,
+    };
+    match made {
         Ok(result) => {
             access.caller.record(|record| record.report_images(1));
             super::openai_gateway_images::success(&result)
@@ -2368,6 +2379,16 @@ pub(super) async fn find_selected_served_model(
             .router_profiles
             .retain(|item| item.profile_id.as_str() == profile);
     }
+    // A model that is being unloaded still is there for the requests it has.
+    access.caller.record(|record| {
+        for model in &mut snapshot.served_models {
+            if model.load_state == ServedModelLoadState::Unloading
+                && state.request_scheduler.has_let_on(record.slot(), model)
+            {
+                model.load_state = ServedModelLoadState::Loaded;
+            }
+        }
+    });
     let policy = state.api.access_policy()?;
     let denied = |model_id: &str| {
         access
@@ -2428,6 +2449,9 @@ pub(super) async fn find_selected_served_model(
             if let OpenAiServedModelLookup::Found(model) = &found {
                 access.caller.record(|record| {
                     let scheduler = &state.request_scheduler;
+                    if scheduler.has_let_on(record.slot(), model) {
+                        return;
+                    }
                     goes = !scheduler.runs_on(record.slot(), access.caller, model);
                     // An unload that began since the list was read may have
                     // looked for requests before this one was counted.

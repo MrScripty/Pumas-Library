@@ -438,6 +438,12 @@ impl RequestScheduler {
             .cloned()
     }
 
+    /// Whether the request was let onto this model already. An unload by the owner
+    /// waits for it then, also before it is sent.
+    pub(crate) fn has_let_on(&self, slot: &Slot, model: &ServedModelStatus) -> bool {
+        slot.counts_for(&key_of(model))
+    }
+
     /// The request runs on this served model. Counted whether or not scheduling
     /// is on, so that it is right when it is turned on. False when nothing new may
     /// run on the model: it is being unloaded, or makes way for another one.
@@ -953,7 +959,7 @@ impl RequestScheduler {
         seconds: Option<u32>,
     ) -> Result<ModelLease, Refusal> {
         let time = seconds.map(|seconds| u64::from(seconds) * 1000);
-        let loaded = rules.is_loaded(&key);
+        let loaded = rules.is_loaded(&key) && rules.takes_requests(&key);
         let leased = (core.rules).lease(self.now(), caller, key, time, loaded);
         // One that is renewed can end sooner than before.
         self.0.changed.notify_one();

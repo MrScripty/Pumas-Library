@@ -522,9 +522,9 @@ class ModelManager:
         return [slot.model_name for slot in self.slots.values() if slot.state == SlotState.READY]
 
     def _active_slot_count(self) -> int:
-        return sum(
-            1 for slot in self.slots.values() if slot.state in (SlotState.READY, SlotState.LOADING)
-        )
+        # One that waits to be unloaded holds its model, and may keep it.
+        active = (SlotState.READY, SlotState.LOADING, SlotState.UNLOADING)
+        return sum(1 for slot in self.slots.values() if slot.state in active)
 
     async def _mark_slot_error(self, slot_id: str) -> None:
         async with self._registry_lock:

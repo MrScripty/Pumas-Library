@@ -393,7 +393,16 @@ async fn a_router_that_does_not_let_go_of_its_only_model_ends() {
             router.unload_by_owner(false).await
         } else {
             let unload = router.unload_by_owner(false);
-            router.both(unload, async || router.says(says)).await
+            let shown = async || {
+                // Nothing runs on it, and the owner still need not wait.
+                let status = router.state.api.get_serving_status().await.unwrap();
+                let [unload] = &status.snapshot.unloads[..] else {
+                    panic!("{:?}", status.snapshot.unloads);
+                };
+                assert_eq!((unload.waits_for, unload.forced), (0, false));
+                router.says(says);
+            };
+            router.both(unload, shown).await
         };
         assert!(told.unloaded && told.error.is_none(), "{says}: {told:?}");
         assert!(!router.runs(), "{says}");
@@ -411,6 +420,22 @@ async fn a_router_with_another_model_ends_only_by_force() {
     assert!(!told.unloaded && told.error.is_some(), "{told:?}");
     assert_eq!(told.force_also_stops, [OTHER]);
     assert!(router.runs());
+    // Also for a window that did not wait for the answer.
+    let shown = router
+        .state
+        .api
+        .get_serving_status()
+        .await
+        .unwrap()
+        .snapshot;
+    let [failed] = &shown.failed_unloads[..] else {
+        panic!("{:?}", shown.failed_unloads);
+    };
+    assert_eq!(
+        (&failed.model_id[..], Some(&failed.reason)),
+        (MODEL, told.error.as_ref())
+    );
+    assert_eq!(failed.force_also_stops, [OTHER]);
     router.keeps(Some(ServedModelLoadState::Loaded)).await;
     let told = router.unload_by_owner(true).await;
     assert!(told.unloaded && told.error.is_none(), "{told:?}");

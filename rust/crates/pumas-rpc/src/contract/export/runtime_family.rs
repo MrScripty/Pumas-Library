@@ -34,12 +34,13 @@ use pumas_library::access::{
 };
 use pumas_library::launcher::{LauncherUpdater, UpdateCheckResult};
 use pumas_library::models::{
-    CommitInfo, DiskSpaceResponse, LaunchResponse, ModelServeError, ModelServeErrorCode,
-    ModelServeValidationResponse, ModelServingConfig, ParserChoiceSource, ParserUnavailableReason,
-    ReleaseSize, RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeManagementMode, RuntimePort,
-    RuntimeProfileConfig, RuntimeProfileId, RuntimeProfileMutationResponse, RuntimeProviderId,
-    RuntimeProviderMode, ServeModelRequest, ServeModelResponse, ServedModelStatus,
-    ServedOutputParsing, ServingStatusSnapshot, UnloadInProgress, UnserveModelResponse,
+    CommitInfo, DiskSpaceResponse, FailedUnload, LaunchResponse, ModelServeError,
+    ModelServeErrorCode, ModelServeValidationResponse, ModelServingConfig, ParserChoiceSource,
+    ParserUnavailableReason, ReleaseSize, RuntimeDeviceMode, RuntimeEndpointUrl,
+    RuntimeManagementMode, RuntimePort, RuntimeProfileConfig, RuntimeProfileId,
+    RuntimeProfileMutationResponse, RuntimeProviderId, RuntimeProviderMode, ServeModelRequest,
+    ServeModelResponse, ServedModelStatus, ServedOutputParsing, ServingStatusSnapshot,
+    UnloadInProgress, UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
 use pumas_library::remote_providers::pricing::PriceOrigin;
@@ -378,6 +379,13 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         waits_for: 1,
         also_stops: vec!["llm/example/other".into()],
         forced: false,
+    }];
+    serving.failed_unloads = vec![FailedUnload {
+        model_id: "llm/example/stayed".into(),
+        profile_id: profile_id.clone(),
+        failed_at: "2026-12-31T00:00:00Z".into(),
+        reason: "the runtime does not react".into(),
+        force_also_stops: vec!["llm/example/other".into()],
     }];
     let served: ServedModelStatus = serving
         .served_models

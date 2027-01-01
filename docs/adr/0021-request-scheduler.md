@@ -187,11 +187,16 @@ calls and for what the runtime says it does for others. The serving status shows
 under `unloads`, with the number it waits for. There is no time limit, because only
 the owner knows whether an answer is worth the wait. With `force`, at once or later
 while it waits, the running requests are ended: each gets an error that says so.
+Meanwhile the scheduler counts the model as in use, so other models are still loaded
+where there is room, and one that needs its memory waits for it.
 
 If a runtime that Pumas started then does not let go of the model, Pumas ends its
 process. When other models run in it, that takes `force`, and the answer to an
 unload without it names them (`force_also_stops`). Pumas never ends a server it did
-not start; there the owner is told why the model stayed. Two who unload the same
+not start; there the owner is told why the model stayed. Until the model is loaded
+or unloaded anew, the serving status keeps that reason (`failed_unloads`), for a
+window that did not wait for the answer. A forced unload does not wait for a load on
+the same runtime either: it is ended with the runtime. Two who unload the same
 model get the same answer, and one of them can force it for both. With loading on
 demand, a request that came during the unload waits for its end and then has the
 model loaded again, as after any other unload.

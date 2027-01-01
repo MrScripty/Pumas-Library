@@ -344,7 +344,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   loaded in its place. An unload now ends when the router says that the model is
   gone, and until then no request goes to it. If the router keeps the model for
   more than 15 seconds, or does not answer, the model stays on the list and you are
-  told why. That also holds when the program that asked for the unload hangs up.
+  told which of the two it was. That also holds when the program that asked for the
+  unload hangs up.
 - A model whose load failed in a llama.cpp router that Pumas runs, such as for lack
   of memory, can be started again. It was refused with "model already has a loaded
   or unresolved serving operation on this profile" until the profile was restarted.

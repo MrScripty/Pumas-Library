@@ -582,8 +582,10 @@ async fn until_unloaded(
             if ended() == Some(true) {
                 return AfterUnload::RouterEnded;
             }
-            // One question that gets no answer does not take all the time.
-            let answer_by = deadline.min(tokio::time::Instant::now() + Duration::from_secs(3));
+            // One question that gets no answer does not take all the time. It may
+            // pass the deadline, which then ends it: that says nothing about the
+            // router, so what it said before still counts.
+            let answer_by = tokio::time::Instant::now() + Duration::from_secs(3);
             let state = client.router_model_state(endpoint, model_id, false, answer_by);
             last = match state.await {
                 Ok(Some(LlamaModelState::Unloaded)) => return AfterUnload::Unloaded,

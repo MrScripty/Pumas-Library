@@ -1149,3 +1149,36 @@ async fn an_external_router_needs_no_installed_llama_cpp_and_keeps_the_routes_na
     let _ = stop.send(());
     server.await.unwrap();
 }
+
+/// Time that runs out while the router is being asked is not an answer of the
+/// router: what it said before still counts.
+#[tokio::test]
+async fn an_unload_keeps_the_routers_last_answer_when_time_runs_out() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let app = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(move || {
+            let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if !first {
+                    std::future::pending::<()>().await;
+                }
+                axum::Json(serde_json::json!({"data": [
+                    {"id": "model", "status": {"value": "loaded"}}
+                ]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = crate::provider_clients::LlamaCppRouterClient::new(reqwest::Client::new());
+    // Less than one question may take, so that only this ends the second one.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let after = until_unloaded(&client, &endpoint, "model", deadline, || Some(false)).await;
+    server.abort();
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(after, AfterUnload::Stays);
+}

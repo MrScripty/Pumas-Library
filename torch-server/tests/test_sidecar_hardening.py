@@ -342,6 +342,7 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.max_tokens, 1_000_000)
 
 
+@unittest.skipUnless(hasattr(fastapi, "__version__"), "requires FastAPI")
 class TokenAuthTests(unittest.IsolatedAsyncioTestCase):
     async def status(self, path, headers, **scope):
         """What the guarded app answers; 200 when the request reaches it."""
@@ -374,7 +375,6 @@ class TokenAuthTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_the_routed_path_counts(self):
         self.assertEqual(await self.status("/api/slots", {}, raw_path=b"/health"), 401)
 
-    @unittest.skipUnless(hasattr(fastapi, "__version__"), "requires FastAPI")
     async def test_a_guarded_route_sees_its_caller_leave(self):
         with patch.dict(os.environ, {validation.API_TOKEN_ENV: "launch-token"}):
             app = serve.create_app()

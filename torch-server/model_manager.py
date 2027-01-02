@@ -263,6 +263,9 @@ class ModelManager:
             if abandoned is not None:
                 abandoned.model = None
                 abandoned.tokenizer = None
+                if abandoned.device.type == "cuda":
+                    # No unload follows that would give the memory back.
+                    torch.cuda.empty_cache()
             await self._mark_slot_error(slot_id)
 
         cleanup_task = asyncio.create_task(cleanup())

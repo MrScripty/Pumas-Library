@@ -6,7 +6,7 @@ import { VersionListItem } from './VersionListItem';
 import type { TorchInstalledConfig, TorchVerifiedRuntime } from '../types/torch-install';
 import type { ListingRefreshFailure } from '../types/versions';
 import { getInstallActivityPresentation } from '../utils/installActivityPresentation';
-import { getInstallationDownloadPresentation } from '../utils/installationDownloadPresentation';
+import { getInstallationDownloadAmount, getInstallationDownloadPresentation } from '../utils/installationDownloadPresentation';
 
 interface InstallDialogContentProps {
   appId?: string;
@@ -86,9 +86,10 @@ export function InstallDialogContent({
   onInspectTorchProbe,
   onReportRemoveError,
 }: InstallDialogContentProps) {
-  const activity = getInstallActivityPresentation({ appId, installingTag: installingVersion, progress });
+  const activity = getInstallActivityPresentation({ installingTag: installingVersion, progress });
   const torchTag = installingVersion ?? progress?.tag;
   const downloadPresentation = getInstallationDownloadPresentation(appId, progress);
+  const downloadAmount = getInstallationDownloadAmount(progress);
   return (
     <div className="flex-1 min-h-0 overflow-y-auto py-4 px-0">
       <AnimatePresence>
@@ -116,7 +117,7 @@ export function InstallDialogContent({
             </span>
             {appId === 'torch' && downloadPresentation && (
               <span className="pl-6 text-xs text-[hsl(var(--text-secondary))]">
-                Network download · {downloadPresentation.label}
+                Network download · {downloadPresentation.label}{downloadAmount && ` · ${downloadAmount}`}
               </span>
             )}
           </div>

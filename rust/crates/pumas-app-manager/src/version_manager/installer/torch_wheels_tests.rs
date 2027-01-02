@@ -49,6 +49,8 @@ enum Reply {
     Stalled(usize),
     /// Refuse any range with 416 Range Not Satisfiable.
     NotSatisfiable,
+    /// Send the whole body in this many pieces, pausing before each.
+    Paced(usize, Duration),
 }
 
 /// One install selection, as `torch.rs` derives it from release, build,
@@ -93,6 +95,17 @@ async fn serve_wheel(body: Vec<u8>, script: Vec<Reply>) -> WheelOrigin {
 }
 
 async fn serve_named(path: &str, body: Vec<u8>, script: Vec<Reply>) -> WheelOrigin {
+    serve_sized(path, body, script, true).await
+}
+
+/// `names_size`: whether a `HEAD` request learns the wheel's size. `HEAD`
+/// requests are neither scripted nor recorded; they move no wheel bytes.
+async fn serve_sized(
+    path: &str,
+    body: Vec<u8>,
+    script: Vec<Reply>,
+    names_size: bool,
+) -> WheelOrigin {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/{path}", listener.local_addr().unwrap());
     let served = Arc::new(StdMutex::new(Vec::new()));
@@ -112,6 +125,20 @@ async fn serve_named(path: &str, body: Vec<u8>, script: Vec<Reply>) -> WheelOrig
                 }
             }
             let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            if !head.contains("\r\n\r\n") {
+                // A dropped connection asked for nothing.
+                continue;
+            }
+            if head.starts_with("head ") {
+                let status = if names_size {
+                    format!("200 OK\r\nContent-Length: {}", body.len())
+                } else {
+                    "405 Method Not Allowed".to_owned()
+                };
+                let reply = format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n");
+                let _ = stream.write_all(reply.as_bytes()).await;
+                continue;
+            }
             let range_start = head
                 .lines()
                 .find_map(|line| line.strip_prefix("range: bytes="))
@@ -155,6 +182,14 @@ async fn serve_named(path: &str, body: Vec<u8>, script: Vec<Reply>) -> WheelOrig
                 body_bytes: payload.len(),
             });
             let _ = stream.write_all(status.as_bytes()).await;
+            if let Reply::Paced(pieces, pause) = reply {
+                for piece in payload.chunks(payload.len().div_ceil(pieces)) {
+                    tokio::time::sleep(pause).await;
+                    let _ = stream.write_all(piece).await;
+                    let _ = stream.flush().await;
+                }
+                continue;
+            }
             let _ = stream.write_all(payload).await;
             let _ = stream.flush().await;
             if matches!(reply, Reply::Stalled(_)) {
@@ -481,6 +516,7 @@ async fn use_left_by_an_interrupted_install_is_released_and_its_inputs_reused() 
                     cancel_flag: Arc::new(AtomicBool::new(false)),
                     shutdown_flag: Arc::new(AtomicBool::new(false)),
                     progress: crashed.acquisition.progress.clone(),
+                    set: Arc::new(StdMutex::new(WheelSetProgress::new(vec![None], false))),
                     log_path: root.path().join("install.log"),
                     cancelled_grant: None,
                     last_report: None,
@@ -929,4 +965,200 @@ async fn a_new_resolution_supersedes_its_unfinished_set_but_not_other_selections
     assert_eq!(other.served().last().unwrap().range_start, Some(2048));
     resumed.finish(WheelUse::Consumed).await.unwrap();
     owner.close().await;
+}
+
+/// What the tracker shows, sampled while an install runs.
+async fn sample_progress(
+    progress: Arc<RwLock<InstallationProgressTracker>>,
+    done: Arc<AtomicBool>,
+) -> Vec<pumas_library::models::InstallationProgress> {
+    let mut samples = Vec::new();
+    while !done.load(Ordering::SeqCst) {
+        samples.extend(progress.read().await.get_current_state());
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    samples
+}
+
+/// Download a lead wheel, then the two wheels that complete the install, the
+/// way a Torch install does, and return every state the tracker showed.
+async fn download_in_two_sets(
+    names_size: bool,
+) -> (Vec<pumas_library::models::InstallationProgress>, u64, u64) {
+    let root = tempfile::TempDir::new().unwrap();
+    let owner = Owner::open(root.path(), 1);
+    let progress = owner.acquisition.progress.clone();
+    let paced = || vec![Reply::Paced(8, Duration::from_millis(100))];
+    let lead_body = vec![1_u8; 400_000];
+    let bodies = [vec![2_u8; 300_000], vec![3_u8; 900_000]];
+    let lead_origin = serve_sized(
+        "torch-1-py3-none-any.whl",
+        lead_body.clone(),
+        paced(),
+        names_size,
+    )
+    .await;
+    let mut origins = Vec::new();
+    for (index, body) in bodies.iter().enumerate() {
+        let path = format!("dep{index}-1-py3-none-any.whl");
+        origins.push(serve_sized(&path, body.clone(), paced(), names_size).await);
+    }
+    progress
+        .write()
+        .await
+        .start_installation("v2.10.0", None, None, None);
+    let done = Arc::new(AtomicBool::new(false));
+    let sampler = tokio::spawn(sample_progress(progress.clone(), done.clone()));
+
+    progress
+        .write()
+        .await
+        .start_step(PythonInstallStep::LeadWheel, "Downloading Torch");
+    let lead = owner
+        .acquisition
+        .hold(SELECTION, vec![locked(&lead_origin, &lead_body)], false)
+        .await
+        .unwrap()
+        .unwrap();
+    progress
+        .write()
+        .await
+        .start_step(PythonInstallStep::Resolve, "Resolving");
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    progress
+        .write()
+        .await
+        .start_step(PythonInstallStep::Wheels, "Downloading the rest");
+    let wheels = origins
+        .iter()
+        .zip(&bodies)
+        .enumerate()
+        .map(|(index, (origin, body))| {
+            LockedWheel::new(&format!("dep{index}"), &origin.url, &sha256_hex(body)).unwrap()
+        })
+        .collect();
+    let rest = owner
+        .acquisition
+        .hold(&format!("{SELECTION}|rest"), wheels, true)
+        .await
+        .unwrap()
+        .unwrap();
+    progress
+        .write()
+        .await
+        .start_step(PythonInstallStep::Install, "Installing");
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    done.store(true, Ordering::SeqCst);
+    let samples = sampler.await.unwrap();
+    rest.finish(WheelUse::Consumed).await.unwrap();
+    lead.finish(WheelUse::Consumed).await.unwrap();
+    owner.close().await;
+    (samples, 400_000, 1_600_000)
+}
+
+fn at<'a>(
+    samples: &'a [pumas_library::models::InstallationProgress],
+    item: &str,
+) -> Vec<&'a pumas_library::models::InstallationProgress> {
+    samples
+        .iter()
+        .filter(|sample| sample.current_item.as_deref() == Some(item))
+        .collect()
+}
+
+#[tokio::test]
+async fn overall_progress_follows_the_downloaded_bytes_of_every_wheel() {
+    let (samples, lead, total) = download_in_two_sets(true).await;
+    let overall: Vec<f32> = samples.iter().filter_map(|s| s.overall_progress).collect();
+    assert!(overall.is_sorted(), "progress went back: {overall:?}");
+    assert!(overall.iter().all(|percent| *percent < 100.0));
+    let bytes: Vec<u64> = samples.iter().filter_map(|s| s.downloaded_bytes).collect();
+    assert!(bytes.is_sorted(), "the byte count went back: {bytes:?}");
+
+    // The other wheels are not chosen yet, so their sizes are unknown.
+    let leading = at(&samples, "Downloading Torch");
+    assert!(leading
+        .iter()
+        .all(|s| s.total_size.is_none() && s.eta_seconds.is_none()));
+    let between = |samples: &[&pumas_library::models::InstallationProgress], low, high| {
+        samples
+            .iter()
+            .filter_map(|s| s.overall_progress)
+            .any(|percent| percent > low && percent < high)
+    };
+    assert!(between(&leading, 3.5, 24.5), "{overall:?}");
+
+    let rest = at(&samples, "Downloading the rest");
+    assert!(between(&rest, 31.0, 74.0), "{overall:?}");
+    let measured: Vec<_> = rest.iter().filter(|s| s.total_size.is_some()).collect();
+    assert!(measured.iter().all(|s| s.total_size == Some(total)));
+    assert!(measured
+        .iter()
+        .any(|s| s.eta_seconds.is_some_and(|eta| eta > 0.0 && eta < 60.0)));
+    // It does not blink between two wheels.
+    assert!(measured
+        .iter()
+        .all(|s| s.eta_seconds.is_some() == (s.downloaded_bytes < Some(total))));
+    assert!(measured.iter().all(|s| s.downloaded_bytes >= Some(lead)));
+
+    let installing = samples.last().unwrap();
+    assert_eq!(installing.overall_progress, Some(75.0));
+    assert_eq!(installing.downloaded_bytes, Some(total));
+    assert_eq!(installing.total_size, Some(total));
+    assert_eq!(installing.eta_seconds, None);
+}
+
+#[tokio::test]
+async fn a_size_no_server_names_stays_unknown_until_the_wheels_are_here() {
+    let (samples, _, total) = download_in_two_sets(false).await;
+    let overall: Vec<f32> = samples.iter().filter_map(|s| s.overall_progress).collect();
+    assert!(overall.is_sorted(), "progress went back: {overall:?}");
+    for sample in &samples {
+        if sample.total_size.is_some() {
+            // Only the received wheels themselves can have told it.
+            assert_eq!(sample.total_size, Some(total));
+            assert_eq!(sample.downloaded_bytes, Some(total));
+        }
+        assert_eq!(sample.eta_seconds, None);
+    }
+    // One of the two wheels is done: half of what is known.
+    assert!(at(&samples, "Downloading the rest")
+        .iter()
+        .any(|s| s.stage_progress == Some(50.0) && s.total_size.is_none()));
+}
+
+/// A size the package index named is used without asking the server again.
+#[tokio::test]
+async fn a_size_from_the_index_needs_no_server() {
+    let root = tempfile::TempDir::new().unwrap();
+    let owner = Owner::open(root.path(), 1);
+    let unreachable = "http://127.0.0.1:9/a-1-py3-none-any.whl";
+    let wheel = LockedWheel::new("a", unreachable, &"a".repeat(64)).unwrap();
+    let wheels = [wheel.clone().with_size(Some(7)), wheel];
+    assert_eq!(
+        owner.acquisition.wheel_sizes(&wheels).await,
+        [Some(7), None]
+    );
+    owner.close().await;
+}
+
+#[test]
+fn a_time_left_counts_only_the_bytes_that_arrived() {
+    let mut set = WheelSetProgress::new(vec![Some(1_000), Some(1_000)], true);
+    // 900 bytes came from an earlier attempt; 50 arrive now.
+    set.body_started(900);
+    set.receiving_since = Instant::now().checked_sub(Duration::from_secs(10));
+    set.received(950);
+    let transfer = set.transfer(None, true);
+    assert_eq!(
+        (transfer.set_bytes, transfer.total_bytes),
+        (950, Some(2_000))
+    );
+    // 1,050 bytes left at 5 bytes per second.
+    let eta = transfer.eta_seconds.unwrap();
+    assert!((205.0..=215.0).contains(&eta), "{eta}");
+    // A server that understates a size is not believed.
+    set.received(3_000);
+    let transfer = set.transfer(None, true);
+    assert_eq!((transfer.total_bytes, transfer.eta_seconds), (None, None));
 }

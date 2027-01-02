@@ -19,6 +19,7 @@ mod auth;
 mod bundles;
 pub(crate) mod cache_bound;
 mod companion_backfill;
+mod companion_history;
 mod companions;
 mod download;
 pub(crate) use download::DownloadPlace;

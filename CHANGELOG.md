@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- When Pumas was killed while it forgot a drive, a model that stays could refuse
+  changes without the volumes report saying so. The report now names it, and its
+  details say what to do.
+  ([#510](https://github.com/MrScripty/Pumas-Library/issues/510))
+- A download that you pause just when it goes on by itself, because its drive is
+  back, stays paused.
+  ([#510](https://github.com/MrScripty/Pumas-Library/issues/510))
+
 ## [0.10.0] - 2027-01-02
 
 ### Added

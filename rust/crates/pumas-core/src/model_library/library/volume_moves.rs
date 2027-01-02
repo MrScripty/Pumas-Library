@@ -1019,6 +1019,12 @@ impl ModelLibrary {
                 Some((volume.volume_id.clone(), refusal))
             })
             .collect();
+        let homes: HashMap<String, String> = self
+            .index
+            .homes()?
+            .into_iter()
+            .map(|home| (home.model_id, home.volume_id))
+            .collect();
         let mut placements = Vec::new();
         let mut referenced = HashSet::new();
         let mut local_models = 0_u32;
@@ -1027,8 +1033,10 @@ impl ModelLibrary {
             let links = placed_links(&model_dir);
             if links.is_empty() {
                 local_models += 1;
+                let home = homes.get(&record.id).map(String::as_str);
                 placements.extend(self.placement_without_links(
                     record.id,
+                    home,
                     &registered,
                     &resolutions,
                     &journals,
@@ -1283,10 +1291,12 @@ impl ModelLibrary {
     }
 
     /// What to say of a model whose files are all on the main drive, when a
-    /// move of it is not over.
+    /// move of it is not over, or when it still is at `home` on a volume that
+    /// takes no changes.
     fn placement_without_links(
         &self,
         model_id: String,
+        home: Option<&str>,
         registered: &[RegisteredVolume],
         resolutions: &[VolumeResolution],
         journals: &[MoveJournal],
@@ -1297,8 +1307,27 @@ impl ModelLibrary {
             // The move says so itself.
             return Ok(None);
         }
+        let home_refuses = home.and_then(|volume_id| refusals.get(volume_id));
         let Some(refusal) = self.volumes.unfinished_move_in(&model_id, journals) else {
-            return Ok(None);
+            // Forgetting the volume stopped between cutting the links of the
+            // model and taking it from its home.
+            return Ok(home_refuses.map(|refusal| ModelPlacement {
+                reason: Some(format!(
+                    "its files are here, but it still belongs to {}. Forgetting that drive may \
+                     have stopped part way. Forget it again, or connect it",
+                    registered
+                        .iter()
+                        .find(|volume| Some(volume.volume_id.as_str()) == home)
+                        .map_or("another volume", |volume| volume.label.as_str())
+                )),
+                model_id,
+                volume_id: PRIMARY_VOLUME_ID.to_string(),
+                state: ModelPlacementState::Online,
+                placed_files: 0,
+                payload_bytes: 0,
+                changes_refused: Some(refusal.clone()),
+                deletion_refused: Some(refusal.clone()),
+            }));
         };
         // Stopped before the first link was made.
         let switching = journals
@@ -1307,10 +1336,7 @@ impl ModelLibrary {
         let deletion_refused = match switching {
             Some(_) => Some(refusal.clone()),
             // Its former copy is removed with it.
-            None => self
-                .index
-                .home_of(&model_id)?
-                .and_then(|home| refusals.get(&home.volume_id).cloned()),
+            None => home_refuses.cloned(),
         };
         Ok(Some(ModelPlacement {
             model_id,

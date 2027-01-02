@@ -7711,6 +7711,22 @@ impl HuggingFaceClient {
 
     /// [`Self::resume_download`], without waiting for a volume.
     pub(super) async fn try_resume_download(&self, download_id: &str) -> Result<bool> {
+        self.try_resume(download_id, super::user_resume::ResumedBy::Person)
+            .await
+    }
+
+    /// [`Self::try_resume_download`] for work that nobody asked for. A pause by
+    /// a person wins, also one that comes while this is under way.
+    pub(super) async fn try_resume_by_itself(&self, download_id: &str) -> Result<bool> {
+        self.try_resume(download_id, super::user_resume::ResumedBy::Itself)
+            .await
+    }
+
+    async fn try_resume(
+        &self,
+        download_id: &str,
+        by: super::user_resume::ResumedBy,
+    ) -> Result<bool> {
         // One wait budget for the whole request, retry included.
         let deadline = self.user_resume_deadline();
         let stands = super::user_resume::RefusalStands::default();
@@ -7725,6 +7741,7 @@ impl HuggingFaceClient {
                         &download_id,
                         None,
                         Some((deadline, &stands)),
+                        by,
                     )
                     .await
             })
@@ -7857,7 +7874,13 @@ impl HuggingFaceClient {
         let expected_ref = expected_ref.clone();
         self.run_download_invocation(move |context| async move {
             client
-                .resume_download_admitted(&context, &download_id, Some(&expected_ref), None)
+                .resume_download_admitted(
+                    &context,
+                    &download_id,
+                    Some(&expected_ref),
+                    None,
+                    super::user_resume::ResumedBy::Itself,
+                )
                 .await
         })
         .await
@@ -7871,6 +7894,7 @@ impl HuggingFaceClient {
         // When a user asked, when the wait for a busy root ends, and where
         // to note a refusal that a retry would not change.
         user_deadline: Option<(std::time::Instant, &super::user_resume::RefusalStands)>,
+        by: super::user_resume::ResumedBy,
     ) -> Result<bool> {
         // Other library work, or the download's own transfer, import or
         // completion settlement, can hold the library root. A user's resume
@@ -7994,6 +8018,7 @@ impl HuggingFaceClient {
                         });
                     if matches!(state.status, DownloadStatus::Paused | DownloadStatus::Error)
                         && same_recovery
+                        && by.may_resume(state)
                         && !self.download_tasks.contains(download_id)
                     {
                         let prepared = prepared_download.prepare_owned(
@@ -8114,7 +8139,7 @@ impl HuggingFaceClient {
             resting = Some(DownloadDestination::resting(&opened)?);
             prepared_download.destination = DownloadDestination::Managed(opened);
         }
-        let installed = {
+        let started = {
             let mut downloads = self.downloads.write().await;
             let Some(state) = downloads.get_mut(download_id) else {
                 return Ok(false);
@@ -8134,6 +8159,9 @@ impl HuggingFaceClient {
             if matches!(state.status, DownloadStatus::Paused | DownloadStatus::Error)
                 && !state.ambient_authority_blocked
                 && interrupted_ref.is_none_or(|expected| interrupted_state_matches(state, expected))
+                // Here, where a pause takes its turn: one that came since this
+                // download was chosen is seen, and a later one finds its worker.
+                && by.may_resume(state)
                 && same_context
                 && !self.download_tasks.contains(download_id)
             {
@@ -8166,22 +8194,24 @@ impl HuggingFaceClient {
                             state.dest_dir = resting.display_path().to_path_buf();
                             state.destination = Some(resting);
                         }
-                        Some(installed)
+                        // While a pause waits for its turn: it only stops a
+                        // download that runs.
+                        installed.start();
+                        true
                     }
                     Err(rejected) => {
                         drop(rejected);
-                        None
+                        false
                     }
                 }
             } else {
-                None
+                false
             }
         };
-        let Some(installed) = installed else {
+        if !started {
             self.download_tasks.rescue_abandoned();
             return Ok(false);
-        };
-        installed.start();
+        }
         #[cfg(test)]
         self.download_tasks
             .observe_ambient_admission("resume-started", download_id);

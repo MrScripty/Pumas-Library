@@ -67,14 +67,18 @@ Hugging Face Hub, which Pumas keeps runtimes from fetching.
 Both routes take these fields; `null` is the same as leaving one out:
 
 - `model`, `max_tokens` (chat also `max_completion_tokens`), `stop` (one text or
-  a list), `stream` and `stream_options.include_usage`;
+  a list; a special token such as `<|im_end|>` stands alone), `stream` and
+  `stream_options.include_usage`;
 - `temperature`, `top_p`, `top_k`, `min_p`, `repetition_penalty`,
   `presence_penalty`, `frequency_penalty` and `seed`. An omitted one takes the
   model's generation config, then OpenAI's default. `temperature` 0 always
-  takes the most likely token;
+  takes the most likely token, and so does a model whose generation config turns
+  sampling off, until the request sets a sampling field;
 - chat: `messages` with the roles `system`, `user` and `assistant`, whose
   content is a text or a list of text parts; `reasoning_effort` and
-  `chat_template_kwargs`, when the chat template reads what they set;
+  `chat_template_kwargs`, when the chat template reads what they set.
+  `reasoning_effort` sets `enable_thinking` and `reasoning_effort`, whichever
+  the template reads;
 - completions: one `prompt`, as text.
 
 Every other field is refused with its name and the reason, `tools`,

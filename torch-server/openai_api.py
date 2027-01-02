@@ -145,6 +145,14 @@ class TextPart(ClosedRequestModel):
 
 
 class ChatMessage(ClosedRequestModel):
+    @model_validator(mode="before")
+    @classmethod
+    def drop_what_is_not_stated(cls, message: Any) -> Any:
+        # OpenAI's clients repeat an answer with its empty fields as null.
+        if not isinstance(message, dict):
+            return message
+        return {name: value for name, value in message.items() if value is not None}
+
     role: Literal["system", "user", "assistant"]
     content: str | list[TextPart]
     # Read by the chat templates that know them.

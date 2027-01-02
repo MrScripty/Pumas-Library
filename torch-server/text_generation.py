@@ -176,15 +176,16 @@ def require_runnable(loaded: Any) -> None:
     one, needs compiled kernels from the Hugging Face Hub, which Pumas keeps
     runtimes from fetching; every request to it would fail.
     """
+    needs = None
     try:
         with torch.no_grad():
             loaded.model(input_ids=torch.zeros((1, 1), dtype=torch.long, device=loaded.device))
     except ImportError as error:
         logger.warning("The model needs code that this runtime lacks", exc_info=True)
         needs = error.name or "compiled code that is not part of it"
-        raise ModelLoadRefusal(
-            f"The Torch runtime cannot run this model: it needs {needs}"
-        ) from None
+    # Raised here, the refusal does not carry the error, whose frames hold the model.
+    if needs is not None:
+        raise ModelLoadRefusal(f"The Torch runtime cannot run this model: it needs {needs}")
 
 
 # --- One generation ---
@@ -207,10 +208,11 @@ def generate_text(
     inputs = _inputs(loaded, request).to(loaded.device)
     prompt_tokens = inputs["input_ids"].shape[-1]
     max_tokens = _output_limit(model, prompt_tokens, request.max_tokens)
-    ends = _end_tokens(model, tokenizer)
+    stop_texts, stop_tokens = _stops(tokenizer, request.stop)
+    ends = _end_tokens(model, tokenizer) | stop_tokens
     answer = _Answer(
-        _Detokenizer(tokenizer, inputs["input_ids"][0][-_DECODE_CONTEXT_TOKENS:].tolist()),
-        request.stop,
+        _Detokenizer(tokenizer, inputs["input_ids"][0].tolist()),
+        stop_texts,
         ends,
         cancel,
         emit,
@@ -269,6 +271,13 @@ def _inputs(loaded: Any, request: TextRequest):
             raise RequestRefused(
                 "invalid_request", f"The model's chat template refuses these messages: {error}"
             ) from None
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            # A value of a kind the template does not work with.
+            raise RequestRefused(
+                "invalid_request",
+                "The model's chat template cannot use these messages or chat_template_kwargs: "
+                f"{error}",
+            ) from None
     if inputs["input_ids"].shape[-1] == 0:
         raise RequestRefused("invalid_request", "The prompt is empty: it gives no tokens")
     return inputs
@@ -299,10 +308,12 @@ def _chat_variables(facts: TextFacts, request: TextRequest) -> dict[str, Any]:
     effort = request.reasoning_effort
     if effort is None:
         return variables
-    if "reasoning_effort" in known:
-        variables.setdefault("reasoning_effort", effort)
-    elif "enable_thinking" in known and effort == "none":
-        variables.setdefault("enable_thinking", False)
+    if "enable_thinking" in known and effort == "none":
+        asked = {"enable_thinking": False}
+    elif "reasoning_effort" in known:
+        asked = {"reasoning_effort": effort}
+        if "enable_thinking" in known:
+            asked["enable_thinking"] = True
     elif "enable_thinking" in known:
         raise RequestRefused(
             "invalid_request",
@@ -313,6 +324,13 @@ def _chat_variables(facts: TextFacts, request: TextRequest) -> dict[str, Any]:
         raise RequestRefused(
             "invalid_request", "reasoning_effort: this model's chat template does not read it"
         )
+    for name, value in asked.items():
+        if variables.setdefault(name, value) != value:
+            raise RequestRefused(
+                "invalid_request",
+                f"reasoning_effort '{effort}' and chat_template_kwargs.{name} disagree; "
+                "send one of them",
+            )
     return variables
 
 
@@ -353,6 +371,28 @@ def _end_tokens(model: Any, tokenizer: Any) -> set[int]:
     )
 
 
+def _stops(tokenizer: Any, stop: tuple[str, ...]) -> tuple[tuple[str, ...], set[int]]:
+    """The stop sequences to find in the text, and those that are single tokens.
+
+    An answer's text leaves special tokens out, so one of those can only be
+    found as a token.
+    """
+    if not stop:
+        return (), set()
+    added = getattr(tokenizer, "added_tokens_decoder", None) or {}
+    special = {token.content: number for number, token in added.items() if token.special}
+    texts = tuple(text for text in stop if text not in special)
+    for text in texts:
+        for name in special:
+            if name in text:
+                raise RequestRefused(
+                    "invalid_request",
+                    f"stop: {text!r} holds the special token {name} beside other text, and an "
+                    f"answer's text leaves special tokens out; send {name!r} alone",
+                )
+    return texts, {special[text] for text in stop if text in special}
+
+
 def _finish_reason(model: Any, answer: "_Answer", max_tokens: int) -> FinishReason:
     """An end token that is also the last one allowed is the model's own end,
     unless the model's config forces one there: then the limit ended the answer."""
@@ -376,6 +416,10 @@ def _sampling(model: Any, request: TextRequest) -> dict[str, Any]:
 
     options: dict[str, Any] = {"repetition_penalty": value("repetition_penalty", 1.0)}
     temperature = value("temperature", 1.0)
+    chosen = (request.temperature, request.top_p, request.top_k, request.min_p)
+    if getattr(config, "do_sample", None) is False and chosen == (None,) * 4:
+        # The model's own default is its likeliest token.
+        temperature = 0
     options["do_sample"] = temperature > 0
     if temperature > 0:
         options["temperature"] = float(temperature)
@@ -481,9 +525,16 @@ class _Detokenizer:
     in an incomplete character.
     """
 
-    def __init__(self, tokenizer: Any, context: list[int]):
+    def __init__(self, tokenizer: Any, prompt: list[int]):
         self._tokenizer = tokenizer
-        self._ids = list(context)
+        self._ids = prompt[-_DECODE_CONTEXT_TOKENS:]
+        # It must not begin inside a character, which has up to 4 bytes: some
+        # tokenizers then lose the whole run of bytes, the answer's too.
+        for begin in range(_DECODE_CONTEXT_TOKENS, _DECODE_CONTEXT_TOKENS + 4):
+            context = prompt[-begin:]
+            if not self._decode(context).startswith(_REPLACEMENT_CHARACTER):
+                self._ids = context
+                break
         self._start = 0
         self._read = len(self._ids)
 

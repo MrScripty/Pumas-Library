@@ -289,8 +289,8 @@ impl HuggingFaceClient {
                 return Ok(HistorySearch::Found(commit));
             }
             // Every commit back to the one that introduced a differing file
-            // has that file too. Only commits listed on this page are
-            // skipped; a longer stretch goes on from its end.
+            // has that file too. When that one is on an older page, so do all
+            // commits loaded so far, and the search goes on from the next page.
             let unchanged_since = changed_in
                 .into_iter()
                 .flatten()
@@ -304,7 +304,11 @@ impl HuggingFaceClient {
                         .waiting
                         .iter()
                         .position(|commit| commit.id == introduced)
-                        .unwrap_or(0)
+                        .unwrap_or(if commits.complete {
+                            0
+                        } else {
+                            commits.waiting.len() - 1
+                        })
                 })
                 .max()
                 .unwrap_or(0);

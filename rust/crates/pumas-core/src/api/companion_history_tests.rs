@@ -234,6 +234,88 @@ async fn the_search_through_the_history_is_bounded() {
     assert_eq!(history_requests(&hub).len(), 50);
 }
 
+/// The Hub lists commits in pages. Weights replaced on the second page rule out
+/// all of the first one with a single look.
+#[tokio::test]
+async fn a_long_stretch_of_unrelated_commits_is_skipped_across_pages() {
+    let hub = Hub::start().await;
+    let id = |index: usize| format!("{index:040x}");
+    let pages = [
+        vec![LATEST.to_string(), id(1), id(2), id(3)],
+        vec![id(4), COMMIT.to_string(), id(6)],
+    ];
+    for (page, commits) in pages.iter().enumerate() {
+        let path = format!("/api/models/acme/model/commits/{LATEST}?limit=1000&p={page}");
+        hub.headers
+            .lock()
+            .unwrap()
+            .insert(path.clone(), vec![("x-total-count".into(), "7".into())]);
+        let listed = commits
+            .iter()
+            .map(|id| json!({"id": id, "title": "commit", "date": "2026-01-01T00:00:00.000Z"}))
+            .collect::<Vec<_>>();
+        hub.route(path, 200, json!(listed).to_string());
+    }
+    hub.route(
+        "/api/models/acme/model/revision/main",
+        200,
+        json!({"modelId": "acme/model", "sha": LATEST}).to_string(),
+    );
+    let replaced: &[u8] = b"retrained";
+    hub.publish(
+        "acme/model",
+        LATEST,
+        &[],
+        &[("model.safetensors", replaced)],
+    );
+    hub.publish("acme/model", COMMIT, &[], &[("model.safetensors", WEIGHTS)]);
+    for commit in [LATEST, &id(4)] {
+        publish_weights(
+            &hub,
+            "acme/model",
+            commit,
+            &[("model.safetensors", replaced, &id(4))],
+        );
+    }
+    publish_weights(
+        &hub,
+        "acme/model",
+        COMMIT,
+        &[("model.safetensors", WEIGHTS, &id(6))],
+    );
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), Some(hub.base.clone())).await;
+    let client = api.primary().hf_client.clone().unwrap();
+    let target = CompanionBackfillTarget {
+        repo_id: "acme/model".into(),
+        recorded_revision: None,
+        whole_repository: true,
+        weights: vec![LocalWeight {
+            path: "model.safetensors".into(),
+            size: WEIGHTS.len() as u64,
+            sha256: Some(sha256_hex(WEIGHTS)),
+        }],
+        model_dir: PathBuf::from("/nonexistent"),
+        present: std::iter::once("model.safetensors".to_string()).collect(),
+    };
+
+    let CompanionPlanOutcome::Ready(plan) = client.plan_companion_backfill(&target).await.unwrap()
+    else {
+        panic!("the commit on the second page must be found");
+    };
+    assert_eq!(plan.revision.as_str(), COMMIT);
+    assert_eq!(
+        history_requests(&hub),
+        [
+            format!("{LATEST}?limit=1000&p=0"),
+            LATEST.into(),
+            format!("{LATEST}?limit=1000&p=1"),
+            id(4),
+            COMMIT.into(),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_rate_limit_ends_the_search_and_can_be_retried() {
     let hub = Hub::start().await;

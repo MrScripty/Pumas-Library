@@ -131,6 +131,10 @@ const SIDECAR_FILES: &[(&str, &str)] = &[
         include_str!("../../../../../torch-server/openai_api.py"),
     ),
     (
+        "text_generation.py",
+        include_str!("../../../../../torch-server/text_generation.py"),
+    ),
+    (
         "validation.py",
         include_str!("../../../../../torch-server/validation.py"),
     ),

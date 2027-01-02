@@ -46,7 +46,7 @@ assert serve.TORCH_CAPABILITIES == (
 )
 for name in (
     "serve", "control_api", "device_manager", "model_manager", "audio_api",
-    "audio_input", "audio_contract", "image_api", "openai_api", "diffusion", "validation",
+    "audio_input", "audio_contract", "image_api", "openai_api", "text_generation", "diffusion", "validation",
     "video_api", "video_generation", "image_generation", "diffusers_package",
 ):
     module = sys.modules[name]

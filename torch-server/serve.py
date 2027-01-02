@@ -2,7 +2,8 @@
 
 Starts a FastAPI server that provides:
   - /v1/*   a private, OpenAI-shaped text subset (models, chat and
-            completions); clients use the Pumas /v1 gateway, not this server
+            completions, whole or streamed); clients use the Pumas /v1
+            gateway, not this server
   - /api/*  Pumas control endpoints (load/unload/status/devices)
             plus the private image, speech and video provider operations
   - /health Health check endpoint
@@ -53,9 +54,9 @@ TORCH_CAPABILITIES = (
     "audio_transcription",
     "speech_generation",
 )
-# Text encoders need only Transformers and Jinja; installs that carry them
-# advertise embeddings and rerank (probed once at startup).
-TEXT_ENCODER_CAPABILITIES = ("text_embedding", "rerank")
+# Text models need only Transformers and Jinja; installs that carry them
+# advertise embeddings, rerank and generation (probed once at startup).
+TEXT_CAPABILITIES = ("text_embedding", "rerank", "text_generation")
 # The generic video adapter needs Diffusers; installs that carry it advertise
 # video generation. Encoding needs the host ffmpeg, checked per request.
 VIDEO_CAPABILITIES = ("video_generation",)
@@ -77,7 +78,7 @@ def torch_capabilities() -> tuple[str, ...]:
     video = _installed("diffusers")
     return (
         TORCH_CAPABILITIES
-        + (TEXT_ENCODER_CAPABILITIES if text else ())
+        + (TEXT_CAPABILITIES if text else ())
         + (VIDEO_CAPABILITIES if video else ())
     )
 

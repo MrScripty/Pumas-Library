@@ -6,12 +6,14 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import cached_property
 from typing import Any, Optional
 
 import torch
 
 from device_manager import DeviceManager
 from image_generation import DIFFUSERS_IMAGE
+from text_generation import TextFacts, require_runnable, text_facts
 from video_generation import DIFFUSERS_VIDEO
 
 logger = logging.getLogger(__name__)
@@ -58,6 +60,15 @@ class LoadedModel:
     device: torch.device
     model_type: Optional[str] = None
 
+    @property
+    def generates_text(self) -> bool:
+        return self.model_type not in NON_TEXT_MODEL_TYPES and self.tokenizer is not None
+
+    @cached_property
+    def text(self) -> TextFacts:
+        """What a text model declares about itself."""
+        return text_facts(self.model, self.tokenizer)
+
 
 @dataclass
 class ModelSlot:
@@ -83,7 +94,10 @@ class ModelSlot:
             "model_type": self.model_type,
         }
         # A loaded video slot reports the generation facts its package
-        # declares, and an image slot the inputs its pipelines take.
+        # declares, an image slot the inputs its pipelines take, and a text
+        # slot its context and what its chat template reads.
+        if self._loaded is not None and self._loaded.generates_text:
+            slot["text_generation"] = self._loaded.text.to_dict()
         model = getattr(self._loaded, "model", None)
         facts = getattr(model, "facts", None)
         if self.model_type == DIFFUSERS_VIDEO and facts is not None:
@@ -342,18 +356,20 @@ class ModelManager:
     async def text_lease(self, model_name: str):
         """Hold the slot's device lease for one text generation.
 
-        Queued work is refused rather than waited for, matching image_lease.
-        The caller keeps the lease until its generation worker has stopped.
+        Unlike the other leases this one waits its turn, as text engines let
+        requests do: one agent sends several at once. Cancel the caller to
+        stop waiting. The caller keeps the lease until its generation worker
+        has stopped.
         """
         slot = next((s for s in self.slots.values() if s.model_name == model_name), None)
         if slot is None or slot.state != SlotState.READY or slot._loaded is None:
             raise KeyError(model_name)
-        if slot.model_type in NON_TEXT_MODEL_TYPES or slot._loaded.tokenizer is None:
+        if not slot._loaded.generates_text:
             raise ValueError("Selected model does not support text generation")
-        lock = self._get_device_lock(slot.device)
-        if lock.locked():
-            raise SlotConflict("runtime_busy", "Text runtime is busy")
-        async with lock:
+        async with self._get_device_lock(slot.device):
+            # It may have been unloaded while this request waited.
+            if slot.state != SlotState.READY or slot._loaded is None:
+                raise KeyError(model_name)
             yield slot._loaded
 
     @asynccontextmanager
@@ -427,12 +443,17 @@ class ModelManager:
         from loaders import load_model
 
         model, tokenizer, detected_type = load_model(model_path, device, model_type, declarations)
-        return LoadedModel(
+        loaded = LoadedModel(
             model=model,
             tokenizer=tokenizer,
             device=device,
             model_type=detected_type,
         )
+        if loaded.generates_text:
+            require_runnable(loaded)
+            # Read the chat template here, not on the event loop.
+            _ = loaded.text
+        return loaded
 
     async def _load_model(
         self,

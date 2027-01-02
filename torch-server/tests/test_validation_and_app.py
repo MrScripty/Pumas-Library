@@ -1,5 +1,6 @@
 import asyncio
 import importlib
+import json
 import os
 import sys
 import tempfile
@@ -29,7 +30,7 @@ def _install_optional_dependency_stubs() -> None:
             pass
 
         class APIRouter:
-            def __init__(self):
+            def __init__(self, **_kwargs):
                 self.routes = []
 
             def get(self, path):
@@ -83,6 +84,12 @@ def _install_optional_dependency_stubs() -> None:
         fastapi_module.Request = Request
         responses_module.JSONResponse = JSONResponse
         responses_module.StreamingResponse = StreamingResponse
+        routing_module = types.ModuleType("fastapi.routing")
+        routing_module.APIRoute = object
+        exceptions_module = types.ModuleType("fastapi.exceptions")
+        exceptions_module.RequestValidationError = type("RequestValidationError", (Exception,), {})
+        sys.modules["fastapi.routing"] = routing_module
+        sys.modules["fastapi.exceptions"] = exceptions_module
         sys.modules["fastapi"] = fastapi_module
         sys.modules["fastapi.responses"] = responses_module
 
@@ -302,30 +309,68 @@ class TorchValidationTests(unittest.TestCase):
             },
         )
 
-    def test_openai_text_request_subset_accepts_only_implemented_values(self):
-        chat = self.openai_api.ChatCompletionRequest(
-            model="local-chat",
-            messages=[
-                {"role": "system", "content": "Be concise."},
-                {"role": "user", "content": "Hello"},
-                {"role": "assistant", "content": "Hi"},
-            ],
-            temperature=0.0,
-            top_p=1.0,
-            max_tokens=1,
-        )
-        completion = self.openai_api.CompletionRequest(
-            model="local-text",
-            prompt="Complete this",
-            temperature=2.0,
-            top_p=0.5,
-            max_tokens=4096,
-        )
+    def chat(self, **fields):
+        fields = {"messages": [{"role": "user", "content": "Hello"}]} | fields
+        return self.openai_api.ChatCompletionRequest(model="local-chat", **fields)
 
-        self.assertEqual(chat.stream, False)
-        self.assertIsNone(chat.stop)
-        self.assertEqual(completion.stream, False)
-        self.assertIsNone(completion.stop)
+    def completion(self, **fields):
+        fields = {"model": "local-text", "prompt": "Hello"} | fields
+        return self.openai_api.CompletionRequest(**fields)
+
+    def test_openai_text_requests_take_what_the_runtime_applies(self):
+        chat = self.chat(
+            messages=[
+                {"role": "system", "content": ""},
+                {"role": "user", "content": "Hello", "name": "caller"},
+                {"role": "assistant", "content": "Hi", "reasoning_content": "Greet."},
+            ]
+            * 1000,
+            max_completion_tokens=9,
+        ).text_request()
+        self.assertEqual(chat.max_tokens, 9)
+        self.assertEqual(chat.messages[2]["reasoning_content"], "Greet.")
+
+        sampling = {
+            "temperature": 0.0,
+            "top_p": 0.5,
+            "top_k": -1,
+            "min_p": 0.1,
+            "repetition_penalty": 1.1,
+            "presence_penalty": -2.0,
+            "frequency_penalty": 2.0,
+            "seed": 42,
+            "max_tokens": 4096,
+        }
+        # A library ID, which names a repository, its files and a revision.
+        text = self.completion(model="m" * 4096, prompt=["p" * 2_000_000], stop="", **sampling)
+        request = text.text_request()
+        self.assertEqual({name: getattr(request, name) for name in sampling}, sampling)
+        self.assertEqual(request.stop, ())
+
+    def test_what_asks_for_nothing_is_taken_and_what_asks_for_more_is_refused(self):
+        self.chat(
+            n=1,
+            tools=[],
+            tool_choice="auto",
+            response_format={"type": "text"},
+            logprobs=False,
+            user="somebody",
+            stream=None,
+            stop=None,
+        )
+        for name, value in {
+            "n": 2,
+            "tools": [{"type": "function"}],
+            "tool_choice": "required",
+            "response_format": {"type": "json_object"},
+            "logprobs": True,
+            "logit_bias": {"1": 5},
+        }.items():
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, f"{name}: the Torch"):
+                self.chat(**{name: value})
+        # 0 asks a completion for the probabilities of its own tokens.
+        with self.assertRaisesRegex(ValueError, "logprobs: the Torch"):
+            self.completion(logprobs=0)
 
     def test_openai_chat_response_allows_empty_assistant_output(self):
         response = self.openai_api.ChatCompletionResponse(
@@ -347,118 +392,71 @@ class TorchValidationTests(unittest.TestCase):
         self.assertEqual(response.choices[0].message.content, "")
         self.assertEqual(response.choices[0].message.role, "assistant")
 
-    def test_openai_text_request_subset_rejects_unknown_fields(self):
-        with self.assertRaises(ValueError):
-            self.openai_api.CompletionRequest(
-                model="local-text",
-                prompt="Hello",
-                seed=42,
-            )
+    def test_openai_text_requests_refuse_unknown_fields_roles_and_values(self):
+        for fields in (
+            {"messages": []},
+            {"messages": [{"role": "tool", "content": "result"}]},
+            {"messages": [{"role": "user", "content": None}]},
+            {"messages": [{"role": "user", "content": [{"type": "image_url"}]}]},
+            {"messages": [{"role": "user", "content": "Hello", "audio": "x"}]},
+            {"temperature": -0.1},
+            {"temperature": 2.1},
+            {"top_p": 0.0},
+            {"top_p": 1.1},
+            {"max_tokens": 0},
+            {"max_tokens": "12"},
+            {"max_tokens": 4, "max_completion_tokens": 5},
+            {"stop": ["END", ""]},
+            {"mirostat": 1},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.chat(**fields)
+        for fields in (
+            {"model": ""},
+            {"model": "   "},
+            {"prompt": ["a", "b"]},
+            {"prompt": [1, 2]},
+            {"reasoning_effort": "low"},
+        ):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                self.completion(**fields)
 
-        with self.assertRaises(ValueError):
-            self.openai_api.ChatCompletionRequest(
-                model="local-chat",
-                messages=[{"role": "user", "content": "Hello", "name": "caller"}],
-            )
+    @unittest.skipUnless(hasattr(sys.modules["fastapi"], "__version__"), "requires FastAPI")
+    def test_a_refusal_has_openais_error_and_names_the_field(self):
+        cases = (
+            ({"model": "m", "prompt": "p", "mirostat": 1}, 400, "invalid_request", "mirostat: "),
+            ({"model": "m", "prompt": "p", "n": 3}, 400, "invalid_request", "n: the Torch"),
+            ({"model": "m", "prompt": "p"}, 404, "model_unavailable", "not loaded"),
+        )
+        for body, status, code, reason in cases:
+            with self.subTest(body=body):
+                sent = asyncio.run(self.post("/v1/completions", body))
+                answer = json.loads(sent[1]["body"])
+                self.assertEqual(sent[0]["status"], status)
+                self.assertEqual(answer["error"]["code"], code)
+                self.assertTrue(reason in answer["error"]["message"], answer)
+                self.assertEqual(answer["detail"]["message"], answer["error"]["message"])
 
-    def test_openai_text_request_subset_rejects_unsupported_roles_and_values(self):
-        invalid_chat_requests = [
-            {"model": "local-chat", "messages": []},
-            {"model": "local-chat", "messages": [{"role": "tool", "content": "result"}]},
-            {"model": "local-chat", "messages": [{"role": "user", "content": ""}]},
-            {
-                "model": "local-chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-                "temperature": -0.1,
-            },
-            {
-                "model": "local-chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-                "temperature": 2.1,
-            },
-            {
-                "model": "local-chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-                "top_p": 0.0,
-            },
-            {
-                "model": "local-chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-                "top_p": 1.1,
-            },
-            {
-                "model": "local-chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-                "temperature": 0.0,
-                "top_p": 0.5,
-            },
-            {
-                "model": "local-chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-                "max_tokens": 0,
-            },
-            {
-                "model": "local-chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-                "max_tokens": "12",
-            },
-            {
-                "model": "local-chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-                "stream": True,
-            },
-            {
-                "model": "local-chat",
-                "messages": [{"role": "user", "content": "Hello"}],
-                "stop": ["END"],
-            },
-        ]
+    async def post(self, path, body):
+        sent, received = [], [{"type": "http.request", "body": json.dumps(body).encode()}]
 
-        for request in invalid_chat_requests:
-            with self.subTest(request=request), self.assertRaises(ValueError):
-                self.openai_api.ChatCompletionRequest(**request)
+        async def receive():
+            if received:
+                return received.pop()
+            await asyncio.Event().wait()
 
-        with self.assertRaises(ValueError):
-            self.openai_api.CompletionRequest(
-                model="local-text",
-                prompt="Hello",
-                temperature=0.0,
-                top_p=0.5,
-            )
+        async def send(message):
+            sent.append(message)
 
-    def test_openai_text_request_subset_enforces_input_resource_bounds(self):
-        with self.assertRaises(ValueError):
-            self.openai_api.CompletionRequest(model="", prompt="Hello")
-
-        with self.assertRaises(ValueError):
-            self.openai_api.CompletionRequest(model="   ", prompt="Hello")
-
-        with self.assertRaises(ValueError):
-            self.openai_api.CompletionRequest(model="m" * 257, prompt="Hello")
-
-        with self.assertRaises(ValueError):
-            self.openai_api.CompletionRequest(model="local-text", prompt="")
-
-        with self.assertRaises(ValueError):
-            self.openai_api.CompletionRequest(
-                model="local-text",
-                prompt="p" * 1_000_001,
-            )
-
-        with self.assertRaises(ValueError):
-            self.openai_api.ChatCompletionRequest(
-                model="local-chat",
-                messages=[{"role": "user", "content": "x"}] * 257,
-            )
-
-        with self.assertRaises(ValueError):
-            self.openai_api.ChatCompletionRequest(
-                model="local-chat",
-                messages=[
-                    {"role": "user", "content": "x" * 600_000},
-                    {"role": "assistant", "content": "y" * 400_001},
-                ],
-            )
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": path,
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+        }
+        await self.serve.create_app()(scope, receive, send)
+        return sent
 
 
 if __name__ == "__main__":

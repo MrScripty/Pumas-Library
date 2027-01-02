@@ -14,8 +14,8 @@ generation, device, responsiveness, and shutdown evidence.
 ## HTTP Surface
 
 - `GET /v1/models`: OpenAI-shaped model-list response
-- `POST /v1/chat/completions`: text-only, non-streaming chat request subset
-- `POST /v1/completions`: single-text, non-streaming completion request subset
+- `POST /v1/chat/completions`: a text chat, whole or streamed
+- `POST /v1/completions`: the continuation of one text, whole or streamed
 - `POST /api/images/generate`: private single-PNG generation through the
   generic Diffusers image adapter (`model_type` `diffusers-image`): any
   package whose `model_index.json` declares a text-to-image pipeline, or an
@@ -47,40 +47,70 @@ refused with `400 dimensions_exceed_limit` (its detail carries
 GPU memory (`torch.cuda.mem_get_info`) divided by that per-pixel estimate is
 refused with `507 out_of_memory`. Both reasons name the limit and the value.
 
-The text routes accept the following request subset:
+### Text generation
 
-- an exact set of known fields;
-- a nonblank model identifier of at most 256 characters;
-- `system`, `user`, and `assistant` chat messages with nonempty string content,
-  at most 256 messages, and at most 1,000,000 aggregate content characters;
-- one nonempty completion prompt of at most 1,000,000 characters;
-- `temperature` from 0 through 2 and `top_p` above 0 through 1, with `top_p=1`
-  required when `temperature=0`;
-- `max_tokens` of at least 1; and
-- `stream=false` and `stop=null` only.
+`text_generation.py` runs a loaded text model; `openai_api.py` owns the lease,
+the worker thread and the wire format. What a model can do is read from the
+model when it loads, never from a list of names, and the slot reports it as
+`text_generation`:
 
-Unknown fields, streaming, stop sequences, other chat roles or content forms,
-multiple completion prompts, and values outside those bounds are rejected.
-The character and message counts are request-body safety bounds, not model
-limits. The model limit is the loaded model's own context: the tokenized prompt
-plus `max_tokens` must fit its `max_position_embeddings` (or the equivalent
-config field). A request that does not fit is refused with
-`400 context_length_exceeded` naming both lengths; input is never truncated.
+- `chat`: whether the tokenizer has a chat template. Chats are rendered with
+  that template. A model without one takes completions only.
+- `template_variables`: what the template reads beyond the messages, such as
+  `enable_thinking`, `reasoning_effort` or `tools`.
+- `context_length`: `max_position_embeddings` or the equivalent config field.
 
-Text generation runs on a worker thread under the slot's device lease, the
-same lease image generation and loading use, so `/health` and the control
-routes keep answering during a long generation. Work queued behind a held lease
-is refused with `409 runtime_busy`. A client disconnect or owner cancellation
-stops decoding at the next token through a stopping criterion; the lease is
-released only after the worker returns (`499 cancelled`). CUDA out-of-memory
-empties the allocator cache and is refused with `507 out_of_memory`.
+A model whose first step needs code the runtime lacks is refused when it loads.
+FP8 checkpoints are: Transformers runs them with compiled kernels from the
+Hugging Face Hub, which Pumas keeps runtimes from fetching.
+
+Both routes take these fields; `null` is the same as leaving one out:
+
+- `model`, `max_tokens` (chat also `max_completion_tokens`), `stop` (one text or
+  a list), `stream` and `stream_options.include_usage`;
+- `temperature`, `top_p`, `top_k`, `min_p`, `repetition_penalty`,
+  `presence_penalty`, `frequency_penalty` and `seed`. An omitted one takes the
+  model's generation config, then OpenAI's default. `temperature` 0 always
+  takes the most likely token;
+- chat: `messages` with the roles `system`, `user` and `assistant`, whose
+  content is a text or a list of text parts; `reasoning_effort` and
+  `chat_template_kwargs`, when the chat template reads what they set;
+- completions: one `prompt`, as text.
+
+Every other field is refused with its name and the reason, `tools`,
+`response_format` and `logprobs` among them. The exceptions are values that ask
+for nothing, such as `n` 1 or an empty `tools`, and OpenAI's fields that do not
+change an answer, such as `user`.
+
+The prompt and the answer must fit the model's context. Without `max_tokens` the
+answer may use the rest of it. A request that does not fit is refused with
+`400 context_length_exceeded` naming the lengths; input is never truncated.
+
+A streamed answer is server-sent events in OpenAI's shape. It begins with the
+first text, so a request that is refused or fails before then has its own HTTP
+status. The last event of the answer carries `finish_reason` and `usage`, or with
+`stream_options.include_usage` one more event carries the usage; then comes
+`[DONE]`. A failure on the way ends the stream with an `error` event and no
+`[DONE]`.
+
+Generation runs on a worker thread under the slot's device lease, the same lease
+image generation and loading use, so `/health` and the control routes keep
+answering. A text request whose device is busy waits for its turn; other work is
+refused with `409 runtime_busy`. When the caller leaves, a waiting request is
+dropped and a running one stops at the next token (`499 cancelled`); the lease is
+released only after the worker returns. Running out of GPU memory empties the
+allocator cache and is refused with `507 out_of_memory`.
+
 `usage` counts the token ids the model worked on: `prompt_tokens` is the
-tokenized prompt with what the tokenizer adds, and `completion_tokens` every
-generated token, the end-of-sequence token included. `finish_reason` is
-`length` when `max_tokens` ended the answer and `stop` when the model did.
+tokenized prompt with what the tokenizer or the chat template adds, and
+`completion_tokens` every generated token, the end-of-sequence token included.
+`finish_reason` is `length` when the token limit ended the answer, also where the
+model's config forces an end token there, and `stop` when the model or a stop
+sequence did.
 
 Refusals from the text, image and control routes carry
-`detail: {"code": ..., "message": ...}`. The codes are stable; the messages are
+`detail: {"code": ..., "message": ...}`; the `/v1` routes add the same as
+OpenAI's `error`. The codes are stable; the messages are
 written for the caller. Library error text, which can carry resolved paths,
 is written to the runtime log, and the response says only that loading or
 generation failed. Control codes: `slot_limit_reached`, `slot_limit_conflict`,

@@ -79,6 +79,13 @@ is refused with `output_unavailable` while it is unset).
   reports it when the `diffusers` package is installed in its runtime. Encoding
   also needs the host `ffmpeg`, which is checked per request
   (`encoder_unavailable`), not at the handshake.
+- `text_generation` advertises text generation with chat templates, streaming
+  and the checked parameters of the
+  [text routes](../../torch-server/README.md#text-generation). The sidecar
+  reports it when `transformers` and `jinja2` are installed in its runtime. A
+  ready text slot carries additive `text_generation` facts read from the model:
+  `chat`, `template_variables` and `context_length` (null when the model's
+  config names none).
 - Capabilities are additive: adding a new capability must not change the
   meaning of existing fields, and clients must not treat an unrecognized
   capability as an error.
@@ -501,7 +508,8 @@ busy. A cancelled or failed operation leaves no file in `output_dir`
 
 The provider reports failures as `detail: {"code": ..., "message": ...}`,
 with additive typed facts where noted, on the image route and on the `/api`
-control and `/v1` text routes alike. The codes are stable and the gateway maps
+control and `/v1` text routes alike. The text routes add the same code and
+message as OpenAI's `error` object. The codes are stable and the gateway maps
 them to public errors; tracebacks, library error text and filesystem paths are
 never forwarded:
 
@@ -509,7 +517,8 @@ never forwarded:
 | --- | --- |
 | `model_unavailable` | No ready slot for `model_id`; load it in Pumas first |
 | `unsupported_model` | Slot exists but does not support image generation |
-| `runtime_busy` | One image operation per device; excess work rejected |
+| `runtime_busy` | One operation per device; excess work rejected. Text generation waits for its turn instead |
+| `context_length_exceeded` | The prompt and `max_tokens` do not fit the text model's context; the message names the lengths |
 | `dimensions_exceed_limit` | Above the adapter's maximum, refused at admission; `max_pixels` names the limit (public 400 with the same code) |
 | `out_of_memory` | Insufficient GPU memory, at admission (budget from free memory) or during generation |
 | `cancelled` | Gateway disconnect; work stopped at a checkpoint |
@@ -552,7 +561,8 @@ never forwarded:
   and the image edits (`image`, `mask` and `strength`, the slot
   `image_generation` facts, and the codes `unsupported_input`,
   `unusable_image`, `mask_too_small` and `strength_too_low`), and the
-  transcription code `model_failure`.
+  transcription code `model_failure`, and text generation (`text_generation`
+  capability and slot facts, streaming and OpenAI's `error` on `/v1`).
   An older client decodes an unknown code as `backend_failure`.
 - Requests are closed and reject unknown fields. Results require the canonical
   fields but permit bounded additive fields; changing required semantics still

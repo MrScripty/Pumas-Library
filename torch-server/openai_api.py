@@ -2,76 +2,135 @@
 
 Provides /v1/models, /v1/chat/completions, and /v1/completions.
 
-Generation runs on a worker thread under the slot's device lease, so the event
-loop keeps answering /health and control routes. A client disconnect or owner
-cancellation stops the worker at its next decoding step; the lease is held
-until the worker has actually returned.
+Each request has a :class:`_Generation`: a task that waits for the slot's device
+lease, runs the model on a worker thread and lets the lease go only once that
+thread has stopped. A client that leaves, or an owner that cancels, stops the
+worker at its next token; the event loop keeps answering /health and the
+control routes meanwhile.
 """
 
 import asyncio
-import functools
+import json
 import logging
 import threading
 import time
 import uuid
-from contextlib import AsyncExitStack
-from typing import Literal, NamedTuple
+from typing import Annotated, Any, Literal
 
 import torch
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from model_manager import SlotConflict
+from text_generation import (
+    FinishReason,
+    GeneratedText,
+    RequestRefused,
+    TextGenerationCancelled,
+    TextRequest,
+    generate_text,
+)
+from validation import MODEL_NAME_MAX_LENGTH
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
-
-# Request-body safety bounds, not model limits: they cap parsing and tokenizer
-# work before the model-derived context check runs. Output length is bounded
-# only by the loaded model's context (see _check_context).
-MODEL_ID_MAX_CHARS = 256
-INPUT_TEXT_MAX_CHARS = 1_000_000
-CHAT_MESSAGES_MAX_ITEMS = 256
-
-# Config fields that name a causal model's maximum sequence length, in the
-# order transformers architectures use them.
-_POSITION_LIMIT_FIELDS = (
-    "max_position_embeddings",
-    "n_positions",
-    "max_sequence_length",
-    "seq_length",
-    "n_ctx",
-)
-_WORKER_POLL_SECONDS = 0.1
+_POLL_SECONDS = 0.1
 
 
-# "length" when max_tokens ended the answer, "stop" when the model did.
-FinishReason = Literal["stop", "length"]
+def failure(status: int, code: str, message: str) -> HTTPException:
+    """A refusal with a stable code and a caller-safe reason."""
+    return HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
-class TextGenerationCancelled(RuntimeError):
-    """The worker observed cancellation and stopped generating."""
+def _openai_error(refusal: HTTPException) -> dict:
+    """The refusal as OpenAI clients read it."""
+    return {
+        "message": refusal.detail["message"],
+        "type": "invalid_request_error" if refusal.status_code < 500 else "server_error",
+        "code": refusal.detail["code"],
+    }
 
 
-class ContextLengthExceeded(ValueError):
-    """The prompt plus requested output does not fit the model's context."""
+def _validation_reason(error: RequestValidationError) -> str:
+    """Each field at fault, and why."""
+    reasons = []
+    for problem in error.errors():
+        where = ".".join(str(part) for part in problem["loc"] if part != "body")
+        why = problem["msg"].removeprefix("Value error, ")
+        if problem["type"] == "extra_forbidden":
+            why = "the Torch runtime does not take this field"
+        reasons.append(f"{where}: {why}" if where else why)
+    return "; ".join(reasons)
 
 
-class GeneratedText(NamedTuple):
-    """One answer, with the token counts of the sequence the model worked on.
+class _OpenAiRoute(APIRoute):
+    """Refuses with OpenAI's ``error``, beside the ``detail`` of the other routes."""
 
-    ``prompt_tokens`` includes what the tokenizer adds, such as a start token,
-    and ``completion_tokens`` the end-of-sequence token, which ``text`` omits.
-    """
+    def get_route_handler(self):
+        handler = super().get_route_handler()
 
-    text: str
-    finish_reason: FinishReason
-    prompt_tokens: int
-    completion_tokens: int
+        async def answer(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError as error:
+                refusal = failure(400, "invalid_request", _validation_reason(error))
+            except HTTPException as error:
+                refusal = error
+            return JSONResponse(
+                status_code=refusal.status_code,
+                content={"detail": refusal.detail, "error": _openai_error(refusal)},
+            )
+
+        return answer
+
+
+router = APIRouter(route_class=_OpenAiRoute)
 
 
 # --- Request/Response Models ---
+
+# What OpenAI's API has and this runtime does not: the values that ask for
+# nothing, and why any other is refused.
+_NO_TOOLS = "the Torch runtime reads no tool calls out of an answer; send the request without tools"
+_NO_LOGPROBS = "the Torch runtime does not report token probabilities"
+_NOT_OFFERED: dict[str, tuple[tuple[Any, ...], str]] = {
+    "tools": (([],), _NO_TOOLS),
+    "tool_choice": (("none", "auto"), _NO_TOOLS),
+    "functions": (([],), _NO_TOOLS),
+    "function_call": (("none", "auto"), _NO_TOOLS),
+    "response_format": (
+        ({"type": "text"},),
+        "the Torch runtime cannot hold an answer to a format; ask for it in the prompt",
+    ),
+    "logprobs": ((False,), _NO_LOGPROBS),
+    "top_logprobs": ((), _NO_LOGPROBS),
+    "logit_bias": (({},), "the Torch runtime does not weigh single tokens"),
+    "n": ((1,), "the Torch runtime gives one answer to a request"),
+    "best_of": ((1,), "the Torch runtime gives one answer to a request"),
+    "echo": ((False,), "the Torch runtime returns only the new text"),
+    "suffix": (("",), "the Torch runtime only continues a text"),
+    "modalities": ((["text"],), "the Torch runtime answers chats with text only"),
+}
+# OpenAI's fields that do not change the answer.
+_WITHOUT_EFFECT = frozenset(
+    {
+        "metadata",
+        "parallel_tool_calls",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+        "safety_identifier",
+        "service_tier",
+        "store",
+        "user",
+    }
+)
+
+
+def _same(value: Any, other: Any) -> bool:
+    """Equality that tells 1 from True."""
+    return type(value) is type(other) and value == other
 
 
 class ClosedRequestModel(BaseModel):
@@ -80,18 +139,76 @@ class ClosedRequestModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class TextPart(ClosedRequestModel):
+    type: Literal["text"]
+    text: str
+
+
 class ChatMessage(ClosedRequestModel):
+    @model_validator(mode="before")
+    @classmethod
+    def drop_what_is_not_stated(cls, message: Any) -> Any:
+        # OpenAI's clients repeat an answer with its empty fields as null.
+        if not isinstance(message, dict):
+            return message
+        return {name: value for name, value in message.items() if value is not None}
+
     role: Literal["system", "user", "assistant"]
-    content: str = Field(min_length=1, max_length=INPUT_TEXT_MAX_CHARS)
+    content: str | list[TextPart]
+    # Read by the chat templates that know them.
+    name: str | None = None
+    reasoning_content: str | None = None
+
+    def for_template(self) -> dict[str, Any]:
+        content = self.content
+        if not isinstance(content, str):
+            content = "\n".join(part.text for part in content)
+        message = {"role": self.role, "content": content}
+        for name in ("name", "reasoning_content"):
+            if (value := getattr(self, name)) is not None:
+                message[name] = value
+        return message
+
+
+class StreamOptions(ClosedRequestModel):
+    include_usage: bool | None = None
 
 
 class TextGenerationRequest(ClosedRequestModel):
-    model: str = Field(min_length=1, max_length=MODEL_ID_MAX_CHARS)
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
-    top_p: float = Field(default=1.0, gt=0.0, le=1.0)
-    max_tokens: int = Field(default=256, ge=1)
-    stream: Literal[False] = False
-    stop: None = None
+    """What chat and completions share. What is omitted is the model's default."""
+
+    model: str = Field(min_length=1, max_length=MODEL_NAME_MAX_LENGTH)
+    max_tokens: int | None = Field(default=None, ge=1)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    top_p: float | None = Field(default=None, gt=0.0, le=1.0)
+    # 0 and -1 keep every token.
+    top_k: int | None = Field(default=None, ge=-1)
+    min_p: float | None = Field(default=None, ge=0.0, le=1.0)
+    repetition_penalty: float | None = Field(default=None, gt=0.0)
+    presence_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
+    frequency_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
+    seed: int | None = Field(default=None, ge=0, lt=2**63)
+    stop: str | list[Annotated[str, Field(min_length=1)]] | None = None
+    stream: bool | None = None
+    stream_options: StreamOptions | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_what_is_not_offered(cls, body: Any) -> Any:
+        if not isinstance(body, dict):
+            return body
+        fields = {}
+        for name, value in body.items():
+            # OpenAI reads null as not stated.
+            if value is None or name in _WITHOUT_EFFECT:
+                continue
+            if name in _NOT_OFFERED:
+                neutral, reason = _NOT_OFFERED[name]
+                if not any(_same(value, other) for other in neutral):
+                    raise ValueError(f"{name}: {reason}")
+                continue
+            fields[name] = value
+        return fields
 
     @field_validator("model")
     @classmethod
@@ -100,25 +217,64 @@ class TextGenerationRequest(ClosedRequestModel):
             raise ValueError("model must not be blank")
         return value
 
-    @model_validator(mode="after")
-    def validate_sampling_contract(self) -> "TextGenerationRequest":
-        if self.temperature == 0.0 and self.top_p != 1.0:
-            raise ValueError("top_p must be 1 when temperature is 0")
-        return self
+    def _request(self, **prompt: Any) -> TextRequest:
+        stop = self.stop
+        if stop is None or stop == "":
+            stop = ()
+        elif isinstance(stop, str):
+            stop = (stop,)
+        return TextRequest(
+            max_tokens=self.max_tokens,
+            temperature=self.temperature,
+            top_p=self.top_p,
+            top_k=self.top_k,
+            min_p=self.min_p,
+            repetition_penalty=self.repetition_penalty,
+            presence_penalty=self.presence_penalty,
+            frequency_penalty=self.frequency_penalty,
+            seed=self.seed,
+            stop=tuple(stop),
+            **prompt,
+        )
 
 
 class ChatCompletionRequest(TextGenerationRequest):
-    messages: list[ChatMessage] = Field(min_length=1, max_length=CHAT_MESSAGES_MAX_ITEMS)
+    messages: list[ChatMessage] = Field(min_length=1)
+    max_completion_tokens: int | None = Field(default=None, ge=1)
+    reasoning_effort: str | None = Field(default=None, min_length=1)
+    chat_template_kwargs: dict[str, Any] | None = None
 
     @model_validator(mode="after")
-    def validate_total_message_size(self) -> "ChatCompletionRequest":
-        if sum(len(message.content) for message in self.messages) > INPUT_TEXT_MAX_CHARS:
-            raise ValueError(f"messages exceed {INPUT_TEXT_MAX_CHARS} characters")
+    def validate_one_output_limit(self) -> "ChatCompletionRequest":
+        # OpenAI's newer name for the same limit.
+        if self.max_completion_tokens is not None:
+            if self.max_tokens not in (None, self.max_completion_tokens):
+                raise ValueError("max_tokens and max_completion_tokens differ; send one of them")
+            self.max_tokens = self.max_completion_tokens
         return self
+
+    def text_request(self) -> TextRequest:
+        return self._request(
+            messages=[message.for_template() for message in self.messages],
+            template_variables=self.chat_template_kwargs or {},
+            reasoning_effort=self.reasoning_effort,
+        )
 
 
 class CompletionRequest(TextGenerationRequest):
-    prompt: str = Field(min_length=1, max_length=INPUT_TEXT_MAX_CHARS)
+    prompt: str
+
+    @field_validator("prompt", mode="before")
+    @classmethod
+    def one_text(cls, value: Any) -> Any:
+        if isinstance(value, list):
+            if len(value) != 1 or not isinstance(value[0], str):
+                raise ValueError("the Torch runtime takes one prompt, as text")
+            return value[0]
+        return value
+
+    def text_request(self) -> TextRequest:
+        return self._request(prompt=self.prompt)
 
 
 class AssistantMessage(BaseModel):
@@ -187,11 +343,12 @@ async def list_models(request: Request):
 
 @router.post("/chat/completions")
 async def chat_completions(req: ChatCompletionRequest, request: Request):
-    """Generate one non-streaming text response for a chat prompt."""
-    answer = await _leased_generation(request, req, _format_chat_prompt(req.messages))
-
+    """Answer a chat, whole or streamed."""
+    if req.stream:
+        return await _streamed(request, req, _ChatChunks(req.model))
+    answer = await _whole(request, req)
     return ChatCompletionResponse(
-        id=f"chatcmpl-{uuid.uuid4().hex[:8]}",
+        id=_answer_id("chatcmpl"),
         created=int(time.time()),
         model=req.model,
         choices=[
@@ -206,11 +363,12 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
 
 @router.post("/completions")
 async def completions(req: CompletionRequest, request: Request):
-    """Generate one non-streaming text completion."""
-    answer = await _leased_generation(request, req, req.prompt)
-
+    """Continue one text, whole or streamed."""
+    if req.stream:
+        return await _streamed(request, req, _CompletionChunks(req.model))
+    answer = await _whole(request, req)
     return CompletionResponse(
-        id=f"cmpl-{uuid.uuid4().hex[:8]}",
+        id=_answer_id("cmpl"),
         created=int(time.time()),
         model=req.model,
         choices=[CompletionChoice(text=answer.text, finish_reason=answer.finish_reason)],
@@ -218,7 +376,8 @@ async def completions(req: CompletionRequest, request: Request):
     )
 
 
-# --- Generation Helpers ---
+def _answer_id(prefix: str) -> str:
+    return f"{prefix}-{uuid.uuid4().hex}"
 
 
 def _usage(answer: GeneratedText) -> UsageInfo:
@@ -229,195 +388,261 @@ def _usage(answer: GeneratedText) -> UsageInfo:
     )
 
 
-def failure(status: int, code: str, message: str) -> HTTPException:
-    """A refusal with a stable code and a caller-safe reason."""
-    return HTTPException(status_code=status, detail={"code": code, "message": message})
+async def _whole(request: Request, req: TextGenerationRequest) -> GeneratedText:
+    generation = _Generation(request, req, streamed=False)
+    try:
+        outcome = await generation.next(request)
+    except BaseException:
+        # The device is free again before the caller hears of the end.
+        await generation.stopped()
+        raise
+    return outcome
 
 
-def _is_cuda_oom(error: BaseException) -> bool:
-    oom = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
-    return isinstance(oom, type) and isinstance(error, oom)
+async def _streamed(request: Request, req: TextGenerationRequest, chunks: "_Chunks"):
+    """Stream an answer as server-sent events.
+
+    The response begins with the first text, so a request that is refused or
+    fails before then still gets its own HTTP status.
+    """
+    generation = _Generation(request, req, streamed=True)
+    try:
+        first = await generation.next(request)
+    except BaseException:
+        await generation.stopped()
+        raise
+    include_usage = bool(req.stream_options and req.stream_options.include_usage)
+    return _GenerationResponse(generation, _events(generation, first, chunks, include_usage))
 
 
-async def _leased_generation(
-    request: Request, req: TextGenerationRequest, prompt: str
-) -> GeneratedText:
-    """Run one generation under the slot's device lease and map its outcome."""
-    manager = request.app.state.model_manager
-    async with AsyncExitStack() as lease:
+async def _events(generation: "_Generation", item, chunks: "_Chunks", include_usage: bool):
+    if (opening := chunks.opening()) is not None:
+        yield _event(opening)
+    while isinstance(item, str):
+        yield _event(chunks.text(item))
         try:
-            loaded = await lease.enter_async_context(manager.text_lease(req.model))
+            item = await generation.next()
+        except HTTPException as error:
+            # The status is sent; an error and no [DONE] says the answer is not whole.
+            yield _event({"error": _openai_error(error)})
+            return
+    usage = _usage(item).model_dump()
+    last = chunks.end(item.finish_reason)
+    if include_usage:
+        yield _event(last)
+        yield _event(chunks.chunk([]) | {"usage": usage})
+    else:
+        # Counted for every answer, without an event the caller did not ask for.
+        yield _event(last | {"usage": usage})
+    yield b"data: [DONE]\n\n"
+
+
+def _event(data: dict) -> bytes:
+    return f"data: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
+
+
+class _Chunks:
+    """One streamed answer's events, in OpenAI's shape."""
+
+    prefix: str
+    object: str
+
+    def __init__(self, model: str):
+        self._head = {
+            "id": _answer_id(self.prefix),
+            "object": self.object,
+            "created": int(time.time()),
+            "model": model,
+        }
+
+    def chunk(self, choices: list[dict]) -> dict:
+        return self._head | {"choices": choices}
+
+    def opening(self) -> dict | None:
+        return None
+
+    def text(self, text: str) -> dict:
+        raise NotImplementedError
+
+    def end(self, finish_reason: FinishReason) -> dict:
+        raise NotImplementedError
+
+
+class _ChatChunks(_Chunks):
+    prefix = "chatcmpl"
+    object = "chat.completion.chunk"
+
+    def _delta(self, delta: dict, finish_reason: FinishReason | None = None) -> dict:
+        return self.chunk([{"index": 0, "delta": delta, "finish_reason": finish_reason}])
+
+    def opening(self) -> dict:
+        return self._delta({"role": "assistant", "content": ""})
+
+    def text(self, text: str) -> dict:
+        return self._delta({"content": text})
+
+    def end(self, finish_reason: FinishReason) -> dict:
+        return self._delta({}, finish_reason)
+
+
+class _CompletionChunks(_Chunks):
+    prefix = "cmpl"
+    object = "text_completion"
+
+    def text(self, text: str) -> dict:
+        return self.chunk([{"index": 0, "text": text, "finish_reason": None}])
+
+    def end(self, finish_reason: FinishReason) -> dict:
+        return self.chunk([{"index": 0, "text": "", "finish_reason": finish_reason}])
+
+
+class _GenerationResponse(StreamingResponse):
+    """Stops its generation however the response ends, also before it began."""
+
+    def __init__(self, generation: "_Generation", events):
+        super().__init__(
+            events, media_type="text/event-stream", headers={"cache-control": "no-cache"}
+        )
+        self._generation = generation
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._generation.stop()
+
+
+# --- Generation ownership ---
+
+
+class _Generation:
+    """One request's work: its turn on the device, its worker thread and its outcome.
+
+    A task of its own owns the lease, so the lease outlives whoever asked for
+    the answer and ends when the worker thread has.
+    """
+
+    # The event loop keeps only weak references to tasks.
+    _running: set[asyncio.Task] = set()
+
+    def __init__(self, request: Request, req: TextGenerationRequest, *, streamed: bool):
+        self._manager = request.app.state.model_manager
+        self._model = req.model
+        self._request = req.text_request()
+        self._streamed = streamed
+        self._cancel = threading.Event()
+        # Pieces of text, then a GeneratedText or an HTTPException.
+        self._items: asyncio.Queue = asyncio.Queue()
+        self._loop = asyncio.get_running_loop()
+        self._task = asyncio.create_task(self._run())
+        self._running.add(self._task)
+        self._task.add_done_callback(self._running.discard)
+
+    async def next(self, request: Request | None = None):
+        """The next piece of text, or the finished answer; raises why there is none.
+
+        With ``request``, a client that leaves meanwhile ends the generation.
+        """
+        waiting = asyncio.ensure_future(self._items.get())
+        try:
+            while not waiting.done():
+                if request is not None and await request.is_disconnected():
+                    logger.info("Text generation cancellation requested by disconnect")
+                    self.stop()
+                    raise failure(499, "cancelled", "Text generation stopped")
+                await asyncio.wait({waiting}, timeout=None if request is None else _POLL_SECONDS)
+            item = waiting.result()
+        finally:
+            waiting.cancel()
+        if isinstance(item, HTTPException):
+            raise item
+        return item
+
+    def stop(self) -> None:
+        """End the work: at once while it waits for its turn, else at the next token."""
+        self._cancel.set()
+        self._task.cancel()
+
+    async def stopped(self) -> None:
+        """Stop, and wait until the device is free of this work."""
+        self.stop()
+        cancelled = None
+        while not self._task.done():
+            try:
+                await asyncio.wait({self._task})
+            except asyncio.CancelledError as error:
+                cancelled = error
+        if cancelled is not None:
+            raise cancelled
+
+    async def _run(self) -> None:
+        try:
+            async with self._manager.text_lease(self._model) as loaded:
+                outcome = await self._worker(loaded)
         except KeyError:
-            raise failure(404, "model_unavailable", f"Model '{req.model}' not loaded") from None
+            outcome = failure(404, "model_unavailable", f"Model '{self._model}' not loaded")
         except ValueError as error:
-            raise failure(400, "unsupported_model", str(error)) from None
-        except SlotConflict as error:
-            raise failure(409, error.code, str(error)) from None
+            outcome = failure(400, "unsupported_model", str(error))
+        except Exception:
+            # Without an outcome the caller would wait for ever.
+            logger.exception("Text generation failed outside its worker")
+            outcome = _backend_failure()
+        # After the lease, so a request sent on reading the end finds the device free.
+        self._items.put_nowait(outcome)
 
-        cancel = threading.Event()
-        work = functools.partial(_generate, loaded, prompt, req, cancel)
+    async def _worker(self, loaded):
+        """Run the model on a thread and return only after that thread has stopped."""
+        worker = asyncio.create_task(asyncio.to_thread(self._generate, loaded))
+        cancelled = None
+        while not worker.done():
+            try:
+                # Waiting does not cancel the worker: that would not stop its thread.
+                await asyncio.wait({worker})
+            except asyncio.CancelledError as error:
+                self._cancel.set()
+                cancelled = error
+        if cancelled is not None:
+            raise cancelled
+        return worker.result()
+
+    def _emit(self, text: str) -> None:
+        self._loop.call_soon_threadsafe(self._items.put_nowait, text)
+
+    def _generate(self, loaded) -> GeneratedText | HTTPException:
+        """Generate on the worker thread.
+
+        Failures become outcomes here: an exception that travelled on would
+        keep the failed step's tensors alive with its traceback.
+        """
         try:
-            return await run_owned_worker(work, cancel, request)
-        except ContextLengthExceeded as error:
-            raise failure(400, "context_length_exceeded", str(error)) from None
+            emit = self._emit if self._streamed else None
+            return generate_text(loaded, self._request, self._cancel, emit)
+        except RequestRefused as error:
+            return failure(400, error.code, str(error))
         except TextGenerationCancelled:
-            raise failure(499, "cancelled", "Text generation stopped") from None
+            return failure(499, "cancelled", "Text generation stopped")
         except Exception as error:
-            if _is_cuda_oom(error):
+            if _is_out_of_memory(error):
                 logger.warning("Text generation ran out of device memory", exc_info=True)
-                # Release the failed step's cached blocks while the lease is held.
-                torch.cuda.empty_cache()
-                raise failure(
+                outcome = failure(
                     507,
                     "out_of_memory",
                     "Insufficient device memory for this generation; "
                     "shorten the prompt, lower max_tokens, or free memory",
-                ) from None
-            logger.exception("Text generation failed")
-            raise failure(
-                500, "backend_failure", "Text runtime failed; inspect the Pumas runtime log"
-            ) from None
+                )
+            else:
+                logger.exception("Text generation failed")
+                outcome = _backend_failure()
+        if outcome.status_code == 507:
+            # Give back the failed step's blocks while the lease is held.
+            torch.cuda.empty_cache()
+        return outcome
 
 
-async def run_owned_worker(work, cancel: threading.Event, request: Request):
-    """Run ``work`` on a thread and return only after that thread has stopped.
-
-    A disconnect sets ``cancel``; the worker's result then becomes a
-    TextGenerationCancelled outcome. Task cancellation also sets ``cancel`` and
-    is re-raised only after the worker returns, so the caller's lease is never
-    released while device work is still running.
-    """
-    worker = asyncio.create_task(asyncio.to_thread(work))
-    owner_cancellation = None
-    try:
-        while not worker.done():
-            if not cancel.is_set() and await request.is_disconnected():
-                logger.info("Text generation cancellation requested by disconnect")
-                cancel.set()
-            # Poll instead of awaiting the worker: cancelling an awaited
-            # wrapper would not stop its executor thread.
-            await asyncio.sleep(_WORKER_POLL_SECONDS)
-    except asyncio.CancelledError as error:
-        cancel.set()
-        owner_cancellation = error
-        task = asyncio.current_task()
-        if task is not None:
-            task.uncancel()
-    finally:
-        if not worker.done():
-            cancel.set()
-        while not worker.done():
-            try:
-                await asyncio.sleep(0.01)
-            except asyncio.CancelledError:
-                task = asyncio.current_task()
-                if task is not None:
-                    task.uncancel()
-    if owner_cancellation is not None:
-        if not worker.cancelled():
-            worker.exception()  # retrieved; the owner's cancellation wins
-        raise owner_cancellation
-    result = worker.result()
-    if cancel.is_set():
-        raise TextGenerationCancelled("Text generation stopped")
-    return result
+def _backend_failure() -> HTTPException:
+    return failure(500, "backend_failure", "Text runtime failed; inspect the Pumas runtime log")
 
 
-def _format_chat_prompt(messages: list[ChatMessage]) -> str:
-    """Format chat messages into a single prompt string."""
-    parts = []
-    for msg in messages:
-        if msg.role == "system":
-            parts.append(f"System: {msg.content}")
-        elif msg.role == "user":
-            parts.append(f"User: {msg.content}")
-        elif msg.role == "assistant":
-            parts.append(f"Assistant: {msg.content}")
-    parts.append("Assistant:")
-    return "\n".join(parts)
-
-
-def model_position_limit(model) -> tuple[int, str] | None:
-    """Return the model's maximum sequence length and the config field naming it."""
-    config = getattr(model, "config", None)
-    for name in _POSITION_LIMIT_FIELDS:
-        value = getattr(config, name, None)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            return value, name
-    return None
-
-
-def _check_context(model, input_len: int, max_tokens: int) -> None:
-    """Refuse, never truncate, a request that cannot fit the model's context."""
-    limit = model_position_limit(model)
-    if limit is None:
-        return
-    positions, field = limit
-    if input_len + max_tokens > positions:
-        raise ContextLengthExceeded(
-            f"Prompt is {input_len} tokens and max_tokens is {max_tokens}; together they "
-            f"exceed this model's {positions}-token context ({field}). Shorten the prompt "
-            f"or lower max_tokens to at most {max(positions - input_len, 0)}."
-        )
-
-
-def _cancel_criteria(cancel: threading.Event):
-    """A transformers StoppingCriteria that ends decoding once ``cancel`` is set."""
-    from transformers import StoppingCriteria, StoppingCriteriaList
-
-    class CancelRequested(StoppingCriteria):
-        def __call__(self, input_ids, scores, **kwargs):
-            stop = cancel.is_set()
-            return torch.full(
-                (input_ids.shape[0],), stop, dtype=torch.bool, device=input_ids.device
-            )
-
-    return StoppingCriteriaList([CancelRequested()])
-
-
-def _finish_reason(model, generated, max_tokens: int) -> FinishReason:
-    """``length`` when the token limit ended the answer, ``stop`` when the model did.
-
-    An end-of-sequence token that is also the last one allowed is the model's
-    own end: nothing was cut off.
-    """
-    if len(generated) < max_tokens:
-        return "stop"
-    config = getattr(model, "generation_config", None)
-    ends = getattr(config, "eos_token_id", None)
-    if not isinstance(ends, (list, tuple)):
-        ends = [ends]
-    return "stop" if any(generated[-1] == end for end in ends) else "length"
-
-
-def _generate(loaded, prompt: str, req, cancel: threading.Event) -> GeneratedText:
-    """Generate text from a loaded model (runs on a worker thread)."""
-    tokenizer = loaded.tokenizer
-    model = loaded.model
-    device = loaded.device
-
-    if cancel.is_set():
-        raise TextGenerationCancelled("Text generation stopped")
-    inputs = tokenizer(prompt, return_tensors="pt").to(device)
-    input_len = inputs["input_ids"].shape[-1]
-    _check_context(model, input_len, req.max_tokens)
-    with torch.no_grad():
-        outputs = model.generate(
-            **inputs,
-            max_new_tokens=req.max_tokens,
-            temperature=max(req.temperature, 0.01),
-            top_p=req.top_p,
-            do_sample=req.temperature > 0,
-            stopping_criteria=_cancel_criteria(cancel),
-        )
-    if cancel.is_set():
-        raise TextGenerationCancelled("Text generation stopped")
-
-    # Decode only the newly generated tokens
-    generated = outputs[0][input_len:]
-    return GeneratedText(
-        text=tokenizer.decode(generated, skip_special_tokens=True),
-        finish_reason=_finish_reason(model, generated, req.max_tokens),
-        prompt_tokens=input_len,
-        completion_tokens=len(generated),
-    )
+def _is_out_of_memory(error: BaseException) -> bool:
+    oom = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", None)
+    return isinstance(oom, type) and isinstance(error, oom)

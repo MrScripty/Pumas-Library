@@ -1,17 +1,21 @@
 """Model Manager - Slot-based model loading and unloading."""
 
 import asyncio
+import gc
 import logging
+import traceback
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import cached_property
 from typing import Any, Optional
 
 import torch
 
 from device_manager import DeviceManager
 from image_generation import DIFFUSERS_IMAGE
+from text_generation import TextFacts, require_runnable, text_facts
 from video_generation import DIFFUSERS_VIDEO
 
 logger = logging.getLogger(__name__)
@@ -58,6 +62,36 @@ class LoadedModel:
     device: torch.device
     model_type: Optional[str] = None
 
+    @property
+    def generates_text(self) -> bool:
+        return self.model_type not in NON_TEXT_MODEL_TYPES and self.tokenizer is not None
+
+    @cached_property
+    def text(self) -> TextFacts:
+        """What a text model declares about itself."""
+        return text_facts(self.model, self.tokenizer)
+
+
+class DeviceLock(asyncio.Lock):
+    """A device's lease. Who waits for it gets it in turn."""
+
+    def __init__(self):
+        super().__init__()
+        self._waiting = 0
+
+    async def acquire(self) -> bool:
+        self._waiting += 1
+        try:
+            return await super().acquire()
+        finally:
+            self._waiting -= 1
+
+    @property
+    def busy(self) -> bool:
+        """Whether the lease is held or already promised to one who waits for
+        it; between the two, ``locked`` says it is free."""
+        return self.locked() or self._waiting > 0
+
 
 @dataclass
 class ModelSlot:
@@ -83,7 +117,10 @@ class ModelSlot:
             "model_type": self.model_type,
         }
         # A loaded video slot reports the generation facts its package
-        # declares, and an image slot the inputs its pipelines take.
+        # declares, an image slot the inputs its pipelines take, and a text
+        # slot its context and what its chat template reads.
+        if self._loaded is not None and self._loaded.generates_text:
+            slot["text_generation"] = self._loaded.text.to_dict()
         model = getattr(self._loaded, "model", None)
         facts = getattr(model, "facts", None)
         if self.model_type == DIFFUSERS_VIDEO and facts is not None:
@@ -105,12 +142,12 @@ class ModelManager:
         self.device_manager = device_manager
         self.max_loaded_models = max_loaded_models
         self.slots: dict[str, ModelSlot] = {}
-        self._device_locks: dict[str, asyncio.Lock] = {}
+        self._device_locks: dict[str, DeviceLock] = {}
         self._registry_lock = asyncio.Lock()
 
-    def _get_device_lock(self, device_str: str) -> asyncio.Lock:
+    def _get_device_lock(self, device_str: str) -> "DeviceLock":
         if device_str not in self._device_locks:
-            self._device_locks[device_str] = asyncio.Lock()
+            self._device_locks[device_str] = DeviceLock()
         return self._device_locks[device_str]
 
     def list_slots(self) -> list[dict]:
@@ -260,10 +297,15 @@ class ModelManager:
                     await asyncio.sleep(0.01)
                 if not worker.cancelled() and worker.exception() is None:
                     abandoned = worker.result()
-            if abandoned is not None:
-                abandoned.model = None
-                abandoned.tokenizer = None
-            await self._mark_slot_error(slot_id)
+            try:
+                if abandoned is not None:
+                    abandoned.model = None
+                    abandoned.tokenizer = None
+                    if getattr(abandoned.device, "type", None) == "cuda":
+                        # No unload follows that would give the memory back.
+                        torch.cuda.empty_cache()
+            finally:
+                await self._mark_slot_error(slot_id)
 
         cleanup_task = asyncio.create_task(cleanup())
         owner_cancellation = None
@@ -328,7 +370,7 @@ class ModelManager:
         if slot.model_type != DIFFUSERS_IMAGE:
             raise ValueError("Selected model does not support image generation")
         lock = self._get_device_lock(slot.device)
-        if lock.locked():
+        if lock.busy:
             raise RuntimeError("Image runtime is busy")
         async with lock:
             yield slot._loaded.model
@@ -337,18 +379,20 @@ class ModelManager:
     async def text_lease(self, model_name: str):
         """Hold the slot's device lease for one text generation.
 
-        Queued work is refused rather than waited for, matching image_lease.
-        The caller keeps the lease until its generation worker has stopped.
+        Unlike the other leases this one waits its turn, as text engines let
+        requests do: one agent sends several at once. Cancel the caller to
+        stop waiting. The caller keeps the lease until its generation worker
+        has stopped.
         """
         slot = next((s for s in self.slots.values() if s.model_name == model_name), None)
         if slot is None or slot.state != SlotState.READY or slot._loaded is None:
             raise KeyError(model_name)
-        if slot.model_type in NON_TEXT_MODEL_TYPES or slot._loaded.tokenizer is None:
+        if not slot._loaded.generates_text:
             raise ValueError("Selected model does not support text generation")
-        lock = self._get_device_lock(slot.device)
-        if lock.locked():
-            raise SlotConflict("runtime_busy", "Text runtime is busy")
-        async with lock:
+        async with self._get_device_lock(slot.device):
+            # It may have been unloaded while this request waited.
+            if slot.state != SlotState.READY or slot._loaded is None:
+                raise KeyError(model_name)
             yield slot._loaded
 
     @asynccontextmanager
@@ -364,7 +408,7 @@ class ModelManager:
         if slot.model_type != DIFFUSERS_VIDEO:
             raise ValueError("Selected model does not support video generation")
         lock = self._get_device_lock(slot.device)
-        if lock.locked():
+        if lock.busy:
             raise SlotConflict("runtime_busy", "Video runtime is busy")
         async with lock:
             yield slot._loaded.model
@@ -388,7 +432,7 @@ class ModelManager:
                 else "Selected model does not generate speech"
             )
         lock = self._get_device_lock(slot.device)
-        if lock.locked():
+        if lock.busy:
             raise SlotConflict("runtime_busy", "Audio runtime is busy")
         async with lock:
             yield slot._loaded
@@ -406,7 +450,7 @@ class ModelManager:
             operation = "embeddings" if kind == "text-embedding" else "rerank scores"
             raise ValueError(f"Selected model does not produce {operation}")
         lock = self._get_device_lock(slot.device)
-        if lock.locked():
+        if lock.busy:
             raise SlotConflict("runtime_busy", "Text runtime is busy")
         async with lock:
             yield slot._loaded
@@ -422,12 +466,26 @@ class ModelManager:
         from loaders import load_model
 
         model, tokenizer, detected_type = load_model(model_path, device, model_type, declarations)
-        return LoadedModel(
+        loaded = LoadedModel(
             model=model,
             tokenizer=tokenizer,
             device=device,
             model_type=detected_type,
         )
+        if loaded.generates_text:
+            try:
+                require_runnable(loaded)
+                # Read the chat template here, not on the event loop.
+                _ = loaded.text
+            except Exception as error:
+                # Nobody gets this model, and the error's frames hold it.
+                traceback.clear_frames(error.__traceback__)
+                loaded.model = loaded.tokenizer = model = tokenizer = None
+                gc.collect()
+                if device.type == "cuda":
+                    torch.cuda.empty_cache()
+                raise
+        return loaded
 
     async def _load_model(
         self,
@@ -463,12 +521,12 @@ class ModelManager:
                 return
             lock = self._get_device_lock(slot.device)
             state = slot.state
-            if state == SlotState.UNLOADING or (lock.locked() and wait_seconds <= 0):
+            if state == SlotState.UNLOADING or (lock.busy and wait_seconds <= 0):
                 raise SlotConflict("runtime_busy", "Cannot unload a model while its device is busy")
             slot.state = SlotState.UNLOADING
 
         try:
-            await asyncio.wait_for(lock.acquire(), wait_seconds if lock.locked() else None)
+            await asyncio.wait_for(lock.acquire(), wait_seconds if lock.busy else None)
         except BaseException as error:
             # Nothing was freed, so the model is there as before.
             slot.state = state

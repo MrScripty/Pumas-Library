@@ -12,6 +12,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The tools that build the installers use js-yaml 4.4.1, which fixes
   GHSA-2xrw-5p2q-h55j. The installed app does not contain js-yaml.
 
+### Added
+
+- The Torch server streams text answers, formats chats with the model's own chat
+  template, and takes stop sequences, a seed, top-k, min-p and the repetition,
+  presence and frequency penalties. What a request leaves out follows the model's
+  generation config, and an answer may use the rest of the model's context instead of
+  256 tokens. It refuses what it cannot do with the reason, waits for its turn on a
+  busy device, and stops at the next token when the caller leaves. An FP8 model is
+  refused when it loads, because Torch runs it only with code from the Hugging Face
+  Hub that Pumas does not let runtimes fetch.
+  ([#572](https://github.com/MrScripty/Pumas-Library/issues/572))
+
 ### Fixed
 
 - Text answers from the Torch server report how many tokens the prompt and the
@@ -20,6 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Torch server itself: Pumas's endpoint does not offer Torch text yet. Installed Torch
   runtimes get this with the Pumas update, without a reinstall.
   ([#552](https://github.com/MrScripty/Pumas-Library/issues/552))
+- Torch work ends when its caller leaves. An image, a transcription, a spoken text,
+  embeddings, rerank scores or a whole text answer went on to its end, because the
+  Torch server never learned that the caller had gone, and the device stayed busy
+  until then. A model whose load was cancelled is dropped once its files are read and
+  gives its GPU memory back, instead of staying loaded. Installed Torch runtimes get
+  this with the Pumas update, without a reinstall.
+  ([#572](https://github.com/MrScripty/Pumas-Library/issues/572))
 - Installing a version's Python packages no longer hangs when pip prints many
   errors or warnings, and a failed install says what pip said last instead of only
   its exit status.

@@ -13,6 +13,7 @@ import tempfile
 import threading
 import types
 import unittest
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from functools import partial
@@ -32,10 +33,13 @@ _install_optional_dependency_stubs()
 
 import control_api  # noqa: E402
 import diffusion  # noqa: E402
+import fastapi  # noqa: E402
 import image_api  # noqa: E402
+import model_manager  # noqa: E402
 import openai_api  # noqa: E402
 import psutil  # noqa: E402
 import serve  # noqa: E402
+import text_generation  # noqa: E402
 import validation  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from model_manager import LoadedModel, ModelManager, ModelSlot, SlotConflict, SlotState  # noqa: E402
@@ -49,17 +53,24 @@ class _FakeOutOfMemory(RuntimeError):
 def _fake_torch():
     return types.SimpleNamespace(
         no_grad=nullcontext,
-        full=lambda shape, value, dtype=None, device=None: [value] * shape[0],
-        bool=bool,
+        default_generator=types.SimpleNamespace(manual_seed=Mock()),
         cuda=types.SimpleNamespace(OutOfMemoryError=_FakeOutOfMemory, empty_cache=Mock()),
     )
 
 
-def _fake_transformers():
-    module = types.ModuleType("transformers")
-    module.StoppingCriteria = object
-    module.StoppingCriteriaList = list
-    return module
+class _Ids(list):
+    """A tensor of token ids, as far as the runtime reads one."""
+
+    @property
+    def shape(self):
+        return (len(self),) if not self or not isinstance(self[0], list) else (1, len(self[0]))
+
+    def __getitem__(self, index):
+        item = super().__getitem__(index)
+        return _Ids(item) if isinstance(item, list) else item
+
+    def tolist(self):
+        return list(self)
 
 
 class _Encoding(dict):
@@ -68,43 +79,70 @@ class _Encoding(dict):
 
 
 class _Tokenizer:
-    def __init__(self, prompt_tokens):
+    """One token per character after a fixed prompt; "$" ends an answer."""
+
+    eos_token_id = None
+
+    def __init__(self, prompt_tokens, chat_template="{{ messages }}"):
         self.prompt_tokens = prompt_tokens
+        self.chat_template = chat_template
+        self.rendered = []
+
+    def get_chat_template(self):
+        if self.chat_template is None:
+            raise ValueError("no template")
+        return self.chat_template
+
+    def apply_chat_template(self, messages, **options):
+        self.rendered.append((messages, options))
+        return self(None, "pt")
 
     def __call__(self, _prompt, return_tensors):
-        ids = types.SimpleNamespace(shape=(1, self.prompt_tokens), device="cpu")
-        return _Encoding(input_ids=ids)
+        return _Encoding(input_ids=_Ids([["p"] * self.prompt_tokens]))
 
-    def decode(self, tokens, skip_special_tokens):
+    def decode(self, tokens, skip_special_tokens, clean_up_tokenization_spaces):
         return "".join(tokens)
 
 
 class _ControlledModel:
-    """Blocks in generate until released; honors stopping criteria like transformers."""
+    """Streams its answer like transformers; waits for its release before the last token."""
 
-    def __init__(self, *, positions=None, error=None, answer=("o", "k"), ends=None):
+    def __init__(self, *, positions=64, error=None, answer=("o", "k"), ends=None, forced=None):
         self.config = types.SimpleNamespace(max_position_embeddings=positions)
-        self.generation_config = types.SimpleNamespace(eos_token_id=ends)
+        self.generation_config = types.SimpleNamespace(
+            eos_token_id=ends, forced_eos_token_id=forced
+        )
         self.answer = list(answer)
         self.started = threading.Event()
         self.release = threading.Event()
-        self.stopped_by_criteria = threading.Event()
+        self.stopped_by_streamer = threading.Event()
         self.error = error
-        self.calls = 0
+        self.options = []
 
-    def generate(self, input_ids, max_new_tokens, stopping_criteria, **_kwargs):
-        self.calls += 1
+    def generate(self, input_ids, max_new_tokens, streamer, **options):
+        self.options.append({"max_new_tokens": max_new_tokens, **options})
+        streamer.put(input_ids)
         self.started.set()
         if self.error is not None:
             raise self.error
-        while not self.release.wait(0.01):
-            if any(criterion(input_ids, None)[0] for criterion in stopping_criteria):
-                self.stopped_by_criteria.set()
-                break
-        return [["p"] * input_ids.shape[1] + self.answer]
+        try:
+            for token in self.answer[:-1]:
+                streamer.put(_Ids([token]))
+            while not self.release.wait(0.01):
+                streamer.put(_Ids([]))
+            streamer.put(_Ids(self.answer[-1:]))
+        except BaseException:
+            self.stopped_by_streamer.set()
+            raise
+        streamer.end()
 
 
-def _manager_with_text_model(model, *, prompt_tokens=3, model_type="text-generation"):
+_CPU = types.SimpleNamespace(type="cpu")
+
+
+def _manager_with_text_model(
+    model, *, prompt_tokens=3, model_type="text-generation", tokenizer=None
+):
     manager = ModelManager(_FakeDeviceManager())
     manager.slots["text"] = ModelSlot(
         slot_id="text",
@@ -113,7 +151,7 @@ def _manager_with_text_model(model, *, prompt_tokens=3, model_type="text-generat
         device="cpu",
         state=SlotState.READY,
         model_type=model_type,
-        _loaded=LoadedModel(model, _Tokenizer(prompt_tokens), "cpu", model_type),
+        _loaded=LoadedModel(model, tokenizer or _Tokenizer(prompt_tokens), _CPU, model_type),
     )
     return manager
 
@@ -128,8 +166,24 @@ def _request(manager, disconnected=lambda: False):
     )
 
 
-def _completion(max_tokens=2):
-    return openai_api.CompletionRequest(model="local-text", prompt="Hi", max_tokens=max_tokens)
+def _completion(max_tokens=2, **fields):
+    return openai_api.CompletionRequest(
+        model="local-text", prompt="Hi", max_tokens=max_tokens, **fields
+    )
+
+
+def _chat(**fields):
+    fields = {"messages": [{"role": "user", "content": "Hi"}]} | fields
+    return openai_api.ChatCompletionRequest(model="local-text", **fields)
+
+
+async def _events(response):
+    """The data of a streamed answer's events."""
+    events = []
+    async for event in response.body_iterator:
+        data = event.decode().removeprefix("data: ").strip()
+        events.append(data if data == "[DONE]" else json.loads(data))
+    return events
 
 
 class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
@@ -144,9 +198,14 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(asyncio, "to_thread", new=owned_to_thread))
         self.torch = _fake_torch()
         self.enterContext(patch.object(openai_api, "torch", self.torch))
-        self.enterContext(patch.dict(sys.modules, {"transformers": _fake_transformers()}))
+        self.enterContext(patch.object(text_generation, "torch", self.torch))
 
-    async def test_health_answers_and_queued_work_is_refused_during_long_generation(self):
+    async def started(self, model):
+        self.assertTrue(
+            await asyncio.get_running_loop().run_in_executor(None, model.started.wait, 3)
+        )
+
+    async def test_health_answers_and_queued_work_waits_its_turn_during_long_generation(self):
         model = _ControlledModel()
         manager = _manager_with_text_model(model)
         request = _request(manager)
@@ -154,37 +213,35 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
 
         task = asyncio.create_task(openai_api.completions(_completion(), request))
         try:
-            self.assertTrue(
-                await asyncio.get_running_loop().run_in_executor(None, model.started.wait, 3)
-            )
+            await self.started(model)
             reply = await asyncio.wait_for(health(), 1)
             self.assertEqual(reply["status"], "ok")
-            self.assertFalse(task.done())
-            with self.assertRaises(HTTPException) as busy:
-                await openai_api.completions(_completion(), request)
-            self.assertEqual(busy.exception.status_code, 409)
-            self.assertEqual(busy.exception.detail["code"], "runtime_busy")
+            # One caller waits for its turn; another gives up before it comes.
+            queued = asyncio.create_task(openai_api.completions(_completion(), request))
+            gone = openai_api.completions(_completion(), _request(manager, lambda: True))
+            with self.assertRaises(HTTPException) as left:
+                await asyncio.wait_for(gone, 1)
+            self.assertEqual(left.exception.status_code, 499)
+            self.assertFalse(task.done() or queued.done())
+            self.assertEqual(len(model.options), 1)
             with self.assertRaisesRegex(SlotConflict, "busy"):
                 await manager.unload("text")
         finally:
             model.release.set()
-        response = await task
-        self.assertEqual(response.choices[0].text, "ok")
+        for answer in (task, queued):
+            self.assertEqual((await asyncio.wait_for(answer, 3)).choices[0].text, "ok")
+        self.assertEqual(len(model.options), 2)
         self.assertFalse(manager._get_device_lock("cpu").locked())
 
     async def test_unload_waits_for_the_device_and_takes_no_new_work_meanwhile(self):
         model = _ControlledModel()
         manager = _manager_with_text_model(model)
         other = _manager_with_text_model(_ControlledModel()).slots["text"]
-        for slot in (manager.slots["text"], other):
-            slot._loaded.device = types.SimpleNamespace(type="cpu")
         other.slot_id = other.model_name = "other"
         manager.slots["other"] = other
         request = _request(manager)
         task = asyncio.create_task(openai_api.completions(_completion(), request))
-        self.assertTrue(
-            await asyncio.get_running_loop().run_in_executor(None, model.started.wait, 3)
-        )
+        await self.started(model)
 
         # Its time is over before the device is idle: the model is there as before.
         with self.assertRaisesRegex(SlotConflict, "busy"):
@@ -223,28 +280,24 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         request = _request(manager, disconnected.is_set)
 
         task = asyncio.create_task(openai_api.completions(_completion(), request))
-        self.assertTrue(
-            await asyncio.get_running_loop().run_in_executor(None, model.started.wait, 3)
-        )
+        await self.started(model)
         disconnected.set()
         with self.assertRaises(HTTPException) as caught:
             await asyncio.wait_for(task, 3)
         self.assertEqual(caught.exception.status_code, 499)
         self.assertEqual(caught.exception.detail["code"], "cancelled")
-        self.assertTrue(model.stopped_by_criteria.is_set())
+        self.assertTrue(model.stopped_by_streamer.is_set())
         self.assertFalse(manager._get_device_lock("cpu").locked())
 
     async def test_owner_cancellation_waits_for_the_worker_before_releasing(self):
         model = _ControlledModel()
         manager = _manager_with_text_model(model)
         task = asyncio.create_task(openai_api.completions(_completion(), _request(manager)))
-        self.assertTrue(
-            await asyncio.get_running_loop().run_in_executor(None, model.started.wait, 3)
-        )
+        await self.started(model)
         task.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await asyncio.wait_for(task, 3)
-        self.assertTrue(model.stopped_by_criteria.is_set())
+        self.assertTrue(model.stopped_by_streamer.is_set())
         self.assertFalse(manager._get_device_lock("cpu").locked())
 
     async def test_out_of_memory_frees_cache_and_refuses_with_reason(self):
@@ -277,7 +330,7 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("6 tokens", message)
         self.assertIn("8-token context", message)
         self.assertIn("max_position_embeddings", message)
-        self.assertEqual(model.calls, 0)
+        self.assertEqual(model.options, [])
 
     async def test_request_that_fits_the_model_context_generates(self):
         model = _ControlledModel(positions=8)
@@ -288,31 +341,25 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_answers_report_their_tokens_and_what_ended_them(self):
         cases = [
-            ("cut off at the limit", ("o", "k"), ["end"], "length", "ok"),
-            ("ended before the limit", ("o",), None, "stop", "o"),
-            ("ended by the last token allowed", ("o", "end"), ["eot", "end"], "stop", "oend"),
-            ("one end token, not a list", ("o", "end"), "end", "stop", "oend"),
-            ("a model that names no end token", ("o", "k"), None, "length", "ok"),
+            ("cut off at the limit", ("o", "k"), {"ends": ["$"]}, "length", "ok"),
+            ("ended before the limit", ("$",), {"ends": ["$"]}, "stop", ""),
+            ("ended by the last token allowed", ("o", "$"), {"ends": ["#", "$"]}, "stop", "o"),
+            ("one end token, not a list", ("o", "$"), {"ends": "$"}, "stop", "o"),
+            ("a model that names no end token", ("o", "k"), {}, "length", "ok"),
+            ("an end the config forces", ("o", "$"), {"ends": "$", "forced": "$"}, "length", "o"),
         ]
         # The loaders with their own names give the same model and tokenizer.
         for model_type in ("text-generation", "dllm", "sherry"):
-            for name, answer, ends, reason, text in cases:
+            for name, answer, config, reason, text in cases:
                 with self.subTest(name, model_type=model_type):
-                    model = _ControlledModel(answer=answer, ends=ends)
+                    model = _ControlledModel(answer=answer, **config)
                     model.release.set()
                     manager = _manager_with_text_model(
                         model, prompt_tokens=5, model_type=model_type
                     )
                     request = _request(manager)
-                    completion = await openai_api.completions(_completion(max_tokens=2), request)
-                    chat = await openai_api.chat_completions(
-                        openai_api.ChatCompletionRequest(
-                            model="local-text",
-                            messages=[{"role": "user", "content": "Hi"}],
-                            max_tokens=2,
-                        ),
-                        request,
-                    )
+                    completion = await openai_api.completions(_completion(), request)
+                    chat = await openai_api.chat_completions(_chat(max_tokens=2), request)
                     usage = {
                         "prompt_tokens": 5,
                         "completion_tokens": len(answer),
@@ -323,6 +370,323 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
                     for response in (completion, chat):
                         self.assertEqual(response.choices[0].finish_reason, reason)
                         self.assertEqual(response.usage.model_dump(), usage)
+
+    async def test_a_streamed_answer_is_the_whole_one_in_pieces(self):
+        model = _ControlledModel(answer="warm$", ends="$")
+        model.release.set()
+        request = _request(_manager_with_text_model(model))
+        usage = {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}
+
+        response = await openai_api.chat_completions(_chat(stream=True), request)
+        self.assertEqual(response.media_type, "text/event-stream")
+        *events, done = await _events(response)
+        self.assertEqual(done, "[DONE]")
+        self.assertEqual({event["object"] for event in events}, {"chat.completion.chunk"})
+        self.assertEqual(len({event["id"] for event in events}), 1)
+        choices = [event["choices"][0] for event in events]
+        self.assertEqual(choices[0]["delta"], {"role": "assistant", "content": ""})
+        self.assertEqual([c["delta"]["content"] for c in choices[1:-1]], list("warm"))
+        self.assertEqual((choices[-1]["delta"], choices[-1]["finish_reason"]), ({}, "stop"))
+        # Counted also for a caller that asks for no event of its own.
+        self.assertEqual(events[-1]["usage"], usage)
+
+        asked = _completion(None, stream=True, stream_options={"include_usage": True})
+        *events, last, done = await _events(await openai_api.completions(asked, request))
+        self.assertEqual("".join(event["choices"][0]["text"] for event in events), "warm")
+        self.assertNotIn("usage", events[-1])
+        self.assertEqual((last["choices"], last["usage"]), ([], usage))
+
+    async def test_a_stream_begins_before_the_answer_is_whole_and_stops_with_its_reader(self):
+        for begun in (True, False):
+            with self.subTest(begun=begun):
+                model = _ControlledModel()
+                manager = _manager_with_text_model(model)
+                response = await asyncio.wait_for(
+                    openai_api.completions(_completion(stream=True), _request(manager)), 3
+                )
+                self.assertFalse(model.release.is_set())
+
+                async def receive():
+                    if not begun:
+                        return {"type": "http.disconnect"}
+                    await asyncio.Event().wait()
+
+                async def send(message):
+                    if message["type"] == "http.response.body" and begun:
+                        raise OSError("the client left")
+
+                try:
+                    await response({"type": "http", "asgi": {}}, receive, send)
+                except* Exception:
+                    self.assertTrue(begun)
+                async with asyncio.timeout(3), manager.text_lease("local-text"):
+                    self.assertTrue(model.stopped_by_streamer.is_set())
+
+    async def test_a_failure_after_the_first_text_ends_the_stream_with_an_error(self):
+        class Breaks(_ControlledModel):
+            def generate(self, input_ids, max_new_tokens, streamer, **_options):
+                streamer.put(input_ids)
+                streamer.put(_Ids(["o"]))
+                raise RuntimeError("secret")
+
+        request = _request(_manager_with_text_model(Breaks()))
+        response = await openai_api.completions(_completion(stream=True), request)
+        first, last = await _events(response)
+        self.assertEqual(first["choices"][0]["text"], "o")
+        self.assertEqual(last["error"]["code"], "backend_failure")
+
+    async def test_stop_sequences_end_the_answer_before_them(self):
+        cases = [
+            ("bc", "a", "stop"),
+            (["zz", "cd"], "ab", "stop"),
+            # The held-back start of a stop sequence that never came.
+            ("dx", "abcd", "length"),
+        ]
+        for stop, text, reason in cases:
+            with self.subTest(stop=stop):
+                model = _ControlledModel(answer="abcd")
+                model.release.set()
+                request = _request(_manager_with_text_model(model))
+                answer = await openai_api.completions(_completion(4, stop=stop), request)
+                self.assertEqual(
+                    (answer.choices[0].text, answer.choices[0].finish_reason), (text, reason)
+                )
+                streamed = await openai_api.completions(
+                    _completion(4, stop=stop, stream=True), request
+                )
+                events = (await _events(streamed))[:-1]
+                self.assertEqual("".join(e["choices"][0]["text"] for e in events), text)
+
+    async def test_a_special_token_stops_an_answer_whose_text_leaves_it_out(self):
+        class Special(_Tokenizer):
+            added_tokens_decoder = {
+                "#": types.SimpleNamespace(content="<|im_end|>", special=True),
+                "!": types.SimpleNamespace(content="<tool>", special=False),
+            }
+
+            def decode(self, tokens, **_options):
+                return "".join(token for token in tokens if token != "#")
+
+        model = _ControlledModel(answer="ab#cd")
+        model.release.set()
+        request = _request(_manager_with_text_model(model, tokenizer=Special(3)))
+        for stop, text in (("<|im_end|>", "ab"), (["<|im_end|>", "b"], "a"), ("<tool>", "abcd")):
+            answer = await openai_api.completions(_completion(9, stop=stop), request)
+            self.assertEqual(answer.choices[0].text, text)
+            self.assertEqual(answer.choices[0].finish_reason, "stop")
+        spelled = _ControlledModel(answer="a<|im_end|>b")
+        spelled.release.set()
+        manager = _manager_with_text_model(spelled, tokenizer=Special(3))
+        answer = await openai_api.completions(_completion(20, stop="<|im_end|>"), _request(manager))
+        self.assertEqual(answer.choices[0].text, "a")
+        with self.assertRaises(HTTPException) as refused:
+            await openai_api.completions(_completion(9, stop="<|im_end|>\n"), request)
+        self.assertEqual(refused.exception.status_code, 400)
+        self.assertIn("<|im_end|>", refused.exception.detail["message"])
+
+    async def test_the_prompts_end_is_never_read_from_inside_a_character(self):
+        class ByteRuns(_Tokenizer):
+            """Spells a run of bytes wholly or not at all, as Llama 2's does."""
+
+            def __call__(self, _prompt, return_tensors):
+                prompt = "\U0001f600\U0001f600".encode().decode("latin-1")
+                return _Encoding(input_ids=_Ids([list("a " + prompt)]))
+
+            def decode(self, tokens, **_options):
+                text = "".join(tokens).encode("latin-1")
+                try:
+                    return text.decode()
+                except UnicodeDecodeError:
+                    return "\ufffd" * len(text)
+
+        model = _ControlledModel(answer="\U0001f600b".encode().decode("latin-1"))
+        model.release.set()
+        request = _request(_manager_with_text_model(model, tokenizer=ByteRuns(3)))
+        answer = await openai_api.completions(_completion(5), request)
+        self.assertEqual(answer.choices[0].text, "\U0001f600b")
+
+    async def test_a_model_that_declares_no_sampling_answers_with_its_likeliest_tokens(self):
+        model = _ControlledModel()
+        model.release.set()
+        model.generation_config.do_sample = False
+        request = _request(_manager_with_text_model(model))
+        for fields, samples in (({}, False), ({"temperature": 1.0}, True), ({"top_p": 0.9}, True)):
+            await openai_api.completions(_completion(**fields), request)
+            self.assertEqual(model.options.pop()["do_sample"], samples, fields)
+
+    async def test_a_null_in_a_message_is_not_stated_and_a_wrong_kind_has_a_reason(self):
+        model = _ControlledModel()
+        model.release.set()
+        tokenizer = _Tokenizer(3, "{{ messages }}{{ documents }}")
+        request = _request(_manager_with_text_model(model, tokenizer=tokenizer))
+        answer = {"role": "assistant", "content": "a", "refusal": None, "tool_calls": None}
+        await openai_api.chat_completions(_chat(messages=[answer]), request)
+        ((messages, _options),) = tokenizer.rendered
+        self.assertEqual(messages, [{"role": "assistant", "content": "a"}])
+        tokenizer.apply_chat_template = Mock(side_effect=TypeError("string indices"))
+        with self.assertRaises(HTTPException) as refused:
+            chat = _chat(chat_template_kwargs={"documents": "x"})
+            await openai_api.chat_completions(chat, request)
+        self.assertEqual(refused.exception.status_code, 400)
+        message = refused.exception.detail["message"]
+        self.assertIn("chat_template_kwargs.documents", message)
+        self.assertNotIn("string indices", message)
+
+    async def test_a_split_character_is_held_back_until_it_is_whole(self):
+        class Bytes(_Tokenizer):
+            def decode(self, tokens, **_options):
+                return b"".join(t.encode("latin-1") for t in tokens).decode("utf-8", "replace")
+
+        model = _ControlledModel(answer="a\u00c3\u00a9\u00c3")
+        model.release.set()
+        request = _request(_manager_with_text_model(model, tokenizer=Bytes(3)))
+        streamed = await openai_api.completions(_completion(4, stream=True), request)
+        texts = [event["choices"][0]["text"] for event in (await _events(streamed))[:-1]]
+        self.assertEqual(texts, ["a", "\u00e9", "\ufffd", ""])
+
+    async def test_sampling_takes_the_request_then_the_model_then_openai(self):
+        model = _ControlledModel()
+        model.release.set()
+        model.generation_config.top_k = 20
+        model.generation_config.temperature = 0.6
+        request = _request(_manager_with_text_model(model))
+        await openai_api.completions(_completion(None, top_p=0.5, seed=7), request)
+        options = model.options.pop()
+        self.assertEqual(options["max_new_tokens"], 61)  # the rest of its context
+        self.assertEqual(
+            {k: options[k] for k in ("do_sample", "temperature", "top_p", "top_k", "min_p")},
+            {"do_sample": True, "temperature": 0.6, "top_p": 0.5, "top_k": 20, "min_p": 0.0},
+        )
+        seed = self.torch.default_generator.manual_seed
+        self.assertEqual(seed.call_args.args, (7,))
+        await openai_api.completions(_completion(temperature=0), request)
+        self.assertFalse(model.options.pop()["do_sample"])
+        self.assertNotEqual(seed.call_args.args, (7,))
+
+    async def test_a_chat_uses_the_models_template_and_refuses_what_it_does_not_read(self):
+        model = _ControlledModel()
+        model.release.set()
+        switch = "{% generation %}{{ messages }}{% endgeneration %}{{ enable_thinking or tools }}"
+        cases = [
+            (switch, {"reasoning_effort": "none"}, {"enable_thinking": False}),
+            (
+                switch,
+                {"chat_template_kwargs": {"enable_thinking": True}},
+                {"enable_thinking": True},
+            ),
+            (switch, {"reasoning_effort": "high"}, "takes no level"),
+            (switch, {"chat_template_kwargs": {"chat_template": "x"}}, "reads enable_thinking"),
+            (switch, {"chat_template_kwargs": {"tools": [1]}}, "tool calls"),
+            ("{{ reasoning_effort }}", {"reasoning_effort": "high"}, {"reasoning_effort": "high"}),
+            (
+                "{{ reasoning_effort if enable_thinking }}",
+                {"reasoning_effort": "high"},
+                {"reasoning_effort": "high", "enable_thinking": True},
+            ),
+            (
+                "{{ reasoning_effort if enable_thinking }}",
+                {"reasoning_effort": "none"},
+                {"enable_thinking": False},
+            ),
+            (
+                switch,
+                {"reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": True}},
+                "disagree",
+            ),
+            (
+                "{{ reasoning_effort if enable_thinking }}",
+                {"reasoning_effort": "none", "chat_template_kwargs": {"reasoning_effort": "high"}},
+                "disagree",
+            ),
+            ("{{ messages }}", {"reasoning_effort": "none"}, "does not read it"),
+            (None, {}, "/v1/completions"),
+        ]
+        for template, fields, expected in cases:
+            with self.subTest(template=template, fields=fields):
+                tokenizer = _Tokenizer(3, template)
+                request = _request(_manager_with_text_model(model, tokenizer=tokenizer))
+                parts = [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]
+                chat = _chat(messages=[{"role": "user", "content": parts}], **fields)
+                if isinstance(expected, str):
+                    with self.assertRaises(HTTPException) as refused:
+                        await openai_api.chat_completions(chat, request)
+                    self.assertEqual(refused.exception.status_code, 400)
+                    self.assertIn(expected, refused.exception.detail["message"])
+                    self.assertEqual(tokenizer.rendered, [])
+                    continue
+                await openai_api.chat_completions(chat, request)
+                ((messages, options),) = tokenizer.rendered
+                self.assertEqual(messages, [{"role": "user", "content": "a\nb"}])
+                self.assertEqual({k: options[k] for k in expected}, expected)
+                self.assertTrue(options["add_generation_prompt"])
+
+    async def test_a_model_whose_first_step_needs_missing_code_is_refused(self):
+        self.torch.zeros, self.torch.long = Mock(), int
+        model = Mock(side_effect=ImportError("no kernel at /private/path"))
+        loaded = LoadedModel(model, _Tokenizer(1), _CPU, "text-generation")
+        with self.assertRaisesRegex(validation.ModelLoadRefusal, "needs compiled code") as refused:
+            text_generation.require_runnable(loaded)
+        self.assertNotIn("/private/path", str(refused.exception))
+        # The error's frames hold the model.
+        self.assertIsNone(refused.exception.__context__)
+        model.side_effect = None
+        text_generation.require_runnable(loaded)
+
+    async def test_a_model_refused_at_its_first_step_is_let_go(self):
+        class Unrunnable:
+            def __call__(self, input_ids):
+                keeps_itself = self  # noqa: F841
+                raise ImportError("no kernel")
+
+        self.torch.zeros, self.torch.long = Mock(), int
+        model = Unrunnable()
+        held = weakref.ref(model)
+        packages = [(model, _Tokenizer(1), "text-generation")]
+        del model
+        loaders = types.SimpleNamespace(load_model=lambda *_args: packages.pop())
+        device = types.SimpleNamespace(type="cuda")
+        manager = ModelManager(_FakeDeviceManager())
+        modules = patch.dict(sys.modules, {"loaders": loaders})
+        with modules, patch.object(model_manager, "torch", self.torch):
+            # assertRaises would clear the frames itself.
+            try:
+                manager._load_sync("/fixture", device, None)
+            except validation.ModelLoadRefusal as refusal:
+                self.assertIsNotNone(refusal.__traceback__)
+                self.assertIsNone(held())
+            else:
+                self.fail("the model was not refused")
+        self.torch.cuda.empty_cache.assert_called_once_with()
+
+    async def test_a_text_slot_tells_what_its_model_declares(self):
+        tokenizer = _Tokenizer(3, "{{ bos_token }}{{ messages }}{{ tools }}{{ enable_thinking }}")
+        tokenizer.special_tokens_map = {"bos_token": "<s>"}
+        manager = _manager_with_text_model(_ControlledModel(), tokenizer=tokenizer)
+        self.assertEqual(
+            manager.list_slots()[0]["text_generation"],
+            {
+                "chat": True,
+                "template_variables": ["enable_thinking", "tools"],
+                "context_length": 64,
+            },
+        )
+        manager = _manager_with_text_model(_ControlledModel(), model_type="text-embedding")
+        self.assertNotIn("text_generation", manager.list_slots()[0])
+
+    async def test_a_device_promised_to_a_waiting_request_is_busy(self):
+        manager = _manager_with_text_model(_ControlledModel())
+        lock = manager._get_device_lock("cpu")
+        await lock.acquire()
+        waiting = asyncio.create_task(lock.acquire())
+        await asyncio.sleep(0)
+        lock.release()
+        self.assertFalse(lock.locked())
+        self.assertTrue(lock.busy)
+        with self.assertRaises(SlotConflict):
+            await manager.unload("text")
+        await waiting
+        lock.release()
+        self.assertFalse(lock.busy)
 
     async def test_non_text_models_and_unknown_names_are_refused_with_reasons(self):
         manager = _manager_with_text_model(_ControlledModel(), model_type="diffusers-image")
@@ -341,46 +705,71 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.max_tokens, 1_000_000)
 
 
+@unittest.skipUnless(hasattr(fastapi, "__version__"), "requires FastAPI")
 class TokenAuthTests(unittest.IsolatedAsyncioTestCase):
-    def middleware(self):
-        captured = []
-        app = types.SimpleNamespace(
-            middleware=lambda _kind: lambda handler: captured.append(handler) or handler
-        )
-        serve.install_token_auth(app, "launch-token")
-        return captured[0]
+    async def status(self, path, headers, **scope):
+        """What the guarded app answers; 200 when the request reaches it."""
 
-    async def test_unauthenticated_request_is_refused_with_a_reason(self):
-        middleware = self.middleware()
-        call_next = Mock()
+        async def routes(_scope, _receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        raw = [(name.encode(), value.encode()) for name, value in headers.items()]
+        scope = {"type": "http", "path": path, "headers": raw} | scope
+        await serve.TokenAuth(routes, "launch-token")(scope, None, send)
+        return sent[0]["status"]
+
+    async def test_unauthenticated_request_is_refused(self):
         for headers in ({}, {"x-pumas-torch-token": "wrong"}):
-            request = types.SimpleNamespace(scope={"path": "/api/slots"}, headers=headers)
-            response = await middleware(request, call_next)
-            self.assertEqual(response.status_code, 401)
-        call_next.assert_not_called()
+            self.assertEqual(await self.status("/api/slots", headers), 401)
 
     async def test_token_header_and_health_pass(self):
-        middleware = self.middleware()
-
-        async def call_next(_request):
-            return "passed"
-
         for path, headers in (
             ("/api/slots", {"x-pumas-torch-token": "launch-token"}),
             ("/v1/completions", {"authorization": "Bearer launch-token"}),
             ("/health", {}),
         ):
-            request = types.SimpleNamespace(scope={"path": path}, headers=headers)
-            self.assertEqual(await middleware(request, call_next), "passed")
+            self.assertEqual(await self.status(path, headers), 200)
 
     async def test_only_the_routed_path_counts(self):
-        request = types.SimpleNamespace(
-            scope={"path": "/api/slots"},
-            url=types.SimpleNamespace(path="/health"),
-            headers={},
-        )
-        response = await self.middleware()(request, Mock())
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(await self.status("/api/slots", {}, raw_path=b"/health"), 401)
+
+    async def test_a_guarded_route_sees_its_caller_leave(self):
+        with patch.dict(os.environ, {validation.API_TOKEN_ENV: "launch-token"}):
+            app = serve.create_app()
+        left = asyncio.Event()
+
+        @app.post("/work")
+        async def work(request: fastapi.Request, _body: dict):
+            while not await request.is_disconnected():
+                await asyncio.sleep(0.01)
+            left.set()
+
+        messages = [
+            {"type": "http.request", "body": b"{}", "more_body": False},
+            {"type": "http.disconnect"},
+        ]
+
+        async def receive():
+            return messages.pop(0) if len(messages) > 1 else messages[0]
+
+        async def send(_message):
+            pass
+
+        headers = {"x-pumas-torch-token": "launch-token", "content-type": "application/json"}
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/work",
+            "query_string": b"",
+            "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
+        }
+        await asyncio.wait_for(app(scope, receive, send), 3)
+        self.assertTrue(left.is_set())
 
 
 class ControlBoundaryTests(unittest.TestCase):

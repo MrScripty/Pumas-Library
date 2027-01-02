@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Text answers from the Torch server report how many tokens the prompt and the
+  answer have, and `finish_reason` is `length` when the token limit cut the answer
+  off. Until now they always said 0 tokens and `stop`. Installed Torch runtimes get
+  this with the Pumas update, without a reinstall.
+  ([#552](https://github.com/MrScripty/Pumas-Library/issues/552))
 - Installing Torch, vLLM or SGLang shows how far it is. The overall progress
   follows the downloaded bytes and then the steps of the install; until now it
   stayed at 25 % almost to the end. The app also shows the downloaded and total size

@@ -68,15 +68,19 @@ impl<R: AsyncRead + Unpin> PipOutput<R> {
         Some(String::from_utf8_lossy(&self.line).trim_end().to_string())
     }
 
-    /// The last lines read, whole unless the last one alone is longer than
-    /// what is kept.
+    /// The last lines read, whole. Of one line longer than what is kept, the
+    /// whole words: without its start, an address would no longer be known as
+    /// one, and what is secret in it not removed before a client sees it.
     fn into_tail(self) -> String {
         let text = String::from_utf8_lossy(&self.tail);
         let text = text.trim();
-        let whole_lines = (self.tail.len() == PIP_OUTPUT_TAIL_BYTES)
-            .then(|| text.split_once('\n'))
-            .flatten();
-        whole_lines.map_or(text, |(_, rest)| rest).to_string()
+        if self.tail.len() < PIP_OUTPUT_TAIL_BYTES {
+            return text.to_string();
+        }
+        text.split_once('\n')
+            .or_else(|| text.split_once(char::is_whitespace))
+            .map_or("(a line too long to show)", |(_, rest)| rest)
+            .to_string()
     }
 }
 
@@ -683,11 +687,15 @@ optional-package
             "{tail}"
         );
 
-        // One endless line comes in pieces, and only its end is kept.
+        // One endless line comes in pieces.
         let long = "x".repeat(3 * PIP_LINE_BYTES as usize) + "!";
         let (pieces, tail) = tail_of(long.as_bytes()).await;
-        assert_eq!((pieces, tail.len()), (4, PIP_OUTPUT_TAIL_BYTES));
-        assert!(tail.ends_with("x!"));
+        assert_eq!((pieces, tail.as_str()), (4, "(a line too long to show)"));
+
+        // An address is shown whole or not at all.
+        let signed = format!("https://example.invalid/{}?signature=abc", "p".repeat(500));
+        let refused = format!("ERROR: 403 for url: {signed} for requests");
+        assert_eq!(tail_of(refused.as_bytes()).await.1, "for requests");
     }
 
     /// A version whose `python` is a shell script that stands in for pip.

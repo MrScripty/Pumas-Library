@@ -644,6 +644,7 @@ async fn plan_one(
         recorded_revision: state.metadata.upstream_revision.clone(),
         whole_repository: selects_whole_repository(&state.metadata),
         weights: state.weights,
+        model_dir: model_dir.clone(),
         present: state.present,
     };
     let plan = match client.plan_companion_backfill(&target).await {

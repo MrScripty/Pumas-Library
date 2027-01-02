@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   off. Until now they always said 0 tokens and `stop`. Installed Torch runtimes get
   this with the Pumas update, without a reinstall.
   ([#552](https://github.com/MrScripty/Pumas-Library/issues/552))
+- Installing a version's Python packages no longer hangs when pip prints many
+  errors or warnings, and a failed install says what pip said last instead of only
+  its exit status.
+  ([#554](https://github.com/MrScripty/Pumas-Library/issues/554))
 
 ### Security
 

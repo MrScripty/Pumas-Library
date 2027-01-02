@@ -6000,24 +6000,6 @@ impl ModelLibrary {
             .unwrap_or_default()
     }
 
-    /// The IDs that changes which did not finish still claim, each with the
-    /// reason why Pumas changes nothing there. Fails while the library is in
-    /// use, since the claims can belong to a change that runs.
-    pub(crate) fn unfinished_changes(&self) -> Result<Vec<(String, String)>> {
-        let _grant = self
-            .mutation_authority()?
-            .root()
-            .try_acquire_execution_grant()?;
-        let claims = self.index.list_intent_model_deletion_claims()?;
-        Ok(claims
-            .into_iter()
-            .map(|claim| {
-                let reason = left_claim_reason(&claim.model_id);
-                (claim.model_id, reason)
-            })
-            .collect())
-    }
-
     /// Cleanup duplicate model directories that share the same repo_id.
     ///
     /// The pass is conservative:
@@ -12225,8 +12207,9 @@ mod tests {
             // The scan says so for each of them, also where nothing is to move.
             let unfinished = library.unfinished_changes().unwrap();
             assert_eq!(unfinished.len(), claimed.len(), "{case}");
-            for ((model_id, reason), claim) in unfinished.iter().zip(claimed) {
-                assert_eq!(model_id, claim, "{case}");
+            for (change, claim) in unfinished.iter().zip(claimed) {
+                assert_eq!(&change.model_id, claim, "{case}");
+                let reason = &change.reason;
                 assert!(reason.contains("did not finish"), "{case}: {reason}");
             }
         }

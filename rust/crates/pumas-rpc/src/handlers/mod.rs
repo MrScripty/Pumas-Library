@@ -1443,6 +1443,12 @@ async fn dispatch_admitted_command(
             .map(crate::contract::ModelMoveRequestOutcome::new)
             .map(Box::new)
             .map(RpcOutcome::ModelMove),
+        RpcCommand::CheckUnfinishedChange { model_id } => {
+            boxed(|| state.api.check_unfinished_change(&model_id))
+                .await
+                .map(crate::contract::CheckUnfinishedChangeOutcome::new)
+                .map(RpcOutcome::CheckUnfinishedChange)
+        }
         RpcCommand::CancelModelMove { model_id } => {
             boxed(|| state.api.cancel_model_move(&model_id))
                 .await

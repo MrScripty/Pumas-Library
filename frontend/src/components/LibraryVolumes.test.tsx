@@ -10,6 +10,7 @@ const {
   unregisterLibraryVolume,
   chooseLibraryVolumeRecords,
   forgetLibraryVolume,
+  checkUnfinishedChange,
 } = vi.hoisted(() => ({
   listLibraryVolumes: vi.fn(),
   moveModelToVolume: vi.fn(),
@@ -18,6 +19,7 @@ const {
   unregisterLibraryVolume: vi.fn(),
   chooseLibraryVolumeRecords: vi.fn(),
   forgetLibraryVolume: vi.fn(),
+  checkUnfinishedChange: vi.fn(),
 }));
 
 vi.mock('../api/models', () => ({
@@ -29,6 +31,7 @@ vi.mock('../api/models', () => ({
     unregisterLibraryVolume,
     chooseLibraryVolumeRecords,
     forgetLibraryVolume,
+    checkUnfinishedChange,
   },
 }));
 
@@ -243,6 +246,43 @@ describe('ModelStorageControl', () => {
     expect(await screen.findByText('A move to or from Second drive stopped part way')).toBeVisible();
     expect(screen.getByText(/will finish when its volume is back/)).toBeVisible();
     expect(screen.queryByRole('button', { name: /^Move to/ })).toBeNull();
+  });
+
+  it('offers to check a change that did not finish and says what was found', async () => {
+    const reason = `An earlier change of ${MODEL} did not finish`;
+    const held = report({ unfinished_changes: [{ model_id: MODEL, reason }] });
+    respond(held);
+    render(<ModelStorageControl modelId={MODEL} modelName="Test Model" />);
+    expect(await screen.findByText(`${reason}.`)).toBeVisible();
+
+    checkUnfinishedChange.mockResolvedValueOnce({
+      success: false,
+      result: { outcome: 'kept', reason: 'model.gguf is missing' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Check and release' }));
+    expect(await screen.findByText('Nothing was changed. model.gguf is missing.')).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Check and release' })).toHaveAttribute('aria-disabled', 'false'),
+    );
+
+    checkUnfinishedChange.mockResolvedValueOnce({
+      success: true,
+      result: { outcome: 'released', model_ids: [MODEL], found: `${MODEL} is whole` },
+    });
+    respond(report());
+    fireEvent.click(screen.getByRole('button', { name: 'Check and release' }));
+    expect(
+      await screen.findByText(`${MODEL} is whole. Test Model can be moved and deleted again.`),
+    ).toBeVisible();
+    expect(checkUnfinishedChange).toHaveBeenLastCalledWith(MODEL);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Check and release' })).toBeNull());
+  });
+
+  it('shows no check for a model without an unfinished change', async () => {
+    respond(report({ unfinished_changes: [{ model_id: 'llm/other/model', reason: 'held' }] }));
+    render(<ModelStorageControl modelId={MODEL} modelName="Test Model" />);
+    expect(await screen.findByText('Stored on Main volume')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Check and release' })).toBeNull();
   });
 
   it('shows move progress and can cancel while copying', async () => {

@@ -286,7 +286,7 @@ impl ModelLibrary {
     }
 
     /// A person recorded something about the model, or it is a copied import.
-    fn keeps_records(&self, record: &ModelRecord) -> Result<bool> {
+    pub(super) fn keeps_records(&self, record: &ModelRecord) -> Result<bool> {
         Ok(
             publication_observation::claims_publication(&record.metadata)
                 || self.index.holds_person_records(&record.id)?,

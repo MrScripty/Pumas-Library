@@ -552,6 +552,15 @@ restoring an older copy of the drive, nothing on it changes until a person
 calls `choose_library_volume_records(volume_id, keep)`. See
 [ADR 0019](../../../docs/adr/0019-self-contained-library-volumes.md).
 
+A change claims the models it changes. `unfinished_changes` of the report names
+the models that a change which did not finish still claims; they are neither
+moved nor deleted. The list is empty while a change or a download uses the
+library, because a change that runs cannot be told from one that stopped.
+`check_unfinished_change(model_id)` looks at both places of an
+unfinished move, says what it found, and releases both when the model is whole in
+one of them and nothing of it is in the other. What a person recorded about the
+model under the other ID counts too. A full scan does the same.
+
 `forget_library_volume(volume_id, confirmation)` is for a drive that is not
 coming back. Without the confirmation it changes nothing and says which models
 go and which stay with files they have elsewhere. It is refused while the drive

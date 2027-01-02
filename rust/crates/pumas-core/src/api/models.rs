@@ -1439,6 +1439,21 @@ impl PumasApi {
             .await
     }
 
+    /// Look whether an earlier change of `model_id` that did not finish is over
+    /// by what is on the disks (`unfinished_changes` in the volumes report). If
+    /// so, the model can be moved and deleted again. Otherwise nothing changes,
+    /// and the reason says what was found.
+    pub async fn check_unfinished_change(
+        &self,
+        model_id: &str,
+    ) -> Result<model_library::UnfinishedChangeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .check_unfinished_change(model_id)
+            .await
+    }
+
     /// Start moving a model's weights to a registered volume, or back with
     /// [`model_library::PRIMARY_VOLUME_ID`].
     pub async fn move_model_to_volume(

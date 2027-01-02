@@ -83,6 +83,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   download still holds the connection that the drive had before it was pulled.
   When files stay on the drive, the volumes report says whose they are and why.
   ([#507](https://github.com/MrScripty/Pumas-Library/issues/507))
+- A model is no longer kept from being moved or deleted by an old move that did
+  not finish, when the model is whole at its new ID and nothing of it is left at
+  the other one. A full scan releases it. Its details and a failed deletion also
+  offer **Check and release**, which looks at both places, says what it found, and
+  releases the model only then. For API clients: `check_unfinished_change`, and
+  `unfinished_changes` in the volumes report.
+  ([#512](https://github.com/MrScripty/Pumas-Library/issues/512))
 
 ## [0.10.0] - 2027-01-02
 

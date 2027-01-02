@@ -2254,10 +2254,6 @@ async fn run_scope(
                         let report = library.cleanup_duplicate_repo_entries_noting(
                             cleanup_defers_custody.then_some(&mut custody_held),
                         )?;
-                        // While the library is in use, a later scan says it.
-                        for (model_id, reason) in library.unfinished_changes().unwrap_or_default() {
-                            tracing::warn!(model_id, "{reason}");
-                        }
                         Ok::<_, PumasError>((report, custody_held))
                     }
                 })
@@ -2280,6 +2276,17 @@ async fn run_scope(
             }
 
             let _ = primary.model_library.rebuild_index().await?;
+            // It needs to know what is there now. While the library is in use,
+            // a later scan does it.
+            let unfinished = context
+                .run_blocking("release the claims of changes that are over", {
+                    let library = primary.model_library.clone();
+                    move || library.settle_unfinished_changes()
+                })
+                .await;
+            for change in unfinished.ok().and_then(Result::ok).unwrap_or_default() {
+                tracing::warn!(model_id = %change.model_id, "{}", change.reason);
+            }
             stage_partial_download_rows(primary, context).await?;
             start_index_upkeep(&primary.runtime_tasks, &primary.model_library);
             Ok(reclassify.changes)
@@ -3593,6 +3600,95 @@ mod tests {
             .is_empty());
         api.shutdown_instance().await.unwrap();
         assert!(registry.list_instances().unwrap().is_empty());
+    }
+
+    /// List the weights of [`add_misplaced_model`], as an import does.
+    async fn list_weights(library: &crate::model_library::ModelLibrary, folder: &std::path::Path) {
+        library
+            .update_metadata(folder, |metadata| {
+                metadata.files = Some(vec![crate::models::ModelFileInfo {
+                    name: "model.safetensors".into(),
+                    original_name: None,
+                    size: Some(4),
+                    sha256: None,
+                    blake3: None,
+                }]);
+            })
+            .await
+            .unwrap();
+    }
+
+    /// The record still names the old place when the scan begins.
+    #[tokio::test]
+    async fn a_model_that_was_moved_by_hand_is_released_by_the_first_full_scan() {
+        let (temp, api, registry) = registered_instance().await;
+        let (old, new) = add_misplaced_model(&api);
+        let library = api.primary().model_library.clone();
+        list_weights(&library, &old).await;
+        library.index_model_dir(&old).await.unwrap();
+        library.index().give_person_records("audio/old/whisper");
+        for model_id in ["audio/old/whisper", "audio/openai/whisper"] {
+            library
+                .index()
+                .claim_intent_model_deletion(model_id, uuid::Uuid::new_v4())
+                .unwrap();
+        }
+        drop(library);
+        api.shutdown_instance().await.unwrap();
+        drop(api);
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::rename(&old, &new).unwrap();
+
+        let api = open_registered_instance(&temp, &registry).await;
+        let scan = start_scan(&api, ReconcileScope::AllModels).await;
+        scan.await.unwrap().unwrap();
+        let library = api.primary().model_library.clone();
+        let index = library.index();
+        assert!(index
+            .list_intent_model_deletion_claims()
+            .unwrap()
+            .is_empty());
+        let metadata = library.load_metadata(&new).unwrap().unwrap();
+        assert_eq!(metadata.model_id.as_deref(), Some("audio/openai/whisper"));
+        assert!(new.join("model.safetensors").exists());
+        // What a person recorded came along.
+        assert!(index.holds_person_records("audio/openai/whisper").unwrap());
+        drop(library);
+        api.shutdown_instance().await.unwrap();
+    }
+
+    /// The move stopped before it came to the index, which still lists the
+    /// model at its old place. The rebuild of the index in that scan notices.
+    #[tokio::test]
+    async fn a_full_scan_releases_claims_by_what_it_found() {
+        let (_temp, api, _registry) = registered_instance().await;
+        let (old, new) = add_misplaced_model(&api);
+        let library = api.primary().model_library.clone();
+        list_weights(&library, &old).await;
+        library.index_model_dir(&old).await.unwrap();
+        let index = library.index();
+        let (old_id, new_id) = ("audio/old/whisper", "audio/openai/whisper");
+        let before = index.get(old_id).unwrap().unwrap();
+        // Nothing is left to change about the model itself.
+        for _ in 0..2 {
+            let scan = start_scan(&api, ReconcileScope::AllModels).await;
+            scan.await.unwrap().unwrap();
+        }
+        assert!(!old.exists() && new.exists() && index.get(old_id).unwrap().is_none());
+        index.upsert(&before).unwrap();
+        for model_id in [old_id, new_id] {
+            index
+                .claim_intent_model_deletion(model_id, uuid::Uuid::new_v4())
+                .unwrap();
+        }
+        let scan = start_scan(&api, ReconcileScope::AllModels).await;
+        scan.await.unwrap().unwrap();
+        assert!(index.get(old_id).unwrap().unwrap().files_missing());
+        assert!(index
+            .list_intent_model_deletion_claims()
+            .unwrap()
+            .is_empty());
+        assert!(new.join("model.safetensors").exists());
     }
 
     #[cfg(unix)]

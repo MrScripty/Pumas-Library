@@ -349,6 +349,38 @@ pub struct LibraryVolumesReport {
     /// belongs to (ADR 0019 §4). It is the only entry in `volumes` then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_alone: Option<String>,
+    /// Models that cannot be moved or deleted, because an earlier change of
+    /// them did not finish. `check_unfinished_change` looks whether it is over.
+    /// Empty while a change or a download uses the library, since a change that
+    /// runs cannot be told from one that stopped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished_changes: Vec<UnfinishedChange>,
+}
+
+/// A model that a change which did not finish still holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct UnfinishedChange {
+    pub model_id: String,
+    pub reason: String,
+}
+
+/// What `check_unfinished_change` found and did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum UnfinishedChangeOutcome {
+    /// The model is whole in one place and nothing of it is left in the other.
+    /// Both can be changed again.
+    Released {
+        model_ids: Vec<String>,
+        /// What was found, for a person.
+        found: String,
+    },
+    /// Nothing was changed. The reason says what was found.
+    Kept { reason: String },
+    /// No unfinished change holds the model.
+    NoneLeft,
 }
 
 /// What a found folder holds.

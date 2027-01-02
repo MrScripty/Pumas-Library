@@ -1027,6 +1027,10 @@ async fn cancelling_keeps_the_files_of_a_model_that_was_renamed() {
         assert_eq!(std::fs::read(folder.join(name)).unwrap(), bytes);
         assert_eq!(std::fs::read(renamed.join(name)).unwrap(), bytes);
     }
+    // No file is called left over, also while the drive is not connected.
+    assert!(told_to_stay(&setup).await.is_empty());
+    rename(&setup.drive, &setup.drive.with_file_name("away")).await;
+    assert!(told_to_stay(&setup).await.is_empty());
 }
 
 /// A download that is complete waits for the records of its volume. It says
@@ -1344,6 +1348,251 @@ async fn a_start_to_a_volume_and_one_to_the_main_drive_take_turns() {
         assert!(setup.api.cancel_hf_download(&id).await.unwrap());
         wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
     }
+}
+
+/// The same files as another model: its ID has another family.
+fn request_for(name: &str) -> crate::model_library::DownloadRequest {
+    crate::model_library::DownloadRequest {
+        family: name.to_lowercase(),
+        ..request()
+    }
+}
+
+static SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The drive with the name 7 does not answer while it is `SLOW`.
+fn slow_ext4(path: &Path) -> FilesystemFacts {
+    while SLOW.load(Ordering::SeqCst) && named(path) == Some(7) {
+        ASKED.store(true, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    ext4(path)
+}
+
+/// A drive that answers slowly holds up the starts to it, and no others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_drive_holds_up_only_the_downloads_to_it() {
+    let Some(setup) = Setup::new(slow_ext4).await else {
+        return;
+    };
+    let other = setup.drive.with_file_name("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join(NAME), "8").unwrap();
+    let drives = vec![setup.drive.clone(), other.clone()];
+    setup
+        .library()
+        .set_mounted_drives(MountSource::Folders(drives));
+    let other = register(&setup.api, &other.join("pumas")).await;
+    setup.look().await;
+    let setup = Arc::new(setup);
+    let start = |name: &'static str, volume: Option<String>| {
+        let setup = Arc::clone(&setup);
+        tokio::spawn(async move {
+            let request = request_for(name);
+            let start = setup.api.start_hf_download_to(&request, volume.as_deref());
+            start.await
+        })
+    };
+    SLOW.store(true, Ordering::SeqCst);
+    let slow = start("Slow", Some(setup.volume.clone()));
+    while !ASKED.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let waits = Duration::from_secs(10);
+    let to_main = tokio::time::timeout(waits, start("Main", None)).await;
+    let to_other = tokio::time::timeout(waits, start("Other", Some(other))).await;
+    let waited = !slow.is_finished();
+    SLOW.store(false, Ordering::SeqCst);
+    let slow = slow.await.unwrap().unwrap();
+    let to_main = to_main.expect("one to the main drive starts").unwrap();
+    let to_other = to_other.expect("one to another drive starts").unwrap();
+    assert!(waited);
+    for id in [slow, to_main.unwrap(), to_other.unwrap()] {
+        assert!(setup.api.cancel_hf_download(&id).await.unwrap());
+        wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+    }
+}
+
+/// What the volumes report says about files of a cancelled download.
+async fn told_to_stay(setup: &Setup) -> Vec<String> {
+    let report = setup.library().list_library_volumes().await.unwrap();
+    report
+        .issues
+        .into_iter()
+        .map(|issue| issue.reason)
+        .filter(|reason| reason.contains("cancelled download of"))
+        .collect()
+}
+
+/// The drive was pulled and is back at another place, and another download still
+/// holds it as it was. A cancel waits for that one, and does not wait for ever.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_waits_for_a_download_that_holds_the_pulled_drive() {
+    for lets_go in [true, false] {
+        let mut setup = Setup::new(ext4).await.unwrap();
+        let volume = Some(setup.volume.as_str());
+        let other = request_for("Other");
+        let other = setup
+            .api
+            .start_hf_download_to(&other, volume)
+            .await
+            .unwrap();
+        setup
+            .until(&other, "its first bytes arrive", |now| {
+                now.downloaded_bytes == Some(SENT as u64)
+            })
+            .await;
+        let others = setup.payloads();
+        let id = setup.stalled().await;
+        let kept = setup.drive.with_file_name("kept");
+        std::fs::rename(&setup.drive, &kept).unwrap();
+        let drives = MountSource::Folders(vec![kept.clone()]);
+        setup.library().set_mounted_drives(drives);
+        setup.drive = kept;
+        assert!(setup.api.cancel_hf_download(&id).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        if lets_go {
+            assert!(setup.api.pause_hf_download(&other).await.unwrap());
+            setup
+                .until(&other, "it lets go of the drive", |now| {
+                    matches!(now.status, DownloadStatus::Paused | DownloadStatus::Error)
+                })
+                .await;
+        }
+        wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+        let notices = status(&setup.api, &id).await.unwrap().notices;
+        if lets_go {
+            assert_eq!(setup.payloads().len(), 1, "{notices:?}");
+            assert_eq!(setup.payloads()[0].file_name(), others[0].file_name());
+            assert_eq!(notices, Vec::<String>::new());
+            assert_eq!(told_to_stay(&setup).await, Vec::<String>::new());
+        } else {
+            assert_eq!(setup.payloads().len(), 2);
+            assert!(
+                notices[0].contains("another download still uses"),
+                "{notices:?}"
+            );
+            let told = told_to_stay(&setup).await;
+            assert_eq!(told.len(), 1, "{told:?}");
+            assert!(told[0].starts_with(&notices[0]), "{told:?}");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn allow(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Nothing proves that a file which cannot be read can be fetched again. It
+/// stays, and the download is cancelled.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_download_with_a_file_that_cannot_be_read_is_cancelled() {
+    for step in ["download: recorded", "download: placed"] {
+        let (setup, id) = Setup::stopped_at(ext4, step).await.unwrap();
+        setup.library().stop_volume_work_at(None);
+        let folder = setup.payloads().remove(0);
+        let file = folder.join(FILES[0].0);
+        allow(&file, 0o000);
+        if std::fs::read(&file).is_ok() {
+            return; // Root reads everything.
+        }
+        // It fails at the file.
+        let _ = setup.api.resume_hf_download(&id).await;
+        setup
+            .until(&id, "it fails", |now| now.status == DownloadStatus::Error)
+            .await;
+        assert!(setup.api.cancel_hf_download(&id).await.unwrap(), "{step}");
+        wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+        assert!(file.exists() && !folder.join(FILES[1].0).exists(), "{step}");
+        let told = told_to_stay(&setup).await;
+        assert!(told[0].contains(FILES[0].0), "{step}: {told:?}");
+        // Nothing holds the library up, and a person can remove the folder.
+        let again = setup.start().await.unwrap();
+        wait_for(&setup.api, &again, DownloadStatus::Completed).await;
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(told_to_stay(&setup).await.is_empty(), "{step}");
+    }
+}
+
+/// The folder in the library has a small file, and the one on the drive that
+/// shows that it came with the download cannot be read. It is saved first.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_small_file_that_cannot_be_compared_is_saved_when_a_download_is_cancelled() {
+    let (setup, id) = Setup::stopped_at(ext4, "download: placed").await.unwrap();
+    setup.library().stop_volume_work_at(None);
+    let model = status(&setup.api, &id).await.unwrap().library_model_id;
+    let main = setup.library().library_root().join(model.unwrap());
+    let there = setup.payloads().remove(0).join("notes.txt");
+    std::fs::write(main.join("notes.txt"), "my notes").unwrap();
+    std::fs::write(&there, "my notes").unwrap();
+    allow(&there, 0o000);
+    if std::fs::read(&there).is_ok() {
+        return; // Root reads everything.
+    }
+    assert!(setup.api.cancel_hf_download(&id).await.unwrap());
+    wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+    assert!(!main.exists() && there.exists());
+    let saved = walkdir::WalkDir::new(setup.library().library_root())
+        .into_iter()
+        .map(|entry| entry.unwrap().into_path())
+        .find(|path| path.ends_with("notes.txt"))
+        .expect("the small file is saved");
+    assert_eq!(std::fs::read(saved).unwrap(), b"my notes");
+    assert_eq!(told_to_stay(&setup).await.len(), 1);
+}
+
+/// Pumas knows the checksums of a download only while it runs. After a restart
+/// it cannot tell whether someone changed a file, so the files stay.
+#[tokio::test]
+async fn files_without_a_checksum_stay_with_the_right_reason() {
+    let Some((mut setup, id)) = Setup::stopped_at(ext4, "download: recorded").await else {
+        return;
+    };
+    setup.restart().await;
+    setup.library().stop_volume_work_at(None);
+    assert!(setup.api.cancel_hf_download(&id).await.unwrap());
+    wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+    let folder = setup.payloads().remove(0);
+    assert!(folder.join(FILES[0].0).exists());
+    let told = told_to_stay(&setup).await;
+    assert!(told[0].contains("no checksum of"), "{told:?}");
+    // The drive is named while it is not connected, too.
+    let away = setup.drive.with_file_name("away");
+    rename(&setup.drive, &away).await;
+    let told = told_to_stay(&setup).await;
+    assert!(told[0].contains("may still be on"), "{told:?}");
+}
+
+/// The drive fails after the last look at it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancel_ends_when_a_part_cannot_be_removed() {
+    let setup = Setup::new(ext4).await.unwrap();
+    let id = setup.stalled().await;
+    let folder = setup.payloads().remove(0);
+    let removals = setup.client().hold_removals().await;
+    let (cancelled, ()) = tokio::join!(setup.api.cancel_hf_download(&id), async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        allow(&folder, 0o500);
+        drop(removals);
+    });
+    assert!(cancelled.unwrap());
+    if std::fs::write(folder.join("as root"), "").is_ok() {
+        return;
+    }
+    wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+    allow(&folder, 0o700);
+    let told = told_to_stay(&setup).await;
+    assert!(told[0].contains("could not be removed"), "{told:?}");
+    setup.hub.stalls.store(false, Ordering::SeqCst);
+    let again = setup.start().await.unwrap();
+    wait_for(&setup.api, &again, DownloadStatus::Completed).await;
 }
 
 /// The model is on its way to the main drive, and a second download to the

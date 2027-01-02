@@ -5,9 +5,10 @@ use pumas_library::intent::{
     GetEnsureStatusOutcome, ListModelDeclarationsOutcome, ModelDeclaration, ModelRequirement,
     ModelSelector, ObservedModelState, ReleaseModelOutcome,
 };
-use pumas_library::models::PumasModelRef;
+use pumas_library::models::{DeleteModelResponse, PumasModelRef};
 use pumas_library::PumasApi;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 use crate::support::RegistryOverride;
@@ -71,6 +72,25 @@ fn write_adopted_model(dir: &Path, model_id: &str) {
     .unwrap();
 }
 
+/// The administrator's delete, made again while the library is busy: work that
+/// starts with the owner (the pass over retained intents, the file watcher) may
+/// hold the library root for a moment, and a delete that meets it is refused. A
+/// root that stays held still fails the test.
+async fn delete_when_free(
+    api: &PumasApi,
+    model_id: &str,
+) -> pumas_library::Result<DeleteModelResponse> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match api.delete_model_with_cascade(model_id).await {
+            Err(pumas_library::PumasError::DownloadRootBusy) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            answer => return answer,
+        }
+    }
+}
+
 /// A delete refused because a consumer still retains the model, not for any
 /// other reason.
 fn assert_retained<T: std::fmt::Debug>(result: pumas_library::Result<T>) {
@@ -127,11 +147,8 @@ async fn two_consumers_retain_files_until_both_release_and_administrator_deletes
     let _registry = registry_guard(root.path());
     // An adopted model is in the library before the owner starts. A folder
     // without metadata is adopted in place by background work (the startup
-    // orphan scan, or the file watcher when it appears later), which holds
-    // the library root's execution grant; the administrator's delete below
-    // would race that pass and be refused as busy. That refusal is the
-    // owner's contract for concurrent library work, not what this test is
-    // about.
+    // orphan scan, or the file watcher when it appears later), which is not
+    // what this test is about.
     let model_id = "llm/intent/retained";
     let dir = root.path().join("shared-resources/models").join(model_id);
     write_adopted_model(&dir, model_id);
@@ -142,13 +159,13 @@ async fn two_consumers_retain_files_until_both_release_and_administrator_deletes
         first.reference.declaration_id,
         second.reference.declaration_id
     );
-    assert_retained(api.delete_model_with_cascade(model_id).await);
+    assert_retained(delete_when_free(&api, model_id).await);
     assert!(dir.join("weights.gguf").is_file());
     assert!(matches!(
         api.intent().release_model(&first.reference).await.unwrap(),
         ReleaseModelOutcome::Released { .. }
     ));
-    assert_retained(api.delete_model_with_cascade(model_id).await);
+    assert_retained(delete_when_free(&api, model_id).await);
     assert!(matches!(
         api.intent().release_model(&second.reference).await.unwrap(),
         ReleaseModelOutcome::Released { .. }
@@ -157,7 +174,7 @@ async fn two_consumers_retain_files_until_both_release_and_administrator_deletes
         dir.join("weights.gguf").is_file(),
         "release must never delete bytes"
     );
-    api.delete_model_with_cascade(model_id).await.unwrap();
+    delete_when_free(&api, model_id).await.unwrap();
     assert!(!dir.exists());
     api.shutdown_intent().await.unwrap();
 }

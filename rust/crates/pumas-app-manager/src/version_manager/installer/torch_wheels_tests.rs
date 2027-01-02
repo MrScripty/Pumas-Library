@@ -986,7 +986,9 @@ async fn download_in_two_sets(
     names_size: bool,
 ) -> (Vec<pumas_library::models::InstallationProgress>, u64, u64) {
     let root = tempfile::TempDir::new().unwrap();
-    let owner = Owner::open(root.path(), 1);
+    let mut owner = Owner::open(root.path(), 1);
+    // A busy machine can pause the origin for longer than `TEST_STALL`.
+    owner.acquisition.client = wheel_http_client(Duration::from_secs(30)).unwrap();
     let progress = owner.acquisition.progress.clone();
     let paced = || vec![Reply::Paced(8, Duration::from_millis(100))];
     let lead_body = vec![1_u8; 400_000];

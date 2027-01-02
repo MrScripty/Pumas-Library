@@ -7,13 +7,14 @@
 use super::s3_leftovers::{S3OperationGuard, S3OperationUse};
 use crate::{
     acquisition::{
-        AcquisitionDemand, AcquisitionHost, AcquisitionRetryPolicy, AcquisitionS3ManifestRequest,
-        AcquisitionWorkspace, HttpAttemptHost, S3Authentication, S3ConditionalManifestEntry,
-        S3Credentials, S3ManifestEntry, S3PrefixError, S3Reader, S3ReaderConfig, S3ReaderError,
-        S3ReaderOptions, S3RefusalReason, Sha256Evidence,
+        AcquisitionConsumer, AcquisitionDemand, AcquisitionHost, AcquisitionRetryPolicy,
+        AcquisitionS3ManifestRequest, AcquisitionWorkspace, HttpAttemptHost, S3Authentication,
+        S3ConditionalManifestEntry, S3Credentials, S3ManifestEntry, S3PrefixError, S3Reader,
+        S3ReaderConfig, S3ReaderError, S3ReaderOptions, S3RefusalReason, Sha256Evidence,
     },
     model_library::{
-        DownloadHints, ModelImportResult, ModelImportSpec, ModelImporter, StagedDownloadSpec,
+        DownloadHints, DownloadRecoveryDestination, ModelImportResult, ModelImportSpec,
+        ModelImporter, StagedDownloadSpec,
     },
     PumasApi, PumasError,
 };
@@ -299,6 +300,30 @@ impl Drop for ProgressGuard {
         }
     }
 }
+/// Holds an import's operation against a discard until nothing of the import
+/// runs any more. A caller can drop the import while an effect of it, such as
+/// the copy into the library, still runs in the consumer's scope; the operation
+/// is then released once that scope has drained.
+struct RunningImport {
+    operation: Arc<S3OperationGuard>,
+    consumer: Option<Arc<AcquisitionConsumer>>,
+}
+impl Drop for RunningImport {
+    fn drop(&mut self) {
+        let Some(consumer) = self.consumer.take() else {
+            return;
+        };
+        let operation = self.operation.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Err(error) = consumer.shutdown().await {
+                    tracing::warn!("A dropped S3 import did not end cleanly: {error}");
+                }
+                drop(operation);
+            });
+        }
+    }
+}
 struct Host(S3ModelImportControl);
 #[async_trait::async_trait]
 impl HttpAttemptHost for Host {
@@ -359,10 +384,14 @@ impl PumasApi {
         &self,
         operation: uuid::Uuid,
         control: &S3ModelImportControl,
-    ) -> crate::Result<S3OperationGuard> {
+    ) -> crate::Result<RunningImport> {
         self.acquisition()
             .s3_operations()
             .enter(operation, S3OperationUse::Import(control.clone()))
+            .map(|operation| RunningImport {
+                operation: Arc::new(operation),
+                consumer: None,
+            })
             .map_err(|current| PumasError::Validation {
                 field: "s3.operation_id".into(),
                 message: match current {
@@ -469,7 +498,7 @@ impl PumasApi {
             control: control.clone(),
             complete: false,
         };
-        let _running = match self.enter_s3_import(request.operation_id, &control) {
+        let mut running = match self.enter_s3_import(request.operation_id, &control) {
             Ok(running) => running,
             Err(error) => {
                 let result = Err(error.into());
@@ -477,7 +506,9 @@ impl PumasApi {
                 return result;
             }
         };
-        let result = self.import_s3_model_owned(request, mode, control).await;
+        let result = self
+            .import_s3_model_owned(request, mode, control, &mut running)
+            .await;
         progress.finish(&result);
         result
     }
@@ -487,6 +518,7 @@ impl PumasApi {
         request: S3ModelImportRequest,
         mode: SelectionMode,
         control: S3ModelImportControl,
+        running: &mut RunningImport,
     ) -> std::result::Result<ModelImportResult, S3ModelImportError> {
         if let SelectionMode::ConditionalManifest(entries) = &mode {
             S3ConditionalManifestEntry::require_bounded_set(entries.len())?;
@@ -512,7 +544,8 @@ impl PumasApi {
             }
             .into());
         }
-        let consumer = self.acquisition().open_consumer(CONSUMER)?;
+        let consumer = Arc::new(self.acquisition().open_consumer(CONSUMER)?);
+        running.consumer = Some(consumer.clone());
         let result = async {
             let reader = match request.credentials {
                 Some(credentials) => S3Reader::new_authenticated(request.source, credentials)?,
@@ -600,7 +633,9 @@ impl PumasApi {
                 .map_err(S3ModelImportError::Operation)
         }
         .await;
-        match consumer.shutdown().await {
+        let drained = consumer.shutdown().await;
+        running.consumer = None;
+        match drained {
             Ok(()) => result,
             Err(source) => {
                 let (published_result, operation_error) = match result {
@@ -727,7 +762,7 @@ impl PumasApi {
             control: control.clone(),
             complete: false,
         };
-        let _running = match self.enter_s3_import(request.operation_id, &control) {
+        let mut running = match self.enter_s3_import(request.operation_id, &control) {
             Ok(running) => running,
             Err(error) => {
                 let result = Err(error.into());
@@ -736,17 +771,20 @@ impl PumasApi {
             }
         };
         let consumer = match self.acquisition().open_consumer(CONSUMER) {
-            Ok(consumer) => consumer,
+            Ok(consumer) => Arc::new(consumer),
             Err(error) => {
                 let result = Err(error.into());
                 progress.finish(&result);
                 return result;
             }
         };
+        running.consumer = Some(consumer.clone());
         let result = self
-            .import_s3_prefix_model_owned(&consumer, request, control)
+            .import_s3_prefix_model_owned(&consumer, request, control, &running.operation)
             .await;
-        let result = match consumer.shutdown().await {
+        let drained = consumer.shutdown().await;
+        running.consumer = None;
+        let result = match drained {
             Ok(()) => result,
             Err(source) => {
                 let (published_result, operation_error) = match result {
@@ -766,9 +804,10 @@ impl PumasApi {
 
     async fn import_s3_prefix_model_owned(
         &self,
-        consumer: &crate::acquisition::AcquisitionConsumer,
+        consumer: &AcquisitionConsumer,
         request: S3PrefixModelImportRequest,
         control: S3ModelImportControl,
+        operation: &Arc<S3OperationGuard>,
     ) -> std::result::Result<ModelImportResult, S3ModelImportError> {
         let demand = AcquisitionDemand {
             consumer: CONSUMER.into(),
@@ -809,19 +848,19 @@ impl PumasApi {
                     message: "This import's files were already published; check the library for the model".into(),
                 })?;
             control.begin_finalization()?;
-            return importer
-                .finalize_staged_download(
-                    stage,
-                    StagedDownloadSpec {
-                        official_name: request.official_name,
-                        family: request.family,
-                        source_uri,
-                        file_sha256,
-                        hints,
-                    },
-                )
-                .await
-                .map_err(S3ModelImportError::Operation);
+            return finalize_stage(
+                importer,
+                operation.clone(),
+                stage,
+                StagedDownloadSpec {
+                    official_name: request.official_name,
+                    family: request.family,
+                    source_uri,
+                    file_sha256,
+                    hints,
+                },
+            )
+            .await;
         }
         control.phase(S3ModelImportPhase::Selecting);
         let fallback_auth = clone_authentication(&request.options.authentication);
@@ -953,20 +992,38 @@ impl PumasApi {
                 return Err(S3ModelImportError::Operation(error));
             }
         };
-        importer
-            .finalize_staged_download(
-                stage,
-                StagedDownloadSpec {
-                    official_name: request.official_name,
-                    family: request.family,
-                    source_uri,
-                    file_sha256,
-                    hints,
-                },
-            )
-            .await
-            .map_err(S3ModelImportError::Operation)
+        finalize_stage(
+            importer,
+            operation.clone(),
+            stage,
+            StagedDownloadSpec {
+                official_name: request.official_name,
+                family: request.family,
+                source_uri,
+                file_sha256,
+                hints,
+            },
+        )
+        .await
     }
+}
+
+/// Publish a stage to the end, also when the import is dropped meanwhile. These
+/// effects belong to the library, not to the consumer's scope, so they hold the
+/// operation themselves.
+async fn finalize_stage(
+    importer: ModelImporter,
+    operation: Arc<S3OperationGuard>,
+    stage: DownloadRecoveryDestination,
+    spec: StagedDownloadSpec,
+) -> std::result::Result<ModelImportResult, S3ModelImportError> {
+    tokio::spawn(async move {
+        let _operation = operation;
+        importer.finalize_staged_download(stage, spec).await
+    })
+    .await
+    .map_err(|error| PumasError::Other(format!("S3 import publication failed: {error}")))?
+    .map_err(S3ModelImportError::Operation)
 }
 
 /// Library stage for one prefix-import operation; stable across retries.
@@ -998,6 +1055,51 @@ fn retained_transfer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_dropped_import_holds_its_operation_until_its_last_effect_ends() {
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::acquisition::AcquisitionStore::new(root.path());
+        let service = Arc::new(crate::acquisition::AcquisitionService::new(Arc::new(store)));
+        let operations = service.s3_operations();
+        let operation = uuid::Uuid::new_v4();
+        let usage = S3OperationUse::Import(S3ModelImportControl::new());
+        let consumer = Arc::new(service.open_consumer(CONSUMER).unwrap());
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        {
+            let _running = RunningImport {
+                operation: Arc::new(operations.enter(operation, usage).ok().unwrap()),
+                consumer: Some(consumer.clone()),
+            };
+            let copy = consumer.run_blocking("copy", move || {
+                let _ = entered.send(());
+                let _ = released.recv();
+                Ok(())
+            });
+            tokio::select! {
+                _ = copy => panic!("the copy waits"),
+                result = started => result.unwrap(),
+            }
+        }
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            assert!(operations
+                .enter(operation, S3OperationUse::Discard)
+                .is_err());
+        }
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while operations
+                .enter(operation, S3OperationUse::Discard)
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
 
     #[tokio::test]
     async fn bundle_progress_separates_acquired_files_current_attempt_and_publication() {

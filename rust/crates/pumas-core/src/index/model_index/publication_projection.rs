@@ -60,6 +60,26 @@ impl ModelIndex {
         Ok(result)
     }
 
+    /// The ID of every model that claims an import publication.
+    #[cfg(feature = "s3")]
+    pub(crate) fn publication_claims(&self) -> Result<Vec<String>> {
+        let conn = self.conn.lock().map_err(|_| PumasError::Database {
+            message: "Failed to acquire connection lock".into(),
+            source: None,
+        })?;
+        let mut statement = conn.prepare(
+            "SELECT id FROM models
+             WHERE CASE WHEN json_valid(metadata_json)
+                        THEN json_type(metadata_json, '$.import_publication') != 'null'
+                        ELSE 1 END
+             ORDER BY id",
+        )?;
+        let ids = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(ids)
+    }
+
     pub(crate) fn import_publication_owner(
         &self,
         publication_id: &str,

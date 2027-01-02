@@ -82,6 +82,7 @@ pub(crate) enum S3DiscardRefusalReasonWire {
     Discarding,
     NoRecord,
     RecordMismatch,
+    Unreadable,
 }
 
 #[derive(Clone, Debug, Serialize)]

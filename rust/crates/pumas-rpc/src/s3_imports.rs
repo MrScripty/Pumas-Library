@@ -786,15 +786,18 @@ async fn run(state: &AppState, job: ImportJob) -> (S3ImportResultWire, Option<Re
     let models_root = state.api.model_library().library_root().to_owned();
     let previous = retry.as_ref().map(|r| r.record.clone());
     let prepared = prepare_workspace(state.api.acquisition(), retry.clone(), move || {
-        let canonical_root = std::fs::canonicalize(&root)?;
-        if canonical_root.starts_with(std::fs::canonicalize(&models_root)?) {
-            return Err(PumasError::Validation {
-                field: "s3.workspace_layout".into(),
-                message: "S3 staging must remain outside model discovery".into(),
-            });
-        }
-        let records = store.acquisitions()?;
+        let records = || {
+            let canonical_root = std::fs::canonicalize(&root)?;
+            if canonical_root.starts_with(std::fs::canonicalize(&models_root)?) {
+                return Err(PumasError::Validation {
+                    field: "s3.workspace_layout".into(),
+                    message: "S3 staging must remain outside model discovery".into(),
+                });
+            }
+            store.acquisitions()
+        };
         if let Some(retained) = retry {
+            let records = records()?;
             let reservation = retained.reservation.ok_or_else(unavailable)?;
             reservation.validate()?;
             let current = records.get(&retained.record.id).ok_or_else(unavailable)?;
@@ -815,8 +818,13 @@ async fn run(state: &AppState, job: ImportJob) -> (S3ImportResultWire, Option<Re
                         .into(),
                 });
             }
-            return Ok(Some(reservation));
+            return Ok(Ok(reservation));
         }
+        // A first attempt that is refused before its folder exists kept nothing.
+        let records = match records() {
+            Ok(records) => records,
+            Err(refused) => return Ok(Err(refused)),
+        };
         let mut earlier = records
             .values()
             .filter(|r| r.demand.consumer == "model.s3.workflow");
@@ -827,21 +835,24 @@ async fn run(state: &AppState, job: ImportJob) -> (S3ImportResultWire, Option<Re
             });
         }
         if earlier.any(|r| matches!(r.phase, AcquisitionPhase::Using { .. })) {
-            return Ok(None);
+            return Ok(Err(PumasError::Validation {
+                field: "s3.retained_work".into(),
+                message: "An earlier S3 import still holds files that were not added to the library. Discard its files, then import again.".into(),
+            }));
         }
-        reserve(root, &id).map(Some)
+        let folder = root.join(format!(".s3-import-{id}"));
+        match reserve(root, &id) {
+            Err(refused) if std::fs::symlink_metadata(folder).is_err() => Ok(Err(refused)),
+            reserved => reserved.map(Ok),
+        }
     })
     .await;
     let (consumer, reservation) = match prepared {
-        Ok((consumer, Some(reservation))) => (consumer, reservation),
-        // Refused before anything was reserved, so this import kept nothing
-        // and can be started again once the earlier one is settled.
-        Ok((consumer, None)) => {
+        Ok((consumer, Ok(reservation))) => (consumer, reservation),
+        // Nothing was reserved, so this import keeps no other from starting.
+        Ok((consumer, Err(refused))) => {
             let error = if consumer.shutdown().await.is_ok() {
-                PublicError::from_pumas(&PumasError::Validation {
-                    field: "s3.retained_work".into(),
-                    message: "An earlier S3 import still holds files that were not added to the library. Discard its files, then import again.".into(),
-                })
+                PublicError::from_pumas(&refused)
             } else {
                 PublicError::internal()
             };

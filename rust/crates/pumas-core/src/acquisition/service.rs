@@ -2114,6 +2114,19 @@ pub struct AcquisitionConsumer {
     owner: String,
 }
 
+/// How the record of a discarded acquisition ends.
+#[cfg(feature = "s3")]
+#[derive(Clone, Debug)]
+pub(crate) enum DiscardEnding {
+    /// It has ended already and stays as it is.
+    Settled,
+    /// Its output is proven to be published under this issued receipt, so the
+    /// use is settled: the output stands.
+    Adopt(Box<AcquisitionConsumerReceipt>),
+    /// It promises no bytes any more.
+    Withdraw,
+}
+
 impl AcquisitionConsumer {
     /// Resolve explicit pins under the same bounded worker/scope authority as
     /// transfer. Source failures remain typed; no durable acquisition is admitted.
@@ -2453,21 +2466,18 @@ impl AcquisitionConsumer {
             .await
     }
 
-    /// Discard what this consumer's acquisition left behind, in any phase.
+    /// Discard what this consumer's acquisition left behind.
     ///
     /// The caller must have excluded every effect of the operation, and
-    /// `cleanup` must reclaim only the workspace that `record` names. The exact
-    /// record is rechecked first, and a live warm checkpoint is refused as
-    /// evidence of a running transfer. An acquisition that no consumer adopted
-    /// is withdrawn after the cleanup, so a failed cleanup keeps its record.
-    /// `published` is the issued receipt of an output the caller has proven to
-    /// be published: that use is settled instead, because its output stands. A
-    /// terminal record is left as it is.
+    /// `cleanup` must reclaim only the workspace that `record` names. The
+    /// record is settled first, so it never claims bytes that are partly gone:
+    /// a failed cleanup leaves files that no record promises. A live warm
+    /// checkpoint is refused as evidence of a running transfer.
     #[cfg(feature = "s3")]
     pub(crate) async fn discard(
         &self,
         record: AcquisitionRecord,
-        published: Option<AcquisitionConsumerReceipt>,
+        ending: DiscardEnding,
         cleanup: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<()> {
         if record.demand.consumer != self.owner {
@@ -2491,20 +2501,17 @@ impl AcquisitionConsumer {
                 }
                 let store = service.store.clone();
                 owned(&context, "discard acquisition", move || {
-                    match (&record.phase, published) {
-                        (AcquisitionPhase::Adopted { .. } | AcquisitionPhase::Withdrawn, _) => {
-                            cleanup()
+                    match (ending, &record.phase) {
+                        (DiscardEnding::Settled, _) => {}
+                        (DiscardEnding::Adopt(receipt), AcquisitionPhase::Using { lease }) => {
+                            store.settle_consumer_receipt(&record, *lease, &receipt)?
                         }
-                        (AcquisitionPhase::Using { lease }, Some(receipt)) => {
-                            store.settle_consumer_receipt(&record, *lease, &receipt)?;
-                            cleanup()
+                        (DiscardEnding::Adopt(_), _) => {
+                            return Err(invalid("Only a retained consumer use can be adopted"))
                         }
-                        _ => {
-                            store.require_discardable(&record)?;
-                            cleanup()?;
-                            store.withdraw_discarded(&record)
-                        }
+                        (DiscardEnding::Withdraw, _) => store.withdraw_discarded(&record)?,
                     }
+                    cleanup()
                 })
                 .await
             })

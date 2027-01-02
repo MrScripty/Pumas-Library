@@ -442,15 +442,21 @@ and the RPC `discard_s3_import` remove one of them:
 - A folder with files but no record (`no_record`), or whose record names another
   drive or library (`record_mismatch`), is listed with its path and the reason,
   and is never removed.
-- An acquisition that no consumer adopted becomes `Withdrawn` after its folder is
-  gone, and a receipt that was issued for a refused publication goes with it. It
-  then no longer keeps new imports from starting. When the library proves that the
-  model was published, the use is settled as `Adopted` instead. The model library
-  is never changed.
-- A failed removal keeps the record, so the same request can be repeated.
-- A desktop import that is refused because of an earlier one's files reserves
-  nothing and reports `retained_work: false`, so the next one can start as soon as
-  those files are discarded.
+- A folder that cannot be read (`unreadable`) is listed and not removed. It does
+  not hide the others.
+- The record is settled before its folder is removed, so it never promises files
+  that are partly gone. It becomes `Withdrawn`, and a receipt that was issued for a
+  refused publication goes with it; it then no longer keeps new imports from
+  starting. When the library proves that the model was published, the use is
+  settled as `Adopted` instead. When that cannot be checked, the request fails and
+  nothing is removed. The model library is never changed.
+- A prefix import whose files were adopted into its stage but never published also
+  becomes `Withdrawn`: a later request with its operation must not publish them.
+- When a removal fails, the remaining files stay listed and the same request can be
+  repeated.
+- A desktop import that is refused before its folder exists, for example because of
+  an earlier one's files, reports `retained_work: false`. The next one can start as
+  soon as the reason is gone.
 
 ### Prefix model import (`s3://bucket/prefix`)
 

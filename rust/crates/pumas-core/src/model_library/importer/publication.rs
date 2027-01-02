@@ -214,39 +214,81 @@ pub(in crate::model_library) fn inspect_acquired_bindings(
     Ok(bindings)
 }
 
-/// The library model that an issued acquisition receipt was published as, when
-/// its confirmed output proves it. `None` when no model proves that; a pending,
-/// changed or missing output is none.
+/// What the library holds of an issued acquisition receipt.
 #[cfg(feature = "s3")]
-pub(in crate::model_library) fn confirmed_acquired_model(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum AcquiredPublication {
+    /// This model's confirmed output proves it.
+    Published(String),
+    /// This model was published from it, but no longer proves that.
+    Changed(String),
+    /// No model was published from it.
+    None,
+}
+
+/// Look for the model that an issued acquisition receipt was published as.
+/// Unlike the inspection above this has no limit on the number of models: each
+/// publication receipt is read by itself. An error means that the answer is not
+/// known, never that there is no such model.
+#[cfg(feature = "s3")]
+pub(in crate::model_library) fn acquired_publication(
     library: &ModelLibrary,
-    acquisition_id: uuid::Uuid,
     acquisition: &crate::acquisition::AcquisitionConsumerReceipt,
-) -> Result<Option<String>> {
-    let bindings = inspect_acquired_bindings(
-        library,
-        &BTreeMap::from([(acquisition_id, acquisition.clone())]),
+) -> Result<AcquiredPublication> {
+    let root = crate::model_library::DownloadDestinationRoot::open_import_read_only(
+        library.library_root(),
     )?;
-    let Some(binding) = bindings.into_values().next().filter(|binding| {
-        matches!(
-            binding.publication_state,
-            crate::S3RecordedPublicationState::Confirmed
-        )
-    }) else {
-        return Ok(None);
-    };
-    let Ok(spec) = serde_json::from_value::<ModelImportSpec>(acquisition.payload.clone()) else {
-        return Ok(None);
-    };
-    Ok(reconcile_acquired_output(
-        library,
-        &library.mutation_authority()?,
-        acquisition,
-        &spec,
-        &binding.model_id,
-    )
-    .ok()
-    .map(|_| binding.model_id))
+    for model_id in library.index().publication_claims()? {
+        let model_dir = library.library_root().join(&model_id);
+        // An import publishes a real folder. One that was replaced by a link is
+        // refused below as an escape, which reads like a failure to look.
+        let linked = model_dir
+            .ancestors()
+            .take_while(|folder| *folder != library.library_root())
+            .any(|folder| folder.is_symlink());
+        if linked {
+            continue;
+        }
+        let receipt = root
+            .resolve(&model_dir)
+            .map_err(PumasError::from)
+            .and_then(|destination| read_receipt(&destination));
+        let receipt = match receipt {
+            Ok(receipt) => receipt,
+            Err(PumasError::Io {
+                source: Some(error),
+                ..
+            }) if !matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+            ) =>
+            {
+                return Err(PumasError::io_with_path(
+                    error,
+                    model_dir.join(RECEIPT_FILENAME),
+                ))
+            }
+            // Gone, no model folder, or not a receipt of an acquired import.
+            Err(_) => continue,
+        };
+        let same = receipt
+            .acquisition
+            .is_some_and(|recorded| recorded.acquisition_id == acquisition.acquisition_id);
+        if !same || receipt.state != ReceiptState::Confirmed {
+            continue;
+        }
+        let proven = serde_json::from_value::<ModelImportSpec>(acquisition.payload.clone())
+            .map_err(PumasError::from)
+            .and_then(|spec| {
+                let authority = library.mutation_authority()?;
+                reconcile_acquired_output(library, &authority, acquisition, &spec, &model_id)
+            });
+        return Ok(match proven {
+            Ok(_) => AcquiredPublication::Published(model_id),
+            Err(_) => AcquiredPublication::Changed(model_id),
+        });
+    }
+    Ok(AcquiredPublication::None)
 }
 
 /// Public indexed/cache consumers share this bounded observation. The SQLite

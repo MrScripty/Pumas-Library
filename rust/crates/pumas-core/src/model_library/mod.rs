@@ -128,6 +128,8 @@ pub use hf_cache::{
 };
 pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
 #[cfg(feature = "s3")]
+pub(crate) use importer::publication::AcquiredPublication;
+#[cfg(feature = "s3")]
 pub(crate) use importer::DownloadHints;
 #[cfg(feature = "s3")]
 pub(crate) use importer::StagedDownloadSpec;

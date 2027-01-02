@@ -74,12 +74,11 @@ impl ModelLibrary {
     }
 
     #[cfg(feature = "s3")]
-    pub(crate) fn confirmed_acquired_model(
+    pub(crate) fn acquired_publication(
         &self,
-        acquisition_id: uuid::Uuid,
         receipt: &crate::acquisition::AcquisitionConsumerReceipt,
-    ) -> Result<Option<String>> {
-        super::super::importer::publication::confirmed_acquired_model(self, acquisition_id, receipt)
+    ) -> Result<super::super::importer::publication::AcquiredPublication> {
+        super::super::importer::publication::acquired_publication(self, receipt)
     }
 
     pub(super) fn observe_publication_records(&self, records: &mut [ModelRecord]) -> Result<()> {

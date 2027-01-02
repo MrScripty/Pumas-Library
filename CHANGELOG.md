@@ -48,9 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   running import's and never a model in the library. New RPC methods
   `list_s3_import_leftovers` and `discard_s3_import`.
   ([#553](https://github.com/MrScripty/Pumas-Library/issues/553))
-
-### Fixed
-
 - A new library no longer counts as the owner of the drives of a deleted one
   whose folder number the filesystem gave it. Such a drive is now looked through
   before it is added, as the drive of any other library is, and Pumas asks first

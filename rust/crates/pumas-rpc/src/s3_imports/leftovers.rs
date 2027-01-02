@@ -47,20 +47,30 @@ impl S3Imports {
     ) -> Result<S3DiscardOutcomeWire> {
         let operation_id = request.operation_id;
         let operation = operation_id.parse().map_err(|_| unavailable())?;
-        let attempt = match self.begin_discard(&operation_id)? {
-            Ok(attempt) => attempt,
+        let held = match self.begin_discard(&operation_id)? {
+            Ok(held) => held,
             Err(outcome) => return Ok(outcome),
         };
         let client = self.clone();
         let api = api.clone();
         tokio::spawn(async move {
-            let outcome = api.discard_s3_import(operation).await;
-            if let (
-                Ok(S3DiscardOutcome::Discarded { .. } | S3DiscardOutcome::NotFound),
-                Some(attempt),
-            ) = (&outcome, attempt)
-            {
-                client.finish_discard(&operation_id, &attempt);
+            let (attempt, retained) = match held {
+                Some(Held { attempt, retained }) => (Some(attempt), retained),
+                None => (None, None),
+            };
+            let retained = Arc::new(Mutex::new(retained));
+            let release = {
+                let retained = retained.clone();
+                move || drop(retained.lock().map(|mut retained| retained.take()))
+            };
+            let outcome = api.discard_s3_import_releasing(operation, release).await;
+            if let Some(attempt) = attempt {
+                let gone = matches!(
+                    outcome,
+                    Ok(S3DiscardOutcome::Discarded { .. } | S3DiscardOutcome::NotFound)
+                );
+                let retained = retained.lock().ok().and_then(|mut kept| kept.take());
+                client.finish_discard(&operation_id, &attempt, gone, retained);
             }
             match outcome {
                 Ok(S3DiscardOutcome::Discarded { freed_bytes }) => {
@@ -84,13 +94,12 @@ impl S3Imports {
         .map_err(|_| unavailable())
     }
 
-    /// Give up what the worker holds of a finished import: a retry would use
-    /// files that are about to go, and an open folder cannot be removed on
-    /// every platform. Returns the import's attempt, when the worker knows it.
+    /// Take what the worker holds of a finished import, so no retry starts
+    /// meanwhile. `None` when the worker does not know the import.
     fn begin_discard(
         &self,
         id: &str,
-    ) -> Result<std::result::Result<Option<Arc<()>>, S3DiscardOutcomeWire>> {
+    ) -> Result<std::result::Result<Option<Held>, S3DiscardOutcomeWire>> {
         let mut state = self.0.lock().map_err(|_| unavailable())?;
         if state.sender.as_ref().is_none_or(mpsc::Sender::is_closed) {
             return Ok(Err(S3DiscardOutcomeWire::Unavailable));
@@ -110,22 +119,44 @@ impl S3Imports {
                 refusal: reason.refusal().into(),
             }));
         }
-        drop(current.retained.take());
-        Ok(Ok(Some(current.attempt.clone())))
+        Ok(Ok(Some(Held {
+            attempt: current.attempt.clone(),
+            retained: current.retained.take(),
+        })))
     }
 
-    /// The import keeps its result, but no work: another import can start.
-    fn finish_discard(&self, id: &str, attempt: &Arc<()>) {
+    /// When its files are gone, the import keeps its result but no work, and
+    /// another one can start. When nothing was removed, it can be retried as
+    /// before.
+    fn finish_discard(
+        &self,
+        id: &str,
+        attempt: &Arc<()>,
+        gone: bool,
+        retained: Option<RetainedTransfer>,
+    ) {
         if let Ok(mut state) = self.0.lock() {
             if let Some(current) = state
                 .current
                 .as_mut()
                 .filter(|current| current.id == id && Arc::ptr_eq(&current.attempt, attempt))
             {
-                current.result = current.result.take().map(without_retained_work);
+                if gone {
+                    current.result = current.result.take().map(without_retained_work);
+                } else {
+                    current.retained = retained;
+                }
             }
         }
     }
+}
+
+/// What the worker holds of an import while its files are being discarded.
+struct Held {
+    attempt: Arc<()>,
+    /// Keeps the folder open, which on some platforms keeps it from being
+    /// removed: it has to be let go of right before that.
+    retained: Option<RetainedTransfer>,
 }
 
 impl S3LeftoversOutcome {
@@ -179,6 +210,7 @@ impl From<S3DiscardRefusal> for S3DiscardRefusalWire {
                 S3DiscardRefusalReason::RecordMismatch => {
                     S3DiscardRefusalReasonWire::RecordMismatch
                 }
+                S3DiscardRefusalReason::Unreadable => S3DiscardRefusalReasonWire::Unreadable,
             },
             message: refusal.message,
         }

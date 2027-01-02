@@ -408,8 +408,10 @@ async fn files_whose_publication_was_refused_can_be_discarded_and_the_existing_m
         );
     }
     assert!(!folder.exists());
-    // The use no longer holds back other imports, and its receipt is gone.
+    // The use no longer holds back other imports, and its receipt is gone. The
+    // prefix import's record no longer says that its files were adopted.
     assert_eq!(phase(&api, desktop_id), AcquisitionPhase::Withdrawn);
+    assert_eq!(phase(&api, prefix_id), AcquisitionPhase::Withdrawn);
     assert_eq!(files(&library.join(&existing)), model);
     close(api).await;
     let api = open(root.path()).await;
@@ -484,7 +486,11 @@ async fn folders_without_a_matching_record_are_shown_and_never_removed() {
     std::fs::create_dir(data.join(".s3-import-notes")).unwrap();
     std::fs::write(data.join(".s3-import-notes/a"), b"a").unwrap();
 
-    let leftover = only(&api).await;
+    let leftovers = api.s3_import_leftovers().await.unwrap();
+    assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+    assert_eq!(leftovers[1].operation_id, Some(empty));
+    assert_eq!((leftovers[1].bytes, &leftovers[1].refusal), (0, &None));
+    let leftover = leftovers[0].clone();
     assert_eq!(leftover.path, strange);
     assert_eq!(leftover.state, S3LeftoverState::Unknown);
     assert_eq!(
@@ -557,5 +563,117 @@ async fn a_running_import_is_not_a_leftover_and_cannot_be_discarded() {
         api.discard_s3_import(operation).await.unwrap(),
         S3DiscardOutcome::Discarded { .. }
     ));
+    close(api).await;
+}
+
+/// More published models than the persisted-import inspection looks at, and a
+/// model whose publication cannot be read.
+#[tokio::test]
+async fn an_unknown_publication_keeps_the_files_and_a_large_library_does_not() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::start(COMPLETE).await;
+    let api = open(root.path()).await;
+    let (folder, request) = store.desktop_request(&api, "Published");
+    let operation = request.operation_id;
+    let model = api
+        .import_s3_model(request, S3ModelImportControl::new())
+        .await
+        .unwrap()
+        .model_id
+        .unwrap();
+    let library = api.model_library().library_root().to_path_buf();
+    close(api).await;
+    edit_acquisitions(root.path(), |record| {
+        let lease = record["phase"]["lease"].clone();
+        record["phase"] = serde_json::json!({"state": "using", "lease": lease});
+    });
+    let api = open(root.path()).await;
+    let mut claim = api
+        .model_library()
+        .index()
+        .get(&model)
+        .unwrap()
+        .expect("the published model is indexed");
+    for index in 0..130 {
+        claim.id = format!("llm/acme/claim-{index}");
+        claim.path = claim.id.clone();
+        api.model_library().index().upsert(&claim).unwrap();
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let receipt = library.join(&model).join(".pumas_import_publication.json");
+        let mode = std::fs::metadata(&receipt).unwrap().permissions();
+        std::fs::set_permissions(&receipt, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads it all the same.
+        if std::fs::read(&receipt).is_err() {
+            let leftover = only(&api).await;
+            assert_eq!(
+                leftover.refusal.unwrap().reason,
+                S3DiscardRefusalReason::Unreadable
+            );
+            api.discard_s3_import(operation).await.unwrap_err();
+            assert!(folder.join("weights.gguf").exists());
+            assert!(matches!(
+                phase(&api, operation),
+                AcquisitionPhase::Using { .. }
+            ));
+        }
+        std::fs::set_permissions(&receipt, mode).unwrap();
+    }
+
+    let leftover = only(&api).await;
+    assert_eq!(leftover.state, S3LeftoverState::Published);
+    assert_eq!(leftover.model_id.as_deref(), Some(model.as_str()));
+    assert!(matches!(
+        api.discard_s3_import(operation).await.unwrap(),
+        S3DiscardOutcome::Discarded { .. }
+    ));
+    assert!(!folder.exists());
+    assert!(library.join(&model).join("weights.gguf").exists());
+    assert!(matches!(
+        phase(&api, operation),
+        AcquisitionPhase::Adopted { .. }
+    ));
+    close(api).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_cannot_be_read_hides_no_other_and_is_not_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::start(CUT).await;
+    let api = open(root.path()).await;
+    let (_, request) = store.desktop_request(&api, "Readable");
+    let readable = request.operation_id;
+    api.import_s3_model(request, S3ModelImportControl::new())
+        .await
+        .unwrap_err();
+    let closed = Uuid::new_v4();
+    let folder = api.launcher_data_dir().join(format!(".s3-import-{closed}"));
+    std::fs::create_dir_all(folder.join("inner")).unwrap();
+    std::fs::write(folder.join("inner/weights.gguf"), gguf()).unwrap();
+    std::fs::set_permissions(folder.join("inner"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(folder.join("inner")).is_err() {
+        let leftovers = api.s3_import_leftovers().await.unwrap();
+        assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+        let refused = leftovers
+            .iter()
+            .find(|leftover| leftover.operation_id == Some(closed))
+            .unwrap();
+        assert_eq!(
+            refused.refusal.as_ref().unwrap().reason,
+            S3DiscardRefusalReason::Unreadable
+        );
+        api.discard_s3_import(closed).await.unwrap_err();
+        assert!(matches!(
+            api.discard_s3_import(readable).await.unwrap(),
+            S3DiscardOutcome::Discarded { .. }
+        ));
+    }
+    std::fs::set_permissions(folder.join("inner"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(folder.join("inner/weights.gguf").exists());
     close(api).await;
 }

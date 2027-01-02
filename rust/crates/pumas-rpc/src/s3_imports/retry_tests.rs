@@ -941,6 +941,7 @@ async fn discarding_a_failed_import_frees_its_files_and_the_import_slot() {
     }
     const REFUSED: &str = "c3f7d104-1234-4321-abcd-cccccccccccc";
     const BLOCKED: &str = "c3f7d104-1234-4321-abcd-dddddddddddd";
+    const NO_FOLDER: &str = "c3f7d104-1234-4321-abcd-ffffffffffff";
     const ALLOWED: &str = "c3f7d104-1234-4321-abcd-eeeeeeeeeeee";
     async fn finished(server: &crate::server::ServerHandle, id: &str) -> Value {
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -1001,6 +1002,20 @@ async fn discarding_a_failed_import_frees_its_files_and_the_import_slot() {
     assert_eq!(leftover["bytes"], "1");
     assert_eq!(leftover["path"], folder.to_str().unwrap());
     assert_eq!(leftover["refusal"], Value::Null);
+
+    // A discard that removes nothing leaves the import as it was.
+    use std::os::unix::fs::PermissionsExt;
+    let closed = folder.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it all the same.
+    if std::fs::read_dir(&closed).is_err() {
+        let failed = rpc(&server, "discard_s3_import", id.clone()).await;
+        assert_eq!(failed["result"]["status"], "failed", "{failed}");
+        ready(&server).await;
+    }
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::remove_dir(&closed).unwrap();
 
     // Two requests at once remove the files once.
     let (one, two) = tokio::join!(
@@ -1076,6 +1091,21 @@ async fn discarding_a_failed_import_frees_its_files_and_the_import_slot() {
     )
     .await;
     assert_eq!(discarded["result"]["status"], "discarded", "{discarded}");
+    // Nor does one whose folder could not be made.
+    let data = root.path().join("launcher-data");
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::create_dir(data.join("probe")).is_err() {
+        rpc(
+            &server,
+            "start_s3_model_import",
+            import(NO_FOLDER, "Other GGUF"),
+        )
+        .await;
+        let refused = finished(&server, NO_FOLDER).await;
+        assert_eq!(refused["status"], "failed");
+        assert_eq!(refused["retained_work"], false, "{refused}");
+    }
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
     rpc(
         &server,
         "start_s3_model_import",

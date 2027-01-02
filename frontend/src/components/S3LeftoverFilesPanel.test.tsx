@@ -5,8 +5,10 @@ import type { S3Leftover } from '../hooks/useS3Leftovers';
 import { S3LeftoverFilesPanel } from './S3LeftoverFilesPanel';
 import { S3LeftoverNotice } from './S3LeftoverNotice';
 
-const { list, discard } = vi.hoisted(() => ({ list: vi.fn(), discard: vi.fn() }));
-vi.mock('../api/import', () => ({ importAPI: { listS3ImportLeftovers: list, discardS3Import: discard } }));
+const { list, discard, status } = vi.hoisted(() => ({ list: vi.fn(), discard: vi.fn(), status: vi.fn() }));
+vi.mock('../api/import', () => ({
+  importAPI: { listS3ImportLeftovers: list, discardS3Import: discard, getS3ModelImport: status },
+}));
 
 const ID = 'c3f7d104-1234-4321-abcd-aaaaaaaaaaaa';
 const leftover = (patch: Partial<S3Leftover> = {}): S3Leftover => ({
@@ -47,6 +49,18 @@ describe('S3 leftover files', () => {
     expect(discard).toHaveBeenCalledExactlyOnceWith(ID);
     expect(onDiscarded).toHaveBeenCalledOnce();
     expect(screen.queryByText(/model\.safetensors/)).not.toBeInTheDocument();
+  });
+
+  it('does not call a folder empty that could not be read', async () => {
+    list.mockResolvedValue(
+      listed(
+        leftover({ bytes: '0', file_count: 0, largest_file: null, refusal: { reason: 'unreadable', message: 'Permission denied.' } })
+      )
+    );
+    render(<S3LeftoverFilesPanel />);
+    expect(await screen.findByText('Files that cannot be read')).toBeInTheDocument();
+    expect(screen.getByText('Permission denied.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Discard/ })).not.toBeInTheDocument();
   });
 
   it('shows where files are that Pumas cannot discard, with the reason and no button', async () => {
@@ -96,5 +110,21 @@ describe('S3 leftover files', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Unfinished S3 imports left 3.0 MB on this computer.');
     fireEvent.click(screen.getByRole('button', { name: 'Review files' }));
     expect(onReview).toHaveBeenCalledOnce();
+  });
+
+  it('tells the library about an import that fails after its dialog was closed', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      list.mockResolvedValueOnce(listed()).mockResolvedValue(listed(leftover()));
+      status.mockResolvedValueOnce({ status: 'running' }).mockResolvedValue({ status: 'finished' });
+      render(<S3LeftoverNotice refreshKey="a" onReview={vi.fn()} />);
+      await waitFor(() => expect(status).toHaveBeenCalledOnce());
+      expect(screen.queryByRole('status')).not.toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await screen.findByRole('status')).toHaveTextContent('An unfinished S3 import left 2.0 MB');
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -11,10 +11,12 @@
 use super::s3_models::{prefix_stage_name, CONSUMER};
 use crate::{
     acquisition::{
-        AcquisitionConsumerReceipt, AcquisitionPhase, AcquisitionRecord, AcquisitionStore,
-        AcquisitionWorkspace, ReservedDirectory, WorkspaceIdentity,
+        AcquisitionPhase, AcquisitionRecord, AcquisitionStore, AcquisitionWorkspace, DiscardEnding,
+        ReservedDirectory, WorkspaceIdentity,
     },
-    model_library::{DownloadRecoveryDestination, ModelLibrary, TEMP_IMPORT_PREFIX},
+    model_library::{
+        AcquiredPublication, DownloadRecoveryDestination, ModelLibrary, TEMP_IMPORT_PREFIX,
+    },
     PumasApi, PumasError, Result, S3ModelImportControl,
 };
 use std::{
@@ -76,6 +78,8 @@ pub enum S3DiscardRefusalReason {
     NoRecord,
     /// The record names another folder than the one that is there.
     RecordMismatch,
+    /// Pumas could not look into the folder, so it does not know what it holds.
+    Unreadable,
 }
 
 impl S3DiscardRefusalReason {
@@ -87,6 +91,7 @@ impl S3DiscardRefusalReason {
                 Self::Publishing => "This import is adding its files to the library. Wait until it has finished.",
                 Self::Discarding => "These files are already being discarded.",
                 Self::NoRecord => "Pumas has no record of the import that made this folder, so it does not remove it. If you don't need the files, delete the folder yourself.",
+                Self::Unreadable => "Pumas could not look into these files, so it does not remove them.",
                 Self::RecordMismatch => "Pumas's record of this import names a folder on another drive or in another library, so it does not remove this one.",
             }
             .into(),
@@ -113,6 +118,8 @@ pub(crate) enum S3OperationUse {
 
 /// The S3 operations in use in this process. An operation has one use at a
 /// time, so a discard and an import of the same operation exclude each other.
+/// Each owns its operation until its last effect ends, also when its caller has
+/// stopped waiting.
 #[derive(Clone, Default)]
 pub(crate) struct S3Operations(Arc<Mutex<BTreeMap<Uuid, S3OperationUse>>>);
 
@@ -179,25 +186,55 @@ enum WorkingFolder {
     Missing,
 }
 
+/// A working folder, or a record without one, before it is looked into.
+struct Candidate {
+    operation: Option<Uuid>,
+    record: Option<AcquisitionRecord>,
+    path: PathBuf,
+    place: Place,
+}
+
+enum Place {
+    Desktop(String),
+    Library(String),
+    Missing,
+}
+
 struct Found {
     leftover: S3ImportLeftover,
     folder: WorkingFolder,
     record: Option<AcquisitionRecord>,
-    /// The issued receipt of a use whose output is proven to be in the library.
-    published: Option<AcquisitionConsumerReceipt>,
+    ending: DiscardEnding,
 }
 
-impl Found {
-    /// Files on the disk, or an unsettled record: that one can keep other
-    /// imports from starting even when none of its bytes are left.
-    fn is_listed(&self) -> bool {
-        self.leftover.file_count > 0
+impl Candidate {
+    /// Whether there is anything to discard. A folder counts even when it is
+    /// empty, and so does a record that is not settled: either can keep other
+    /// imports from starting.
+    fn is_left(&self) -> bool {
+        !matches!(self.place, Place::Missing)
             || self.record.as_ref().is_some_and(|record| {
                 !matches!(
                     record.phase,
                     AcquisitionPhase::Adopted { .. } | AcquisitionPhase::Withdrawn
                 )
             })
+    }
+
+    /// What the list shows of a folder that could not be looked into.
+    fn unreadable(&self, error: &PumasError) -> S3ImportLeftover {
+        let mut refusal = S3DiscardRefusalReason::Unreadable.refusal();
+        refusal.message = format!("{} {error}", refusal.message);
+        S3ImportLeftover {
+            operation_id: self.operation,
+            state: S3LeftoverState::Unknown,
+            path: self.path.clone(),
+            file_count: 0,
+            bytes: 0,
+            largest_file: None,
+            model_id: None,
+            refusal: Some(refusal),
+        }
     }
 }
 
@@ -207,13 +244,30 @@ impl PumasApi {
     /// left out. This only reads.
     pub async fn s3_import_leftovers(&self) -> Result<Vec<S3ImportLeftover>> {
         let in_use = self.acquisition().s3_operations().current();
-        let mut leftovers: Vec<_> = self
-            .find_s3_leftovers()
-            .await?
-            .into_iter()
-            .filter(Found::is_listed)
-            .map(|found| found.leftover)
-            .collect();
+        let mut leftovers = self
+            .look_for_leftovers(|store, library, root| {
+                let mut leftovers = Vec::new();
+                for candidate in candidates(store, library, root)? {
+                    let leftover = match examine(store, library, root, &candidate) {
+                        Ok(found) => found.leftover,
+                        // One folder that cannot be read hides no other.
+                        Err(error) => candidate.unreadable(&error),
+                    };
+                    let empty_stranger = leftover.file_count == 0
+                        && matches!(
+                            leftover.refusal,
+                            Some(S3DiscardRefusal {
+                                reason: S3DiscardRefusalReason::NoRecord,
+                                ..
+                            })
+                        );
+                    if !empty_stranger {
+                        leftovers.push(leftover);
+                    }
+                }
+                Ok(leftovers)
+            })
+            .await?;
         leftovers.retain_mut(|leftover| {
             match leftover.operation_id.and_then(|id| in_use.get(&id)) {
                 Some(S3OperationUse::Import(_)) => false,
@@ -237,10 +291,21 @@ impl PumasApi {
     /// its space is free and it no longer holds back other imports. The model
     /// library is not changed: a model that the import did publish stays.
     ///
-    /// A failed removal is an error and keeps the record, so the same call can
-    /// be repeated.
+    /// When a removal fails, the same call can be repeated.
     pub async fn discard_s3_import(&self, operation: Uuid) -> Result<S3DiscardOutcome> {
-        let _discarding = match self
+        self.discard_s3_import_releasing(operation, || {}).await
+    }
+
+    /// [`Self::discard_s3_import`] for a caller that holds the folder open for
+    /// a retry. `release` is called once nothing stands in the way of the
+    /// removal, right before it; when it was not called, nothing was removed.
+    #[doc(hidden)]
+    pub async fn discard_s3_import_releasing(
+        &self,
+        operation: Uuid,
+        release: impl FnOnce() + Send + 'static,
+    ) -> Result<S3DiscardOutcome> {
+        let discarding = match self
             .acquisition()
             .s3_operations()
             .enter(operation, S3OperationUse::Discard)
@@ -248,12 +313,16 @@ impl PumasApi {
             Ok(guard) => guard,
             Err(usage) => return Ok(S3DiscardOutcome::Refused(refusal_while_in_use(&usage))),
         };
-        let Some(found) = self
-            .find_s3_leftovers()
-            .await?
-            .into_iter()
-            .find(|found| found.leftover.operation_id == Some(operation))
-        else {
+        let found = self
+            .look_for_leftovers(move |store, library, root| {
+                candidates(store, library, root)?
+                    .iter()
+                    .find(|candidate| candidate.operation == Some(operation))
+                    .map(|candidate| examine(store, library, root, candidate))
+                    .transpose()
+            })
+            .await?;
+        let Some(found) = found else {
             return Ok(S3DiscardOutcome::NotFound);
         };
         if let Some(refusal) = found.leftover.refusal {
@@ -263,13 +332,19 @@ impl PumasApi {
             leftover,
             folder,
             record,
-            published,
+            ending,
         } = found;
         let workspace = record.as_ref().map(|record| record.workspace.clone());
-        let cleanup = move || remove_working_folder(folder, workspace.as_ref());
+        // The removal owns the operation until it ends, also when this call is
+        // dropped before.
+        let cleanup = move || {
+            let _discarding = discarding;
+            release();
+            remove_working_folder(folder, workspace.as_ref())
+        };
         let consumer = self.acquisition().open_consumer(CONSUMER)?;
         let result = match record {
-            Some(record) => consumer.discard(record, published, cleanup).await,
+            Some(record) => consumer.discard(record, ending, cleanup).await,
             None => {
                 consumer
                     .run_blocking("discard unused S3 working folder", cleanup)
@@ -284,23 +359,27 @@ impl PumasApi {
         })
     }
 
-    async fn find_s3_leftovers(&self) -> Result<Vec<Found>> {
+    async fn look_for_leftovers<T: Send + 'static>(
+        &self,
+        look: impl FnOnce(&AcquisitionStore, &ModelLibrary, &Path) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let store = self.acquisition().store().clone();
         let library = self.model_library().clone();
         let root = self.launcher_data_dir();
         self.model_library()
             .run_import_blocking("find S3 import leftovers", move || {
-                find_leftovers(&store, &library, &root)
+                look(&store, &library, &root)
             })
             .await?
     }
 }
 
-fn find_leftovers(
+/// Every working folder by its name, and every unsettled record without one.
+fn candidates(
     store: &AcquisitionStore,
     library: &ModelLibrary,
     desktop_root: &Path,
-) -> Result<Vec<Found>> {
+) -> Result<Vec<Candidate>> {
     let records: BTreeMap<String, AcquisitionRecord> = store
         .acquisitions()?
         .into_values()
@@ -308,30 +387,17 @@ fn find_leftovers(
         .map(|record| (record.demand.operation.clone(), record))
         .collect();
     let mut found = Vec::new();
-    let mut with_folder = BTreeSet::new();
-
     for name in folders_named(desktop_root, DESKTOP_PREFIX)? {
         let Some(operation) = canonical_uuid(&name[DESKTOP_PREFIX.len()..]) else {
             continue;
         };
-        let identity =
-            AcquisitionWorkspace::identity_for_reserved_directory(desktop_root, Path::new(&name))?;
-        let record = records.get(&operation.to_string());
-        with_folder.extend(record.map(|record| record.id));
-        found.push(describe(
-            store,
-            library,
-            Some(operation),
-            record,
-            Some(&identity),
-            desktop_root.join(&name),
-            WorkingFolder::Desktop {
-                root: desktop_root.to_path_buf(),
-                name,
-            },
-        )?);
+        found.push(Candidate {
+            operation: Some(operation),
+            record: records.get(&operation.to_string()).cloned(),
+            path: desktop_root.join(&name),
+            place: Place::Desktop(name),
+        });
     }
-
     let stages: BTreeMap<String, &AcquisitionRecord> = records
         .iter()
         .map(|(operation, record)| {
@@ -340,147 +406,156 @@ fn find_leftovers(
         })
         .collect();
     let stage_prefix = format!("{TEMP_IMPORT_PREFIX}{STAGE_PREFIX}");
-    let names = folders_named(library.library_root(), &stage_prefix)?;
-    for name in names {
-        let authority = library.mutation_authority()?;
-        let Some(stage) = authority
-            .root()
-            .open_named_import_stage(&name[TEMP_IMPORT_PREFIX.len()..], false)?
-        else {
-            continue;
-        };
-        let identity = stage.persisted_identity()?;
-        let identity = WorkspaceIdentity {
-            root_identity: identity.library_root,
-            relative_target: identity.relative_target,
-        };
+    for name in folders_named(library.library_root(), &stage_prefix)? {
         let record = stages.get(&name).copied();
-        with_folder.extend(record.map(|record| record.id));
-        found.push(describe(
-            store,
-            library,
-            record.and_then(|record| canonical_uuid(&record.demand.operation)),
-            record,
-            Some(&identity),
-            stage.display_path().to_path_buf(),
-            WorkingFolder::Library(stage),
-        )?);
+        found.push(Candidate {
+            operation: record.and_then(|record| canonical_uuid(&record.demand.operation)),
+            record: record.cloned(),
+            path: library.library_root().join(&name),
+            place: Place::Library(name),
+        });
     }
-
-    // A record whose folder is gone still counts while it is not settled.
-    for record in records.values() {
-        let settled = matches!(
-            record.phase,
-            AcquisitionPhase::Adopted { .. } | AcquisitionPhase::Withdrawn
-        );
-        if settled || with_folder.contains(&record.id) {
+    let with_folder: BTreeSet<_> = found
+        .iter()
+        .filter_map(|candidate| candidate.record.as_ref().map(|record| record.id))
+        .collect();
+    for record in records.into_values() {
+        if with_folder.contains(&record.id) {
             continue;
         }
         let Some(operation) = canonical_uuid(&record.demand.operation) else {
             continue;
         };
         let desktop = format!("{DESKTOP_PREFIX}{operation}");
-        let here = if record.workspace.relative_target == desktop {
-            let root = desktop_root.to_path_buf();
-            let identity = AcquisitionWorkspace::identity_for_reserved_directory(
-                desktop_root,
-                Path::new(&desktop),
-            )?;
-            (root.join(&desktop), identity)
+        let path = if record.workspace.relative_target == desktop {
+            desktop_root.join(desktop)
         } else {
-            let name = format!(
+            library.library_root().join(format!(
                 "{TEMP_IMPORT_PREFIX}{}",
-                prefix_stage_name(&operation.to_string())
-            );
-            let path = library.library_root().join(name);
-            let identity = library
-                .mutation_authority()?
-                .root()
-                .resolve(&path)?
-                .persisted_identity()?;
-            (
-                path,
-                WorkspaceIdentity {
-                    root_identity: identity.library_root,
-                    relative_target: identity.relative_target,
-                },
-            )
+                prefix_stage_name(&record.demand.operation)
+            ))
         };
-        let (path, identity) = here;
-        found.push(describe(
-            store,
-            library,
-            Some(operation),
-            Some(record),
-            Some(&identity),
+        found.push(Candidate {
+            operation: Some(operation),
+            record: Some(record),
             path,
-            WorkingFolder::Missing,
-        )?);
+            place: Place::Missing,
+        });
     }
+    found.retain(Candidate::is_left);
     Ok(found)
 }
 
-fn describe(
+/// Look into one candidate: what it holds, whose it is, and how its record ends
+/// when it is discarded. An error means that this is not known.
+fn examine(
     store: &AcquisitionStore,
     library: &ModelLibrary,
-    operation_id: Option<Uuid>,
-    record: Option<&AcquisitionRecord>,
-    identity: Option<&WorkspaceIdentity>,
-    path: PathBuf,
-    folder: WorkingFolder,
+    desktop_root: &Path,
+    candidate: &Candidate,
 ) -> Result<Found> {
-    let (file_count, bytes, largest_file) = measure(&path);
+    let library_identity = |folder: &DownloadRecoveryDestination| -> Result<WorkspaceIdentity> {
+        let identity = folder.persisted_identity()?;
+        Ok(WorkspaceIdentity {
+            root_identity: identity.library_root,
+            relative_target: identity.relative_target,
+        })
+    };
+    let in_desktop_root = candidate.path.parent() == Some(desktop_root);
+    let (folder, identity) = match &candidate.place {
+        Place::Desktop(name) => (
+            WorkingFolder::Desktop {
+                root: desktop_root.to_path_buf(),
+                name: name.clone(),
+            },
+            AcquisitionWorkspace::identity_for_reserved_directory(desktop_root, Path::new(name))?,
+        ),
+        Place::Library(name) => {
+            let stage = library
+                .mutation_authority()?
+                .root()
+                .open_named_import_stage(&name[TEMP_IMPORT_PREFIX.len()..], false)?
+                .ok_or_else(|| PumasError::FileNotFound(candidate.path.clone()))?;
+            let identity = library_identity(&stage)?;
+            (WorkingFolder::Library(stage), identity)
+        }
+        Place::Missing if in_desktop_root => {
+            let name = candidate.path.file_name().unwrap_or_default();
+            let identity = AcquisitionWorkspace::identity_for_reserved_directory(
+                desktop_root,
+                Path::new(name),
+            )?;
+            (WorkingFolder::Missing, identity)
+        }
+        Place::Missing => {
+            let authority = library.mutation_authority()?;
+            let identity = library_identity(&authority.root().resolve(&candidate.path)?)?;
+            (WorkingFolder::Missing, identity)
+        }
+    };
+    let (file_count, bytes, largest_file) = match folder {
+        WorkingFolder::Missing => (0, 0, None),
+        _ => measure(&candidate.path)?,
+    };
     let mut state = S3LeftoverState::Unknown;
-    let mut published = None;
+    let mut ending = DiscardEnding::Withdraw;
     let mut model_id = None;
     let mut refusal = None;
-    match record {
-        Some(record) if Some(&record.workspace) != identity => {
+    match &candidate.record {
+        Some(record) if record.workspace != identity => {
             refusal = Some(S3DiscardRefusalReason::RecordMismatch);
         }
         Some(record) => match &record.phase {
-            AcquisitionPhase::Transferring
-            | AcquisitionPhase::FilesReady
-            | AcquisitionPhase::Withdrawn => state = S3LeftoverState::Incomplete,
+            AcquisitionPhase::Transferring | AcquisitionPhase::FilesReady => {
+                state = S3LeftoverState::Incomplete
+            }
+            AcquisitionPhase::Withdrawn => {
+                state = S3LeftoverState::Incomplete;
+                ending = DiscardEnding::Settled;
+            }
             AcquisitionPhase::Using { .. } => {
-                // The library check is bounded and can fail. The files are the
-                // import's own either way, so that only leaves the state open.
                 let receipt = store.consumer_receipt(record.id)?;
-                match receipt
-                    .as_ref()
-                    .map(|receipt| library.confirmed_acquired_model(record.id, receipt))
-                {
-                    Some(Ok(Some(model))) => {
-                        state = S3LeftoverState::Published;
-                        model_id = Some(model);
-                        published = receipt;
+                let publication = match &receipt {
+                    Some(receipt) => library.acquired_publication(receipt)?,
+                    None => AcquiredPublication::None,
+                };
+                (state, model_id) = match publication {
+                    AcquiredPublication::Published(model) => {
+                        if let Some(receipt) = receipt {
+                            ending = DiscardEnding::Adopt(Box::new(receipt));
+                        }
+                        (S3LeftoverState::Published, Some(model))
                     }
-                    Some(Ok(None)) | None => state = S3LeftoverState::NotPublished,
-                    Some(Err(error)) => tracing::warn!(
-                        "Could not check whether the library holds S3 import {}: {error}",
-                        record.demand.operation
-                    ),
-                }
+                    AcquiredPublication::Changed(model) => {
+                        (S3LeftoverState::Published, Some(model))
+                    }
+                    AcquiredPublication::None => (S3LeftoverState::NotPublished, None),
+                };
             }
-            // A prefix import publishes by moving its folder, so one that is
-            // still there was not published. A desktop import copies.
-            AcquisitionPhase::Adopted { .. } => {
-                state = match folder {
-                    WorkingFolder::Library(_) => S3LeftoverState::NotPublished,
-                    _ => S3LeftoverState::Published,
+            // A desktop import copies its files, so these are the source of a
+            // published model. A prefix import publishes by moving its folder:
+            // one that is still there was not published, and the record must
+            // not promise its files to a retry.
+            AcquisitionPhase::Adopted { .. } => match folder {
+                WorkingFolder::Library(_) => state = S3LeftoverState::NotPublished,
+                _ => {
+                    state = S3LeftoverState::Published;
+                    ending = DiscardEnding::Settled;
                 }
-            }
+            },
         },
-        // An empty folder that carries this operation's name holds nothing to
-        // lose: an import reserves it before its record exists.
-        None if operation_id.is_some() && file_count == 0 => state = S3LeftoverState::Incomplete,
+        // An import reserves its folder before its record exists, so an empty
+        // one that carries its operation's name holds nothing to lose.
+        None if candidate.operation.is_some() && file_count == 0 => {
+            state = S3LeftoverState::Incomplete
+        }
         None => refusal = Some(S3DiscardRefusalReason::NoRecord),
     }
     Ok(Found {
         leftover: S3ImportLeftover {
-            operation_id,
+            operation_id: candidate.operation,
             state,
-            path,
+            path: candidate.path.clone(),
             file_count,
             bytes,
             largest_file,
@@ -488,22 +563,27 @@ fn describe(
             refusal: refusal.map(S3DiscardRefusalReason::refusal),
         },
         folder,
-        record: record.cloned(),
-        published,
+        record: candidate.record.clone(),
+        ending,
     })
 }
 
 /// Remove the folder through the authority that made it. Both ways refuse a
 /// folder that was replaced since it was opened, and follow no link out of it.
+/// Without a record only an empty folder goes.
 fn remove_working_folder(
     folder: WorkingFolder,
     recorded: Option<&WorkspaceIdentity>,
 ) -> Result<()> {
     match folder {
+        // Empty when it was looked into: this removes nothing but an empty folder.
+        WorkingFolder::Desktop { root, name } if recorded.is_none() => {
+            std::fs::remove_dir(root.join(name)).map_err(Into::into)
+        }
         WorkingFolder::Desktop { root, name } => {
             let reservation =
                 ReservedDirectory::capture(&root, Path::new(&name), Arc::new(()), || Ok(()))?;
-            if recorded.is_some_and(|recorded| recorded != reservation.workspace_identity()) {
+            if recorded != Some(reservation.workspace_identity()) {
                 return Err(PumasError::Validation {
                     field: "s3.workspace".into(),
                     message: "The import's working folder changed while it was being discarded"
@@ -546,15 +626,16 @@ fn canonical_uuid(text: &str) -> Option<Uuid> {
 }
 
 /// The number and total size of the files below `path`, and the largest one.
-fn measure(path: &Path) -> (u64, u64, Option<String>) {
+fn measure(path: &Path) -> Result<(u64, u64, Option<String>)> {
     let mut count = 0;
     let mut bytes = 0;
     let mut largest: Option<(u64, String)> = None;
-    for entry in walkdir::WalkDir::new(path).into_iter().flatten() {
+    for entry in walkdir::WalkDir::new(path) {
+        let entry = entry.map_err(std::io::Error::from)?;
         if entry.depth() == 0 || entry.file_type().is_dir() {
             continue;
         }
-        let size = entry.metadata().map_or(0, |metadata| metadata.len());
+        let size = entry.metadata().map_err(std::io::Error::from)?.len();
         count += 1;
         bytes += size;
         if largest.as_ref().is_none_or(|(most, _)| size > *most) {
@@ -564,5 +645,5 @@ fn measure(path: &Path) -> (u64, u64, Option<String>) {
             }
         }
     }
-    (count, bytes, largest.map(|(_, name)| name))
+    Ok((count, bytes, largest.map(|(_, name)| name)))
 }

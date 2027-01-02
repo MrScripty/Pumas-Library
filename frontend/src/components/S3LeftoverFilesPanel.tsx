@@ -20,6 +20,7 @@ interface S3LeftoverFilesPanelProps {
 type Result = { kind: 'done' | 'failed'; text: string };
 
 function title(leftover: S3Leftover): string {
+  if (leftover.refusal?.reason === 'unreadable') return 'Files that cannot be read';
   if (!leftover.largest_file) return 'No files';
   const others = leftover.file_count - 1;
   if (others === 0) return leftover.largest_file;
@@ -44,7 +45,7 @@ function explanation(leftover: S3Leftover): string {
 function confirmation(leftover: S3Leftover): string {
   const bytes = Number(leftover.bytes);
   if (bytes === 0) {
-    return 'No files are left, only the record of this import. Models in your library are not changed.';
+    return 'This import has no files left, only an entry that Pumas kept for it. Models in your library are not changed.';
   }
   const lost = leftover.state === 'published' ? '' : ' To get this model, you have to import it again from the start.';
   return `This frees ${formatBytes(bytes)}. The files cannot be brought back.${lost} Models in your library are not changed.`;
@@ -121,7 +122,10 @@ export function S3LeftoverFilesPanel({ refreshKey, onDiscarded }: S3LeftoverFile
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="break-all font-medium">
-                      {title(leftover)} <span className="font-normal">({formatBytes(Number(leftover.bytes))})</span>
+                      {title(leftover)}{' '}
+                      {leftover.refusal?.reason !== 'unreadable' && (
+                        <span className="font-normal">({formatBytes(Number(leftover.bytes))})</span>
+                      )}
                     </p>
                     <p>{leftover.refusal?.message ?? explanation(leftover)}</p>
                     <p className="break-all text-xs text-[hsl(var(--launcher-text-secondary))]">{leftover.path}</p>

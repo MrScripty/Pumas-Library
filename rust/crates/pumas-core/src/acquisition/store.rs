@@ -843,22 +843,18 @@ impl AcquisitionStore {
         require_durable(transaction.publish_document(&document))
     }
 
-    /// Check that `expected` is still the stored record of an acquisition that
-    /// no consumer has adopted, so its owner may discard it.
-    #[cfg(feature = "s3")]
-    pub(crate) fn require_discardable(&self, expected: &AcquisitionRecord) -> Result<()> {
-        let transaction = self.transaction(true)?;
-        require_discardable(&transaction.document()?, expected)
-    }
-
-    /// Release an acquisition whose bytes its owner has discarded. A completion
-    /// receipt that was issued but never settled goes with it: it only bound
-    /// the discarded bytes, and a withdrawn record holds none.
+    /// Release an acquisition whose bytes its owner is about to discard, in any
+    /// phase but the withdrawn one. Its completion receipt goes with it: that
+    /// bound the discarded bytes, and a withdrawn record holds none.
     #[cfg(feature = "s3")]
     pub(crate) fn withdraw_discarded(&self, expected: &AcquisitionRecord) -> Result<()> {
         let transaction = self.transaction(false)?;
         let mut document = transaction.document()?;
-        require_discardable(&document, expected)?;
+        if document.acquisitions.get(&expected.id) != Some(expected) {
+            return Err(invalid_receipt(
+                "The acquisition changed since its discard was decided",
+            ));
+        }
         let record = document.acquisitions.get_mut(&expected.id).unwrap();
         record.phase = super::service::AcquisitionPhase::Withdrawn;
         record.files.clear();
@@ -1039,22 +1035,6 @@ impl AcquisitionStore {
             "Consumer settlement does not match the exact active acquisition lease",
         ))
     }
-}
-
-#[cfg(feature = "s3")]
-fn require_discardable(document: &AcquisitionDocument, expected: &AcquisitionRecord) -> Result<()> {
-    if !matches!(
-        expected.phase,
-        super::service::AcquisitionPhase::Transferring
-            | super::service::AcquisitionPhase::FilesReady
-            | super::service::AcquisitionPhase::Using { .. }
-    ) || document.acquisitions.get(&expected.id) != Some(expected)
-    {
-        return Err(invalid_receipt(
-            "Discarding requires the exact acquisition that no consumer adopted",
-        ));
-    }
-    Ok(())
 }
 
 /// Decode a persisted document. A consumer completion receipt written before

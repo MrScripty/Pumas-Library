@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A slow drive holds up only the downloads to it, and no longer the start of a
+  download to the main drive or to another drive.
+  ([#507](https://github.com/MrScripty/Pumas-Library/issues/507))
+- Cancelling a download to a drive now always ends: also when one of its files
+  cannot be read, when the drive goes at the last moment, or when another
+  download still holds the connection that the drive had before it was pulled.
+  When files stay on the drive, the volumes report says whose they are and why.
+  ([#507](https://github.com/MrScripty/Pumas-Library/issues/507))
+
 ## [0.10.0] - 2027-01-02
 
 ### Added

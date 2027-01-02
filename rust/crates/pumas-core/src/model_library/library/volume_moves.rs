@@ -104,6 +104,8 @@ pub(crate) struct VolumeService {
     unhashed: tokio::sync::Notify,
     /// What reading each connected volume found (ADR 0019 §4).
     readings: StdMutex<HashMap<String, volume_homes::VolumeReading>>,
+    /// What cancelled downloads left on volumes in this session, by folder.
+    left_files: StdMutex<HashMap<String, volume_downloads::LeftFiles>>,
     #[cfg(test)]
     crash_point: StdMutex<Option<(JournalPhase, usize)>>,
     /// The step at which work on homes stops, as if the process ended.
@@ -202,6 +204,7 @@ impl VolumeService {
             looked: tokio::sync::watch::Sender::new(0),
             unhashed: tokio::sync::Notify::new(),
             readings: StdMutex::new(HashMap::new()),
+            left_files: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             crash_point: StdMutex::new(None),
             #[cfg(test)]
@@ -1379,6 +1382,40 @@ impl ModelLibrary {
             .filter_map(|home| home.payload_id)
             .collect();
         let mut issues = Vec::new();
+        let left_files = {
+            let mut left_files = lock(&self.volumes.left_files);
+            left_files.retain(|folder, left| {
+                let volumes = registered.iter().zip(resolutions);
+                // One that is not connected may still have them.
+                !volumes.into_iter().any(|(volume, resolution)| {
+                    volume.volume_id == left.volume.volume_id
+                        && resolution
+                            .online_root()
+                            .is_some_and(|root| !homes::exists(&payloads_root(root).join(folder)))
+                })
+            });
+            left_files.clone()
+        };
+        for (volume, resolution) in registered.iter().zip(resolutions) {
+            if resolution.online_root().is_some() {
+                continue;
+            }
+            for left in left_files.values() {
+                if left.volume.volume_id == volume.volume_id {
+                    issues.push(LibraryVolumeIssue {
+                        code: LibraryVolumeIssueCode::UnreferencedPayload,
+                        volume_id: Some(volume.volume_id.clone()),
+                        model_id: Some(left.volume.model_id.clone()),
+                        path: None,
+                        bytes: None,
+                        reason: format!(
+                            "{}. Where they are is said here when it is connected",
+                            left.describe(&volume.label, false)
+                        ),
+                    });
+                }
+            }
+        }
         // Walked once, and only when some payload is not in the index.
         let mut on_disk: Option<Option<HashSet<String>>> = None;
         for (volume, resolution) in registered.iter().zip(resolutions) {
@@ -1397,6 +1434,22 @@ impl ModelLibrary {
                     .as_ref()
                     .is_none_or(|linked| linked.contains(&id));
                 if linked {
+                    continue;
+                }
+                if let Some(left) = left_files.get(&id) {
+                    issues.push(LibraryVolumeIssue {
+                        code: LibraryVolumeIssueCode::UnreferencedPayload,
+                        volume_id: Some(volume.volume_id.clone()),
+                        model_id: Some(left.volume.model_id.clone()),
+                        bytes: Some(tree_bytes(&payload)),
+                        reason: format!(
+                            "{}. Nothing in this library uses them. Removing {} only costs \
+                             downloading them again, unless someone changed something there",
+                            left.describe(&volume.label, true),
+                            payload.display()
+                        ),
+                        path: Some(payload.display().to_string()),
+                    });
                     continue;
                 }
                 issues.push(LibraryVolumeIssue {
@@ -1423,7 +1476,8 @@ impl ModelLibrary {
                     } else {
                         format!(
                             "files on {} that this library does not know. They may be a download \
-                             that another library has not finished. Then removing {} only costs \
+                             that another library has not finished, or the rest of one that was \
+                             cancelled. Then removing {} only costs \
                              downloading them again, and that library can go on with it until \
                              then. Pumas keeps them",
                             volume.label,

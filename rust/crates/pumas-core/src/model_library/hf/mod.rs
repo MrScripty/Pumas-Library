@@ -153,9 +153,8 @@ pub struct HuggingFaceClient {
     pub(super) persistence: Option<Arc<DownloadPersistence>>,
     /// Required metadata/index mutation for configured ordinary downloads.
     download_importer: Option<Arc<super::ModelImporter>>,
-    /// Held while a download is admitted: alone by one to a volume, shared by
-    /// those to the main drive.
-    volume_starts: Arc<tokio::sync::RwLock<()>>,
+    /// Held while a download is admitted.
+    volume_starts: Arc<volume_downloads::StartTurns>,
     volume_waits: Arc<volume_downloads::VolumeWaits>,
     /// Optional callback invoked when a download completes successfully.
     pub(super) completion_callback: Option<DownloadCompletionCallback>,

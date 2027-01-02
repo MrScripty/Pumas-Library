@@ -474,6 +474,11 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
             answer = await openai_api.completions(_completion(9, stop=stop), request)
             self.assertEqual(answer.choices[0].text, text)
             self.assertEqual(answer.choices[0].finish_reason, "stop")
+        spelled = _ControlledModel(answer="a<|im_end|>b")
+        spelled.release.set()
+        manager = _manager_with_text_model(spelled, tokenizer=Special(3))
+        answer = await openai_api.completions(_completion(20, stop="<|im_end|>"), _request(manager))
+        self.assertEqual(answer.choices[0].text, "a")
         with self.assertRaises(HTTPException) as refused:
             await openai_api.completions(_completion(9, stop="<|im_end|>\n"), request)
         self.assertEqual(refused.exception.status_code, 400)
@@ -523,7 +528,9 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
             chat = _chat(chat_template_kwargs={"documents": "x"})
             await openai_api.chat_completions(chat, request)
         self.assertEqual(refused.exception.status_code, 400)
-        self.assertIn("string indices", refused.exception.detail["message"])
+        message = refused.exception.detail["message"]
+        self.assertIn("chat_template_kwargs.documents", message)
+        self.assertNotIn("string indices", message)
 
     async def test_a_split_character_is_held_back_until_it_is_whole(self):
         class Bytes(_Tokenizer):
@@ -584,6 +591,11 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
             (
                 switch,
                 {"reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": True}},
+                "disagree",
+            ),
+            (
+                "{{ reasoning_effort if enable_thinking }}",
+                {"reasoning_effort": "none", "chat_template_kwargs": {"reasoning_effort": "high"}},
                 "disagree",
             ),
             ("{{ messages }}", {"reasoning_effort": "none"}, "does not read it"),

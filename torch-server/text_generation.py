@@ -271,12 +271,15 @@ def _inputs(loaded: Any, request: TextRequest):
             raise RequestRefused(
                 "invalid_request", f"The model's chat template refuses these messages: {error}"
             ) from None
-        except (AttributeError, KeyError, TypeError, ValueError) as error:
-            # A value of a kind the template does not work with.
+        except (AttributeError, KeyError, TypeError, ValueError):
+            # A value of a kind the template does not work with. The library's
+            # own words stay in the log.
+            logger.warning("The chat template could not be rendered", exc_info=True)
+            given = ", ".join(f"chat_template_kwargs.{name}" for name in variables)
             raise RequestRefused(
                 "invalid_request",
-                "The model's chat template cannot use these messages or chat_template_kwargs: "
-                f"{error}",
+                "The model's chat template cannot work with the value or kind of "
+                f"{given or 'these messages'}",
             ) from None
     if inputs["input_ids"].shape[-1] == 0:
         raise RequestRefused("invalid_request", "The prompt is empty: it gives no tokens")
@@ -324,6 +327,8 @@ def _chat_variables(facts: TextFacts, request: TextRequest) -> dict[str, Any]:
         raise RequestRefused(
             "invalid_request", "reasoning_effort: this model's chat template does not read it"
         )
+    if "reasoning_effort" in variables:
+        asked["reasoning_effort"] = effort
     for name, value in asked.items():
         if variables.setdefault(name, value) != value:
             raise RequestRefused(
@@ -372,7 +377,7 @@ def _end_tokens(model: Any, tokenizer: Any) -> set[int]:
 
 
 def _stops(tokenizer: Any, stop: tuple[str, ...]) -> tuple[tuple[str, ...], set[int]]:
-    """The stop sequences to find in the text, and those that are single tokens.
+    """The stop sequences to find in the text, and the tokens that are one.
 
     An answer's text leaves special tokens out, so one of those can only be
     found as a token.
@@ -381,16 +386,16 @@ def _stops(tokenizer: Any, stop: tuple[str, ...]) -> tuple[tuple[str, ...], set[
         return (), set()
     added = getattr(tokenizer, "added_tokens_decoder", None) or {}
     special = {token.content: number for number, token in added.items() if token.special}
-    texts = tuple(text for text in stop if text not in special)
-    for text in texts:
+    for text in stop:
         for name in special:
-            if name in text:
+            if name in text and text not in special:
                 raise RequestRefused(
                     "invalid_request",
                     f"stop: {text!r} holds the special token {name} beside other text, and an "
                     f"answer's text leaves special tokens out; send {name!r} alone",
                 )
-    return texts, {special[text] for text in stop if text in special}
+    # A model may also spell such a name with ordinary tokens.
+    return stop, {special[text] for text in stop if text in special}
 
 
 def _finish_reason(model: Any, answer: "_Answer", max_tokens: int) -> FinishReason:

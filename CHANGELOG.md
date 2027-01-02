@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Rust programs can ask Pumas for every graphics card and NPU of the computer with
+  `PumasApi::get_accelerator_report`. The report says which memory each device uses,
+  and it counts the system's memory only once when several devices share it. A
+  device that cannot be used is listed with the reasons, such as a missing group
+  membership or driver, and with a link to its vendor's instructions. Each check has
+  a time limit, installs nothing and changes nothing. AMD's and Intel's own cards
+  are listed without their memory for now, and on Windows only NVIDIA cards are
+  found.
+  ([#569](https://github.com/MrScripty/Pumas-Library/issues/569))
+
 ### Security
 
 - The tools that build the installers use js-yaml 4.4.1, which fixes

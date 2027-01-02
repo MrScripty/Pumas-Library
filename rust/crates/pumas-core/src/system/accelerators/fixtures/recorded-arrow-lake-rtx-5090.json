@@ -1,0 +1,96 @@
+{
+  "provenance": "Recorded on 2027-01-02 on a laptop with an NVIDIA RTX 5090, Intel Arrow Lake graphics and an Intel NPU: sysfs, device nodes, installed libraries, the i915 memory query and nvidia-smi 595.84. PCI functions that cannot be accelerators are left out but for two bridges, and the GPU's UUID is replaced by zeros.",
+  "pci": [
+    {
+      "address": "0000:00:00.0",
+      "class": "0x060000",
+      "vendor": "0x8086",
+      "device": "0x7d1c",
+      "driver": null
+    },
+    {
+      "address": "0000:00:01.0",
+      "class": "0x060400",
+      "vendor": "0x8086",
+      "device": "0x7ecc",
+      "driver": "pcieport"
+    },
+    {
+      "address": "0000:00:02.0",
+      "class": "0x030000",
+      "vendor": "0x8086",
+      "device": "0x7d67",
+      "driver": "i915",
+      "drm": [
+        "card1",
+        "controlD65",
+        "renderD128"
+      ]
+    },
+    {
+      "address": "0000:00:04.0",
+      "class": "0x118000",
+      "vendor": "0x8086",
+      "device": "0xad03",
+      "driver": "proc_thermal_pci"
+    },
+    {
+      "address": "0000:00:0a.0",
+      "class": "0x118000",
+      "vendor": "0x8086",
+      "device": "0xad0d",
+      "driver": "intel_vsec"
+    },
+    {
+      "address": "0000:00:0b.0",
+      "class": "0x120000",
+      "vendor": "0x8086",
+      "device": "0xad1d",
+      "driver": "intel_vpu",
+      "accel": [
+        "accel0"
+      ]
+    },
+    {
+      "address": "0000:02:00.0",
+      "class": "0x030000",
+      "vendor": "0x10de",
+      "device": "0x2c58",
+      "driver": "nvidia",
+      "drm": [
+        "card2",
+        "controlD66",
+        "renderD129"
+      ]
+    }
+  ],
+  "nodes": {
+    "/dev/nvidiactl": "usable",
+    "/dev/dri/renderD128": "usable",
+    "/dev/dri/renderD129": "usable",
+    "/dev/accel/accel0": {
+      "owner": "root:render 0660",
+      "group": "render"
+    }
+  },
+  "libraries": [
+    "libcuda.so.1",
+    "libvulkan.so.1"
+  ],
+  "i915_device_memory": false,
+  "nvidia_smi": "0, GPU-00000000-0000-0000-0000-000000000000, 00000000:02:00.0, 595.84, 100, 59, 9249, 24463, NVIDIA GeForce RTX 5090 Laptop GPU\n",
+  "cuda": {
+    "version": "13.2",
+    "devices": [
+      {
+        "pci_bus_id": "0000:02:00.0",
+        "compute_capability": [
+          12,
+          0
+        ],
+        "integrated": false
+      }
+    ]
+  },
+  "host_memory_total": 66815021056
+}

@@ -142,6 +142,16 @@ impl PumasApi {
         Ok(super::resource_responses::system_resources_response_from_snapshot(snapshot))
     }
 
+    /// Look for every accelerator of this computer now, and report each with
+    /// its memory, and with the reason when it cannot be used.
+    pub async fn get_accelerator_report(&self) -> Result<models::AcceleratorReport> {
+        self.try_primary()?;
+        let tracker = self.primary().resource_tracker.clone();
+        tokio::task::spawn_blocking(move || tracker.accelerator_report())
+            .await
+            .map_err(|error| PumasError::Other(format!("reading the accelerators: {error}")))
+    }
+
     // ========================================
     // System Utility Methods
     // ========================================

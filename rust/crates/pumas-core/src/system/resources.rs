@@ -236,6 +236,13 @@ impl ResourceTracker {
         (system.used_memory(), system.total_memory())
     }
 
+    /// Every accelerator of this computer and its memory, read now. Blocks for
+    /// as long as the slowest probe takes.
+    pub fn accelerator_report(&self) -> crate::models::AcceleratorReport {
+        let (used, total) = self.system_memory_now();
+        super::accelerators::read_report(super::accelerators::HostMemory { used, total })
+    }
+
     /// Clear the process resource cache.
     pub fn clear_cache(&self) {
         let mut cache = self.process_cache.write().unwrap();

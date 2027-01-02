@@ -490,9 +490,9 @@ mod tests {
     fn select(
         requirement: ArtifactRequirement,
         tree: &RepoFileTree,
-    ) -> Result<SelectedUpstreamArtifact, ObservedModelState> {
+    ) -> Result<SelectedUpstreamArtifact, Box<ObservedModelState>> {
         let revision = DownloadRevision::from_commit(COMMIT).unwrap();
-        select_artifact("acme/model", &requirement, tree, &revision).map_err(|observed| *observed)
+        select_artifact("acme/model", &requirement, tree, &revision)
     }
 
     fn of_format(format: PackageArtifactKind) -> ArtifactRequirement {
@@ -552,7 +552,7 @@ mod tests {
             ],
             &["config.json", "speech_tokenizer/config.json"],
         );
-        let choices = candidates(select(ArtifactRequirement::default(), &tree).err().unwrap());
+        let choices = candidates(*select(ArtifactRequirement::default(), &tree).err().unwrap());
         assert_eq!(
             choices
                 .iter()
@@ -579,7 +579,7 @@ mod tests {
             &[lfs("model.safetensors"), lfs("onnx/model.onnx")],
             &["config.json"],
         );
-        let formats = candidates(select(ArtifactRequirement::default(), &tree).err().unwrap())
+        let formats = candidates(*select(ArtifactRequirement::default(), &tree).err().unwrap())
             .iter()
             .map(|choice| choice.format)
             .collect::<Vec<_>>();
@@ -623,7 +623,7 @@ mod tests {
             &[],
         );
         let choices = candidates(
-            select(of_format(PackageArtifactKind::Gguf), &tree)
+            *select(of_format(PackageArtifactKind::Gguf), &tree)
                 .err()
                 .unwrap(),
         );
@@ -650,7 +650,7 @@ mod tests {
             other => panic!("expected a refusal, got {other:?}"),
         };
         for format in [PackageArtifactKind::Gguf, PackageArtifactKind::Safetensors] {
-            let refused = select(of_format(format), &tree).err().unwrap();
+            let refused = *select(of_format(format), &tree).err().unwrap();
             assert!(message(refused).contains("offers hf_compatible_directory"));
         }
         let quantized = select(
@@ -660,7 +660,7 @@ mod tests {
             },
             &tree,
         );
-        assert!(message(quantized.err().unwrap()).contains("leave quantization out"));
+        assert!(message(*quantized.err().unwrap()).contains("leave quantization out"));
     }
 
     #[test]

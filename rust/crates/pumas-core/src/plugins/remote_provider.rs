@@ -230,6 +230,8 @@ pub struct CatalogFields {
     /// What a rolling alias points at now.
     #[serde(default)]
     pub alias_target: Option<String>,
+    #[serde(default)]
+    pub thinking: Option<ThinkingField>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -297,6 +299,20 @@ pub struct CapabilityField {
     /// The provider's names and the operation each one is, by the names of
     /// `/v1/model-operations`.
     pub map: BTreeMap<String, OperationName>,
+}
+
+/// How a model list says whether a model can answer without thinking first.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ThinkingField {
+    /// JSON pointer to an array of the settings the model takes.
+    pub list: String,
+    /// The name there of the setting for thinking.
+    pub value: String,
+    /// JSON pointer to a boolean: `true` when the model always thinks, and
+    /// refuses a request that turns it off. Without one there, nobody knows.
+    pub always: String,
 }
 
 /// An owner setting the provider takes as a request field.
@@ -783,6 +799,10 @@ pub struct RequestRules {
     /// request can cost unknown.
     #[serde(default)]
     pub fields: BTreeSet<String>,
+    /// The `fields`, with their values, that ask a model not to think. Sent
+    /// only where the model list says that the model can do without.
+    #[serde(default)]
+    pub no_thinking: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -985,6 +1005,17 @@ impl RemoteProviderManifest {
                     REFUSED_FIELDS.join(", ")
                 ));
             }
+            if !(rules.no_thinking.keys()).all(|name| rules.fields.contains(name)) {
+                fail(format!(
+                    "pipeline.request for {endpoint:?} may have only its own fields in noThinking"
+                ));
+            }
+            if !rules.no_thinking.is_empty() && self.remote.catalog.fields.thinking.is_none() {
+                fail(format!(
+                    "pipeline.request for {endpoint:?} has noThinking, so \
+                     remote.catalog.fields.thinking must say which models take it"
+                ));
+            }
         }
         if let Some(network) = &self.remote.shared_network {
             if !is_app_id(network) {
@@ -1170,6 +1201,9 @@ impl RemoteProviderManifest {
                     ));
                 }
             }
+        }
+        if let Some(thinking) = &fields.thinking {
+            pointers.extend([&thinking.list, &thinking.always]);
         }
         for pointer in pointers {
             if !is_pointer(pointer) {

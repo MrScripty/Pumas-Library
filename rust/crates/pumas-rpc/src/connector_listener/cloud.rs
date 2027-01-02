@@ -2,14 +2,15 @@
 //! 0018 section 6).
 //!
 //! The caller is a stranger and the owner pays, so both ways are closed
-//! lists. A request is written anew from the fields named here: one that
-//! could cost more, choose another model or name the caller is refused. An
-//! answer is written anew too, without what the provider adds about itself,
-//! the account or the cost.
+//! lists. A request is written anew from the fields named here. A setting
+//! that changes neither the cost nor which model answers is left out, and so
+//! is who the caller is. One that could cost more or choose another model is
+//! refused, and so is every field not named here. An answer is written anew
+//! too, without what the provider adds about itself, the account or the cost.
 
 use crate::contract::CloudSharingRefusal;
 use crate::handlers::cloud_sharing::Changes;
-use crate::plugins::remote::likely_tokens;
+use crate::plugins::remote::{is_neutral, likely_tokens};
 use futures::future::BoxFuture;
 use serde_json::{json, Map, Value};
 
@@ -23,6 +24,9 @@ pub(crate) struct CloudOffer {
     pub(crate) states_output: bool,
     /// Its tool calls can go back as a shared caller gets them.
     pub(crate) takes_tools: bool,
+    /// The provider's own fields that ask the model not to think. Empty when
+    /// its list does not say that the model can do without.
+    pub(crate) no_thinking: Map<String, Value>,
     /// What one request can cost at most, in US dollars. For the owner.
     pub(crate) most_cost: Option<String>,
 }
@@ -76,6 +80,10 @@ pub(super) fn request(
 ) -> Checked<Map<String, Value>> {
     let most_output = offer.most_output;
     let allow_tools = allow_tools && offer.takes_tools;
+    let has_tools = ["tools", "functions"]
+        .iter()
+        .any(|name| body.get(*name).is_some_and(|tools| !asks_nothing(tools)));
+    let mut no_thinking = false;
     let mut out = Map::new();
     for (name, value) in body.iter().filter(|(_, value)| !value.is_null()) {
         let kept = match name.as_str() {
@@ -98,20 +106,29 @@ pub(super) fn request(
             }
             "seed" if value.is_i64() || value.is_u64() => value.clone(),
             "stop" if value.is_string() || is_texts(value) => value.clone(),
-            // One answer is what a request gets anyway.
-            "n" if value.as_u64() == Some(1) => continue,
-            // Asking for no reasoning costs nothing, and not every provider
-            // knows the field. A gateway also writes it as a variable of the
-            // chat template, for a model whose name it knows.
-            "think" if *value == Value::Bool(false) => continue,
-            "reasoning_effort" if value.as_str() == Some("none") => continue,
+            // How the answer is picked, where it costs the same. Not every
+            // provider knows these.
+            "top_k" | "min_p" | "repetition_penalty" if value.is_number() => continue,
+            // They name the caller, which is not the provider's to know.
+            "user" | "metadata" | "safety_identifier" => continue,
+            // A gateway also writes it as a variable of the chat template, for
+            // a model whose name it knows.
+            "think" if *value == Value::Bool(false) => {
+                no_thinking = true;
+                continue;
+            }
+            "reasoning_effort" if value.as_str() == Some("none") => {
+                no_thinking = true;
+                continue;
+            }
             "reasoning"
                 if is_only(
                     value,
                     &[("effort", json!("none")), ("enabled", json!(false))],
                 ) =>
             {
-                continue
+                no_thinking |= !asks_nothing(value);
+                continue;
             }
             "chat_template_kwargs"
                 if is_only(
@@ -122,7 +139,8 @@ pub(super) fn request(
                     ],
                 ) =>
             {
-                continue
+                no_thinking |= !asks_nothing(value);
+                continue;
             }
             // Less than a model does by itself. The gateway asks for it where a
             // model always thinks.
@@ -130,7 +148,17 @@ pub(super) fn request(
                 value.clone()
             }
             "response_format" => response_format(value)?,
-            "tools" | "tool_choice" | "parallel_tool_calls" if !allow_tools => {
+            "tools" | "functions" if asks_nothing(value) => continue,
+            // How to use tools, when there are none.
+            "tool_choice" | "function_call"
+                if !has_tools && matches!(value.as_str(), Some("none" | "auto")) =>
+            {
+                continue
+            }
+            "parallel_tool_calls" if !has_tools && value.is_boolean() => continue,
+            "tools" | "tool_choice" | "parallel_tool_calls" | "functions" | "function_call"
+                if !allow_tools =>
+            {
                 return Err(Unfit::Tools)
             }
             "tools" => {
@@ -139,9 +167,16 @@ pub(super) fn request(
             }
             "tool_choice" => tool_choice(value)?,
             "parallel_tool_calls" if value.is_boolean() => value.clone(),
+            _ if is_neutral(name, value) => continue,
             _ => return Err(Unfit::Field),
         };
         out.insert(name.clone(), kept);
+    }
+    // Where nothing says that the model can do without, it thinks as it does:
+    // one that always thinks may refuse to be asked.
+    if no_thinking && !offer.no_thinking.is_empty() {
+        out.remove("reasoning_effort");
+        out.extend(offer.no_thinking.clone());
     }
     if !out.contains_key("messages") {
         return Err(Unfit::Field);
@@ -162,6 +197,16 @@ pub(super) fn request(
         out.insert("max_tokens".into(), json!(most_output.min(room)));
     }
     Ok(out)
+}
+
+/// An empty list or object.
+fn asks_nothing(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
+    }
 }
 
 /// Whether `object` says nothing but some of `facts`.
@@ -212,6 +257,7 @@ fn messages(value: &Value, allow_tools: bool) -> Checked<Value> {
             let kept = match name.as_str() {
                 "role" | "name" | "tool_call_id" | "refusal" if value.is_string() => value.clone(),
                 "content" => content(value)?,
+                "tool_calls" if asks_nothing(value) => continue,
                 "tool_calls" if !allow_tools => return Err(Unfit::Tools),
                 "tool_calls" => {
                     let calls = value.as_array().ok_or(Unfit::Field)?;
@@ -514,9 +560,19 @@ pub(crate) mod fake {
                 most_output: MOST_OUTPUT,
                 states_output: true,
                 takes_tools,
+                no_thinking: Map::new(),
                 most_cost: Some("0.012".into()),
             };
             self.set(model_id, Ok(offer));
+        }
+
+        /// The model is offered, and `fields` ask it not to think.
+        pub(crate) fn offer_without_thinking(&self, model_id: &str, fields: Value) {
+            self.offer_now(model_id);
+            let mut models = self.models.lock().unwrap();
+            if let Some(Ok(offer)) = models.get_mut(model_id) {
+                offer.no_thinking = fields.as_object().unwrap().clone();
+            }
         }
 
         /// How many calls wait for a change.

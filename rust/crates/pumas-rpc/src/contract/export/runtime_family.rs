@@ -345,7 +345,7 @@ fn remote_provider_fixtures() -> anyhow::Result<Value> {
             "output_modalities": ["text"], "category": "text",
             "capabilities": ["chat_generation"], "lifecycle": "active",
             "expires_at": at, "model_family": "example/one", "weights_repo": "example/one",
-            "alias_target": "one-1", "absent": ["name"], "unread": ["file"], "pricing": pricing,
+            "alias_target": "one-1", "thinking_optional": true, "absent": ["name"], "unread": ["file"], "pricing": pricing,
             "pricing_reason": "fixture",
             "headline_price": {"input": price, "output": price, "other": price, "varies": true},
             "free": true,

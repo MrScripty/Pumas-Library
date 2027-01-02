@@ -553,7 +553,13 @@ async fn shared_call(
                 "Server-side integrations are not offered on this box.",
             );
         }
-        if !config.allow_tools && TOOL_FIELDS.iter().any(|field| object.contains_key(*field)) {
+        // What a cloud model is asked is looked at field by field below.
+        let for_cloud = decoded.model().is_some_and(|alias| {
+            let mut shared = config.shared_models.iter();
+            shared.any(|model| model.is_cloud && model.alias == alias)
+        });
+        let has_tool_fields = TOOL_FIELDS.iter().any(|field| object.contains_key(*field));
+        if !config.allow_tools && !for_cloud && has_tool_fields {
             return refuse(
                 StatusCode::BAD_REQUEST,
                 "tools_not_allowed",

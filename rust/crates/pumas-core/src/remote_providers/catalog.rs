@@ -59,6 +59,11 @@ pub struct RemoteModel {
     /// What a rolling alias points at now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias_target: Option<String>,
+    /// Whether the model can be asked not to think before it answers. `None`
+    /// when the list does not say, and then nobody may ask for it: a model
+    /// that always thinks can refuse the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_optional: Option<bool>,
     /// The facts above that the provider's list does not state.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub absent: Vec<String>,
@@ -138,6 +143,12 @@ pub(super) fn read_entry(
         // Work Pumas does not know is still stated: nothing else is guessed.
         (!stated.is_empty()).then(|| named.into_iter().collect())
     });
+    let thinking_optional = fields.thinking.as_ref().and_then(|field| {
+        let settings = entry.pointer(&field.list)?.as_array()?;
+        let takes_it = settings.iter().any(|name| *name == field.value.as_str());
+        let always = entry.pointer(&field.always)?.as_bool()?;
+        takes_it.then_some(!always)
+    });
     let mut model = RemoteModel {
         id: remote_model_id(provider_id, id),
         provider_model_id: id.to_string(),
@@ -154,6 +165,7 @@ pub(super) fn read_entry(
         model_family: text(&fields.model_family),
         weights_repo: text(&fields.weights_repo),
         alias_target: text(&fields.alias_target),
+        thinking_optional,
         unread,
         ..RemoteModel::default()
     };

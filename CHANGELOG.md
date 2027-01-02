@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A cloud model that you share with a network such as Community Tokens stops
+  thinking when the caller asks for that, if the provider's model list says that
+  the model can do without (OpenRouter's does). Until now the wish was dropped, so
+  callers waited longer and could run out of tokens before the answer began
+  ([#548](https://github.com/MrScripty/Pumas-Library/issues/548)).
+- A shared call to a cloud model is no longer refused for settings that change
+  neither the cost nor which model answers: `top_k`, `min_p`, `repetition_penalty`,
+  `user`, `metadata`, `store: false`, `logprobs: false` or an empty list of tools.
+  They are left out. The provider does not learn who the caller is
+  ([#548](https://github.com/MrScripty/Pumas-Library/issues/548)).
+
 ## [0.10.0] - 2027-01-02
 
 ### Added

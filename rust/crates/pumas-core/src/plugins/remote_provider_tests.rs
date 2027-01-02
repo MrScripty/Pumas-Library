@@ -437,6 +437,30 @@ fn pointers_statuses_and_controls_are_checked() {
         },
         "which is no library category",
     );
+    refused(
+        "openrouter.json",
+        |value| value["remote"]["catalog"]["fields"]["thinking"]["always"] = json!("mandatory"),
+        "must be a JSON pointer",
+    );
+}
+
+#[test]
+fn asking_for_no_thinking_needs_a_known_field_and_a_list_that_says_who_takes_it() {
+    refused(
+        "openrouter.json",
+        |value| {
+            value["pipeline"]["request"]["chat"]["noThinking"] = json!({"models": ["example/a"]})
+        },
+        "may have only its own fields in noThinking",
+    );
+    refused(
+        "openrouter.json",
+        |value| {
+            let fields = value["remote"]["catalog"]["fields"].as_object_mut();
+            fields.unwrap().remove("thinking");
+        },
+        "must say which models take it",
+    );
 }
 
 #[test]

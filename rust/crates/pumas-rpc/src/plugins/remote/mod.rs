@@ -374,9 +374,9 @@ pub(super) fn shown_usage(used: &Used) -> Value {
     })
 }
 
-/// A field no adapter of another family can honour is refused, unless it asks
-/// for nothing: clients often send a parameter at its neutral value.
-pub(super) fn is_neutral(name: &str, value: &Value) -> bool {
+/// Whether a field asks for nothing: clients often send a parameter at its
+/// neutral value. Otherwise one that cannot be honoured is refused.
+pub(crate) fn is_neutral(name: &str, value: &Value) -> bool {
     match name {
         "n" | "best_of" => value.as_u64() == Some(1),
         "store" | "logprobs" | "echo" => value.as_bool() == Some(false),

@@ -1714,8 +1714,10 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
         ("n", json!(2)),
         ("best_of", json!(4)),
         ("store", json!(true)),
-        ("metadata", json!({"a": "b"})),
-        ("user", json!("somebody")),
+        ("logprobs", json!(true)),
+        ("top_logprobs", json!(5)),
+        ("logit_bias", json!({"1": 5})),
+        ("top_k", json!("many")),
         ("modalities", json!(["text", "audio"])),
         ("audio", json!({"voice": "a"})),
         ("prediction", json!({"type": "content", "content": "x"})),
@@ -1775,7 +1777,10 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
     }
     for tools in [
         json!({"tools": [{"type": "function", "function": {"name": "a"}}]}),
-        json!({"messages": [{"role": "assistant", "tool_calls": []}]}),
+        json!({"tool_choice": "required"}),
+        json!({"tool_choice": {"type": "function", "function": {"name": "a"}}}),
+        json!({"functions": [{"name": "a"}]}),
+        json!({"messages": [{"role": "assistant", "tool_calls": [{}]}]}),
     ] {
         let (status, body) = fixture.chat(cloudy(tools)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -1843,6 +1848,88 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
         (status, code, sent),
         (StatusCode::BAD_REQUEST, json!("max_tokens_required"), None)
     );
+}
+
+/// What the provider gets for a call with `more`.
+async fn sent_for(fixture: &Fixture, more: Value) -> Value {
+    fixture.stub.seen.lock().unwrap().clear();
+    let (status, body) = fixture.chat(cloudy(more.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{more}: {body}");
+    let seen = fixture.stub.seen.lock().unwrap()[0].clone();
+    serde_json::from_slice(&seen.body).unwrap()
+}
+
+#[tokio::test]
+async fn what_changes_neither_the_cost_nor_the_model_is_left_out() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    let plain = sent_for(&fixture, json!({})).await;
+    for allow_tools in [false, true] {
+        let config = ConnectorListenerConfig {
+            allow_tools,
+            ..config(&ConnectorEndpoint::ALL)
+        };
+        fixture.handle.update(config).unwrap();
+        for more in [
+            json!({"top_k": 40, "min_p": 0.05, "repetition_penalty": 1.1}),
+            // The provider never learns who asks.
+            json!({"user": "somebody", "safety_identifier": "somebody"}),
+            json!({"metadata": {"who": "somebody"}}),
+            json!({"store": false, "logprobs": false, "top_logprobs": 0, "logit_bias": {}}),
+            json!({"n": 1, "modalities": ["text"], "service_tier": "default"}),
+            json!({"reasoning": {}, "chat_template_kwargs": {}}),
+            json!({"tools": [], "tool_choice": "auto", "parallel_tool_calls": true}),
+            json!({"tools": null, "tool_choice": "none", "functions": [], "function_call": null}),
+        ] {
+            assert_eq!(sent_for(&fixture, more.clone()).await, plain, "{more}");
+        }
+        let empty_calls = json!([{"role": "assistant", "content": "a", "tool_calls": []}]);
+        let sent = sent_for(&fixture, json!({"messages": empty_calls})).await;
+        assert_eq!(
+            sent["messages"],
+            json!([{"role": "assistant", "content": "a"}])
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_thinking_reaches_the_provider_where_its_list_says_the_model_takes_it() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    let plain = sent_for(&fixture, json!({})).await;
+    let asked = [
+        json!({"think": false}),
+        json!({"reasoning_effort": "none"}),
+        json!({"reasoning": {"effort": "none"}}),
+        json!({"reasoning": {"enabled": false}}),
+        json!({"chat_template_kwargs": {"enable_thinking": false}}),
+        json!({"chat_template_kwargs": {"thinking": false}}),
+        json!({"think": false, "reasoning_effort": "low"}),
+    ];
+    // Nobody knows whether the model would refuse it.
+    for more in &asked[..6] {
+        assert_eq!(sent_for(&fixture, more.clone()).await, plain, "{more}");
+    }
+    let sent = sent_for(&fixture, asked[6].clone()).await;
+    assert_eq!(sent["reasoning_effort"], "low");
+
+    let off = json!({"reasoning": {"enabled": false}});
+    fixture
+        .cloud
+        .offer_without_thinking(CLOUD_MODEL, off.clone());
+    let mut without = plain.clone();
+    without["reasoning"] = off["reasoning"].clone();
+    for more in asked {
+        assert_eq!(sent_for(&fixture, more.clone()).await, without, "{more}");
+    }
+    // Only when the caller asks for it.
+    for more in [json!({}), json!({"reasoning": {}, "think": null})] {
+        assert_eq!(sent_for(&fixture, more).await, plain);
+    }
+    let (status, body) = fixture
+        .chat(cloudy(json!({"think": false, "reasoning_effort": "high"})))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }
 
 #[tokio::test]

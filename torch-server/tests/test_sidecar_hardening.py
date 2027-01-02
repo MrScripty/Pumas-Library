@@ -82,8 +82,10 @@ class _Tokenizer:
 class _ControlledModel:
     """Blocks in generate until released; honors stopping criteria like transformers."""
 
-    def __init__(self, *, positions=None, error=None):
+    def __init__(self, *, positions=None, error=None, answer=("o", "k"), ends=None):
         self.config = types.SimpleNamespace(max_position_embeddings=positions)
+        self.generation_config = types.SimpleNamespace(eos_token_id=ends)
+        self.answer = list(answer)
         self.started = threading.Event()
         self.release = threading.Event()
         self.stopped_by_criteria = threading.Event()
@@ -99,7 +101,7 @@ class _ControlledModel:
             if any(criterion(input_ids, None)[0] for criterion in stopping_criteria):
                 self.stopped_by_criteria.set()
                 break
-        return [["p"] * input_ids.shape[1] + ["o", "k"]]
+        return [["p"] * input_ids.shape[1] + self.answer]
 
 
 def _manager_with_text_model(model, *, prompt_tokens=3, model_type="text-generation"):
@@ -283,6 +285,44 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         manager = _manager_with_text_model(model, prompt_tokens=6)
         response = await openai_api.completions(_completion(max_tokens=2), _request(manager))
         self.assertEqual(response.choices[0].text, "ok")
+
+    async def test_answers_report_their_tokens_and_what_ended_them(self):
+        cases = [
+            ("cut off at the limit", ("o", "k"), ["end"], "length", "ok"),
+            ("ended before the limit", ("o",), None, "stop", "o"),
+            ("ended by the last token allowed", ("o", "end"), ["eot", "end"], "stop", "oend"),
+            ("one end token, not a list", ("o", "end"), "end", "stop", "oend"),
+            ("a model that names no end token", ("o", "k"), None, "length", "ok"),
+        ]
+        # The loaders with their own names give the same model and tokenizer.
+        for model_type in ("text-generation", "dllm", "sherry"):
+            for name, answer, ends, reason, text in cases:
+                with self.subTest(name, model_type=model_type):
+                    model = _ControlledModel(answer=answer, ends=ends)
+                    model.release.set()
+                    manager = _manager_with_text_model(
+                        model, prompt_tokens=5, model_type=model_type
+                    )
+                    request = _request(manager)
+                    completion = await openai_api.completions(_completion(max_tokens=2), request)
+                    chat = await openai_api.chat_completions(
+                        openai_api.ChatCompletionRequest(
+                            model="local-text",
+                            messages=[{"role": "user", "content": "Hi"}],
+                            max_tokens=2,
+                        ),
+                        request,
+                    )
+                    usage = {
+                        "prompt_tokens": 5,
+                        "completion_tokens": len(answer),
+                        "total_tokens": 5 + len(answer),
+                    }
+                    self.assertEqual(completion.choices[0].text, text)
+                    self.assertEqual(chat.choices[0].message.content, text)
+                    for response in (completion, chat):
+                        self.assertEqual(response.choices[0].finish_reason, reason)
+                        self.assertEqual(response.usage.model_dump(), usage)
 
     async def test_non_text_models_and_unknown_names_are_refused_with_reasons(self):
         manager = _manager_with_text_model(_ControlledModel(), model_type="diffusers-image")

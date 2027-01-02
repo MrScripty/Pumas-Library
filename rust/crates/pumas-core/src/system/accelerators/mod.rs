@@ -24,6 +24,7 @@ use crate::models::{
     DeviceAccess, DeviceBackend, DeviceMemory, MemoryPool, MemoryPoolKind, MemoryRole, ProbeState,
     HOST_POOL_ID,
 };
+use crate::platform::cuda_device::CudaDevice;
 use crate::platform::time_limit::ProbeFailure;
 use cuda::CudaReading;
 use nvidia_smi::{NvidiaGpu, NvidiaMemory, NvidiaReading};
@@ -208,6 +209,9 @@ fn report(readings: Readings) -> AcceleratorReport {
 
     if !matches!(readings.system, SystemReading::AppleSilicon) {
         probes.push(add_nvidia(&mut found, &readings.nvidia));
+        // A GPU that CUDA offers and nobody can place is on no list here.
+        looked_everywhere &= !matches!(&readings.cuda, CudaReading::Driver { devices: Ok(gpus), .. }
+            if gpus.iter().any(|gpu| cuda_address(gpu).is_none()));
         probes.push(add_cuda(&mut found, &readings.cuda));
     }
     for (address, device) in found {
@@ -498,6 +502,11 @@ impl Found {
     }
 }
 
+/// Where the CUDA driver says a GPU is, when it does.
+fn cuda_address(gpu: &CudaDevice) -> Option<PciAddress> {
+    PciAddress::parse(gpu.pci_bus_id.as_deref()?)
+}
+
 /// Add what the CUDA driver says: whether CUDA works, and the facts that
 /// decide which builds run.
 fn add_cuda(
@@ -536,7 +545,7 @@ fn add_cuda(
     let mut offered = BTreeMap::new();
     let mut unplaced = 0;
     for gpu in gpus {
-        if let Some(address) = gpu.pci_bus_id.as_deref().and_then(PciAddress::parse) {
+        if let Some(address) = cuda_address(gpu) {
             offered.insert(address, gpu);
             let device = found
                 .entry(address)

@@ -269,8 +269,14 @@ fn gpu_beside_pci(wsl_gate: &Path, drm: &Path) -> Option<String> {
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| name.starts_with("renderD"))
         .filter(|name| {
-            std::fs::canonicalize(drm.join(name).join("device/subsystem"))
-                .is_ok_and(|bus| bus.file_name().is_some_and(|bus| bus != "pci"))
+            let named = |link: &str| {
+                let target = std::fs::canonicalize(drm.join(name).join(link)).ok()?;
+                Some(target.file_name()?.to_string_lossy().into_owned())
+            };
+            // Two kinds of node are no GPU beside PCI all the same: the
+            // partitions of a large AMD card, and a virtual machine's screen.
+            named("device/subsystem").is_some_and(|bus| bus != "pci" && bus != "virtio")
+                && !named("device").is_some_and(|device| device.starts_with("amdgpu_xcp"))
         })
         .collect();
     nodes.sort();
@@ -540,17 +546,21 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (gate, drm) = (root.path().join("dxg"), root.path().join("drm"));
         assert_eq!(gpu_beside_pci(&gate, &drm), None);
-        let node = |name: &str, bus: &str| {
+        let node = |name: &str, bus: &str, device: &str| {
             let bus = root.path().join("bus").join(bus);
-            let device = drm.join(name).join("device");
+            let device = root.path().join("devices").join(device);
             std::fs::create_dir_all(&bus).unwrap();
             std::fs::create_dir_all(&device).unwrap();
+            std::fs::create_dir_all(drm.join(name)).unwrap();
             std::os::unix::fs::symlink(bus, device.join("subsystem")).unwrap();
+            std::os::unix::fs::symlink(device, drm.join(name).join("device")).unwrap();
         };
-        node("renderD128", "pci");
-        node("card1", "platform");
+        node("renderD128", "pci", "0000:01:00.0");
+        node("card1", "platform", "simple-framebuffer.0");
+        node("renderD130", "platform", "amdgpu_xcp_1");
+        node("renderD131", "virtio", "virtio0");
         assert_eq!(gpu_beside_pci(&gate, &drm), None);
-        node("renderD129", "platform");
+        node("renderD129", "platform", "fd940000.gpu");
         assert!(gpu_beside_pci(&gate, &drm)
             .unwrap()
             .contains("(renderD129)"));

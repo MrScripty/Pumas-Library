@@ -57,7 +57,8 @@ pub(crate) struct NvidiaReading {
     /// In PCI bus order. Empty when the driver runs and has no GPU.
     pub gpus: Vec<NvidiaGpu>,
     /// The numbers of the lines that describe no GPU Pumas can read, as for a
-    /// card that fell off the bus. The other cards still count.
+    /// card that fell off the bus. The other cards still count, unless the
+    /// tool ends with a failure: then there is no reading at all.
     pub unread_lines: Vec<usize>,
 }
 

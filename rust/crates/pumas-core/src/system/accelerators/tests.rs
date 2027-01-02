@@ -5,7 +5,6 @@
 //! documentation and has never been seen on real hardware by these tests.
 
 use super::*;
-use crate::platform::cuda_device::CudaDevice;
 
 const GIB: u64 = 1 << 30;
 const MEMORY: HostMemory = HostMemory {
@@ -846,6 +845,22 @@ mod linux_hosts {
             .as_ref()
             .unwrap()
             .contains("is an NPU"));
+    }
+
+    #[test]
+    fn a_gpu_that_nobody_can_place_is_not_no_gpu() {
+        let of = |cuda| {
+            report(readings(
+                linux(&[], &Facts::default()),
+                Err(ProbeFailure::Missing),
+                cuda,
+            ))
+        };
+        assert_eq!(of(no_cuda()).topology, AcceleratorTopology::None);
+        let unplaced = of(cuda(&[("none", true)]));
+        check(&unplaced);
+        assert!(unplaced.devices.is_empty());
+        assert_eq!(unplaced.topology, AcceleratorTopology::Unknown);
     }
 
     /// Written from Moore Threads' PCI vendor id and driver name.

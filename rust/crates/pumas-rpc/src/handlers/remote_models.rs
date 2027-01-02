@@ -147,6 +147,9 @@ pub(crate) fn unavailable(
     let mut reason = match code {
         _ if caller.is_owner() => reason,
         "missing_credential" => format!("{name}: Pumas has no API key that the provider accepts"),
+        "rate_limited" if model.waits_alone() => {
+            format!("{name}: the provider asked Pumas to wait with this model")
+        }
         "rate_limited" => format!("{name}: the provider asked Pumas to wait"),
         _ => reason,
     };

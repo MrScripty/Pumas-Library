@@ -435,7 +435,7 @@ provider, because the limit may be the account's. OpenRouter documents two kinds
 of sign ([limits](https://openrouter.ai/docs/api_reference/limits.md),
 [errors](https://openrouter.ai/docs/api_reference/errors-and-debugging.md)): the
 name of a limit that counts each model by itself, and the code of the company
-that runs the model, after OpenRouter tried its others.
+that runs the model, after OpenRouter tried the others that the request allows.
 
 The state is an observation with its time. A successful request makes it
 `reachable` again. Consumers must ignore states they do not know, under the

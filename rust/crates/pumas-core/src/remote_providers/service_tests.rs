@@ -1372,6 +1372,42 @@ async fn the_scheduler_reads_a_provider_that_is_due() {
 }
 
 #[tokio::test]
+async fn the_end_of_a_models_wait_is_told_while_a_list_is_read() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    // As if the last read were long ago, and the next one never ends.
+    let path = (bench.dir.path()).join("remote-providers/anthropic/catalog.json");
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["last_read_at"] = json!("2026-01-01T00:00:00Z");
+    std::fs::write(&path, stored.to_string()).unwrap();
+    bench.api.seen();
+    let held = Answer {
+        hold: Some(Arc::new(Notify::new())),
+        ..ok(anthropic_list())
+    };
+    bench.api.on("/v1/models", held);
+    let again = bench.restarted();
+    let provider = again.provider("anthropic").unwrap();
+    let mut changes = again.subscribe();
+    let ended = async {
+        bench.api.asked().await;
+        let generation = provider.lock().generation();
+        let wait = ModelWait {
+            until: Utc::now() + chrono::TimeDelta::milliseconds(300),
+            reason: "the limit of this model".into(),
+        };
+        assert!(provider.model_waits(generation, "any", wait));
+        while !provider.lock().model_waits.is_empty() {
+            changes.changed().await.unwrap();
+        }
+        assert!(provider.lock().refreshing, "the read still runs");
+    };
+    tokio::time::timeout(Duration::from_secs(20), again.run(ended))
+        .await
+        .expect("the end is told during the read");
+}
+
+#[tokio::test]
 async fn a_stop_ends_every_read_and_none_starts_again() {
     let bench = anthropic().await;
     let hold = Arc::new(Notify::new());

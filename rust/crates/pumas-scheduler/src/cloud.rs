@@ -88,6 +88,11 @@ impl Provider {
             .max(self.model_closed_until(now, model))
     }
 
+    /// Whether the provider takes requests for other models sooner.
+    fn is_only(&self, now: Millis, model: &str) -> bool {
+        self.model_closed_until(now, model) > self.closed_until(now)
+    }
+
     fn is_full(&self, limit: Option<usize>) -> bool {
         limit.is_some_and(|limit| self.running.len() >= limit)
     }
@@ -133,6 +138,12 @@ impl Cloud {
         state.is_some_and(|state| state.model_closed_until(now, &key.model).is_some())
     }
 
+    /// Whether the provider asked that for this model alone.
+    fn is_closed_alone(&self, now: Millis, key: &ServingKey) -> bool {
+        let state = self.providers.get(&key.profile);
+        state.is_some_and(|state| state.is_only(now, &key.model))
+    }
+
     /// Why it is in vain to wait until the deadline, if the provider asked to be
     /// left alone for longer.
     fn opens_too_late(&self, now: Millis, key: &ServingKey, deadline: Millis) -> Option<Refusal> {
@@ -140,7 +151,11 @@ impl Cloud {
         (until >= deadline).then(|| {
             let left = until - now;
             let provider = key.profile.clone();
-            let why = Why::ProviderClosed { provider, left };
+            let why = Why::ProviderClosed {
+                provider,
+                of_model: self.is_closed_alone(now, key),
+                left,
+            };
             Refusal::new(RefusalCode::RateLimited, why).retry_after(left)
         })
     }
@@ -470,6 +485,7 @@ impl Scheduler {
             } else if let Some(until) = self.cloud.closed_for(now, &waiting.request.key) {
                 WaitingFor::ProviderOpens {
                     provider: provider.clone(),
+                    of_model: self.cloud.is_closed_alone(now, &waiting.request.key),
                     left: until - now,
                 }
             } else {

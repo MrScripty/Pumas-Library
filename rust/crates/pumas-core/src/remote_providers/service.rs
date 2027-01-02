@@ -348,6 +348,12 @@ pub struct DiscoveredRemoteModel {
 }
 
 impl DiscoveredRemoteModel {
+    /// Whether the provider asked to leave this model alone for longer than its
+    /// others.
+    pub fn waits_alone(&self) -> bool {
+        self.status.retry_at != self.provider_retry_at
+    }
+
     /// Why no request can be sent to the model now, as a code and a reason.
     /// `provider_error` does not count: only the provider can say it has
     /// recovered.
@@ -453,6 +459,10 @@ pub(super) struct Provider {
     #[cfg(test)]
     fail_next_save: Arc<AtomicBool>,
 }
+
+/// The scheduler looks at the time at least this often, so a clock that jumps is
+/// noticed.
+const LONGEST_SLEEP: Duration = Duration::from_secs(3600);
 
 /// A rate limit of one model that was reached.
 pub(super) struct ModelWait {
@@ -928,27 +938,50 @@ impl RemoteProviders {
             self.look_up_credential(provider).await;
         }
         loop {
+            let opens_in = self.end_model_waits(provider);
             let now = Utc::now();
-            let (ended, model_opens) = provider.end_model_waits(now);
-            if ended {
-                self.changed();
-            }
             let wait = match provider.due() {
                 Some(at) if at <= now => {
-                    self.read(provider, Because::Due).await;
+                    self.read_when_due(provider).await;
                     continue;
                 }
                 Some(at) => (at - now).to_std().unwrap_or_default(),
-                None => Duration::MAX,
+                None => LONGEST_SLEEP,
             };
-            let opens = model_opens.map(|at| (at - now).to_std().unwrap_or_default());
-            let wait = opens.map_or(wait, |opens| wait.min(opens));
             tokio::select! {
-                // An hour at most, so a clock that jumps is noticed.
-                () = tokio::time::sleep(wait.min(Duration::from_secs(3600))) => {}
+                () = tokio::time::sleep(wait.min(opens_in)) => {}
                 () = provider.wake.notified() => {}
             }
         }
+    }
+
+    /// Reads the provider's list, and meanwhile tells when a model's wait ends:
+    /// a slow provider can take minutes.
+    async fn read_when_due(&self, provider: &Arc<Provider>) {
+        let mut read = std::pin::pin!(self.read(provider, Because::Due));
+        loop {
+            let opens_in = self.end_model_waits(provider);
+            tokio::select! {
+                () = &mut read => return,
+                () = tokio::time::sleep(opens_in) => {}
+                // Whatever else changed is looked at after the read.
+                () = provider.wake.notified() => {}
+            }
+        }
+    }
+
+    /// Tells it if the waits of models are over, and returns how long to sleep
+    /// at most until the next one is.
+    fn end_model_waits(&self, provider: &Provider) -> Duration {
+        let now = Utc::now();
+        let (ended, next) = provider.end_model_waits(now);
+        if ended {
+            self.changed();
+        }
+        next.map_or(LONGEST_SLEEP, |at| {
+            let left = (at - now).to_std().unwrap_or_default();
+            left.min(LONGEST_SLEEP)
+        })
     }
 
     pub(super) fn transport(&self) -> Result<&Transport, String> {

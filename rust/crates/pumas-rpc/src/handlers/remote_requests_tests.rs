@@ -1612,18 +1612,22 @@ async fn a_rate_limit_of_one_model_does_not_pause_the_others() {
     }
 
     // One that waits for the first model does not hold up the second.
-    let (pumas, two) = one_of_two_limited("3", upstream(), true).await;
+    let (pumas, two) = one_of_two_limited("300", upstream(), true).await;
     let patient = pumas.request(None, &[], CHAT, Some(chat(&pumas.id)));
     let other = async {
-        pumas.until_waiting(1).await;
+        let waiting = pumas.until_waiting(1).await;
+        let reason = &waiting[0].reason;
+        assert!(reason.ends_with("s more with this model"), "{reason}");
         let (status, body) = pumas.ask(chat(&two)).await;
         assert_eq!(status, 200, "{body}");
         let queue = pumas.state.request_scheduler.owners_queue();
         assert_eq!(queue.waiting.len(), 1, "the first still waits");
     };
-    let (patient, ()) = tokio::join!(patient, other);
-    assert_eq!(patient.status(), 200);
-    assert_eq!(pumas.api.posted().len(), 2);
+    tokio::select! {
+        answer = patient => panic!("it did not wait: {}", answer.status()),
+        () = other => {}
+    }
+    assert_eq!(pumas.api.posted().len(), 1);
 }
 
 #[tokio::test]

@@ -11,12 +11,12 @@ const torchSetupProgress: InstallationProgress = {
 };
 
 describe('VersionSelector popup', () => {
-  it('keeps the Torch install indicator indeterminate during setup', () => {
+  it('shows the overall progress of a Torch install once there is any', () => {
     const { container, rerender } = render(<VersionSelector
       appId="torch" activeVersion={null} installedVersions={['v2.9.1']}
       isLoading={false} onOpenVersionManager={vi.fn()}
       openActiveInstall={vi.fn().mockResolvedValue(true)} switchVersion={vi.fn().mockResolvedValue(true)}
-      installingVersion="v2.14.0" installationProgress={torchSetupProgress}
+      installingVersion="v2.14.0" installationProgress={{ ...torchSetupProgress, overall_progress: 0 }}
     />);
     const ring = container.querySelector('.download-progress-ring.is-waiting');
     expect(ring).toBeInTheDocument();
@@ -26,7 +26,7 @@ describe('VersionSelector popup', () => {
       appId="torch" activeVersion={null} installedVersions={['v2.9.1']}
       isLoading={false} onOpenVersionManager={vi.fn()}
       openActiveInstall={vi.fn().mockResolvedValue(true)} switchVersion={vi.fn().mockResolvedValue(true)}
-      installingVersion="v2.14.0" installationProgress={{ ...torchSetupProgress, stage_progress: 40 }}
+      installingVersion="v2.14.0" installationProgress={torchSetupProgress}
     />);
     expect(container.querySelector('.download-progress-ring.is-waiting')).not.toBeInTheDocument();
   });

@@ -98,6 +98,78 @@ impl PackageWeights {
     }
 }
 
+/// The steps of a managed Python runtime install (Torch, or a Python server),
+/// in the order Torch runs them.
+///
+/// The stage weights of [`InstallationStage`] describe an archive install. A
+/// Python runtime spends its time on its wheels, so each of its steps covers
+/// its own span of the whole install instead. The spans follow an observed
+/// Torch 2.15.0 (CUDA) install: about three quarters of its time went to
+/// resolving and downloading, most of the rest to installing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PythonInstallStep {
+    /// Create the managed Python environment.
+    Environment,
+    /// Choose the wheel the rest is resolved around.
+    SelectWheel,
+    /// Download that wheel, before the other wheels are known.
+    LeadWheel,
+    /// Resolve every other package.
+    Resolve,
+    /// Download every other wheel.
+    Wheels,
+    /// Install the downloaded wheels.
+    Install,
+    /// Check the installed runtime.
+    Check,
+}
+
+impl PythonInstallStep {
+    pub(crate) fn stage(self) -> InstallationStage {
+        match self {
+            Self::Environment => InstallationStage::Venv,
+            Self::SelectWheel | Self::LeadWheel | Self::Resolve | Self::Wheels | Self::Install => {
+                InstallationStage::Dependencies
+            }
+            Self::Check => InstallationStage::Setup,
+        }
+    }
+
+    /// Where the step starts and ends, in percent of the whole install.
+    fn span(self) -> (f32, f32) {
+        match self {
+            Self::Environment => (0.0, 2.0),
+            Self::SelectWheel => (2.0, 3.0),
+            Self::LeadWheel => (3.0, 25.0),
+            Self::Resolve => (25.0, 30.0),
+            Self::Wheels => (30.0, 75.0),
+            Self::Install => (75.0, 95.0),
+            Self::Check => (95.0, 99.0),
+        }
+    }
+}
+
+/// How far the download of one wheel set is.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WheelSetTransfer<'a> {
+    /// The wheel being transferred.
+    pub(crate) source_url: Option<&'a str>,
+    pub(crate) active: bool,
+    /// Bytes of that wheel so far, from which its speed is measured.
+    pub(crate) file_bytes: u64,
+    /// Bytes of the whole set so far.
+    pub(crate) set_bytes: u64,
+    /// Share of the set done, from zero to one.
+    pub(crate) share: f32,
+    /// Bytes of the whole set, only when every size is known and no later set
+    /// follows: what the install downloads in total is unknown before that.
+    pub(crate) total_bytes: Option<u64>,
+    pub(crate) eta_seconds: Option<f64>,
+}
+
+/// An install that has not completed never reports more than this.
+const MAX_UNFINISHED_PERCENT: f32 = 99.0;
+
 /// Installation progress tracker with persistence.
 pub struct InstallationProgressTracker {
     /// Cache directory for state persistence.
@@ -369,6 +441,15 @@ struct InstallationProgressState {
     total_weight: u32,
     completed_weight: u32,
     pid: Option<u32>,
+    /// The step of a Python runtime install that the stage progress measures.
+    #[serde(skip)]
+    step: Option<PythonInstallStep>,
+    /// Bytes of this install's finished transfers.
+    #[serde(skip)]
+    settled_bytes: u64,
+    /// Bytes of the file pip is on, which are not settled yet.
+    #[serde(skip)]
+    pip_file_bytes: u64,
 }
 
 impl InstallationProgressTracker {
@@ -439,6 +520,9 @@ impl InstallationProgressTracker {
             total_weight: 0,
             completed_weight: 0,
             pid: None,
+            step: None,
+            settled_bytes: 0,
+            pip_file_bytes: 0,
         };
 
         *self.state.lock().unwrap() = Some(state);
@@ -453,16 +537,33 @@ impl InstallationProgressTracker {
         progress: f32,
         current_item: Option<&str>,
     ) {
+        self.enter_stage(stage, None, progress, current_item);
+    }
+
+    /// Start a step of a managed Python runtime install.
+    pub(crate) fn start_step(&mut self, step: PythonInstallStep, current_item: &str) {
+        self.enter_stage(step.stage(), Some(step), 0.0, Some(current_item));
+    }
+
+    fn enter_stage(
+        &mut self,
+        stage: InstallationStage,
+        step: Option<PythonInstallStep>,
+        progress: f32,
+        current_item: Option<&str>,
+    ) {
         self.clear_network_activity();
         let mut guard = self.state.lock().unwrap();
         if let Some(ref mut state) = *guard {
             state.stage = stage;
+            state.step = step;
             state.stage_progress = progress.clamp(0.0, 100.0);
             state.current_item = current_item.map(String::from);
             state.download_source_url = None;
             state.download_active = false;
             state.download_measurement_available = None;
             state.download_speed = None;
+            state.eta_seconds = None;
             state.overall_progress = self.calculate_overall_progress(state);
         }
         drop(guard);
@@ -512,7 +613,10 @@ impl InstallationProgressTracker {
         self.persist_transfer_state(active);
     }
 
-    /// Record network transfer details without changing stage completion.
+    /// Record one transfer of pip's, without changing stage completion.
+    ///
+    /// pip names the size of the file it is on, never how much it will fetch
+    /// in all, so the install's total size and time left are unknown here.
     pub fn update_network_transfer(
         &mut self,
         source_url: Option<&str>,
@@ -537,11 +641,24 @@ impl InstallationProgressTracker {
             .or(speed_bytes_per_sec);
         let mut guard = self.state.lock().unwrap();
         if let Some(ref mut state) = *guard {
+            // pip is sampled, so the end of a short file can go unseen: another
+            // source or a smaller count means the last file is done.
+            if state.download_source_url.as_deref() != source_url
+                || downloaded_bytes < state.pip_file_bytes
+            {
+                state.settled_bytes = state.settled_bytes.saturating_add(state.pip_file_bytes);
+            }
             state.download_source_url = source_url.map(str::to_owned);
             state.download_active = active;
             state.download_measurement_available = Some(measurement_available);
-            state.downloaded_bytes = downloaded_bytes;
-            state.total_size = total_bytes;
+            state.downloaded_bytes = state.settled_bytes.saturating_add(downloaded_bytes);
+            state.pip_file_bytes = downloaded_bytes;
+            if !active {
+                state.settled_bytes = state.downloaded_bytes;
+                state.pip_file_bytes = 0;
+            }
+            state.total_size = None;
+            state.eta_seconds = None;
             state.download_speed = active
                 .then_some(measured_speed)
                 .flatten()
@@ -549,6 +666,49 @@ impl InstallationProgressTracker {
         }
         drop(guard);
         self.persist_transfer_state(active);
+    }
+
+    /// Record how far the wheel set of the current step is downloaded. The
+    /// bytes count on from the install's earlier transfers.
+    pub(crate) fn update_wheel_set(&mut self, transfer: &WheelSetTransfer<'_>) {
+        let measured_speed = self.record_network_activity(
+            &format!("torch-wheel:{}", transfer.source_url.unwrap_or_default()),
+            transfer.source_url,
+            transfer.active,
+            transfer.file_bytes,
+            None,
+        );
+        let mut guard = self.state.lock().unwrap();
+        if let Some(ref mut state) = *guard {
+            state.download_source_url = transfer.source_url.map(str::to_owned);
+            state.download_active = transfer.active;
+            state.download_measurement_available = Some(true);
+            state.downloaded_bytes = state.settled_bytes.saturating_add(transfer.set_bytes);
+            state.total_size = transfer
+                .total_bytes
+                .map(|total| state.settled_bytes.saturating_add(total));
+            state.eta_seconds = transfer.eta_seconds;
+            state.download_speed = transfer
+                .active
+                .then_some(measured_speed)
+                .flatten()
+                .filter(|speed| speed.is_finite() && *speed >= 0.0);
+            // A wheel fetched again from its start never moves the bar back.
+            state.stage_progress = state
+                .stage_progress
+                .max((transfer.share * 100.0).clamp(0.0, 100.0));
+            state.overall_progress = self.calculate_overall_progress(state);
+        }
+        drop(guard);
+        self.persist_transfer_state(transfer.active);
+    }
+
+    /// The current wheel set is complete: later transfers count on from it.
+    pub(crate) fn settle_wheel_set(&mut self, transfer: &WheelSetTransfer<'_>) {
+        self.update_wheel_set(transfer);
+        if let Some(ref mut state) = *self.state.lock().unwrap() {
+            state.settled_bytes = state.downloaded_bytes;
+        }
     }
 
     /// Persist a transfer update, at most once per
@@ -742,6 +902,7 @@ impl InstallationProgressTracker {
             if success {
                 state.stage_progress = 100.0;
                 state.overall_progress = 100.0;
+                state.eta_seconds = None;
             }
         }
         drop(guard);
@@ -830,7 +991,23 @@ impl InstallationProgressTracker {
     }
 
     /// Calculate overall progress based on stage weights.
+    /// The share of the whole install that is done. It never falls below what
+    /// this install already reported (an attempt with another build starts its
+    /// steps again), and only [`Self::complete_installation`] reports 100 %.
     fn calculate_overall_progress(&self, state: &InstallationProgressState) -> f32 {
+        let reached = match state.step {
+            Some(step) => {
+                let (start, end) = step.span();
+                start + (end - start) * state.stage_progress / 100.0
+            }
+            None => Self::staged_progress(state),
+        };
+        reached
+            .min(MAX_UNFINISHED_PERCENT)
+            .max(state.overall_progress)
+    }
+
+    fn staged_progress(state: &InstallationProgressState) -> f32 {
         let stage_weight = state.stage.weight();
         let stage_start = match state.stage {
             InstallationStage::Resolving => 0.0,
@@ -1025,7 +1202,8 @@ mod tests {
             Some("https://download.pytorch.org/whl/cu134/torch-2.14.0.whl")
         );
         assert_eq!(state.downloaded_bytes, Some(1024));
-        assert_eq!(state.total_size, Some(4096));
+        // pip names one file's size, which is not what the install downloads.
+        assert_eq!(state.total_size, None);
         assert_eq!(state.download_speed, Some(512.0));
         assert_eq!(state.download_measurement_available, Some(true));
     }
@@ -1377,6 +1555,74 @@ mod tests {
         InstallationProgressTracker::new_with_stale_cleanup(temp_dir.path().to_path_buf()).await;
         assert!(path.exists());
         writer.clear();
+    }
+
+    #[test]
+    fn pips_bytes_add_up_even_when_the_end_of_a_file_goes_unseen() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut tracker = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        tracker.start_installation("v2.15.0", None, None, None);
+        tracker.start_step(PythonInstallStep::Install, "Installing");
+        let mut shown = Vec::new();
+        for (file, active, bytes) in [
+            ("a", true, 50),
+            ("a", false, 100),
+            ("b", true, 40),
+            // The end of b and the start of c fell between two samples.
+            ("c", true, 70),
+            ("c", false, 80),
+        ] {
+            let source = format!("https://files.pythonhosted.org/{file}.whl");
+            tracker.update_network_transfer(Some(&source), active, bytes, Some(100), None, true);
+            shown.push(
+                tracker
+                    .get_current_state()
+                    .unwrap()
+                    .downloaded_bytes
+                    .unwrap(),
+            );
+        }
+        assert_eq!(shown, [50, 100, 140, 210, 220]);
+    }
+
+    #[test]
+    fn overall_progress_never_goes_back_and_ends_only_with_the_install() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut tracker = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        let overall = |tracker: &InstallationProgressTracker| {
+            tracker.get_current_state().unwrap().overall_progress
+        };
+        tracker.start_installation("v2.15.0", None, None, None);
+        let mut last = 0.0;
+        for step in [
+            PythonInstallStep::Environment,
+            PythonInstallStep::SelectWheel,
+            PythonInstallStep::LeadWheel,
+            // The next build starts its steps again.
+            PythonInstallStep::Environment,
+            PythonInstallStep::SelectWheel,
+            PythonInstallStep::LeadWheel,
+            PythonInstallStep::Resolve,
+            PythonInstallStep::Wheels,
+            PythonInstallStep::Install,
+            PythonInstallStep::Check,
+        ] {
+            tracker.start_step(step, "step");
+            let percent = overall(&tracker).unwrap();
+            assert!(percent >= last, "{step:?}: {percent} after {last}");
+            last = percent;
+        }
+        assert_eq!(last, 95.0);
+        // Publication reports its stage as complete before the install is.
+        tracker.update_stage(InstallationStage::Setup, 0.0, Some("Finalizing"));
+        assert_eq!(overall(&tracker), Some(95.0));
+        tracker.update_stage(InstallationStage::Setup, 100.0, Some("Complete"));
+        assert_eq!(overall(&tracker), Some(99.0));
+        tracker.complete_installation(true);
+        assert_eq!(overall(&tracker), Some(100.0));
+        // The next install starts over.
+        tracker.start_installation("v2.15.0", None, None, None);
+        assert_eq!(overall(&tracker), Some(0.0));
     }
 
     #[test]

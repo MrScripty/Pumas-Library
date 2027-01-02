@@ -26,7 +26,7 @@ import {
 import type { InstallationProgress } from '../hooks/useVersions';
 import { formatBytes } from '../utils/formatters';
 import { formatElapsedTime } from '../utils/installationFormatters';
-import { getInstallationDownloadPresentation } from '../utils/installationDownloadPresentation';
+import { getInstallationDownloadAmount, getInstallationDownloadPresentation } from '../utils/installationDownloadPresentation';
 import { IconButton } from './ui';
 import { getInstallActivityPresentation } from '../utils/installActivityPresentation';
 
@@ -54,8 +54,9 @@ type InstallationOutcome = {
   title: string;
 };
 
+/** A whole percentage, rounded down so that only finished work reads 100. */
 function clampProgress(value: number): number {
-  return Math.min(100, Math.max(0, value));
+  return Math.floor(Math.min(100, Math.max(0, value)));
 }
 
 function getInstallationOutcome(
@@ -174,6 +175,7 @@ export function ProgressDetailsView({
       ? 'text-[hsl(var(--accent-warning))]'
       : 'text-[hsl(var(--accent-error))]';
   const downloadPresentation = getInstallationDownloadPresentation(appId, progress);
+  const downloadAmount = getInstallationDownloadAmount(progress);
 
   return (
     <div className="space-y-3 px-3">
@@ -225,7 +227,7 @@ export function ProgressDetailsView({
                 {STAGE_LABELS[progress.stage]}
               </h3>
               <span className="text-sm text-[hsl(var(--text-muted))]">
-                {activity.indeterminate ? 'In progress' : `${stageProgress}%`}
+                {activity.stageIndeterminate ? 'In progress' : `${stageProgress}%`}
               </span>
             </div>
             {progress.current_item && (
@@ -238,10 +240,10 @@ export function ProgressDetailsView({
               aria-label={`${STAGE_LABELS[progress.stage]} progress`}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={activity.indeterminate ? undefined : stageProgress}
+              aria-valuenow={activity.stageIndeterminate ? undefined : stageProgress}
               className="w-full h-1.5 bg-[hsl(var(--surface-lowest))] rounded-full overflow-hidden mt-2"
             >
-              {activity.indeterminate ? <div className="h-full w-1/3 animate-pulse rounded-full bg-[hsl(var(--accent-success))]/50" /> : <motion.div
+              {activity.stageIndeterminate ? <div className="h-full w-1/3 animate-pulse rounded-full bg-[hsl(var(--accent-success))]/50" /> : <motion.div
                 className="h-full bg-[hsl(var(--accent-success))]/50 rounded-full"
                 initial={{ width: 0 }}
                 animate={{ width: `${stageProgress}%` }}
@@ -264,6 +266,9 @@ export function ProgressDetailsView({
               {downloadPresentation.label}
             </span>
           </div>
+          {downloadAmount && (
+            <p className="mt-1 text-right text-xs text-[hsl(var(--text-secondary))]">{downloadAmount}</p>
+          )}
           {progress.download_source_url && <CopyDownloadSource source={progress.download_source_url} />}
         </div>
       )}

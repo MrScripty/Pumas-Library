@@ -769,6 +769,7 @@ impl VersionInstaller {
                 self.run_runtime_command(
                     plan.venv.command(),
                     log_path,
+                    PythonInstallStep::Environment,
                     &format!("Creating managed Python {minor} environment"),
                     progress_tx,
                     Some(staging.clone()),
@@ -778,6 +779,7 @@ impl VersionInstaller {
                     .run_runtime_command_status(
                         plan.resolve.command(),
                         log_path,
+                        PythonInstallStep::Resolve,
                         &format!(
                             "Resolving {name} {version} ({}) for Python {minor}",
                             build.id
@@ -836,6 +838,7 @@ impl VersionInstaller {
                     self.run_runtime_command(
                         install.command(),
                         log_path,
+                        PythonInstallStep::Install,
                         &format!("Installing {name} {version} ({})", build.id),
                         progress_tx,
                         Some(staging.clone()),
@@ -948,6 +951,7 @@ impl VersionInstaller {
         let name = &self.display_name;
         self.announce_torch_wheel_download(
             progress_tx,
+            PythonInstallStep::Wheels,
             &format!("Downloading {} verified {name} wheels", wheels.len()),
         )
         .await;
@@ -1012,6 +1016,7 @@ impl VersionInstaller {
         let name = &self.display_name;
         self.announce_torch_wheel_download(
             progress_tx,
+            PythonInstallStep::LeadWheel,
             &format!("Downloading the verified {name} release wheel"),
         )
         .await;

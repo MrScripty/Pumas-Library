@@ -673,6 +673,7 @@ mod cross_process_recovery_tests {
             .run_runtime_command(
                 command,
                 &log,
+                PythonInstallStep::Check,
                 "Testing scratch",
                 &progress_tx,
                 Some(stage.clone()),
@@ -712,6 +713,7 @@ mod cross_process_recovery_tests {
             .run_runtime_command(
                 command,
                 &log,
+                PythonInstallStep::Check,
                 "Testing invalid scratch",
                 &progress_tx,
                 Some(stage)
@@ -2156,15 +2158,15 @@ impl VersionInstaller {
     pub(super) async fn announce_torch_wheel_download(
         &self,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
+        step: PythonInstallStep,
         message: &str,
     ) {
-        self.progress_tracker.write().await.update_stage(
-            InstallationStage::Dependencies,
-            0.0,
-            Some(message),
-        );
+        self.progress_tracker
+            .write()
+            .await
+            .start_step(step, message);
         let _ = progress_tx.try_send(ProgressUpdate::StageChanged {
-            stage: InstallationStage::Dependencies,
+            stage: step.stage(),
             message: message.to_owned(),
         });
     }
@@ -2318,6 +2320,7 @@ impl VersionInstaller {
         self.run_runtime_command(
             venv,
             log_path,
+            PythonInstallStep::Environment,
             &format!("Creating managed Python {minor} environment"),
             progress_tx,
             Some(staging.clone()),
@@ -2406,6 +2409,7 @@ impl VersionInstaller {
                 .run_runtime_command_status(
                     select,
                     log_path,
+                    PythonInstallStep::SelectWheel,
                     &format!("Selecting the official Torch {build} wheel for Python {minor}"),
                     progress_tx,
                     Some(staging.clone()),
@@ -2437,6 +2441,7 @@ impl VersionInstaller {
                 Ok(wheel) => {
                     self.announce_torch_wheel_download(
                         progress_tx,
+                        PythonInstallStep::LeadWheel,
                         &format!("Downloading the verified Torch {build} wheel"),
                     )
                     .await;
@@ -2488,6 +2493,7 @@ impl VersionInstaller {
                 .run_runtime_command_status_with_download_progress(
                     resolve,
                     log_path,
+                    PythonInstallStep::Resolve,
                     &format!("Resolving official Torch {build} wheels for Python {minor}"),
                     progress_tx,
                     Some(staging.clone()),
@@ -2566,6 +2572,7 @@ impl VersionInstaller {
                     Ok(rest) => {
                         self.announce_torch_wheel_download(
                             progress_tx,
+                            PythonInstallStep::Wheels,
                             &format!("Downloading {} verified Torch dependency wheels", rest.len()),
                         )
                         .await;
@@ -2603,6 +2610,7 @@ impl VersionInstaller {
                     .run_runtime_command_status_with_download_progress(
                         install,
                         log_path,
+                        PythonInstallStep::Install,
                         &format!("Installing locked Torch {build} wheels for Python {minor}"),
                         progress_tx,
                         Some(staging.clone()),
@@ -2685,6 +2693,7 @@ impl VersionInstaller {
             self.run_runtime_command(
                 probe,
                 log_path,
+                PythonInstallStep::Check,
                 "Checking installed Torch identity and CPU operation",
                 progress_tx,
                 Some(staging.clone()),
@@ -3042,12 +3051,13 @@ impl VersionInstaller {
         &self,
         command: Command,
         log_path: &Path,
+        step: PythonInstallStep,
         stage: &str,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
         stage_lease: Option<std::sync::Arc<TorchPendingStage>>,
     ) -> Result<()> {
         let status = self
-            .run_runtime_command_status(command, log_path, stage, progress_tx, stage_lease)
+            .run_runtime_command_status(command, log_path, step, stage, progress_tx, stage_lease)
             .await?;
         if status.success() {
             Ok(())
@@ -3062,6 +3072,7 @@ impl VersionInstaller {
         &self,
         command: Command,
         log_path: &Path,
+        step: PythonInstallStep,
         stage: &str,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
         stage_lease: Option<std::sync::Arc<TorchPendingStage>>,
@@ -3069,6 +3080,7 @@ impl VersionInstaller {
         self.run_runtime_command_status_with_download_progress(
             command,
             log_path,
+            step,
             stage,
             progress_tx,
             stage_lease,
@@ -3077,10 +3089,12 @@ impl VersionInstaller {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_runtime_command_status_with_download_progress(
         &self,
         mut command: Command,
         log_path: &Path,
+        step: PythonInstallStep,
         stage: &str,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
         stage_lease: Option<std::sync::Arc<TorchPendingStage>>,
@@ -3094,24 +3108,15 @@ impl VersionInstaller {
                 .env("TMP", &scratch)
                 .env("TEMP", &scratch);
         }
-        self.progress_tracker.write().await.update_stage(
-            if download_progress_path.is_some() {
-                InstallationStage::Dependencies
-            } else {
-                InstallationStage::Setup
+        self.progress_tracker.write().await.start_step(step, stage);
+        let progress_update = match step.stage() {
+            InstallationStage::Setup => ProgressUpdate::Setup {
+                message: stage.to_string(),
             },
-            0.0,
-            Some(stage),
-        );
-        let progress_update = if download_progress_path.is_some() {
-            ProgressUpdate::StageChanged {
-                stage: InstallationStage::Dependencies,
+            stage_kind => ProgressUpdate::StageChanged {
+                stage: stage_kind,
                 message: stage.to_string(),
-            }
-        } else {
-            ProgressUpdate::Setup {
-                message: stage.to_string(),
-            }
+            },
         };
         let _ = progress_tx.try_send(progress_update);
         let log = std::fs::OpenOptions::new()

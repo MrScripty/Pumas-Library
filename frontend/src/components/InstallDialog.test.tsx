@@ -75,7 +75,7 @@ describe('InstallDialog', () => {
     await waitFor(() => expect(onCancelInstallation).toHaveBeenCalledOnce());
   });
 
-  it('shows the Torch setup phase without a weighted percent and keeps Cancel visible', async () => {
+  it('shows the Torch phase and overall percent and keeps Cancel visible', async () => {
     const onCancelInstallation = vi.fn().mockResolvedValue(true);
     render(<InstallDialog
       isOpen={true} onClose={vi.fn()} availableVersions={[]}
@@ -89,7 +89,7 @@ describe('InstallDialog', () => {
       }}
     />);
     expect(screen.getByRole('status')).toHaveTextContent('Creating managed Python environment');
-    expect(screen.queryByText('95%')).not.toBeInTheDocument();
+    expect(screen.getByText('95%')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel current installation' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel installation' }));
     await waitFor(() => expect(onCancelInstallation).toHaveBeenCalledOnce());

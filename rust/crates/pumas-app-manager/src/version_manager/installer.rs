@@ -38,7 +38,7 @@ pub(crate) use torch_wheels::TORCH_WHEEL_CONSUMER;
 /// to an installed llama.cpp CUDA build.
 pub(crate) const LLAMA_CPP_CUDA_REPAIR_CONSUMER: &str = "runtime.llama.cpp.cuda-libraries";
 
-use crate::version_manager::progress::{InstallationProgressTracker, ProgressUpdate};
+use crate::version_manager::progress::{InstallationProgressTracker, ProgressUpdate, PythonInstallStep};
 use chrono::Utc;
 use futures::future::{BoxFuture, Shared};
 use futures::FutureExt;

@@ -43,42 +43,65 @@ describe('ProgressDetailsView', () => {
     expect(screen.getByRole('progressbar', { name: 'Preparing Torch Packages progress' })).not.toHaveAttribute('aria-valuenow');
   });
 
-  it('treats Torch setup as indeterminate and shows the backend phase', () => {
+  it('shows how far a Torch install is while its current step cannot be measured', () => {
     render(<ProgressDetailsView
       appId="torch"
-      progress={{ ...dependencyProgress, tag: 'v2.14.0', stage: 'setup', stage_progress: 0, overall_progress: 95, current_item: 'Creating managed Python environment', error: null }}
+      progress={{ ...dependencyProgress, tag: 'v2.14.0', stage: 'setup', stage_progress: 0, overall_progress: 95, current_item: 'Checking installed Torch', error: null }}
       installingVersion="v2.14.0" showCompletedItems={false}
       onToggleCompletedItems={vi.fn()} onBackToList={vi.fn()} onOpenLogPath={vi.fn()}
     />);
-    expect(screen.getByText('Creating managed Python environment')).toBeInTheDocument();
-    expect(screen.queryByText('95%')).not.toBeInTheDocument();
+    expect(screen.getByText('Checking installed Torch')).toBeInTheDocument();
+    expect(screen.getByText('95%')).toBeInTheDocument();
     expect(screen.queryByText('0%')).not.toBeInTheDocument();
-    expect(screen.getByRole('progressbar', { name: 'Overall installation progress' })).not.toHaveAttribute('aria-valuenow');
+    expect(screen.getByRole('progressbar', { name: 'Overall installation progress' })).toHaveAttribute('aria-valuenow', '95');
     expect(screen.getByRole('progressbar', { name: 'Final Setup progress' })).not.toHaveAttribute('aria-valuenow');
   });
 
-  it('keeps the long Torch dependency stage indeterminate at zero stage progress', () => {
+  it('shows the downloaded share, the total size and the time left of the Torch wheels', () => {
     render(<ProgressDetailsView
       appId="torch"
       progress={{
         ...dependencyProgress,
         tag: 'v2.14.0',
         stage: 'dependencies',
-        stage_progress: 0,
-        overall_progress: 95,
-        current_item: 'Installing official Torch packages',
+        stage_progress: 41.9,
+        overall_progress: 48.86,
+        current_item: 'Downloading 111 verified Torch dependency wheels',
         download_active: true,
-        download_speed: null,
+        download_speed: 2 * 1024 * 1024,
+        downloaded_bytes: 1536 * 1024 * 1024,
+        total_size: 3 * 1024 * 1024 * 1024,
+        eta_seconds: 768,
         error: null,
       }}
       installingVersion="v2.14.0" showCompletedItems={false}
       onToggleCompletedItems={vi.fn()} onBackToList={vi.fn()} onOpenLogPath={vi.fn()}
     />);
-    expect(screen.getByText('Working…')).toBeInTheDocument();
-    expect(screen.getByText('Installing official Torch packages')).toBeInTheDocument();
-    expect(screen.queryByText('95%')).not.toBeInTheDocument();
-    expect(screen.getByRole('progressbar', { name: 'Overall installation progress' })).not.toHaveAttribute('aria-valuenow');
-    expect(screen.getByRole('progressbar', { name: 'Installing Dependencies progress' })).not.toHaveAttribute('aria-valuenow');
+    expect(screen.getByText('48%')).toBeInTheDocument();
+    expect(screen.getByText('41%')).toBeInTheDocument();
+    expect(screen.getByText('2.0 MB/s')).toBeInTheDocument();
+    expect(screen.getByText('1.50 GB of 3.00 GB · 12m 48s left')).toBeInTheDocument();
+  });
+
+  it('says that the total is unknown before the other Torch wheels are chosen', () => {
+    render(<ProgressDetailsView
+      appId="torch"
+      progress={{
+        ...dependencyProgress,
+        tag: 'v2.14.0',
+        stage_progress: 30,
+        overall_progress: 9.6,
+        download_active: true,
+        downloaded_bytes: 300 * 1024 * 1024,
+        total_size: null,
+        eta_seconds: null,
+        error: null,
+      }}
+      installingVersion="v2.14.0" showCompletedItems={false}
+      onToggleCompletedItems={vi.fn()} onBackToList={vi.fn()} onOpenLogPath={vi.fn()}
+    />);
+    expect(screen.getByText('9%')).toBeInTheDocument();
+    expect(screen.getByText('300.0 MB downloaded · total size unknown')).toBeInTheDocument();
   });
 
   it('shows measured Torch setup progress when the stage reports real movement', () => {

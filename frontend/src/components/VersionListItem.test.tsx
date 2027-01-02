@@ -198,23 +198,23 @@ describe('VersionListItem', () => {
     expect(screen.getByText('50%')).toBeInTheDocument();
   });
 
-  it('shows an indeterminate Torch setup phase and keeps the row cancel action', () => {
+  it('shows the Torch step and overall ring, and keeps the row cancel action', () => {
     const { props, rerender } = renderVersionListItem({
       appId: 'torch', isInstalling: true,
-      progress: { ...dependencyProgress, stage: 'setup', stage_progress: 0, overall_progress: 95, current_item: 'Creating managed Python environment', error: null },
+      progress: { ...dependencyProgress, stage: 'resolving', stage_progress: 0, overall_progress: 0, current_item: 'Preparing managed Python', error: null },
     });
-    const button = getClosestButton('Creating managed Python environment');
-    expect(screen.queryByText('95%')).not.toBeInTheDocument();
+    const button = getClosestButton('Preparing managed Python');
     expect(button.querySelector('.download-progress-ring.is-waiting')).toBeInTheDocument();
     fireEvent.click(button);
     expect(props.onCancel).toHaveBeenCalledOnce();
 
     rerender(<VersionListItem {...props} progress={{
-      ...dependencyProgress, stage: 'setup', stage_progress: 40, overall_progress: 95,
-      current_item: 'Qualifying runtime', error: null,
+      ...dependencyProgress, stage_progress: 0, overall_progress: 75, dependency_count: null,
+      downloaded_bytes: 4096, total_size: 4096, current_item: 'Installing locked Torch wheels', error: null,
     }} />);
-    expect(screen.getByText('Qualifying runtime')).toBeInTheDocument();
-    expect(button.querySelector('.download-progress-ring.is-waiting')).not.toBeInTheDocument();
+    expect(document.querySelector('.download-progress-ring.is-waiting')).not.toBeInTheDocument();
+    // Three quarters of the whole install, not the finished download.
+    expect(screen.getByText('75% · Installing locked Torch wheels')).toBeInTheDocument();
   });
 
   it('shows Torch evidence only for a version with a verified record and no qualification label', () => {

@@ -75,6 +75,14 @@ fn known_fields(endpoint: GatewayEndpointKey) -> [&'static [&'static str]; 3] {
     }
 }
 
+/// The names of the family's fields for a chat.
+pub(crate) fn chat_fields() -> impl Iterator<Item = &'static str> {
+    known_fields(GatewayEndpointKey::Chat)
+        .into_iter()
+        .flatten()
+        .copied()
+}
+
 impl Adapter for OpenAiCompatible {
     fn serves(&self, manifest: &RemoteProviderManifest, endpoint: GatewayEndpointKey) -> bool {
         manifest.adapter.endpoints.contains_key(&endpoint)

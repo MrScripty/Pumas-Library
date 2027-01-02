@@ -161,7 +161,8 @@ its clients are unchanged.
   granted, its provider and notice allow it, and the connector's own budget has
   room for its longest request. Otherwise a call gets 503 `model_unavailable`.
   It takes chats with text only. The request is written anew from a closed list
-  of fields (`field_not_allowed` names them), with an answer no longer than the
+  of fields (`field_not_allowed` names them, and the refused one when Pumas knows
+  it; the ledger keeps only which of five kinds it was), with an answer no longer than the
   one that was counted, and the answer too, without the provider, its ids or
   the cost. Fields that change neither the cost nor the model are left out, and
   so are those that name the caller. "No thinking" is sent in the provider's own

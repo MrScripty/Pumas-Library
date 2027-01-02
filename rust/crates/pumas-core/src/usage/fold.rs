@@ -249,6 +249,7 @@ impl Folding {
             "settlement",
             "refused_with",
             "overrun",
+            "asked_for",
             "cost.source",
             "cost.unit",
             "cost.prices.origin",
@@ -323,6 +324,7 @@ impl Folding {
                         'charged', json(IIF({charged} IS NULL, NULL, {charged_sum})),
                         'settlement', {settlement},
                         'refused_with', {refused_with},
+                        'asked_for', {asked_for},
                         'cost', json(IIF({cost} IS NULL, NULL, json_object(
                             'amount', {amount}, 'unit', {unit}, 'source', {source},
                             'prices', json(IIF({origin} IS NULL, NULL, json_object(
@@ -349,6 +351,7 @@ impl Folding {
             charged_sum = charge("charged"),
             settlement = detail("settlement"),
             refused_with = detail("refused_with"),
+            asked_for = detail("asked_for"),
             cost = detail("cost"),
             amount = sum("cost.amount"),
             unit = detail("cost.unit"),

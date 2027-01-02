@@ -46,8 +46,9 @@ use pumas_library::plugins::{ApiEndpoint, PanelSection};
 use pumas_library::remote_providers::pricing::PriceOrigin;
 use pumas_library::remote_providers::{ProviderState, RemoteCatalogView, RemoteProviderView};
 use pumas_library::usage::{
-    Budget, BudgetLimit, BudgetPeriod, BudgetStatus, CostSource, CostTotal, Outcome, OverrunTotal,
-    ReservedTotal, UsageReport, UsageReportRow, UsageSettings, UsageTotals, UsageUnit,
+    AskedFor, Budget, BudgetLimit, BudgetPeriod, BudgetStatus, CostSource, CostTotal, Outcome,
+    OverrunTotal, ReservedTotal, UsageReport, UsageReportRow, UsageSettings, UsageTotals,
+    UsageUnit,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -972,6 +973,7 @@ fn usage_fixtures() -> Value {
         requests: 4,
         outcomes: Outcome::ALL.map(|outcome| (outcome, 1)).into(),
         refusals: [("access_denied".to_owned(), 1)].into(),
+        asked_for: AskedFor::ALL.map(|asked_for| (asked_for, 1)).into(),
         usage: UsageUnit::ALL.map(|unit| (unit, 1.5)).into(),
         without_usage: 1,
         cost: vec![

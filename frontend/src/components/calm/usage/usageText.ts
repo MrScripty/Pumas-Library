@@ -57,6 +57,22 @@ export function refusalText(totals: UsageTotals): string {
     .join(', ');
 }
 
+const ASKED_FOR: Readonly<Record<string, string>> = {
+  image: 'an image',
+  more_thinking: 'more thinking',
+  tools: 'tools',
+  known_field: 'another setting',
+  unknown_field: 'a field Pumas does not know',
+};
+
+/** What refused callers of a shared cloud model had asked for, such as "Asked for more thinking: 6, an image: 3". */
+export function askedForText(totals: UsageTotals): string {
+  const asked = Object.entries(totals.asked_for ?? {})
+    .map(([kind, count]) => `${ASKED_FOR[kind] ?? codeWords(kind).toLowerCase()}: ${amountText(count)}`)
+    .join(', ');
+  return asked && `Asked for ${asked}`;
+}
+
 function moneyList(amounts: Readonly<Record<string, string | undefined>>): string {
   return Object.entries(amounts)
     .flatMap(([currency, amount]) => (amount === undefined ? [] : [money(amount, currency)]))

@@ -8,7 +8,7 @@
 
 mod openai;
 
-pub(crate) use openai::likely_tokens;
+pub(crate) use openai::{chat_fields, likely_tokens};
 
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{
@@ -334,7 +334,7 @@ pub(crate) fn wants_usage(body: &Map<String, Value>) -> bool {
 
 /// Fields that ask for another model than the one the request names. Access
 /// and prices are the named model's, so nobody may send them.
-const OTHER_MODELS: &[&str] = &["models", "route", "preset", "fallbacks"];
+pub(crate) const OTHER_MODELS: &[&str] = &["models", "route", "preset", "fallbacks"];
 
 pub(super) fn chooses_other_model(body: &Map<String, Value>) -> Result<(), String> {
     match OTHER_MODELS.iter().find(|name| given(body, name).is_some()) {

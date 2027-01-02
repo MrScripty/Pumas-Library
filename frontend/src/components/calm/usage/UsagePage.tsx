@@ -11,7 +11,7 @@ import { Tooltip } from '../../ui';
 import { Fact } from '../Fact';
 import { formatDay } from '../access/accessText';
 import { Budgets } from '../budgets/Budgets';
-import { amountText, costGaps, costNotes, costSourceText, costText, durationText, GROUPS, otherOutcomes, PERIODS, hasCost, periodStart, refusalText, type GroupBy } from './usageText';
+import { amountText, askedForText, costGaps, costNotes, costSourceText, costText, durationText, GROUPS, otherOutcomes, PERIODS, hasCost, periodStart, refusalText, type GroupBy } from './usageText';
 
 /**
  * What the served models were used for (ADR 0018 section 7): requests and the
@@ -185,6 +185,7 @@ function Rows({ heading, by, rows, name }: {
         <tbody>
           {rows.map(({ key, totals }) => {
             const refusals = refusalText(totals);
+            const askedFor = askedForText(totals);
             return (
               <tr key={key[by] ?? ''}>
                 <th scope="row">{name(key[by])}</th>
@@ -202,6 +203,7 @@ function Rows({ heading, by, rows, name }: {
                 <td className="outcomes">
                   {otherOutcomes(totals)}
                   {refusals && <small>{refusals}</small>}
+                  {askedFor && <small>{askedFor}</small>}
                 </td>
               </tr>
             );

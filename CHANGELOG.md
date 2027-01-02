@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `user`, `metadata`, `store: false`, `logprobs: false` or an empty list of tools.
   They are left out. The provider does not learn who the caller is
   ([#548](https://github.com/MrScripty/Pumas-Library/issues/548)).
+- When a shared call to a cloud model is refused, the Usage page says what was asked
+  for: an image, more thinking, tools, another setting, or a field that Pumas does
+  not know. Nothing that the caller wrote is kept. The caller is told which field it
+  was, when Pumas knows it
+  ([#540](https://github.com/MrScripty/Pumas-Library/issues/540)).
 
 ## [0.10.0] - 2027-01-02
 

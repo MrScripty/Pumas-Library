@@ -12,7 +12,9 @@ use axum::response::{IntoResponse, Response};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures::future::BoxFuture;
 use image::ImageFormat;
-use pumas_library::usage::{ConnectorScope, Outcome, UsageLedger, UsageUnit};
+use pumas_library::usage::{
+    AskedFor, ConnectorScope, Outcome, UsageLedger, UsageReportQuery, UsageUnit,
+};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -633,7 +635,7 @@ async fn a_model_not_shared_or_not_served_is_refused_without_naming_anything_loc
     );
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
     // The ledger names the library model once the call's name is a shared one.
-    let query = pumas_library::usage::UsageReportQuery {
+    let query = UsageReportQuery {
         group_by: vec![pumas_library::usage::GroupBy::Model],
         ..Default::default()
     };
@@ -1890,6 +1892,90 @@ async fn what_changes_neither_the_cost_nor_the_model_is_left_out() {
             json!([{"role": "assistant", "content": "a"}])
         );
     }
+}
+
+#[tokio::test]
+async fn a_refusal_names_a_known_field_and_the_owner_sees_what_was_asked_for() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    let image = json!([{"role": "user", "content": [{"type": "text", "text": "the-prompt"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]);
+    let audio = json!([{"role": "user", "content": [{"type": "input_audio", "input_audio": {}}]}]);
+    let call = json!([{"role": "assistant", "tool_calls": [{"id": "1"}]}]);
+    use AskedFor::{Image, KnownField, MoreThinking, Tools, UnknownField};
+    let mut expected = std::collections::BTreeMap::new();
+    for (more, asked_for, named) in [
+        (
+            json!({"messages": image}),
+            Image,
+            "\"messages\" holds an image",
+        ),
+        (
+            json!({"messages": audio}),
+            KnownField,
+            "\"messages\" is not",
+        ),
+        (json!({"messages": null}), KnownField, "\"messages\" is not"),
+        (
+            json!({"reasoning_effort": "high"}),
+            MoreThinking,
+            "\"reasoning_effort\"",
+        ),
+        (json!({"think": "medium"}), MoreThinking, "\"think\""),
+        (
+            json!({"reasoning": {"max_tokens": 9}}),
+            MoreThinking,
+            "\"reasoning\"",
+        ),
+        (
+            json!({"chat_template_kwargs": {"enable_thinking": true}}),
+            MoreThinking,
+            "\"chat_template_kwargs\"",
+        ),
+        (
+            json!({"chat_template_kwargs": {"the-variable": 1}}),
+            KnownField,
+            "\"chat_template_kwargs\"",
+        ),
+        (json!({"tools": [{"type": "function"}]}), Tools, "\"tools\""),
+        (json!({"messages": call}), Tools, "\"messages\""),
+        (json!({"store": true}), KnownField, "\"store\""),
+        (json!({"models": ["the-model"]}), KnownField, "\"models\""),
+        (
+            json!({"provider": {"order": []}}),
+            KnownField,
+            "\"provider\"",
+        ),
+        (
+            json!({"the-field": "the-value"}),
+            UnknownField,
+            "does not know",
+        ),
+    ] {
+        let (status, body) = fixture.chat(cloudy(more.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{more}: {body}");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains(named), "{more}: {message}");
+        assert!(!message.contains("the-"), "{more}: {message}");
+        *expected.entry(asked_for).or_default() += 1;
+        let ledger = &fixture.ledger;
+        let report = ledger.report(UsageReportQuery::default()).await.unwrap();
+        assert_eq!(report.totals.asked_for, expected, "{more}");
+    }
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+
+    // With tools on, one that runs at the provider is still one.
+    let config = ConnectorListenerConfig {
+        allow_tools: true,
+        ..config(&ConnectorEndpoint::ALL)
+    };
+    fixture.handle.update(config).unwrap();
+    let search = json!({"tools": [{"type": "web_search"}]});
+    let (_, body) = fixture.chat(cloudy(search)).await;
+    assert_eq!(body["error"]["code"], "field_not_allowed", "{body}");
+    *expected.entry(Tools).or_default() += 1;
+    let report = fixture.ledger.report(UsageReportQuery::default());
+    assert_eq!(report.await.unwrap().totals.asked_for, expected);
 }
 
 #[tokio::test]

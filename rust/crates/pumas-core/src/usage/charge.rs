@@ -6,6 +6,7 @@
 //! having to be written then.
 
 use super::money::Nanos;
+use super::AskedFor;
 use crate::remote_providers::pricing::PriceOrigin;
 use serde::{Deserialize, Serialize};
 
@@ -130,6 +131,9 @@ pub(super) struct Details {
     /// It cost more than was reserved.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub overrun: bool,
+    /// Why a shared caller was refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_for: Option<AskedFor>,
 }
 
 impl Details {

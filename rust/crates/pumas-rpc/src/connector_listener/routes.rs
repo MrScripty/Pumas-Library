@@ -1,6 +1,6 @@
 //! The listener's routes, key check and shared-call admission.
 
-use super::cloud::{self, CloudOffer, Retold, Unfit};
+use super::cloud::{self, CloudOffer, Retold};
 use super::usage::{shared_answer, CallRecord, CallUsage, InFlight, BUSY_CODE, LISTENER_REFUSALS};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared, SharedModel};
 use crate::access::Caller;
@@ -28,7 +28,7 @@ const MAX_ERROR_BYTES: usize = 64 * 1024;
 pub(super) static READERS: Readers = Readers::new();
 
 /// Tool-calling fields, refused unless the owner allows tools.
-const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
+pub(super) const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
 /// Server-side integrations, always refused.
 const INTEGRATION_FIELDS: [&str; 2] = ["integrations", "mcp_servers"];
 
@@ -634,26 +634,11 @@ async fn shared_call(
         };
         match cloud::request(object, &offer, config.allow_tools) {
             Ok(request) => *object = request,
-            Err(Unfit::Tools) => {
-                return refuse(
-                    StatusCode::BAD_REQUEST,
-                    "tools_not_allowed",
-                    "Tool calls are not offered for this model.",
-                )
-            }
-            Err(Unfit::Length) => {
-                return refuse(
-                    StatusCode::BAD_REQUEST,
-                    "max_tokens_required",
-                    "This prompt is long: say with max_tokens how long the answer may be.",
-                )
-            }
-            Err(Unfit::Field) => {
-                return refuse(
-                    StatusCode::BAD_REQUEST,
-                    "field_not_allowed",
-                    cloud::FIELD_REASON,
-                )
+            Err(refusal) => {
+                if let Some(asked_for) = refusal.asked_for {
+                    usage.record.set_asked_for(asked_for);
+                }
+                return refuse(StatusCode::BAD_REQUEST, refusal.code, &refusal.message);
             }
         }
     } else {

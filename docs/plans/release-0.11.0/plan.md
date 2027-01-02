@@ -7,7 +7,7 @@ Approved by MrScripty on 2 January 2027, with more rights for agents in part 2 t
 v0.11.0 makes Pumas work well on more computers and for more kinds of apps:
 
 1. **Graphics cards and shared memory beyond NVIDIA:** Apple, AMD, then Intel.
-2. **MCP:** coding agents can find, get, check and use models through Pumas, paid cloud models included, and change its settings.
+2. **MCP:** coding agents can find, get and check models through Pumas, learn how to use them, and change its settings.
 3. **MLX:** Apple's own engine for Macs.
 4. **Torch text:** text models that run on Torch work in Pumas's endpoint, and answers appear word by word.
 
@@ -35,27 +35,29 @@ The design exists: [ADR 0015](../../adr/0015-accelerators-and-memory-topology.md
 **Today** an agent must know Pumas's internal calls. The simpler calls that an MCP server needs (find, get, make sure it's there, check, let go) already exist. The [brief](../../brief/agent-interaction-mcp.md) describes the direction.
 
 - **Tools that only look:** what this computer can do, find a model, a model's status and details, lists of models and libraries, and the settings with their current values.
-- **Tools that do something:** get a model, use a model (on this computer or in the cloud), and change a setting.
+- **Tools that do something:** get a model, and change a setting.
+- **Using a model needs no tool.** Agents send their requests to Pumas's own endpoint, like any other app. MCP tells them the address, the model's name, what it can do, and for cloud models the price and whether they may be used.
 - **How it runs:** the agent's app starts a small program that talks to your running Pumas. It opens no new network port.
 
-**You decide what agents may do.** Pumas gets one place with a switch for each of these. Each is off at first:
+**You decide what agents may do.** Pumas gets one place with two switches, both off at first:
 
 | Switch | What it allows |
 |---|---|
 | Get models | Start downloads into your library. |
 | Change settings | Change Pumas's settings. Each change is listed with the old value, so you can put it back. |
-| Use paid cloud models | Send requests that cost money, up to a spending limit that you set for agents. Without a limit, Pumas refuses them. The Usage page shows what agents spent. |
 
 While a switch is off, the agent is told which one it is and that only you can turn it on.
+
+**Paid cloud models** follow the rules you already set in Pumas: which providers and models may be used, and your budgets.
 
 **What agents can never do:**
 
 - delete models;
 - read or change keys;
-- change their own switches or any spending limit;
+- change their own switches, a budget, or which cloud models may be used;
 - open Pumas to the network, or share models with others.
 
-Keys, switches, limits and network access decide who may use your computer and your money, so they stay with you.
+Keys, switches, budgets and network access decide who may use your computer and your money, so they stay with you.
 
 **Needed first:** the existing calls can only download models that are a single file. Models made of a whole folder must work too, or agents will fail on most Torch models.
 
@@ -97,5 +99,5 @@ So Apple, AMD and MLX would ship without anyone having run a model on real hardw
 Made by MrScripty on 2 January 2027:
 
 1. The content and order are as above.
-2. Agents may get models, change settings and use paid cloud models through MCP. Downloads are off until they are turned on in Pumas. The other two switches, the spending limit and the list of what agents can never do were added when this was written down, and can still be changed.
+2. Through MCP, agents may get models and change settings. Downloads are off until they are turned on in Pumas. The switch for settings and the list of what agents can never do were added when this was written down, and can still be changed. Agents use models, paid cloud models included, through Pumas's endpoint, so MCP has no tool for that.
 3. Apple, AMD and MLX support may ship without a test on real hardware, and the release notes say so. A test by someone with a Mac or an AMD computer would be worth a lot.

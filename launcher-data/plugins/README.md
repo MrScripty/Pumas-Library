@@ -280,6 +280,12 @@ them. It never holds a model name, a fact about a model or a price.
   unavailable. A status neither names is read as HTTP defines it. The
   provider's own message is shown to the owner only, and only when it holds no
   part of the key.
+- `pipeline.modelLimit` is for a provider whose 429 says whose limit was
+  reached. `source` points to the name of the limit in the body, and `ofModel`
+  lists the names that count each model by itself. When no limit is named,
+  something at `upstream` means that a company which runs the model refused, and
+  not the provider. Only such an answer pauses the one model. Any other pauses
+  all of the provider's, so list only what its documents say.
 - `pipeline.usage.cost` is where the `usage` of an answer says what the
   request cost. `pipeline.usage.ownAccount` is for a provider that can use the
   owner's own account with a model's host: where its `flag` is `true`, the

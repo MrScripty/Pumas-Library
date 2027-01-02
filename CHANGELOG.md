@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- When one model of OpenRouter reaches its rate limit, only that model is paused,
+  and requests for the others go on. Until now one busy free model held back all of
+  OpenRouter's models. An answer that does not say whose limit it was still pauses
+  them all, because the limit may be your account's
+  ([#541](https://github.com/MrScripty/Pumas-Library/issues/541)).
+
 ## [0.10.0] - 2027-01-02
 
 ### Added

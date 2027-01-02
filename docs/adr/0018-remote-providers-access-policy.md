@@ -428,6 +428,15 @@ one state, which every entry of that provider shows:
 | `rate_limited` | The provider answered 429, with the time it stated | In `unavailable` with the reason and the retry time | Refused with the provider's reason and `Retry-After` until that time; without a stated time, the next request is sent. With the request scheduler on, it may wait for that time instead (section 7) |
 | `provider_error` | The last refresh, probe or request failed for another reason (network, 5xx, insufficient credits) | Listed, with the state and the reason | Sent, because only the provider can say it has recovered; its error maps through `pipeline.errors` |
 
+One model can be `rate_limited` by itself: when the body of a 429 shows that the
+limit counts that model alone (`pipeline.modelLimit`), only that entry has the
+state, until the stated time. An answer without such a sign holds for the
+provider, because the limit may be the account's. OpenRouter documents two kinds
+of sign ([limits](https://openrouter.ai/docs/api_reference/limits.md),
+[errors](https://openrouter.ai/docs/api_reference/errors-and-debugging.md)): the
+name of a limit that counts each model by itself, and the code of the company
+that runs the model, after OpenRouter tried its others.
+
 The state is an observation with its time. A successful request makes it
 `reachable` again. Consumers must ignore states they do not know, under the
 contract's rules. A model's catalog `lifecycle` (`deprecated`, `retired`) is

@@ -65,6 +65,8 @@ const PAYS_WITHIN: Millis = 5_000;
 struct Provider {
     /// It asked to be left alone until then.
     opens_at: Option<Millis>,
+    /// The same for one of its models.
+    models_open_at: BTreeMap<String, Millis>,
     running: BTreeSet<RequestId>,
     served: Served,
 }
@@ -74,8 +76,24 @@ impl Provider {
         self.opens_at.filter(|at| *at > now)
     }
 
-    fn has_room(&self, now: Millis, limit: Option<usize>) -> bool {
-        self.closed_until(now).is_none() && limit.is_none_or(|limit| self.running.len() < limit)
+    /// Until when `model` alone is closed.
+    fn model_closed_until(&self, now: Millis, model: &str) -> Option<Millis> {
+        let at = self.models_open_at.get(model).copied();
+        at.filter(|at| *at > now)
+    }
+
+    /// Until when no request for `model` can go there.
+    fn closed_for(&self, now: Millis, model: &str) -> Option<Millis> {
+        self.closed_until(now)
+            .max(self.model_closed_until(now, model))
+    }
+
+    fn is_full(&self, limit: Option<usize>) -> bool {
+        limit.is_some_and(|limit| self.running.len() >= limit)
+    }
+
+    fn has_room(&self, now: Millis, model: &str, limit: Option<usize>) -> bool {
+        self.closed_for(now, model).is_none() && !self.is_full(limit)
     }
 }
 
@@ -102,13 +120,26 @@ impl Cloud {
         request.money.is_some_and(|seen| seen >= self.money)
     }
 
+    /// Until when the provider asked that no request for the model is sent.
+    fn closed_for(&self, now: Millis, key: &ServingKey) -> Option<Millis> {
+        self.providers
+            .get(&key.profile)?
+            .closed_for(now, &key.model)
+    }
+
+    /// Whether the provider closed the model of the request.
+    fn waits_for_model(&self, now: Millis, key: &ServingKey) -> bool {
+        let state = self.providers.get(&key.profile);
+        state.is_some_and(|state| state.model_closed_until(now, &key.model).is_some())
+    }
+
     /// Why it is in vain to wait until the deadline, if the provider asked to be
     /// left alone for longer.
-    fn opens_too_late(&self, now: Millis, provider: &str, deadline: Millis) -> Option<Refusal> {
-        let until = self.providers.get(provider)?.closed_until(now)?;
+    fn opens_too_late(&self, now: Millis, key: &ServingKey, deadline: Millis) -> Option<Refusal> {
+        let until = self.closed_for(now, key)?;
         (until >= deadline).then(|| {
             let left = until - now;
-            let provider = provider.to_owned();
+            let provider = key.profile.clone();
             let why = Why::ProviderClosed { provider, left };
             Refusal::new(RefusalCode::RateLimited, why).retry_after(left)
         })
@@ -179,17 +210,22 @@ impl Scheduler {
     }
 
     /// Whether a request for the provider can go now without passing anyone who
-    /// waits for the same. Those that wait for money do not wait for the provider.
-    fn may_go_to(&self, now: Millis, provider: &str) -> bool {
+    /// waits for the same. Those that wait for money, or for a model that the
+    /// provider closed, do not wait for the provider.
+    fn may_go_to(&self, now: Millis, key: &ServingKey) -> bool {
+        let provider = &key.profile;
         let mut waiting = self.cloud.waiting.iter();
-        let is_ahead =
-            |other: &CloudRequest| other.key.profile == provider && other.money.is_none();
+        let is_ahead = |other: &CloudRequest| {
+            other.key.profile == *provider
+                && other.money.is_none()
+                && !self.cloud.waits_for_model(now, &other.key)
+        };
         !waiting.any(|other| is_ahead(&other.request))
             && self
                 .cloud
                 .providers
                 .get(provider)
-                .is_none_or(|state| state.has_room(now, self.limit_of(provider)))
+                .is_none_or(|state| state.has_room(now, &key.model, self.limit_of(provider)))
     }
 
     /// The provider asked to be left alone until then.
@@ -205,6 +241,15 @@ impl Scheduler {
         }
     }
 
+    /// The provider asked to leave one model alone until then. None: no longer.
+    pub fn model_closed(&mut self, key: &ServingKey, until: Option<Millis>) {
+        let state = self.cloud.providers.entry(key.profile.clone()).or_default();
+        match until {
+            Some(until) => state.models_open_at.insert(key.model.clone(), until),
+            None => state.models_open_at.remove(&key.model),
+        };
+    }
+
     /// A request that never waits goes to the provider: any while scheduling is
     /// off, or a call through a connector. None when `keeps_limit` and it would
     /// break the owner's limit or pass one that waits.
@@ -214,7 +259,7 @@ impl Scheduler {
         key: &ServingKey,
         keeps_limit: bool,
     ) -> Option<RequestId> {
-        if keeps_limit && !self.may_go_to(now, &key.profile) {
+        if keeps_limit && !self.may_go_to(now, key) {
             return None;
         }
         let id = self.next_id();
@@ -234,14 +279,13 @@ impl Scheduler {
             self.cloud.leave(former);
             tried.filter(|tried| tried.waited)
         });
-        let provider = &request.key.profile;
-        if request.money.is_none() && self.may_go_to(now, provider) {
+        if request.money.is_none() && self.may_go_to(now, &request.key) {
             let id = self.next_id();
             self.tries(now, id, request, tried.map(|tried| tried.overtaken));
             return Ok(CloudTurn::Runs(id));
         }
         let deadline = self.deadline(request.arrived, request.max_wait);
-        if let Some(refusal) = self.cloud.opens_too_late(now, provider, deadline) {
+        if let Some(refusal) = self.cloud.opens_too_late(now, &request.key, deadline) {
             return Err(refusal);
         }
         let is_new = tried.is_none();
@@ -339,8 +383,7 @@ impl Scheduler {
                      deadline,
                      ..
                  }| {
-                    let provider = &request.key.profile;
-                    let refusal = self.cloud.opens_too_late(now, provider, *deadline)?;
+                    let refusal = self.cloud.opens_too_late(now, &request.key, *deadline)?;
                     Some((*id, refusal))
                 },
             )
@@ -372,11 +415,15 @@ impl Scheduler {
         });
         let waiting = self.cloud.waiting.iter().enumerate();
         let can_go = waiting.filter(|(_, waiting)| {
-            let provider = &waiting.request.key.profile;
+            let ServingKey {
+                model,
+                profile: provider,
+                ..
+            } = &waiting.request.key;
             let state = self.cloud.providers.get(provider);
             !self.cloud.lacks_money(&waiting.request)
                 && !(one_pays && waiting.request.money.is_some())
-                && state.is_none_or(|state| state.has_room(now, self.limit_of(provider)))
+                && state.is_none_or(|state| state.has_room(now, model, self.limit_of(provider)))
         });
         can_go
             .min_by_key(|(place, waiting)| (self.cloud_turn(waiting), *place))
@@ -402,8 +449,7 @@ impl Scheduler {
     /// When to decide again for this request if nothing happens before.
     pub fn cloud_wakes_at(&self, now: Millis, id: RequestId) -> Option<Millis> {
         let waiting = self.cloud.waiting.iter().find(|waiting| waiting.id == id)?;
-        let state = self.cloud.providers.get(&waiting.request.key.profile);
-        let opens = state.and_then(|state| state.closed_until(now));
+        let opens = self.cloud.closed_for(now, &waiting.request.key);
         // Another one may be trying for the money.
         let can_pay = waiting.request.money.is_some() && !self.cloud.lacks_money(&waiting.request);
         let next_try = can_pay.then(|| now.saturating_add(PAYS_WITHIN));
@@ -421,13 +467,13 @@ impl Scheduler {
             let state = self.cloud.providers.get(provider);
             if self.cloud.lacks_money(&waiting.request) {
                 WaitingFor::Money
-            } else if let Some(until) = state.and_then(|state| state.closed_until(now)) {
+            } else if let Some(until) = self.cloud.closed_for(now, &waiting.request.key) {
                 WaitingFor::ProviderOpens {
                     provider: provider.clone(),
                     left: until - now,
                 }
             } else {
-                match limit.filter(|_| state.is_some_and(|state| !state.has_room(now, limit))) {
+                match limit.filter(|_| state.is_some_and(|state| state.is_full(limit))) {
                     Some(limit) => WaitingFor::ProviderLimit {
                         provider: provider.clone(),
                         limit,

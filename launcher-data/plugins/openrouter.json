@@ -301,6 +301,14 @@
         "reason": "the provider refused this request"
       }
     ],
+    "modelLimit": {
+      "source": "/error/metadata/limit_source",
+      "ofModel": [
+        "openrouter_guardrail_rate_limit",
+        "openrouter_new_account"
+      ],
+      "upstream": "/error/metadata/provider_code"
+    },
     "usage": {
       "cost": "/cost",
       "ownAccount": {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::index::{ModelPackageFactsCacheRecord, ModelPackageFactsCacheScope, ModelRecord};
+use crate::model_library::DownloadRequest;
 use crate::models::PUMAS_MODEL_REF_CONTRACT_VERSION;
 use std::collections::HashMap;
 #[cfg(unix)]
@@ -729,5 +730,67 @@ fn forced_exit_preserves_only_committed_declarations() {
         child.wait().unwrap();
         let reopened = ModelIndex::new(&path).unwrap();
         assert_eq!(reopened.list_intent_declarations().unwrap().len(), expected);
+    }
+}
+
+fn package_target(filenames: Option<&[&str]>, format: PackageArtifactKind) -> BoundTarget {
+    let filenames = filenames.map(|names| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    });
+    let files = filenames
+        .as_deref()
+        .map_or(SelectedFiles::Pipeline, SelectedFiles::Group);
+    let identity = SelectedArtifactIdentity::from_download_request_at_revision(
+        &download_request("acme/model", format, files),
+        None,
+        &DownloadRevision::from_commit(COMMIT).unwrap(),
+    );
+    BoundTarget::UpstreamPackage {
+        model_ref: PumasModelRef {
+            model_id: "llm/acme/model".to_string(),
+            revision: Some(COMMIT.to_string()),
+            selected_artifact_id: Some(identity.artifact_id),
+            ..PumasModelRef::default()
+        },
+        repository_id: "acme/model".to_string(),
+        commit: COMMIT.to_string(),
+        filenames,
+        format,
+    }
+}
+
+#[test]
+fn a_bound_package_names_its_files_and_refuses_contradictions() {
+    let mut requirement = upstream_requirement();
+    requirement.artifact = Default::default();
+    let folder = PackageArtifactKind::HfCompatibleDirectory;
+    let shards = ["a-00001-of-00002.gguf", "a-00002-of-00002.gguf"];
+    for target in [
+        package_target(Some(&["model.safetensors"]), folder),
+        package_target(Some(&shards), PackageArtifactKind::Gguf),
+        package_target(None, PackageArtifactKind::DiffusersBundle),
+    ] {
+        validate_bound_target(&requirement, &target).unwrap();
+        let stored = serde_json::to_string(&target).unwrap();
+        assert_eq!(
+            serde_json::from_str::<BoundTarget>(&stored).unwrap(),
+            target
+        );
+    }
+    for target in [
+        package_target(Some(&[]), folder),
+        package_target(Some(&["../model.safetensors"]), folder),
+        package_target(Some(&["a.safetensors", "a.safetensors"]), folder),
+        package_target(Some(&["model.safetensors"]), PackageArtifactKind::Gguf),
+        package_target(None, folder),
+        package_target(Some(&["a"]), PackageArtifactKind::DiffusersBundle),
+    ] {
+        assert!(
+            validate_bound_target(&requirement, &target).is_err(),
+            "{target:?}"
+        );
     }
 }

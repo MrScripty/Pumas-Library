@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The intent calls `get_model` and `ensure_model` can get models that are a whole
+  folder, as most models for Torch are: a model folder with its configuration, a
+  Diffusers pipeline, or a model split into several files. Until now they only took
+  a single GGUF, ONNX or Safetensors file. They use the same download as the app.
+  Small files of sentence-transformers modules, such as `1_Pooling/config.json`, now
+  come along in both.
+  ([#570](https://github.com/MrScripty/Pumas-Library/issues/570))
+
+### Changed
+
+- When a repository offers several artifacts that fit, `get_model` and
+  `ensure_model` return all of them, each with its download size, and the caller
+  chooses. This now includes a model folder beside a single GGUF or ONNX file,
+  which was taken without asking before; set `format` to get it directly. An
+  `ensure_model` declaration for a folder cannot be read by Pumas 0.10.
+  ([#570](https://github.com/MrScripty/Pumas-Library/issues/570))
+
 ### Security
 
 - The tools that build the installers use js-yaml 4.4.1, which fixes

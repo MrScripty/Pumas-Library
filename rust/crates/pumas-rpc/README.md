@@ -589,8 +589,9 @@ deletes the model nor cancels downloads. Disconnecting a client does not release
 its declarations or cancel admitted work. The server's existing shutdown drains
 the composed intent owner and downloads.
 
-See the [core contract](../pumas-core/README.md#local-intent-interface) for supported
-single-artifact layouts, retry/restart behavior, retention and upgrade limits.
+See the [core contract](../pumas-core/README.md#local-intent-interface) for
+supported artifact layouts (single files and whole folders), retry/restart
+behavior, retention and upgrade limits.
 The same domain types are available through native Rust and existing authenticated
 IPC. Operational RPC methods and desktop allowlists retain their existing
 contracts. This adds no production listener, node, fleet, discovery, or remote

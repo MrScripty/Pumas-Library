@@ -5,9 +5,12 @@
 //! narrowly scoped `dead_code` allowances should be removed as callers land.
 
 use super::ModelIndex;
-use crate::intent::{validate_requirement, AcquisitionPolicy, ModelRequirement, ModelSelector};
+use crate::intent::{
+    artifact_kind_for_filename, download_request, validate_requirement, AcquisitionPolicy,
+    ModelRequirement, ModelSelector, SelectedFiles,
+};
 use crate::model_library::artifact_identity::DownloadRevision;
-use crate::model_library::{DownloadRecoveryModelId, DownloadRequest, SelectedArtifactIdentity};
+use crate::model_library::{DownloadRecoveryModelId, SelectedArtifactIdentity};
 use crate::models::{PackageArtifactKind, PumasModelRef};
 use crate::{PumasError, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
@@ -33,12 +36,69 @@ pub(crate) enum BoundTarget {
         filename: String,
         format: PackageArtifactKind,
     },
+    /// A sharded model, a model folder or a diffusers pipeline.
+    UpstreamPackage {
+        model_ref: PumasModelRef,
+        repository_id: String,
+        commit: String,
+        /// The selected weight files; absent for a pipeline, which is the
+        /// whole repository.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filenames: Option<Vec<String>>,
+        format: PackageArtifactKind,
+    },
+}
+
+/// The upstream artifact a declaration is bound to, however many files it has.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BoundUpstream<'a> {
+    pub(crate) model_ref: &'a PumasModelRef,
+    pub(crate) repository_id: &'a str,
+    pub(crate) commit: &'a str,
+    pub(crate) files: SelectedFiles<'a>,
+    pub(crate) format: PackageArtifactKind,
 }
 
 impl BoundTarget {
     pub(crate) fn model_ref(&self) -> &PumasModelRef {
         match self {
-            Self::Local { model_ref } | Self::Upstream { model_ref, .. } => model_ref,
+            Self::Local { model_ref }
+            | Self::Upstream { model_ref, .. }
+            | Self::UpstreamPackage { model_ref, .. } => model_ref,
+        }
+    }
+
+    pub(crate) fn upstream(&self) -> Option<BoundUpstream<'_>> {
+        match self {
+            Self::Local { .. } => None,
+            Self::Upstream {
+                model_ref,
+                repository_id,
+                commit,
+                filename,
+                format,
+            } => Some(BoundUpstream {
+                model_ref,
+                repository_id,
+                commit,
+                files: SelectedFiles::One(filename),
+                format: *format,
+            }),
+            Self::UpstreamPackage {
+                model_ref,
+                repository_id,
+                commit,
+                filenames,
+                format,
+            } => Some(BoundUpstream {
+                model_ref,
+                repository_id,
+                commit,
+                files: filenames
+                    .as_deref()
+                    .map_or(SelectedFiles::Pipeline, SelectedFiles::Group),
+                format: *format,
+            }),
         }
     }
 }
@@ -598,14 +658,14 @@ fn normalize_original_requirement(requirement: &ModelRequirement) -> Result<Mode
 }
 
 fn validate_bound_target(original: &ModelRequirement, target: &BoundTarget) -> Result<()> {
-    match (target, &original.selector) {
+    match (target.upstream(), &original.selector) {
         (
-            BoundTarget::Local { model_ref },
+            None,
             ModelSelector::LocalModel {
                 model_ref: original_ref,
             },
         ) => {
-            if model_ref != original_ref
+            if target.model_ref() != original_ref
                 || original.acquisition_policy != AcquisitionPolicy::LocalOnly
             {
                 return Err(intent_validation(
@@ -614,124 +674,114 @@ fn validate_bound_target(original: &ModelRequirement, target: &BoundTarget) -> R
             }
         }
         (
-            BoundTarget::Upstream {
-                model_ref,
-                repository_id,
-                commit,
-                filename,
-                format,
-            },
+            Some(bound),
             ModelSelector::UpstreamRepository {
                 repository_id: original_repo,
                 revision: original_revision,
             },
-        ) => {
-            if repository_id != original_repo
-                || original.acquisition_policy != AcquisitionPolicy::AllowUpstream
-            {
-                return Err(intent_validation(
-                    "upstream bound target contradicts original requirement",
-                ));
-            }
-            let revision = DownloadRevision::from_commit(commit)?;
-            if revision.as_str() != commit {
-                return Err(intent_validation(
-                    "bound commit must be canonical lowercase",
-                ));
-            }
-            if original_revision.as_deref().is_some_and(|selector| {
-                DownloadRevision::from_commit(selector)
-                    .is_ok_and(|required| required.as_str() != commit)
-            }) {
-                return Err(intent_validation(
-                    "bound commit contradicts original immutable revision",
-                ));
-            }
-            if !portable_relative_filename(filename) {
-                return Err(intent_validation(
-                    "bound filename must be one portable relative file",
-                ));
-            }
-            if !matches!(
-                format,
-                PackageArtifactKind::Gguf
-                    | PackageArtifactKind::Safetensors
-                    | PackageArtifactKind::Onnx
-            ) || !format_matches_filename(*format, filename)
-                || original
-                    .artifact
-                    .format
-                    .is_some_and(|required| required != *format)
-            {
-                return Err(intent_validation(
-                    "bound artifact format is unsupported or contradictory",
-                ));
-            }
-            let (family, official_name) = repository_id
-                .split_once('/')
-                .ok_or_else(|| intent_validation("invalid bound repository"))?;
-            let request = DownloadRequest {
-                repo_id: repository_id.clone(),
-                family: family.to_string(),
-                official_name: official_name.to_string(),
-                model_type: (*format == PackageArtifactKind::Gguf).then(|| "llm".to_string()),
-                quant: None,
-                filename: Some(filename.clone()),
-                filenames: None,
-                pipeline_tag: None,
-                bundle_format: None,
-                pipeline_class: None,
-                release_date: None,
-                download_url: None,
-                model_card_json: None,
-                license_status: None,
-            };
-            let identity = SelectedArtifactIdentity::from_download_request_at_revision(
-                &request,
-                Some(vec![filename.clone()]),
-                &revision,
-            );
-            if model_ref.revision.as_deref() != Some(commit)
-                || model_ref.selected_artifact_id.as_deref() != Some(identity.artifact_id.as_str())
-                || original
-                    .artifact
-                    .selected_artifact_id
-                    .as_deref()
-                    .is_some_and(|required| required != identity.artifact_id)
-            {
-                return Err(intent_validation(
-                    "bound model reference contradicts artifact identity",
-                ));
-            }
-            if model_ref
-                .selected_artifact_path
-                .as_deref()
-                .is_some_and(|path| {
-                    !portable_relative_filename(path)
-                        || !path.starts_with(&format!("{}/", model_ref.model_id))
-                        || !path.ends_with(&format!("/{filename}"))
-                })
-            {
-                return Err(intent_validation(
-                    "bound selected artifact path is inconsistent",
-                ));
-            }
-            let reference_requirement = ModelRequirement {
-                selector: ModelSelector::LocalModel {
-                    model_ref: model_ref.clone(),
-                },
-                artifact: original.artifact.clone(),
-                acquisition_policy: AcquisitionPolicy::LocalOnly,
-            };
-            if !validate_requirement(&reference_requirement).is_empty() {
-                return Err(intent_validation("bound model reference is invalid"));
-            }
-        }
+        ) => validate_bound_upstream(original, original_repo, original_revision.as_deref(), bound)?,
         _ => {
             return Err(intent_validation(
                 "bound target kind contradicts original selector",
             ))
         }
+    }
+    Ok(())
+}
+
+fn validate_bound_upstream(
+    original: &ModelRequirement,
+    original_repo: &str,
+    original_revision: Option<&str>,
+    bound: BoundUpstream<'_>,
+) -> Result<()> {
+    let BoundUpstream {
+        model_ref,
+        repository_id,
+        commit,
+        files,
+        format,
+    } = bound;
+    if repository_id != original_repo
+        || original.acquisition_policy != AcquisitionPolicy::AllowUpstream
+    {
+        return Err(intent_validation(
+            "upstream bound target contradicts original requirement",
+        ));
+    }
+    let revision = DownloadRevision::from_commit(commit)?;
+    if revision.as_str() != commit {
+        return Err(intent_validation(
+            "bound commit must be canonical lowercase",
+        ));
+    }
+    if original_revision.is_some_and(|selector| {
+        DownloadRevision::from_commit(selector).is_ok_and(|required| required.as_str() != commit)
+    }) {
+        return Err(intent_validation(
+            "bound commit contradicts original immutable revision",
+        ));
+    }
+    if !portable_selection(files) {
+        return Err(intent_validation(
+            "bound filenames must be distinct portable relative files",
+        ));
+    }
+    if !format_matches_files(format, files)
+        || original
+            .artifact
+            .format
+            .is_some_and(|required| required != format)
+    {
+        return Err(intent_validation(
+            "bound artifact format is unsupported or contradictory",
+        ));
+    }
+    if repository_id.split_once('/').is_none() {
+        return Err(intent_validation("invalid bound repository"));
+    }
+    let identity = SelectedArtifactIdentity::from_download_request_at_revision(
+        &download_request(repository_id, format, files),
+        None,
+        &revision,
+    );
+    if model_ref.revision.as_deref() != Some(commit)
+        || model_ref.selected_artifact_id.as_deref() != Some(identity.artifact_id.as_str())
+        || original
+            .artifact
+            .selected_artifact_id
+            .as_deref()
+            .is_some_and(|required| required != identity.artifact_id)
+    {
+        return Err(intent_validation(
+            "bound model reference contradicts artifact identity",
+        ));
+    }
+    if let Some(path) = model_ref.selected_artifact_path.as_deref() {
+        let names_the_file = match files {
+            SelectedFiles::One(filename) => {
+                portable_relative_filename(path)
+                    && path.starts_with(&format!("{}/", model_ref.model_id))
+                    && path.ends_with(&format!("/{filename}"))
+            }
+            // A package's path is its folder, which the model ID names.
+            SelectedFiles::Group(_) | SelectedFiles::Pipeline => false,
+        };
+        if !names_the_file {
+            return Err(intent_validation(
+                "bound selected artifact path is inconsistent",
+            ));
+        }
+    }
+    let reference_requirement = ModelRequirement {
+        selector: ModelSelector::LocalModel {
+            model_ref: model_ref.clone(),
+        },
+        artifact: original.artifact.clone(),
+        acquisition_policy: AcquisitionPolicy::LocalOnly,
+    };
+    if !validate_requirement(&reference_requirement).is_empty() {
+        return Err(intent_validation("bound model reference is invalid"));
     }
     Ok(())
 }
@@ -973,13 +1023,31 @@ fn portable_relative_filename(value: &str) -> bool {
     DownloadRecoveryModelId::parse(value).is_some()
 }
 
-fn format_matches_filename(format: PackageArtifactKind, filename: &str) -> bool {
-    let filename = filename.to_ascii_lowercase();
-    match format {
-        PackageArtifactKind::Gguf => filename.ends_with(".gguf"),
-        PackageArtifactKind::Safetensors => filename.ends_with(".safetensors"),
-        PackageArtifactKind::Onnx => filename.ends_with(".onnx"),
-        _ => false,
+fn portable_selection(files: SelectedFiles<'_>) -> bool {
+    match files {
+        SelectedFiles::One(filename) => portable_relative_filename(filename),
+        SelectedFiles::Group(filenames) => {
+            !filenames.is_empty()
+                && filenames
+                    .iter()
+                    .all(|name| portable_relative_filename(name))
+                && filenames.iter().collect::<BTreeSet<_>>().len() == filenames.len()
+        }
+        SelectedFiles::Pipeline => true,
+    }
+}
+
+fn format_matches_files(format: PackageArtifactKind, files: SelectedFiles<'_>) -> bool {
+    match files {
+        SelectedFiles::One(filename) => artifact_kind_for_filename(filename) == Some(format),
+        SelectedFiles::Group(filenames) => match format {
+            PackageArtifactKind::HfCompatibleDirectory => true,
+            PackageArtifactKind::Gguf => filenames
+                .iter()
+                .all(|name| artifact_kind_for_filename(name) == Some(format)),
+            _ => false,
+        },
+        SelectedFiles::Pipeline => format == PackageArtifactKind::DiffusersBundle,
     }
 }
 

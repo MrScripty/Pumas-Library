@@ -32,7 +32,8 @@ use schema_identity::IndexSchemaIdentity;
 pub use space::{IndexSpace, IndexTableSpace};
 
 pub(crate) use intent_declarations::{
-    BoundTarget, IntentDeclarationRecord, IntentDeclarationRelease, IntentDeletionClaimResult,
+    BoundTarget, BoundUpstream, IntentDeclarationRecord, IntentDeclarationRelease,
+    IntentDeletionClaimResult,
 };
 pub(crate) use package_facts_cache::classify_package_facts_cache_record;
 

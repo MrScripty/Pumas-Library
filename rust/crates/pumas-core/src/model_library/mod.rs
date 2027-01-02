@@ -23,7 +23,12 @@
 
 pub(crate) mod artifact_identity;
 mod artifact_load_target;
+pub(crate) mod card_assets;
+pub(crate) mod card_media;
+mod card_svg;
 pub(crate) mod companion_files;
+pub use card_assets::{CardAssetContent, OpenedCardAsset};
+pub use card_media::CardMediaLimits;
 pub mod components;
 pub mod declarations;
 mod dependencies;
@@ -32,9 +37,11 @@ pub(crate) mod diffusers_pipeline;
 mod directory_import;
 mod download_recovery;
 pub(crate) mod source_identification;
-#[cfg(unix)]
-pub(crate) use download_recovery::stable_volume;
+#[cfg(windows)]
+pub(crate) use download_recovery::volume_from_uuid;
 pub(crate) use download_recovery::STABLE_VOLUME;
+#[cfg(unix)]
+pub(crate) use download_recovery::{current_stable_volume, recorded_volume, stable_volume};
 mod download_resolution;
 pub use download_resolution::{
     DownloadLocalAcceptance, DownloadLocalCandidate, DownloadLocationReport,
@@ -46,7 +53,7 @@ mod hashing;
 mod hf;
 #[cfg(test)]
 pub(crate) use hf::download_transport_builder;
-pub(crate) use hf::DownloadInvocationContext;
+pub(crate) use hf::{DownloadInvocationContext, DownloadPlace, HF_HUB_BASE};
 mod basalt_pack;
 pub(crate) use hf::FileToDownload as SelectedDownloadFile;
 pub(crate) use package_selection::is_weight_index;
@@ -59,11 +66,14 @@ mod link_registry;
 mod mapper;
 pub mod merge;
 mod metadata_v2;
+pub(crate) mod model_card;
 mod model_type_resolver;
 mod mutation_authority;
 mod naming;
 mod package_facts;
 mod package_selection;
+pub(crate) mod part_files;
+pub mod parts;
 mod read_only;
 pub mod sharding;
 mod task_signature;
@@ -97,7 +107,7 @@ pub(crate) use download_recovery::{
     DownloadDestinationRoot, DownloadRecoveryDestination, DownloadRecoveryVerification,
     RecoveryDownloadAdmission, RootExecutionGrant, VerifiedDownloadRecovery,
 };
-pub use download_store::DownloadPersistence;
+pub use download_store::{DownloadPersistence, DownloadVolume};
 pub(crate) use external_assets::get_diffusers_bundle_lookup_hints;
 pub use external_assets::{get_diffusers_component_manifest, MODEL_EXECUTION_CONTRACT_VERSION};
 pub use hashing::{compute_dual_hash, compute_fast_hash, compute_sha256, DualHash};
@@ -168,9 +178,10 @@ pub(crate) use package_facts::gguf::test_gguf_with_string_keys;
 #[cfg(test)]
 pub(crate) use package_facts::gguf::LayerBytes;
 pub(crate) use package_facts::gguf::{
-    gguf_chat_template_thinking, gguf_declares_decision_head, gguf_package_has_ranking_head,
-    gguf_serving_facts, gguf_tensor_placement, is_primary_gguf_name, probe_gguf_decision_head,
-    GgufDecisionHeadProbe, GgufTensorPlacement, MAX_GGUF_METADATA_PREFIX_BYTES,
+    gguf_chat_template_thinking, gguf_declares_decision_head, gguf_layout,
+    gguf_package_has_ranking_head, gguf_serving_facts, gguf_tensor_placement, is_primary_gguf_name,
+    probe_gguf_decision_head, GgufDecisionHeadProbe, GgufLayout, GgufTensorPlacement,
+    MAX_GGUF_METADATA_PREFIX_BYTES,
 };
 pub use read_only::PumasReadOnlyLibrary;
 pub use task_signature::{
@@ -178,10 +189,15 @@ pub use task_signature::{
 };
 pub use types::*;
 pub use volumes::{
-    LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
-    LibraryVolumeState, LibraryVolumesReport, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase,
-    ModelMoveStatus, ModelPlacement, ModelPlacementState, RegisterVolumeOutcome,
-    UnregisterVolumeOutcome, VolumeOfflineCategory, VolumeOfflineCode, VolumeRefusalCode,
+    CheckVolumeOutcome, DismissFoundVolumeOutcome, ForgetVolumeOutcome, FoundLeftOut, FoundModel,
+    FoundModelFile, FoundModelFileState, FoundVolume, FoundVolumeCode, FoundVolumeContents,
+    FoundVolumeKind, FoundVolumeOwner, FoundVolumeSearch, FoundVolumeSearchState, HeldBackModel,
+    KeptModel, LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
+    LibraryVolumeState, LibraryVolumesReport, MainDriveMarker, MainDriveMarkerState,
+    ModelMoveDirection, ModelMoveOutcome, ModelMovePhase, ModelMoveStatus, ModelPlacement,
+    ModelPlacementState, MountSource, OpenFoundVolumeOutcome, RegisterVolumeOutcome,
+    UncheckedDrive, UnregisterVolumeOutcome, VolumeCompletion, VolumeOfflineCategory,
+    VolumeOfflineCode, VolumeRecordsChoice, VolumeRecordsOutcome, VolumeRefusal, VolumeRefusalCode,
     LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
 };
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};

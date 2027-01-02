@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Download, FlaskConical, LoaderCircle, Play, TriangleAlert } from 'lucide-react';
 import { api, isAPIAvailable } from '../../api/adapter';
 import {
@@ -11,6 +11,9 @@ import {
   type OperationResult,
 } from '../../api/modelOperations';
 import { formatBytes } from '../../utils/formatters';
+import { RemoteBadge } from './cloud/RemoteBadge';
+import { FileField } from './FileField';
+import { MaskEditor } from './MaskEditor';
 import {
   CAPABILITY_LABELS,
   acceptsModality,
@@ -18,14 +21,15 @@ import {
   boundHint,
   boundValues,
   buildRequest,
-  bytesToBase64,
   emptyDraft,
+  emptyOptionText,
   isRequiredOption,
   isTryCapability,
   numericOptions,
   optionLabel,
+  optionMeaning,
   pcmToWav,
-  type FileInput,
+  takesMask,
   type TryCapability,
   type TryDraft,
 } from './tryOperation';
@@ -35,12 +39,16 @@ interface TryPanelProps {
   model: string;
   /** The exact serving profile. */
   profile: string;
+  /** A run has ended, with or without a result. */
+  onRun?: () => void;
 }
 
 type CapabilitiesState =
   | { status: 'loading' }
   | { status: 'failed'; message: string }
-  | { status: 'ready'; maxRequestBytes: number; usable: CapabilityDescriptor[]; unavailable: CapabilityDescriptor[] };
+  /** Not an error: the owner did not allow it. */
+  | { status: 'denied'; message: string }
+  | { status: 'ready'; maxRequestBytes: number; remoteProvider: string | null; usable: CapabilityDescriptor[]; unavailable: CapabilityDescriptor[] };
 
 type RunState =
   | { status: 'idle' }
@@ -50,19 +58,6 @@ type RunState =
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function readBytes(file: File): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
-    reader.onerror = () => reject(new Error(`${file.name} could not be read`));
-    reader.readAsArrayBuffer(file);
-  });
-}
-
-async function readFile(file: File): Promise<FileInput> {
-  return { name: file.name, type: file.type, size: file.size, base64: bytesToBase64(await readBytes(file)) };
 }
 
 /** Why a capability is unavailable: the backend's words, with its code. */
@@ -124,15 +119,19 @@ function AudioResult({ result }: { result: Extract<OperationResult, { kind: 'aud
   );
 }
 
-function ResultView({ result, inputs }: { result: OperationResult; inputs: string[] }) {
+function ResultView({ capability, result, inputs }: { capability: string; result: OperationResult; inputs: string[] }) {
   switch (result.kind) {
-    case 'text':
+    case 'text': {
+      const label = capability === 'chat_generation' ? 'Answer' : 'Transcript';
       return (
         <div>
-          <span className="try-label">Transcript</span>
-          <p className="try-text" aria-label="Transcript">{result.text || '(empty)'}</p>
+          <span className="try-label">{label}</span>
+          <p className="try-text" aria-label={label}>{result.text || '(empty)'}</p>
+          {result.finish_reason === 'length' && <p className="note">The answer stopped at the output limit.</p>}
+          {result.finish_reason === 'content_filter' && <p className="note">The provider withheld the answer, or a part of it.</p>}
         </div>
       );
+    }
     case 'audio':
       return <AudioResult result={result} />;
     case 'embeddings':
@@ -183,8 +182,9 @@ function ResultView({ result, inputs }: { result: OperationResult; inputs: strin
     case 'image':
       return (
         <div>
-          <img src={`data:image/png;base64,${result.png_base64}`} alt={`Generated from the prompt, seed ${result.seed}`} style={{ width: '100%', borderRadius: 8 }} />
-          <p className="note">seed {result.seed}</p>
+          <img src={`data:image/png;base64,${result.png_base64}`} alt={result.seed === null ? 'Generated from the prompt' : `Generated from the prompt, seed ${result.seed}`} style={{ width: '100%', borderRadius: 8 }} />
+          {result.seed !== null && <p className="note">seed {result.seed}</p>}
+          {result.kept_area_reason !== undefined && <p className="note">Outside the mask: {result.kept_area_reason}</p>}
         </div>
       );
     case 'mesh':
@@ -200,51 +200,14 @@ function ResultView({ result, inputs }: { result: OperationResult; inputs: strin
   }
 }
 
-function FileField({
-  label,
-  hint,
-  accept,
-  file,
-  onFile,
-}: {
-  label: string;
-  hint: string;
-  accept: string;
-  file: FileInput | null;
-  onFile: (file: FileInput | null) => void;
-}) {
-  const [error, setError] = useState<string | null>(null);
-  const change = async (event: ChangeEvent<HTMLInputElement>) => {
-    const chosen = event.target.files?.[0];
-    setError(null);
-    if (!chosen) {
-      onFile(null);
-      return;
-    }
-    try {
-      onFile(await readFile(chosen));
-    } catch (cause) {
-      setError(errorText(cause));
-    }
-  };
-  return (
-    <label className="field">
-      <span>
-        {label}
-        <small>{file ? `${file.name}, ${formatBytes(file.size)}` : hint}</small>
-      </span>
-      <input className="input" type="file" accept={accept} onChange={(event) => void change(event)} />
-      {error && <span className="err">{error}</span>}
-    </label>
-  );
-}
-
 function CapabilityForm({
   descriptor,
+  remote,
   draft,
   onChange,
 }: {
   descriptor: CapabilityDescriptor;
+  remote: boolean;
   draft: TryDraft;
   onChange: (patch: Partial<TryDraft>) => void;
 }) {
@@ -261,10 +224,10 @@ function CapabilityForm({
           onFile={(audio) => onChange({ audio })}
         />
       )}
-      {(capability === 'speech_generation' || capability === 'video_generation' || capability === 'image_generation' || capability === 'rerank'
+      {(capability === 'chat_generation' || capability === 'speech_generation' || capability === 'video_generation' || capability === 'image_generation' || capability === 'rerank'
         || (capability === 'mesh_generation' && acceptsModality(descriptor, 'text'))) && (
         <label className="field">
-          <span>{capability === 'rerank' ? 'Query' : capability === 'speech_generation' ? 'Text to speak' : 'Prompt'}</span>
+          <span>{capability === 'rerank' ? 'Query' : capability === 'chat_generation' ? 'Message' : capability === 'speech_generation' ? 'Text to speak' : 'Prompt'}</span>
           <textarea className="input" rows={capability === 'rerank' ? 1 : 3} value={draft.text} onChange={(event) => onChange({ text: event.target.value })} />
         </label>
       )}
@@ -278,14 +241,17 @@ function CapabilityForm({
         </label>
       )}
       {(capability === 'mesh_generation'
-        || ((capability === 'video_generation' || capability === 'image_generation') && acceptsModality(descriptor, 'image'))) && (
+        || ((capability === 'chat_generation' || capability === 'video_generation' || capability === 'image_generation') && acceptsModality(descriptor, 'image'))) && (
         <FileField
-          label={capability === 'mesh_generation' ? 'Image' : capability === 'image_generation' ? 'Image to edit' : 'Conditioning image'}
+          label={capability === 'mesh_generation' || capability === 'chat_generation' ? 'Image' : capability === 'image_generation' ? 'Image to edit' : 'Conditioning image'}
           hint={capability === 'mesh_generation' ? 'PNG or JPEG of the subject' : 'Optional PNG or JPEG'}
           accept="image/png,image/jpeg"
           file={draft.image}
-          onFile={(image) => onChange({ image })}
+          onFile={(image) => onChange({ image, mask: null })}
         />
+      )}
+      {capability === 'image_generation' && draft.image && takesMask(descriptor) && (
+        <MaskEditor image={draft.image} mask={draft.mask} onMask={(mask) => onChange({ mask })} />
       )}
       {capability === 'speech_generation' && (
         <>
@@ -324,12 +290,13 @@ function CapabilityForm({
               {optionLabel(bound.option)}
               <small>
                 {required ? 'Required. ' : ''}
+                {optionMeaning(bound.option)}
                 {boundHint(bound)}
               </small>
             </span>
             {values ? (
               <select id={id} className="input" value={draft.numbers[bound.option] ?? ''} onChange={(event) => setNumber(bound.option, event.target.value)}>
-                {!required && <option value="">Runtime default</option>}
+                {!required && <option value="">{remote ? 'Provider default' : 'Runtime default'}</option>}
                 {values.map((value) => (
                   <option key={value} value={String(value)}>
                     {value}
@@ -341,13 +308,7 @@ function CapabilityForm({
                 id={id}
                 className="input"
                 inputMode="decimal"
-                placeholder={
-                  required
-                    ? ''
-                    : bound.default !== undefined
-                      ? `Saved setting, else ${bound.default}`
-                      : 'Saved setting, else runtime default'
-                }
+                placeholder={required ? '' : emptyOptionText(bound, remote)}
                 value={draft.numbers[bound.option] ?? ''}
                 onChange={(event) => setNumber(bound.option, event.target.value)}
               />
@@ -382,9 +343,9 @@ function CapabilityForm({
 /**
  * Try a served model: the inputs and options its capability descriptors
  * declare (`get_model_capabilities`), one `run_model_operation`, and the
- * result as text, scores, playable audio or video, or a saved GLB.
+ * result as text (an answer or a transcript), scores, playable audio or video, or a saved GLB.
  */
-export function TryPanel({ model, profile }: TryPanelProps) {
+export function TryPanel({ model, profile, onRun }: TryPanelProps) {
   const [capabilities, setCapabilities] = useState<CapabilitiesState>({ status: 'loading' });
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<TryDraft | null>(null);
@@ -398,7 +359,8 @@ export function TryPanel({ model, profile }: TryPanelProps) {
     try {
       const decoded = decodeModelCapabilities(await api.get_model_capabilities(model, profile));
       if (decoded.ok === 'refused') {
-        setCapabilities({ status: 'failed', message: decoded.failure.message });
+        const { code, message } = decoded.failure;
+        setCapabilities({ status: code === 'access_denied' ? 'denied' : 'failed', message });
       } else if (!decoded.ok) {
         setCapabilities({ status: 'failed', message: `The capabilities could not be read: ${decoded.message}` });
       } else {
@@ -406,6 +368,7 @@ export function TryPanel({ model, profile }: TryPanelProps) {
         setCapabilities({
           status: 'ready',
           maxRequestBytes: decoded.value.max_request_bytes,
+          remoteProvider: decoded.value.remote_provider,
           usable: offered.filter((descriptor) => descriptor.availability.state === 'available'),
           unavailable: offered.filter((descriptor) => descriptor.availability.state !== 'available'),
         });
@@ -460,6 +423,8 @@ export function TryPanel({ model, profile }: TryPanelProps) {
       else setRun({ status: 'done', result: reply.value });
     } catch (cause) {
       if (current === generation.current) setRun({ status: 'refused', code: 'transport', message: errorText(cause) });
+    } finally {
+      onRun?.();
     }
   };
 
@@ -469,12 +434,14 @@ export function TryPanel({ model, profile }: TryPanelProps) {
       <h3 id={`try-${model}`}>
         <FlaskConical className="i sm" aria-hidden="true" />
         Try it
+        {capabilities.status === 'ready' && capabilities.remoteProvider && <RemoteBadge provider={capabilities.remoteProvider} />}
       </h3>
       {capabilities.status === 'loading' && (
         <p className="note" role="status">
           <LoaderCircle className="i sm animate-spin" aria-hidden="true" /> Reading what this model takes…
         </p>
       )}
+      {capabilities.status === 'denied' && <p className="note" role="status">{capabilities.message}</p>}
       {capabilities.status === 'failed' && (
         <p className="message error" role="alert">
           <TriangleAlert className="i sm" aria-hidden="true" />
@@ -503,7 +470,7 @@ export function TryPanel({ model, profile }: TryPanelProps) {
       {usable.length === 1 && descriptor && <p className="note">{CAPABILITY_LABELS[descriptor.capability as TryCapability]}</p>}
       {descriptor && draft && (
         <>
-          <CapabilityForm descriptor={descriptor} draft={draft} onChange={(patch) => setDraft((current) => (current ? { ...current, ...patch } : current))} />
+          <CapabilityForm descriptor={descriptor} remote={capabilities.status === 'ready' && capabilities.remoteProvider !== null} draft={draft} onChange={(patch) => setDraft((current) => (current ? { ...current, ...patch } : current))} />
           <div className="try-run">
             <button type="button" className="btn primary" disabled={run.status === 'running'} onClick={() => void submit()}>
               {run.status === 'running' ? <LoaderCircle className="i sm animate-spin" aria-hidden="true" /> : <Play className="i sm" aria-hidden="true" />}
@@ -528,7 +495,7 @@ export function TryPanel({ model, profile }: TryPanelProps) {
           )}
           {run.status === 'done' && (
             <div className="try-result" role="status" aria-label="Result">
-              <ResultView result={run.result} inputs={inputs} />
+              <ResultView capability={descriptor.capability} result={run.result} inputs={inputs} />
             </div>
           )}
         </>

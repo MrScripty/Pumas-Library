@@ -13,11 +13,6 @@ use pumas_library::models::{
 };
 use std::time::Duration;
 
-/// Why an installed Torch runtime will not start, and its repair. Its Torch
-/// no longer imports as the version recorded at install, and a validated
-/// runtime is never edited in place.
-pub const TORCH_IDENTITY_REPAIR: &str = "Torch runtime identity check failed: its Torch no longer imports as the version that was installed. Remove this version and install it again to repair it";
-
 fn failed(
     tag: &str,
     profile_id: &RuntimeProfileId,
@@ -72,8 +67,8 @@ pub async fn trial_torch_runtime(
         ));
     }
     if let Err(error) = manager.verify_torch_identity(tag).await {
-        tracing::warn!(%error, %tag, "Torch runtime identity check failed during trial");
-        return Ok(failed(tag, &profile_id, TORCH_IDENTITY_REPAIR));
+        tracing::warn!(?error, %tag, "Torch runtime identity check failed during trial");
+        return Ok(failed(tag, &profile_id, error.to_string()));
     }
     let profiles = state.api.get_runtime_profiles_snapshot().await?;
     let Some(profile) = profiles

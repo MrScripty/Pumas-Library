@@ -329,6 +329,7 @@ pub(super) async fn unserve_onnx_model(
                 success: true,
                 error: Some("ONNX Runtime rejected the selected model unload request".to_string()),
                 unloaded: false,
+                force_also_stops: Vec::new(),
                 snapshot: Some(current_serving_snapshot(state).await?),
             })?);
         }
@@ -366,6 +367,7 @@ pub(super) async fn unserve_onnx_model(
                 success: true,
                 error: None,
                 unloaded: true,
+                force_also_stops: Vec::new(),
                 snapshot: Some(snapshot),
             })?);
         }
@@ -382,6 +384,7 @@ pub(super) async fn unserve_onnx_model(
                 success: true,
                 error: Some("ONNX Runtime could not unload the selected model".to_string()),
                 unloaded: false,
+                force_also_stops: Vec::new(),
                 snapshot: Some(current_serving_snapshot(state).await?),
             })?);
         }
@@ -401,6 +404,7 @@ pub(super) async fn unserve_onnx_model(
         success: true,
         error: None,
         unloaded: true,
+        force_also_stops: Vec::new(),
         snapshot: Some(snapshot),
     })?)
 }

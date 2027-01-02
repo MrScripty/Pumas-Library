@@ -9,6 +9,7 @@
 use super::{error, parts, reject, stream, types::*};
 use crate::artifacts::{ArtifactRecord, ArtifactStore, PublishError};
 use crate::handlers::artifacts::store;
+use crate::handlers::engine_exit::EngineWatch;
 use crate::handlers::openai_gateway::{self, TorchWork};
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
@@ -79,6 +80,7 @@ fn prepare(
                     ContentPart::Image {
                         encoding,
                         data_base64,
+                        role: None,
                     } => image = Some((*encoding, data_base64.clone())),
                     _ => {
                         return Err(Rejection::new(
@@ -209,7 +211,7 @@ fn failure(error: TorchOperationError) -> (StatusCode, Rejection, bool) {
             ),
             false,
         ),
-        E::Transport | E::Cancelled => (
+        E::Unreached | E::Transport | E::Cancelled => (
             StatusCode::BAD_GATEWAY,
             ErrorCode::TransportLost.into(),
             true,
@@ -298,6 +300,7 @@ async fn publish(
 
 pub(super) async fn dispatch_video(
     state: Arc<AppState>,
+    caller: &crate::access::Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     request: OperationRequest,
     served: &ServedModelStatus,
@@ -361,7 +364,7 @@ pub(super) async fn dispatch_video(
         }
         prepared.image = Some(serde_json::json!({"encoding": encoding, "data_base64": data}));
     }
-    let store = store(&state);
+    let store = store(&state).made_by(caller);
     let (artifact_id, staging) = match store.stage().await {
         Ok(staged) => staged,
         Err(error) => {
@@ -460,6 +463,7 @@ fn streamed(
         profile: served.profile_id.as_str().to_owned(),
     };
     let _ = events.send(started);
+    let engine = EngineWatch::new(&state, served);
     tokio::spawn(async move {
         let request_id = request.request_id.clone();
         let progress = events.clone();
@@ -498,7 +502,7 @@ fn streamed(
                 let (_, rejection, admitted) = failure(failed);
                 StreamEvent::Failed {
                     request_id,
-                    error: OperationError::new(rejection, admitted),
+                    error: OperationError::new(engine.explain(rejection).await, admitted),
                 }
             }
         };
@@ -617,6 +621,7 @@ mod tests {
                 ContentPart::Image {
                     encoding: ImageEncoding::Png,
                     data_base64: "AA==".into(),
+                    role: None,
                 },
             ],
         };

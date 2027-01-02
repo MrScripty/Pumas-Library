@@ -87,7 +87,7 @@ without echoing its value. Authenticated construction requires HTTPS, even with
 `allow_http: true`; it uses normal peer verification. The public `test-support`
 feature does not enable plaintext credential transport.
 
-The optional reader uses pinned `aws-sdk-s3` 1.137.0 as its sole protocol and
+The optional reader uses pinned `aws-sdk-s3` 1.167.0 as its sole protocol and
 credential owner, without `aws-config`, a default AWS HTTP transport, or a storage
 backend fallback. Requests use the existing reqwest transport pool, constrained
 to the configured origin and GET/HEAD. SDK construction, complete request futures
@@ -520,11 +520,14 @@ keeps; `None` clears it and re-detects; `unknown` is refused as a choice.
 `register_library_volume(path, label)` records a directory on another
 filesystem as a library volume, marks it with `.pumas-volume/volume.json`, and
 finds it again by its filesystem UUID. `move_model_to_volume(model_id,
-volume_id)` moves a model's weight files there (`"primary"` moves them to the
-primary volume) in the background: copy, read back and hash, switch each file
-with one rename under the library lock, then remove the old copy. Each moved
-file is a symbolic link to `<volume>/.pumas-volume/payloads/<payload id>/…`;
-payload walkers count such a *placed payload* as present even while its volume
+volume_id)` moves a model there with its files and records (`"primary"` moves
+it to the primary volume) in the background: copy, read back and hash, switch
+under the library lock, then remove the old copy. The model is at home on the
+volume when its folder is `<volume>/.pumas-volume/library/<model id>/`. The
+primary volume keeps copies of the small files, and a symbolic link for each
+weight file. Links into `payloads/<payload id>/` are those of v0.9.0, which
+kept only the weights there; `keep_volumes` completes such models by itself.
+Payload walkers count such a *placed payload* as present even while its volume
 is offline, and reconciliation, duplicate cleanup and broken-link cleanup never
 remove it. `list_library_volumes` reports volumes, placements, moves and
 `issues` (cleanup waiting for a volume, unreadable journals, placed bytes
@@ -533,7 +536,47 @@ at startup or when its volume returns. A placed payload is removed only
 when no link in the library points into it. A volume belongs to one library;
 `register_library_volume(path, label, take_over)` adopts a volume of a library
 that cannot be checked only with `take_over`, and never one its owner still
-uses. See [ADR 0013](../../../docs/adr/0013-library-volumes.md).
+uses. A volume that this library never had is looked through first
+(`check_library_volume(folder)` does only that), and its records come with it.
+`PumasApi::builder(root).with_library_volume(folder)` opens one volume without
+the library it belongs to. See
+[ADR 0013](../../../docs/adr/0013-library-volumes.md).
+
+A change of a model's records is stored in the database of its home first
+(`ModelIndex::commit_records`), then in the primary volume's. While the home is
+away, read-only or not read yet, edits, deletes and moves are refused with a
+`library_volumes` validation error that says why; `changes_refused` of a volume
+says it in the report. When a volume returns, its records replace the copies
+here. If it holds other records than the ones this library knows, as after
+restoring an older copy of the drive, nothing on it changes until a person
+calls `choose_library_volume_records(volume_id, keep)`. See
+[ADR 0019](../../../docs/adr/0019-self-contained-library-volumes.md).
+
+`forget_library_volume(volume_id, confirmation)` is for a drive that is not
+coming back. Without the confirmation it changes nothing and says which models
+go and which stay with files they have elsewhere. It is refused while the drive
+is connected, settles moves that wait for it, and writes nothing on it.
+
+`start_hf_download_to(request, volume_id)` downloads straight to a volume, through
+the same pipeline. It is refused before anything is downloaded when the volume
+cannot take the model, or when the library has it already, with
+`PumasError::VolumeRefused` and its code. The download waits
+while its drive is away (`waiting_for_volume` in its progress) and goes on by
+itself. The model is listed when all of its files are verified.
+
+`start_library_volume_search(source)` looks for library drives this library
+does not use, now and whenever a drive is connected, and writes the marker at
+the top of the library's own drive. It is off until it is called.
+`MountSource::System` reads this computer's local drives;
+`MountSource::Folders` stands folders in for drives, for tests.
+`list_library_volumes` offers what was found in `found`, with a code and a
+reason, and says how far the search is in `found_search`.
+`find_library_volumes` looks again, `open_found_library_volume(found_id)` lists
+a drive's models, files, sizes and owner without changing anything on it, and
+`dismiss_found_library_volume(found_id, dismissed)` remembers a dismissed
+offer. `pumas-rpc` starts the search; `PUMAS_VOLUME_ROOTS` replaces the
+computer's drives with a list of folders, and empty means none. See
+[ADR 0019](../../../docs/adr/0019-self-contained-library-volumes.md).
 
 ### Secrets
 

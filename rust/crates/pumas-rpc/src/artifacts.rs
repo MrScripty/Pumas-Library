@@ -82,6 +82,8 @@ pub struct ArtifactStore {
     root: PathBuf,
     settings: RetentionSettings,
     shared: Arc<StoreShared>,
+    /// Whose request makes what this handle publishes, when not the owner's.
+    principal: Option<String>,
 }
 
 impl ArtifactStore {
@@ -95,7 +97,13 @@ impl ArtifactStore {
             root,
             settings,
             shared,
+            principal: None,
         }
+    }
+    /// A handle that records `caller` with what it publishes.
+    pub(crate) fn made_by(mut self, caller: &crate::access::Caller) -> Self {
+        self.principal = (!caller.is_owner()).then(|| caller.principal().to_string());
+        self
     }
     pub fn for_launcher_data(launcher_data: &Path) -> Self {
         Self::new(generated_artifacts_dir(launcher_data))
@@ -233,6 +241,7 @@ impl ArtifactStore {
             file: name.to_owned(),
             created_unix: now,
             facts,
+            principal: self.principal.clone(),
         };
         let manifest =
             serde_json::to_vec_pretty(&record).map_err(|e| PublishError::Io(e.to_string()))?;

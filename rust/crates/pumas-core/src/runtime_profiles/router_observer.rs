@@ -441,6 +441,11 @@ impl Observer {
         // Re-read rather than replaying a late external observation over it.
         for _ in 0..8 {
             let receipt = self.current()?;
+            // The owner is not kept alive during the read.
+            let unknown = self
+                .context
+                .serving
+                .unknown_router_loads(&self.spec.profile_id, Some((&*self.owner()?, &receipt)))?;
             let cursor = self.context.serving.status().await.snapshot.cursor;
             let response = match self.read_model_list(false).await {
                 Ok(response) => response,
@@ -448,12 +453,21 @@ impl Observer {
                 Err(ReadFailure::Answered(error)) => return Err(error),
             };
             let owner = self.owner()?;
+            // The answer may tell what became of them.
+            let told = |model: &str| snapshot::load_is_over(&response, model);
+            let profile_id = &self.spec.profile_id;
+            let settled = unknown.settle_owned_router(&owner, profile_id, &receipt, told)?;
             let (preset, busy, uncertain) =
-                owner.router_observation_preset(&self.spec.profile_id, &receipt)?;
+                owner.router_observation_preset(profile_id, &receipt)?;
             if uncertain {
+                // The loads stay unknown as well. A model that it has loaded would
+                // otherwise be taken for one that can be started elsewhere.
                 self.sync.catalog_state = RouterCatalogState::Uncertain;
                 return Err(error("Router model state is uncertain; restart required"));
             }
+            self.context
+                .serving
+                .settle_unknown_loads(profile_id, &unknown, told, settled);
             let rows = match self.unconfirmed.take() {
                 Some(reload) => self.settle_reload(reload, response, &receipt)?,
                 None => snapshot::decode(response, &preset, &self.spec, &receipt)?,

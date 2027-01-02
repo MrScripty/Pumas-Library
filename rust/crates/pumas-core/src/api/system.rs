@@ -45,68 +45,24 @@ impl PumasApi {
     pub async fn get_status(&self) -> Result<models::StatusResponse> {
         self.try_primary()?;
         // Get actual running status
-        let ollama_running = self.is_ollama_running().await;
         let torch_running = self.is_torch_running().await;
         let last_launch_error = self.get_last_launch_error().await;
         let last_launch_log = self.get_last_launch_log().await;
-
-        // Get app resources for running apps
-        let process_manager = {
-            let mgr_lock = self.primary().process_manager.read().await;
-            mgr_lock.clone()
-        };
-        let app_resources = if let Some(mgr) = process_manager {
-            tokio::task::spawn_blocking(move || {
-                let ollama_resources = if ollama_running {
-                    mgr.aggregate_ollama_resources()
-                        .map(|r| models::AppResourceUsage {
-                            gpu_memory: Some((r.gpu_memory * 1024.0 * 1024.0 * 1024.0) as u64),
-                            ram_memory: Some((r.ram_memory * 1024.0 * 1024.0 * 1024.0) as u64),
-                        })
-                } else {
-                    None
-                };
-
-                if ollama_resources.is_some() {
-                    Some(models::AppResources {
-                        ollama: ollama_resources,
-                    })
-                } else {
-                    None
-                }
-            })
-            .await
-            .map_err(|e| PumasError::Other(format!("Failed to join get_status task: {}", e)))?
-        } else {
-            None
-        };
-
-        // Debug: log app_resources before returning
-        if let Some(ref res) = app_resources {
-            tracing::debug!(
-                "get_status: app_resources = ollama={:?}",
-                res.ollama.as_ref().map(|r| (r.ram_memory, r.gpu_memory))
-            );
-        } else {
-            tracing::debug!("get_status: app_resources = None");
-        }
 
         Ok(models::StatusResponse {
             success: true,
             error: None,
             version: env!("CARGO_PKG_VERSION").to_string(),
-            message: if ollama_running {
-                "Ollama running".to_string()
-            } else if torch_running {
+            message: if torch_running {
                 "Torch running".to_string()
             } else {
                 "Ready".to_string()
             },
-            ollama_running,
+            ollama_running: false,
             torch_running,
             last_launch_error,
             last_launch_log,
-            app_resources,
+            app_resources: None,
             notices: super::state_runtime::degraded_notices(self.primary()),
         })
     }
@@ -285,9 +241,9 @@ impl PumasApi {
 
     /// Apply launcher update by pulling latest changes and rebuilding.
     pub async fn apply_launcher_update(&self) -> launcher::UpdateApplyResult {
-        let _ = self.primary();
-        let updater = launcher::LauncherUpdater::new(&self.launcher_root);
-        updater.apply_update().await
+        self.primary()
+            .apply_launcher_update(self.launcher_root.clone())
+            .await
     }
 
     /// Restart the launcher by spawning a new process.

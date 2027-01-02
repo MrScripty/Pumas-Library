@@ -6,6 +6,7 @@ use tracing::warn;
 use super::launch_specs::derive_managed_profile_launch_specs;
 use super::route_config::load_or_initialize_config;
 use super::{bump_cursor, validate_profile_config, RuntimeProfileService};
+use crate::local_ollama::first_supported_profile;
 use crate::metadata::atomic_write_json;
 use crate::models::{
     RuntimeDeviceMode, RuntimeDeviceSettings, RuntimeManagementMode, RuntimeProfileConfig,
@@ -215,6 +216,10 @@ impl RuntimeProfileService {
                     }
                     created.push(profile.profile_id.clone());
                     config.profiles.push(profile);
+                }
+                // The first runtime installed gives a new install its default.
+                if config.default_profile_id.is_none() && !created.is_empty() {
+                    config.default_profile_id = first_supported_profile(&config.profiles);
                 }
                 if !changed {
                     return Ok::<_, PumasError>((created, None));

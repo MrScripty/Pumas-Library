@@ -39,6 +39,8 @@ export interface PythonBridgeOptions {
   rustBinaryPath: string;
   /** Launcher root directory */
   launcherRoot: string;
+  /** Library volume to open by itself, in place of the launcher root's library. */
+  libraryVolume?: string;
   /** Startup cancellation, shutdown RPC and natural-exit grace, including HTTP/core drain (default: 30 seconds). */
   shutdownGraceMs?: number;
   /** Time to observe exit after forced termination (default: 5 seconds). */
@@ -67,6 +69,23 @@ interface RPCResponse {
  * within this long, or startup fails with a typed reason.
  */
 export const BACKEND_READINESS_TIMEOUT_MS = 30_000;
+/**
+ * The same for a backend that opens a library volume by itself: it looks the
+ * whole drive through first, for up to 60 seconds, and waits up to 15 for
+ * another Pumas (`OPEN_LIMIT` and `PATIENCE` in the backend's `alone.rs`).
+ */
+export const LIBRARY_VOLUME_READINESS_TIMEOUT_MS = BACKEND_READINESS_TIMEOUT_MS + 90_000;
+export const SHUTDOWN_GRACE_MS = 30_000;
+export const SHUTDOWN_FORCE_WAIT_MS = 5_000;
+/**
+ * How long a start takes at most until it is ready or has failed. One with a
+ * library volume may stop, and start again with the selected library.
+ */
+export function startupLimitMs(libraryVolume: string | null): number {
+  return libraryVolume === null ? BACKEND_READINESS_TIMEOUT_MS
+    : LIBRARY_VOLUME_READINESS_TIMEOUT_MS + SHUTDOWN_GRACE_MS + SHUTDOWN_FORCE_WAIT_MS
+      + BACKEND_READINESS_TIMEOUT_MS;
+}
 /** Health checks run this long after the previous one settles. */
 export const HEALTH_CHECK_INTERVAL_MS = 30_000;
 /**
@@ -77,13 +96,27 @@ export const HEALTH_CHECK_INTERVAL_MS = 30_000;
  */
 export const HEALTH_FAILURES_BEFORE_RESTART = 3;
 
-export function rpcRequestTimeoutMs(method: string): number {
+export function rpcRequestTimeoutMs(method: string): number | null {
+  // A model may take as long to load as it needs. The backend follows the load
+  // and ends it when its server falls silent, so no time is too long here; when
+  // the backend goes, its socket closes.
+  if (method === 'serve_model') return null;
+  // It can stop a load, which waits until the server let go of the model. The
+  // backend bounds each step.
+  if (method === 'unserve_model') return null;
   // Managed Python may need a uv bootstrap, interpreter install, index scan,
   // and several wheel previews before the RPC returns any bytes. Allow these
   // operations 15 minutes while keeping a finite HTTP socket deadline.
   if (method === 'get_torch_runtime_options'
     || method === 'preview_torch_runtime') return 900_000;
-  if (method === 'trial_torch_runtime') return 90_000;
+  // These may first check that a selected Torch still imports. The backend
+  // follows that import and gives up when it stops moving, so on a busy
+  // computer it can be long; this deadline only bounds an abandoned call.
+  if (method === 'trial_torch_runtime'
+    || method === 'switch_version'
+    || method === 'set_default_version'
+    || method === 'remove_version'
+    || method === 'launch_runtime_profile') return 900_000;
   // A typed model operation runs as long as its generation or transcription
   // does; the backend ends it when this socket closes, so the deadline only
   // bounds an abandoned call.
@@ -92,6 +125,26 @@ export function rpcRequestTimeoutMs(method: string): number {
   // GitHub stops sending, not after a fixed time, so a listing arriving on a
   // slow connection finishes; this deadline only bounds an abandoned call.
   if (method === 'get_available_versions') return 900_000;
+  // Likewise a cloud provider's model list and price page.
+  if (method === 'refresh_remote_catalog') return 900_000;
+  // A backfill answers when every model is done, and fetches the images and
+  // video of each card. The backend limits each model; this deadline only
+  // bounds an abandoned call.
+  if (method === 'backfill_library_companion_files'
+    || method === 'backfill_model_companion_files') return 21_600_000;
+  // The first question starts the installed runtime to read its recipes and
+  // reads the header of every library file, which may be on drives that are
+  // asleep. The backend bounds the runtime; this only bounds an abandoned call.
+  if (method === 'get_model_parts') return 900_000;
+  // A slow drive, and a database that must be copied before it is read: the
+  // backend gives up after five minutes and says why.
+  if (method === 'open_found_library_volume' || method === 'check_library_volume') return 330_000;
+  // The same look first, and then every model of the drive is added.
+  if (method === 'register_library_volume') return 900_000;
+  // It may wait for other work on the library, then read what a stopped move
+  // copied back, and save and delete one model after the other. The reply says
+  // where everything is; this deadline only bounds an abandoned call.
+  if (method === 'forget_library_volume') return 900_000;
   return 60_000;
 }
 
@@ -101,6 +154,7 @@ export type RuntimeProfileUpdateListener = (payload: unknown) => void;
 export type ServingStatusUpdateListener = (payload: unknown) => void;
 export type StatusTelemetryUpdateListener = (payload: unknown) => void;
 export type ConnectorUpdateListener = (payload: unknown) => void;
+export type RemoteProviderUpdateListener = (payload: unknown) => void;
 export type StreamErrorListener = (message: string) => void;
 
 export interface ParsedSseChunk {
@@ -186,6 +240,13 @@ export function parseConnectorUpdateSseChunk(
   chunk: string
 ): ParsedSseChunk {
   return parseNamedSseChunk(previousBuffer, chunk, 'connector-update', 'connector');
+}
+
+export function parseRemoteProviderUpdateSseChunk(
+  previousBuffer: string,
+  chunk: string
+): ParsedSseChunk {
+  return parseNamedSseChunk(previousBuffer, chunk, 'remote-provider-update', 'remote-provider');
 }
 
 interface NamedSseStreamSpec {
@@ -417,7 +478,8 @@ export class BackendReadyReader {
 }
 
 export class PythonBridge {
-  private options: Required<Omit<PythonBridgeOptions, 'timerController' | 'onReady' | 'onExit'>>;
+  private options: Required<Omit<PythonBridgeOptions, 'timerController' | 'onReady' | 'onExit' | 'libraryVolume'>>
+    & Pick<PythonBridgeOptions, 'libraryVolume'>;
   private timerController: PythonBridgeTimerController;
   private readonly lifecycleObserver: Pick<PythonBridgeOptions, 'onReady' | 'onExit'>;
   private process: ChildProcess | null = null;
@@ -448,6 +510,7 @@ export class PythonBridge {
   private servingStatusUpdateStream: NamedSseStreamOwner;
   private statusTelemetryUpdateStream: NamedSseStreamOwner;
   private connectorUpdateStream: NamedSseStreamOwner;
+  private remoteProviderUpdateStream: NamedSseStreamOwner;
 
   constructor(options: PythonBridgeOptions) {
     const { timerController, onReady, onExit, ...runtimeOptions } = options;
@@ -455,8 +518,8 @@ export class PythonBridge {
     this.options = {
       autoRestart: true,
       maxRestarts: 3,
-      shutdownGraceMs: 30_000,
-      shutdownForceWaitMs: 5_000,
+      shutdownGraceMs: SHUTDOWN_GRACE_MS,
+      shutdownForceWaitMs: SHUTDOWN_FORCE_WAIT_MS,
       ...runtimeOptions,
     };
     for (const duration of [this.options.shutdownGraceMs, this.options.shutdownForceWaitMs]) {
@@ -514,6 +577,14 @@ export class PythonBridge {
       warningLabel: 'connector',
       supportsCursor: false,
     }, this.timerController, streamRuntime);
+    // Cloud providers (ADR 0018): each event is every provider's state.
+    this.remoteProviderUpdateStream = new NamedSseStreamOwner({
+      label: 'Cloud provider update',
+      path: '/events/remote-provider-updates',
+      expectedEventName: 'remote-provider-update',
+      warningLabel: 'remote-provider',
+      supportsCursor: false,
+    }, this.timerController, streamRuntime);
 
     log.info(`Backend bridge initialized: ${this.options.rustBinaryPath}`);
   }
@@ -529,6 +600,7 @@ export class PythonBridge {
         // process can take a port Electron chose and released (ELE-06).
         '--port', String(this.options.port || 0),
         '--launcher-root', this.options.launcherRoot,
+        ...(this.options.libraryVolume ? ['--library-volume', this.options.libraryVolume] : []),
         // stdin stays piped and is never written: when Electron dies the pipe
         // closes and the backend drains instead of orphaning (ELE-08).
         '--exit-on-stdin-eof',
@@ -542,6 +614,22 @@ export class PythonBridge {
         [LAUNCH_NONCE_ENV]: launchNonce,
       },
     };
+  }
+
+  /** The library volume a start opens by itself, or null. */
+  getLibraryVolume(): string | null {
+    return this.options.libraryVolume ?? null;
+  }
+
+  /** From the next start on, open the launcher root's own library. */
+  openOwnLibrary(): void {
+    this.options.libraryVolume = undefined;
+    // A backend stuck on a drive that hangs was told to end, and does so once
+    // the drive answers. It never came to the launcher root's library.
+    if (this.stopOperation?.settled && this.process && this.process === this.stopOperation.child) {
+      log.warn('The backend that opened a library volume has not ended yet');
+      this.process = null;
+    }
   }
 
   /**
@@ -711,14 +799,17 @@ export class PythonBridge {
   private async waitForReady(
     closedBeforeReady: Promise<never>,
     announced: Promise<number>,
-    timeout: number = BACKEND_READINESS_TIMEOUT_MS,
   ): Promise<void> {
+    const volume = this.options.libraryVolume !== undefined;
+    const timeout = volume ? LIBRARY_VOLUME_READINESS_TIMEOUT_MS : BACKEND_READINESS_TIMEOUT_MS;
     const startTime = Date.now();
     // The user sees this reason on the recovery screen, so it says what
     // happened rather than guessing at a cause.
     const notReady = () => new BackendStartupError(
       'backend-unavailable',
-      `The library backend did not finish starting within ${Math.round(timeout / 1000)} seconds.`
+      volume
+        ? `The drive did not answer within ${Math.round(timeout / 1000)} seconds.`
+        : `The library backend did not finish starting within ${Math.round(timeout / 1000)} seconds.`
     );
     // One deadline bounds the whole startup, a hung health request included,
     // so main can order its presentation watchdog after it.
@@ -902,6 +993,7 @@ export class PythonBridge {
       this.stopServingStatusUpdateStream();
       this.stopStatusTelemetryUpdateStream();
       this.stopConnectorUpdateStream();
+      this.stopRemoteProviderUpdateStream();
       for (const cancel of [...this.pendingRpcCalls]) cancel();
       if (!child && !starting) return;
 
@@ -1068,6 +1160,17 @@ export class PythonBridge {
     this.connectorUpdateStream.stop();
   }
 
+  startRemoteProviderUpdateStream(
+    listener: RemoteProviderUpdateListener,
+    errorListener?: StreamErrorListener
+  ): void {
+    this.remoteProviderUpdateStream.start(listener, errorListener);
+  }
+
+  stopRemoteProviderUpdateStream(): void {
+    this.remoteProviderUpdateStream.stop();
+  }
+
   private resumeListeningUpdateStreams(): void {
     this.modelLibraryUpdateStream.resumeIfListening();
     this.modelDownloadUpdateStream.resumeIfListening();
@@ -1075,6 +1178,7 @@ export class PythonBridge {
     this.servingStatusUpdateStream.resumeIfListening();
     this.statusTelemetryUpdateStream.resumeIfListening();
     this.connectorUpdateStream.resumeIfListening();
+    this.remoteProviderUpdateStream.resumeIfListening();
   }
 
   private closeAllUpdateStreams(): void {
@@ -1084,6 +1188,7 @@ export class PythonBridge {
     this.servingStatusUpdateStream.close();
     this.statusTelemetryUpdateStream.close();
     this.connectorUpdateStream.close();
+    this.remoteProviderUpdateStream.close();
   }
 
   private clearAllUpdateStreamReconnectTimers(): void {
@@ -1093,6 +1198,7 @@ export class PythonBridge {
     this.servingStatusUpdateStream.clearReconnectTimer();
     this.statusTelemetryUpdateStream.clearReconnectTimer();
     this.connectorUpdateStream.clearReconnectTimer();
+    this.remoteProviderUpdateStream.clearReconnectTimer();
   }
 
   private clearHealthCheckTimer(): void {
@@ -1196,7 +1302,7 @@ export class PythonBridge {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(requestBody),
         },
-        timeout: requestTimeoutMs,
+        ...(requestTimeoutMs === null ? {} : { timeout: requestTimeoutMs }),
         ...(sourceCall ? { agent: new http.Agent({ proxyEnv: {}, keepAlive: false }) } : {}),
       };
 
@@ -1274,11 +1380,13 @@ export class PythonBridge {
         req.destroy();
       };
       this.pendingRpcCalls.add(cancelPending);
-      deadline = this.timerController.setTimeout(() => {
-        if (settled) return;
-        finish(new Error('RPC request timeout'));
-        req.destroy();
-      }, requestTimeoutMs);
+      if (requestTimeoutMs !== null) {
+        deadline = this.timerController.setTimeout(() => {
+          if (settled) return;
+          finish(new Error('RPC request timeout'));
+          req.destroy();
+        }, requestTimeoutMs);
+      }
 
       try {
         req.write(requestBody);

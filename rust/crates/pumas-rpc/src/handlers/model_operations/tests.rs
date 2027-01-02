@@ -1,4 +1,5 @@
 use super::*;
+use crate::access::Caller;
 use axum::{
     body::Body,
     routing::{get, post},
@@ -44,6 +45,7 @@ async fn typed_stream(bytes: Vec<u8>) -> String {
         "llama-cpu",
         RuntimeProviderId::LlamaCpp,
         None,
+        Caller::owner(),
     );
     String::from_utf8(
         to_bytes(response.into_body(), MAX_BYTES)
@@ -250,6 +252,7 @@ async fn basalt_stream_publishes_answer_text_without_private_reasoning() {
         "inkling",
         RuntimeProviderId::Basalt,
         None,
+        Caller::owner(),
     );
     let bytes = to_bytes(response.into_body(), MAX_BYTES).await.unwrap();
     let output = std::str::from_utf8(&bytes).unwrap();
@@ -292,6 +295,7 @@ async fn stream_event_limit_and_truncated_transport_are_failures() {
                 "cpu",
                 RuntimeProviderId::LlamaCpp,
                 None,
+                Caller::owner(),
             )
             .into_body(),
             MAX_BYTES,
@@ -330,6 +334,7 @@ async fn stream_progresses_without_eof_and_holds_original_body_until_completion_
         "cpu",
         RuntimeProviderId::LlamaCpp,
         None,
+        Caller::owner(),
     )
     .into_body()
     .into_data_stream();
@@ -379,6 +384,7 @@ async fn projection_fault_immediately_drops_provider_and_body_disposal_closes_si
             "cpu",
             RuntimeProviderId::LlamaCpp,
             None,
+            Caller::owner(),
         )
         .into_body()
         .into_data_stream();
@@ -440,18 +446,30 @@ async fn record_with(
     alias: &str,
     parsers: pumas_library::models::ServedOutputParsers,
 ) {
-    let mut config = RuntimeProfileConfig::default_ollama();
-    config.profile_id = RuntimeProfileId::parse(profile).unwrap();
-    config.provider = RuntimeProviderId::LlamaCpp;
-    config.provider_mode = RuntimeProviderMode::LlamaCppDedicated;
+    record_model(state, endpoint, profile, alias, "models/llama", parsers).await
+}
+
+async fn record_model(
+    state: &AppState,
+    endpoint: &str,
+    profile: &str,
+    alias: &str,
+    model_id: &str,
+    parsers: pumas_library::models::ServedOutputParsers,
+) {
+    let mut config = RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse(profile).unwrap(),
+        RuntimeProviderId::LlamaCpp,
+        RuntimeProviderMode::LlamaCppDedicated,
+        "llama.cpp",
+    );
     config.management_mode = RuntimeManagementMode::External;
     config.endpoint_url = Some(RuntimeEndpointUrl::parse(endpoint).unwrap());
-    config.port = None;
     state.api.upsert_runtime_profile(config).await.unwrap();
     state
         .api
         .record_served_model(ServedModelStatus {
-            model_id: "models/llama".into(),
+            model_id: model_id.into(),
             model_alias: Some(alias.into()),
             provider: RuntimeProviderId::LlamaCpp,
             profile_id: RuntimeProfileId::parse(profile).unwrap(),
@@ -472,9 +490,10 @@ async fn record_with(
         .await
         .unwrap();
 }
-pub(super) async fn operation(state: Arc<AppState>, value: Value) -> Response {
+pub(in crate::handlers) async fn operation(state: Arc<AppState>, value: Value) -> Response {
     handle_model_operations(
         State(state),
+        crate::access::Caller::owner(),
         None,
         Ok(Bytes::from(serde_json::to_vec(&value).unwrap())),
     )
@@ -512,6 +531,10 @@ pub(super) async fn public_server(
     let app = Router::new()
         .route("/v1/capabilities", get(handle_capabilities))
         .route("/v1/model-operations", post(handle_model_operations))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ))
         .with_state(state);
     (
         address,
@@ -531,6 +554,7 @@ async fn capabilities_are_selected_semantic_truthful_and_audio_fails_before_wire
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: None,
@@ -563,7 +587,7 @@ async fn capabilities_are_selected_semantic_truthful_and_audio_fails_before_wire
     assert_eq!(error["error"]["code"], "capability_unavailable");
     assert_eq!(error["error"]["outcome"], "not_admitted");
     assert_eq!(error["request_id"], "request-17");
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 #[tokio::test]
 async fn capabilities_and_served_models_report_the_servings_output_parsers() {
@@ -577,6 +601,7 @@ async fn capabilities_and_served_models_report_the_servings_output_parsers() {
         json_body(
             handle_capabilities(
                 State(state),
+                crate::access::Caller::owner(),
                 Ok(Query(CapabilityQuery {
                     model: "llama".into(),
                     profile: None,
@@ -619,7 +644,9 @@ async fn capabilities_and_served_models_report_the_servings_output_parsers() {
         caps["reasoning"],
         json!({"state": "unavailable", "reason": "no_matching_rule", "detail": unavailable})
     );
-    let served = json_body(handle_served_models(State(state.clone())).await).await;
+    let served =
+        json_body(handle_served_models(State(state.clone()), crate::access::Caller::owner()).await)
+            .await;
     assert_eq!(served["models"][0]["tool_calls"], caps["tool_calls"]);
     assert_eq!(served["models"][0]["reasoning"], caps["reasoning"]);
 }
@@ -658,7 +685,7 @@ async fn audio_output_semantics_are_validated_before_runtime_admission() {
         let body = json_body(response).await;
         assert_eq!(body["error"]["outcome"], "not_admitted");
     }
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 /// A Torch sidecar stub serving one ready Cohere slot. Each transcription
@@ -722,14 +749,13 @@ pub(super) async fn torch_audio_state(
     let root = TempDir::new().unwrap();
     let state = Arc::new(crate::handlers::test_support::build_test_app_state(root.path()).await);
     let profile = RuntimeProfileId::parse("torch-audio").unwrap();
-    let mut config = RuntimeProfileConfig::default_ollama();
-    config.profile_id = profile.clone();
-    config.provider = RuntimeProviderId::Torch;
-    config.provider_mode = RuntimeProviderMode::TorchServe;
     // Managed and never launched: the served model's endpoint is the stub.
-    config.management_mode = RuntimeManagementMode::Managed;
-    config.endpoint_url = None;
-    config.port = None;
+    let config = RuntimeProfileConfig::managed(
+        profile.clone(),
+        RuntimeProviderId::Torch,
+        RuntimeProviderMode::TorchServe,
+        "Torch",
+    );
     state.api.upsert_runtime_profile(config).await.unwrap();
     let model_root = state.api.model_library().library_root().join(SPEECH_MODEL);
     std::fs::create_dir_all(&model_root).unwrap();
@@ -803,6 +829,7 @@ async fn audio_capability(state: Arc<AppState>) -> Value {
     let caps = json_body(
         handle_capabilities(
             State(state),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "speech".into(),
                 profile: None,
@@ -964,6 +991,7 @@ async fn unknown_task_fails_closed_and_exact_profile_resolves_ambiguity() {
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: None,
@@ -980,6 +1008,7 @@ async fn unknown_task_fails_closed_and_exact_profile_resolves_ambiguity() {
     record(&state, "http://127.0.0.1:12346", "llama-second", "llama").await;
     let response = handle_capabilities(
         State(state.clone()),
+        crate::access::Caller::owner(),
         Ok(Query(CapabilityQuery {
             model: "llama".into(),
             profile: None,
@@ -990,6 +1019,7 @@ async fn unknown_task_fails_closed_and_exact_profile_resolves_ambiguity() {
     let caps = json_body(
         handle_capabilities(
             State(state),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: Some("llama-second".into()),
@@ -1021,6 +1051,7 @@ async fn a_model_its_router_cannot_route_is_refused_with_the_router_reason() {
         "the llama.cpp router's model state is uncertain; stop and restart its runtime profile";
     let response = handle_capabilities(
         State(state.clone()),
+        crate::access::Caller::owner(),
         Ok(Query(CapabilityQuery {
             model: "llama".into(),
             profile: None,
@@ -1056,9 +1087,12 @@ async fn the_model_list_keeps_a_busy_runtimes_capabilities() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text->text")).await;
-    let response = crate::handlers::openai_gateway::handle_openai_models(State(state))
-        .await
-        .into_response();
+    let response = crate::handlers::openai_gateway::handle_openai_models(
+        State(state),
+        crate::access::Caller::owner(),
+    )
+    .await
+    .into_response();
     let body = json_body(response).await;
     assert_eq!(body["data"][0]["id"], "llama", "{body}");
     assert_eq!(body["data"][0]["capabilities"], json!(["chat"]), "{body}");
@@ -1071,7 +1105,7 @@ async fn finite_http_operation_correlates_projects_and_never_sends_request_id_or
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let request = backend_request(&mut socket).await;
         assert!(request.starts_with("POST /v1/chat/completions "));
         assert!(request.contains("\"model\":\"models/llama\""));
@@ -1096,7 +1130,7 @@ async fn finite_http_operation_correlates_projects_and_never_sends_request_id_or
     );
     assert!(value.get("provider_private").is_none());
     let listener = backend.await.unwrap();
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
     state.shutdown_request.request();
     owner.await.unwrap().unwrap();
 }
@@ -1110,11 +1144,11 @@ async fn provider_failure_is_unknown_but_capacity_rejection_is_not_admitted_with
             let response = operation(state.clone(), request_value()).await;
             let value = json_body(response).await;
             assert_eq!(value["error"]["outcome"], "not_admitted");
-            assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+            assert!(pumas_library::test_http::nobody_connected(&listener).await);
         })
         .await;
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         backend_request(&mut socket).await;
         socket
             .write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n")
@@ -1126,7 +1160,7 @@ async fn provider_failure_is_unknown_but_capacity_rejection_is_not_admitted_with
     assert_eq!(error["error"]["outcome"], "unknown");
     assert_eq!(error["error"]["code"], "provider_failure");
     let listener = backend.await.unwrap();
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 #[tokio::test]
 async fn public_typed_stream_delivers_delta_before_eof_and_disposal_closes_provider() {
@@ -1135,7 +1169,7 @@ async fn public_typed_stream_delivers_delta_before_eof_and_disposal_closes_provi
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     let (released, release) = oneshot::channel();
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         backend_request(&mut socket).await;
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
         let chunk = delta("live");
@@ -1193,7 +1227,7 @@ async fn public_loss_before_headers_and_shutdown_close_the_original_provider() {
         let (started, started_rx) = oneshot::channel();
         let (closed, closed_rx) = oneshot::channel();
         let backend = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             backend_request(&mut socket).await;
             started.send(()).unwrap();
             let mut byte = [0];
@@ -1351,6 +1385,7 @@ async fn native_fake_embedding_session_is_available_and_projects_finite_vectors(
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "nomic".into(),
                 profile: None,
@@ -1488,6 +1523,10 @@ async fn body_extractor_limit_returns_the_fixed_typed_not_admitted_error() {
     let (_root, state) = fixture("http://127.0.0.1:12345", None).await;
     let app = Router::new()
         .route("/v1/model-operations", post(handle_model_operations))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(16))
         .with_state(state);
     let response = app
@@ -1527,6 +1566,7 @@ async fn typed_event_bound_includes_added_correlation_and_framing() {
             "cpu",
             RuntimeProviderId::LlamaCpp,
             None,
+            Caller::owner(),
         )
         .into_body(),
         MAX_BYTES,
@@ -1550,7 +1590,8 @@ async fn stop_and_shutdown_gate_buffered_typed_events_and_release_original_permi
             disconnect: None,
             shutdown: signal.clone(),
             session_stop: Some(stopped),
-            _permit: admission.clone().acquire_owned().await.unwrap(),
+            engine: None,
+            _permit: admission.clone().acquire_owned().await.unwrap().into(),
         };
         let cancellation = lifetime.cancellation();
         let drops = Arc::new(AtomicUsize::new(0));
@@ -1578,6 +1619,7 @@ async fn stop_and_shutdown_gate_buffered_typed_events_and_release_original_permi
             "cpu",
             RuntimeProviderId::LlamaCpp,
             Some(cancellation),
+            Caller::owner(),
         )
         .into_body()
         .into_data_stream();
@@ -1677,7 +1719,7 @@ async fn modality_facade_http_selects_declared_chat_and_preserves_typed_projecti
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let request = backend_request(&mut socket).await;
         assert!(request.starts_with("POST /v1/chat/completions "));
         assert!(request.contains("\"content\":\"hello\""));
@@ -1754,7 +1796,7 @@ async fn modality_facade_ambiguity_and_unsupported_pairs_have_no_provider_effect
             .contains("speech_generation: model_task_mismatch"),
         "{error}"
     );
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 #[tokio::test]
@@ -1870,6 +1912,7 @@ fn declared(capability: Capability, available: bool) -> CapabilityDescriptor {
         option_bounds: vec![],
         voices: vec![],
         option_choices: vec![],
+        image_roles: vec![],
     }
 }
 #[test]
@@ -1991,7 +2034,7 @@ async fn modality_facade_closed_shapes_and_legacy_discriminator_reject_without_e
     value["capability"] = json!("not_a_capability");
     let response = operation(state.clone(), value).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 #[tokio::test]
@@ -2040,10 +2083,16 @@ async fn modality_facade_and_legacy_reject_raw_duplicate_fields_before_provider_
                 duplicated, raw,
                 "test must introduce {contract} duplicate {field}"
             );
-            let response = tokio::select! {
-                response = handle_model_operations(State(state.clone()), None, Ok(Bytes::from(duplicated))) => response,
-                connection = listener.accept() => panic!("{contract} duplicate {field} reached provider: {connection:?}"),
-            };
+            let response = pumas_library::test_http::without_connecting(
+                &listener,
+                handle_model_operations(
+                    State(state.clone()),
+                    crate::access::Caller::owner(),
+                    None,
+                    Ok(Bytes::from(duplicated)),
+                ),
+            )
+            .await;
             assert_eq!(
                 response.status(),
                 StatusCode::BAD_REQUEST,
@@ -2058,16 +2107,22 @@ async fn modality_facade_and_legacy_reject_raw_duplicate_fields_before_provider_
         "\"capability\":\"chat_generation\"",
         "\"capability\":\"chat_generation\",\"capability\":\"chat_generation\"",
     );
-    let response = tokio::select! {
-        response = handle_model_operations(State(state), None, Ok(Bytes::from(raw))) => response,
-        connection = listener.accept() => panic!("duplicate capability reached provider: {connection:?}"),
-    };
+    let response = pumas_library::test_http::without_connecting(
+        &listener,
+        handle_model_operations(
+            State(state),
+            crate::access::Caller::owner(),
+            None,
+            Ok(Bytes::from(raw)),
+        ),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(response).await["error"]["outcome"],
         "not_admitted"
     );
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 async fn unavailable_streaming_descriptor_http_case(task: Option<&str>, reason: &str) {
@@ -2158,7 +2213,7 @@ async fn unavailable_streaming_descriptor_http_case(task: Option<&str>, reason: 
     let response: Value = response.json().await.unwrap();
     assert_eq!(response["error"]["code"], "capability_unavailable");
     assert_eq!(response["error"]["outcome"], "not_admitted");
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
     state.shutdown_request.request();
     owner.await.unwrap().unwrap();
 }
@@ -2179,7 +2234,12 @@ async fn unavailable_streaming_preserves_nontext_refusal_and_available_text_ambi
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
-    let served = selected(&state, "llama", None).await.unwrap();
+    let Selected::Local(served) = named(&state, &Caller::owner(), "llama", None, None)
+        .await
+        .unwrap()
+    else {
+        panic!("it is served here")
+    };
     let declarations = descriptors(&state, &served).await;
     for capability in [Capability::ChatGeneration, Capability::TextGeneration] {
         let descriptor = declarations
@@ -2227,7 +2287,7 @@ async fn unavailable_streaming_preserves_nontext_refusal_and_available_text_ambi
         json_body(response).await["error"]["code"],
         "unsupported_modality"
     );
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 #[tokio::test]
@@ -2251,6 +2311,7 @@ async fn rejections_explain_the_problem_and_echo_a_readable_request_id() {
     // Invalid JSON still returns a reason, with a null request_id.
     let response = handle_model_operations(
         State(state.clone()),
+        crate::access::Caller::owner(),
         None,
         Ok(Bytes::from_static(b"{\"request_id\":")),
     )
@@ -2289,7 +2350,7 @@ async fn rejections_explain_the_problem_and_echo_a_readable_request_id() {
             .contains("audio_transcription: model_task_mismatch"),
         "{body}"
     );
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
 }
 
 #[tokio::test]
@@ -2298,7 +2359,7 @@ async fn provider_failure_reason_reaches_the_caller() {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         backend_request(&mut socket).await;
         let body = br#"{"error":{"code":400,"message":"input is too large to process. increase the physical batch size","type":"invalid_request_error"}}"#;
         socket
@@ -2334,7 +2395,7 @@ async fn one_grammar_accepts_requests_with_and_without_capability() {
     let backend = tokio::spawn(async move {
         let mut seen = Vec::new();
         for _ in 0..2 {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = backend_request(&mut socket).await;
             let body = request.split("\r\n\r\n").nth(1).unwrap().to_owned();
             seen.push(serde_json::from_str::<Value>(&body).unwrap());
@@ -2373,7 +2434,9 @@ async fn served_models_lists_each_alias_profile_pair_once_with_capabilities() {
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     // The same alias on a second profile must be listed separately and flagged.
     record(&state, &endpoint, "llama-gpu", "llama").await;
-    let body = json_body(handle_served_models(State(state.clone())).await).await;
+    let body =
+        json_body(handle_served_models(State(state.clone()), crate::access::Caller::owner()).await)
+            .await;
     assert_eq!(body["supported_contract_versions"], json!([1]));
     let models = body["models"].as_array().unwrap();
     let pairs: Vec<_> = models
@@ -2417,7 +2480,42 @@ async fn served_models_lists_each_alias_profile_pair_once_with_capabilities() {
         .map(|b| b["option"].as_str().unwrap())
         .collect();
     assert_eq!(options, vec!["dimensions"]);
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
+}
+
+#[tokio::test]
+async fn a_name_shared_with_a_model_the_caller_may_not_use_still_needs_its_profile() {
+    use pumas_library::access::{GrantRequest, ModelRef, ModelSelector, Principal};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
+    record_model(
+        &state,
+        &endpoint,
+        "llama-other",
+        "llama",
+        "models/other",
+        Default::default(),
+    )
+    .await;
+    let policy = state.api.access_policy().unwrap();
+    policy.set_plugin("sharer", None).unwrap();
+    let model = ModelRef::local("models/llama").unwrap();
+    policy
+        .set_grant(
+            GrantRequest::new(
+                Principal::plugin("sharer").unwrap(),
+                ModelSelector::Model { model },
+            )
+            .with_alias("llama"),
+        )
+        .unwrap();
+    let caller = crate::access::Caller::connector("sharer");
+    let body = json_body(handle_served_models(State(state), caller).await).await;
+    let models = body["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1, "{body}");
+    assert_eq!(models[0]["model_id"], "models/llama");
+    assert_eq!(models[0]["profile_required"], true);
 }
 
 #[tokio::test]
@@ -2427,7 +2525,7 @@ async fn openai_model_list_has_unique_ids_with_their_profiles() {
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     record(&state, &endpoint, "llama-gpu", "llama").await;
     let body = json_body(
-        openai_gateway::handle_openai_models(State(state))
+        openai_gateway::handle_openai_models(State(state), crate::access::Caller::owner())
             .await
             .into_response(),
     )
@@ -2735,6 +2833,7 @@ async fn decision_models_answer_typed_questions_and_only_advertise_decision() {
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: None,
@@ -2845,6 +2944,7 @@ async fn rerankers_score_documents_and_only_advertise_rerank() {
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: None,

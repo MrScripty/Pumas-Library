@@ -11,12 +11,14 @@ fn spec_for(
     let registry = ProviderRegistry::builtin();
     registry.get(provider)?;
     let mut config = RuntimeProfilesConfigFile::default_seed();
-    let profile = &mut config.profiles[0];
-    profile.provider = provider;
-    profile.provider_mode = mode;
-    profile.endpoint_url = None;
-    profile.port = None;
+    let mut profile = RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("slots").unwrap(),
+        provider,
+        mode,
+        "Slots",
+    );
     profile.scheduler.parallel_requests = slots;
+    config.profiles.push(profile);
     let specs =
         derive_managed_profile_launch_specs(Path::new("/fixture"), &config, &registry).unwrap();
     specs.into_iter().next()
@@ -27,36 +29,6 @@ fn after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
         .position(|arg| arg == flag)
         .and_then(|index| args.get(index + 1))
         .map(String::as_str)
-}
-
-#[test]
-fn ollama_gets_its_slots_through_the_environment() {
-    let spec = spec_for(
-        RuntimeProviderId::Ollama,
-        RuntimeProviderMode::OllamaServe,
-        None,
-    )
-    .unwrap();
-    // Unset, nothing is written: Ollama keeps its own default, or inherits
-    // Pumas' own OLLAMA_NUM_PARALLEL, and status reports that count.
-    assert_eq!(spec.env_vars.get(OLLAMA_NUM_PARALLEL_ENV), None);
-    assert_eq!(
-        spec.parallel_requests,
-        Some(inherited_ollama_slots().unwrap_or(1))
-    );
-    let spec = spec_for(
-        RuntimeProviderId::Ollama,
-        RuntimeProviderMode::OllamaServe,
-        Some(3),
-    )
-    .unwrap();
-    assert_eq!(
-        spec.env_vars
-            .get(OLLAMA_NUM_PARALLEL_ENV)
-            .map(String::as_str),
-        Some("3")
-    );
-    assert!(!spec.extra_args.contains(&"--parallel".to_string()));
 }
 
 #[test]
@@ -136,26 +108,4 @@ fn torch_launches_carry_no_slots() {
     .unwrap();
     assert_eq!(spec.parallel_requests, None);
     assert!(!spec.extra_args.contains(&"--parallel".to_string()));
-}
-
-#[test]
-fn ollama_inherits_pumas_own_setting_only_when_the_preset_sets_none() {
-    let mut profile = RuntimeProfilesConfigFile::default_seed().profiles[0].clone();
-    profile.provider = RuntimeProviderId::Ollama;
-    profile.provider_mode = RuntimeProviderMode::OllamaServe;
-    let ollama =
-        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::OllamaServe);
-    assert_eq!(
-        launched_parallel_requests_with(&profile, ollama, None),
-        Some(1)
-    );
-    assert_eq!(
-        launched_parallel_requests_with(&profile, ollama, Some(6)),
-        Some(6)
-    );
-    profile.scheduler.parallel_requests = Some(2);
-    assert_eq!(
-        launched_parallel_requests_with(&profile, ollama, Some(6)),
-        Some(2)
-    );
 }

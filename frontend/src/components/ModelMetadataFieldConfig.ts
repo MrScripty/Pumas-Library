@@ -41,7 +41,7 @@ export type MetadataSource =
   | 'inference'
   | 'execution'
   | 'runtime'
-  | 'notes';
+  | 'parts' | 'notes';
 
 export const PARAM_TYPE_OPTIONS: {
   value: InferenceParamSchema['param_type'];

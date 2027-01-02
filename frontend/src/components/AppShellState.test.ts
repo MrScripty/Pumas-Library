@@ -17,11 +17,10 @@ function createStatus(overrides: Partial<StatusResponse> = {}): StatusResponse {
 
 describe('AppShellState', () => {
   it('projects only supported process flags', () => {
-    expect(getAppRunningState(createStatus({ ollama_running: true }))).toEqual({
-      ollamaRunning: true,
-      torchRunning: false,
+    expect(getAppRunningState(createStatus({ torch_running: true }))).toEqual({
+      torchRunning: true,
     });
-    expect(getAppRunningState(null)).toEqual({ ollamaRunning: false, torchRunning: false });
+    expect(getAppRunningState(null)).toEqual({ torchRunning: false });
   });
 
   it('reads the latest launcher version when an update check reported one', () => {

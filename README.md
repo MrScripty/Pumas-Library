@@ -8,7 +8,7 @@ Pumas Library combines a reusable Rust backend with an optional desktop app. Sea
 
 ## Run the desktop app
 
-Use Node.js 24.15.0, Rust 1.92.0 and Corepack, plus CMake and your platform's C/C++ build tools for native dependencies. The workspace pins pnpm in [package.json](package.json). From a checkout:
+Use Node.js 24.15.0, Rust 1.99.1 and Corepack, plus CMake and your platform's C/C++ build tools for native dependencies. The workspace pins pnpm in [package.json](package.json). From a checkout:
 
 ```bash
 git clone https://github.com/MrScripty/Pumas-Library.git
@@ -28,7 +28,7 @@ For an NVIDIA Blackwell GPU on Linux or Windows, see [Managed Basalt setup](docs
 
 ## Run just the backend
 
-Use Rust 1.92.0, CMake and your platform's C/C++ build tools. No Node, frontend assets or Electron are needed:
+Use Rust 1.99.1, CMake and your platform's C/C++ build tools. No Node, frontend assets or Electron are needed:
 
 ```bash
 cargo build --manifest-path rust/Cargo.toml -p pumas-rpc --release

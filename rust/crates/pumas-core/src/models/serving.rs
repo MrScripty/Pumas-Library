@@ -252,6 +252,11 @@ pub struct UnserveModelRequest {
     pub profile_id: Option<RuntimeProfileId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_alias: Option<String>,
+    /// End the responses that run on the model instead of waiting for them, and
+    /// its runtime process if that does not let go of the model. Also hurries an
+    /// unload that waits already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -466,6 +471,64 @@ pub struct ServingStatusSnapshot {
     #[serde(default)]
     pub router_profiles: Vec<RouterProfileSyncStatus>,
     pub last_errors: Vec<ModelServeError>,
+    /// The starts Pumas is busy with now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loads: Vec<LoadInProgress>,
+    /// The unloads Pumas is busy with now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unloads: Vec<UnloadInProgress>,
+    /// Loaded models that the owner wanted to unload, and that stayed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_unloads: Vec<FailedUnload>,
+}
+
+/// A model start Pumas is busy with. It can take as long as the runtime says
+/// that it goes on, so its age is shown and its owner can end it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub struct LoadInProgress {
+    pub model_id: String,
+    pub profile_id: RuntimeProfileId,
+    /// RFC 3339.
+    pub started_at: String,
+    /// `unserve_model` ends it. A load that cannot be stopped has a time limit.
+    pub can_be_stopped: bool,
+}
+
+/// An unload Pumas is busy with. The model takes no new requests, and those that
+/// run on it finish first, unless the owner forces the unload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub struct UnloadInProgress {
+    pub model_id: String,
+    pub profile_id: RuntimeProfileId,
+    /// RFC 3339.
+    pub started_at: String,
+    /// The responses it waits for.
+    pub waits_for: u32,
+    /// The other models in the same runtime process. They end too if the
+    /// process has to be ended because it does not react to a forced unload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_stops: Vec<String>,
+    /// The owner does not wait for its responses.
+    pub forced: bool,
+}
+
+/// The owner's last unload of a model that is still loaded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub struct FailedUnload {
+    pub model_id: String,
+    pub profile_id: RuntimeProfileId,
+    /// RFC 3339.
+    pub failed_at: String,
+    pub reason: String,
+    /// A forced unload ends the runtime process, and these models with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub force_also_stops: Vec<String>,
 }
 
 /// Where a served model's request capacity was read.
@@ -514,7 +577,27 @@ impl ServingStatusSnapshot {
             served_models: Vec::new(),
             router_profiles: Vec::new(),
             last_errors: Vec::new(),
+            loads: Vec::new(),
+            unloads: Vec::new(),
+            failed_unloads: Vec::new(),
         }
+    }
+
+    /// The models that the runtime process of this one holds besides it.
+    pub fn others_in_runtime(&self, model_id: &str, profile_id: &RuntimeProfileId) -> Vec<String> {
+        use ServedModelLoadState::{Failed, Unloaded};
+        let rows = self.served_models.iter().filter(|row| {
+            row.profile_id == *profile_id
+                && row.model_id != model_id
+                && match row.load_state {
+                    Unloaded => false,
+                    // What became of the load is not known.
+                    Failed => (row.last_error.as_ref())
+                        .is_some_and(|error| error.code == ModelServeErrorCode::Unknown),
+                    _ => true,
+                }
+        });
+        rows.map(|row| row.model_id.clone()).collect()
     }
 }
 
@@ -646,6 +729,10 @@ pub struct UnserveModelResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub unloaded: bool,
+    /// The runtime did not let go of the model, and Pumas did not end it because
+    /// of these other models in it. The same request with `force` ends them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub force_also_stops: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<ServingStatusSnapshot>,
 }
@@ -696,9 +783,14 @@ mod tests {
             provider: Some(RuntimeProviderId::LlamaCpp),
             profile_id: Some(RuntimeProfileId::parse("llama-router").unwrap()),
             model_alias: Some("local-model".to_string()),
+            force: false,
         };
         let encoded = serde_json::to_value(&request).unwrap();
 
+        // A client from before it can be forced says nothing of that.
+        assert!(encoded.get("force").is_none());
+        let old: UnserveModelRequest = serde_json::from_value(encoded.clone()).unwrap();
+        assert!(!old.force);
         assert_eq!(encoded["model_id"], json!("models/example"));
         assert_eq!(encoded["provider"], json!("llama_cpp"));
         assert_eq!(encoded["profile_id"], json!("llama-router"));
@@ -774,8 +866,8 @@ mod tests {
             "selected profile is not running",
         )
         .for_model("models/example")
-        .for_profile(RuntimeProfileId::parse("ollama-default").unwrap())
-        .for_provider(RuntimeProviderId::Ollama);
+        .for_profile(RuntimeProfileId::parse("llama-cpp-default").unwrap())
+        .for_provider(RuntimeProviderId::LlamaCpp);
 
         let response = ModelServeValidationResponse::from_errors(vec![error.clone()]);
         let encoded = serde_json::to_value(&response).unwrap();
@@ -784,7 +876,10 @@ mod tests {
         assert!(!response.valid);
         assert_eq!(encoded["errors"][0]["severity"], json!("non_critical"));
         assert_eq!(encoded["errors"][0]["code"], json!("profile_stopped"));
-        assert_eq!(encoded["errors"][0]["profile_id"], json!("ollama-default"));
+        assert_eq!(
+            encoded["errors"][0]["profile_id"],
+            json!("llama-cpp-default")
+        );
     }
 
     #[test]

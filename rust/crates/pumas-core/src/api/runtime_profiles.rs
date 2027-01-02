@@ -93,7 +93,8 @@ impl PumasApi {
     /// Reserve one model operation for an exact owned router generation.
     ///
     /// Busy or uncertain sessions reject immediately. Dropping an armed operation
-    /// requires an explicit profile stop/restart before another model mutation.
+    /// requires an explicit profile stop/restart before another model mutation,
+    /// except for a load the router later tells the outcome of.
     pub fn begin_owned_router_model_operation(
         &self,
         profile_id: &RuntimeProfileId,
@@ -106,6 +107,42 @@ impl PumasApi {
             .begin_router_model_operation(profile_id, expected)
     }
 
+    /// The loads on a router that ended with an unknown outcome. Look them up
+    /// before the router is asked, for [`Self::settle_router_load`]. `owned` is
+    /// its process, when Pumas started it.
+    pub fn unknown_router_loads(
+        &self,
+        profile_id: &RuntimeProfileId,
+        owned: Option<&crate::runtime_profiles::OwnedRuntimeProfileObservation>,
+    ) -> Result<crate::serving::UnknownRouterLoads> {
+        self.try_primary()?;
+        let primary = self.primary();
+        let owner = &primary.runtime_profile_service.process_owner;
+        let owned = owned.map(|owned| (&**owner, owned));
+        primary
+            .serving_service
+            .unknown_router_loads(profile_id, owned)
+    }
+
+    /// Take a router back into use after a load with an unknown outcome, for one
+    /// who has since asked this router what state `model_id` is in, and was told.
+    pub fn settle_router_load(
+        &self,
+        profile_id: &RuntimeProfileId,
+        owned: Option<&crate::runtime_profiles::OwnedRuntimeProfileObservation>,
+        unknown: &crate::serving::UnknownRouterLoads,
+        model_id: &str,
+    ) -> Result<()> {
+        self.try_primary()?;
+        let primary = self.primary();
+        let owner = &primary.runtime_profile_service.process_owner;
+        let owned = owned.map(|owned| (&**owner, owned));
+        let told = |model: &str| model == model_id;
+        primary
+            .serving_service
+            .settle_unknown_router_loads(profile_id, owned, unknown, told)
+    }
+
     /// Observe the retained process identity of a managed binary profile.
     pub fn observe_owned_runtime_profile(
         &self,
@@ -116,6 +153,32 @@ impl PumasApi {
             .runtime_profile_service
             .process_owner
             .snapshot(profile_id)
+    }
+
+    /// The process that Pumas runs for a profile, noted by a request before it
+    /// begins; `None` when there is none. `endpoint` is where the model is
+    /// served, when it says so.
+    pub fn owned_runtime_profile_launch(
+        &self,
+        profile_id: &RuntimeProfileId,
+        endpoint: Option<&crate::models::RuntimeEndpointUrl>,
+    ) -> Result<Option<crate::runtime_profiles::OwnedRuntimeLaunch>> {
+        self.try_primary()?
+            .runtime_profile_service
+            .process_owner
+            .current_launch(profile_id, endpoint)
+    }
+
+    /// What became of a launch, for a request that lost its connection to it:
+    /// an engine that ended by itself says how.
+    pub fn owned_runtime_launch_fate(
+        &self,
+        launch: &crate::runtime_profiles::OwnedRuntimeLaunch,
+    ) -> Result<crate::runtime_profiles::OwnedRuntimeFate> {
+        self.try_primary()?
+            .runtime_profile_service
+            .process_owner
+            .fate(launch)
     }
 
     /// Prove that the current admitted child owns its configured loopback listener.
@@ -199,10 +262,15 @@ impl PumasApi {
         profile_id: RuntimeProfileId,
     ) -> Result<RuntimeProfileMutationResponse> {
         self.try_primary()?;
-        self.primary()
-            .runtime_profile_service
-            .delete_profile(profile_id)
-            .await
+        let primary = self.primary();
+        let service = &primary.runtime_profile_service;
+        let deleted = service.delete_profile(profile_id.clone()).await?;
+        if deleted.success {
+            // Nothing is left to say about what ran there.
+            let serving = &primary.serving_service;
+            serving.record_profile_unavailable(&profile_id).await;
+        }
+        Ok(deleted)
     }
 
     pub async fn set_model_runtime_route(
@@ -287,6 +355,21 @@ impl PumasApi {
         self.primary()
             .runtime_profile_service
             .model_route_auto_load(provider, model_id)
+            .await
+    }
+
+    /// The name clients call `model_id` by on `profile_id`, when its route
+    /// sets one.
+    pub async fn model_runtime_route_alias(
+        &self,
+        provider: RuntimeProviderId,
+        model_id: &str,
+        profile_id: &RuntimeProfileId,
+    ) -> Result<Option<String>> {
+        self.try_primary()?;
+        self.primary()
+            .runtime_profile_service
+            .model_route_alias(provider, model_id, profile_id)
             .await
     }
 
@@ -481,15 +564,5 @@ impl PumasApi {
     pub async fn stop_all_managed_runtime_profiles(&self) -> Result<ManagedRuntimeShutdownSummary> {
         self.try_primary()?;
         super::state_runtime_profiles::stop_all_managed_runtime_profiles(self.primary()).await
-    }
-
-    pub async fn refresh_default_ollama_profile_status(&self) -> Result<()> {
-        self.try_primary()?;
-        let is_running = self.is_ollama_running().await;
-        self.primary()
-            .runtime_profile_service
-            .record_default_ollama_status(is_running)
-            .await?;
-        Ok(())
     }
 }

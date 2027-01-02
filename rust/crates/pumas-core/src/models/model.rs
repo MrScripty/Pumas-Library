@@ -741,6 +741,11 @@ pub struct HuggingFaceModel {
     /// than fetched from HuggingFace for this request.
     #[serde(default)]
     pub cached: bool,
+    /// How a cached result was seen. With the user's token it can describe a
+    /// private or gated repository, and it stays after sign-out. Absent for a
+    /// live result and for a record from before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_with: Option<crate::model_library::HfSeenWith>,
 }
 
 /// Exact download details derived from a repository file tree.
@@ -762,7 +767,7 @@ fn default_kind() -> String {
 /// Detect compatible inference engines based on model formats.
 ///
 /// Maps file formats to the inference engines that can load them:
-/// - GGUF: Ollama, llama.cpp
+/// - GGUF: llama.cpp
 /// - SafeTensors: Candle, Diffusers, transformers, vLLM, MLX
 /// - ONNX: ONNX Runtime
 /// - Basalt: Basalt
@@ -775,7 +780,6 @@ pub fn detect_compatible_engines(formats: &[String]) -> Vec<String> {
     for format in formats {
         match format.to_lowercase().as_str() {
             "gguf" => {
-                engines.insert("ollama");
                 engines.insert("llama.cpp");
             }
             "ggml" => {
@@ -816,7 +820,7 @@ pub fn detect_compatible_engines(formats: &[String]) -> Vec<String> {
 ///
 /// Used for sharded safetensors/bin repos where multiple shard files
 /// (e.g. `model-00001-of-00003.safetensors`) should be treated as one entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
@@ -830,7 +834,7 @@ pub struct FileGroup {
 }
 
 /// Download option for a quantization variant or file group.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
@@ -918,6 +922,13 @@ pub struct ModelDownloadProgress {
     /// restart.
     #[serde(default)]
     pub notices: Vec<String>,
+    /// The library volume its files go to. `None` for the main drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_id: Option<String>,
+    /// Why the download waits for that volume. It goes on by itself when the
+    /// volume is back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_for_volume: Option<String>,
 }
 
 impl ModelDownloadProgress {
@@ -1286,6 +1297,8 @@ mod tests {
                     next_retry_delay_seconds: None,
                     error: None,
                     notices: Vec::new(),
+                    volume_id: None,
+                    waiting_for_volume: None,
                 }],
             },
             stale_cursor: false,

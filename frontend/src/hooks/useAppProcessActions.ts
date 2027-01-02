@@ -1,11 +1,6 @@
 import { useCallback } from 'react';
 
 interface UseAppProcessActionsOptions {
-  ollamaRunning: boolean;
-  launchOllama: () => Promise<void>;
-  stopOllama: () => Promise<void>;
-  ollamaLaunchLogPath?: string | null;
-  openOllamaLogPath: (path: string) => Promise<void>;
   torchRunning: boolean;
   launchTorch: () => Promise<void>;
   stopTorch: () => Promise<void>;
@@ -15,11 +10,6 @@ interface UseAppProcessActionsOptions {
 }
 
 export function useAppProcessActions({
-  ollamaRunning,
-  launchOllama,
-  stopOllama,
-  ollamaLaunchLogPath,
-  openOllamaLogPath,
   torchRunning,
   launchTorch,
   stopTorch,
@@ -33,16 +23,6 @@ export function useAppProcessActions({
     }, 1200);
   }, [refetchStatus]);
 
-  const toggleOllama = useCallback(async () => {
-    if (ollamaRunning) {
-      await stopOllama();
-    } else {
-      await launchOllama();
-    }
-    await refetchStatus();
-    scheduleStatusRefresh();
-  }, [launchOllama, ollamaRunning, refetchStatus, scheduleStatusRefresh, stopOllama]);
-
   const toggleTorch = useCallback(async () => {
     if (torchRunning) {
       await stopTorch();
@@ -54,33 +34,22 @@ export function useAppProcessActions({
   }, [launchTorch, refetchStatus, scheduleStatusRefresh, stopTorch, torchRunning]);
 
   const handleLaunchApp = useCallback(async (appId: string) => {
-    if (appId === 'ollama' && !ollamaRunning) {
-      await toggleOllama();
-    } else if (appId === 'torch' && !torchRunning) {
+    if (appId === 'torch' && !torchRunning) {
       await toggleTorch();
     }
-  }, [ollamaRunning, toggleOllama, toggleTorch, torchRunning]);
+  }, [toggleTorch, torchRunning]);
 
   const handleStopApp = useCallback(async (appId: string) => {
-    if (appId === 'ollama' && ollamaRunning) {
-      await toggleOllama();
-    } else if (appId === 'torch' && torchRunning) {
+    if (appId === 'torch' && torchRunning) {
       await toggleTorch();
     }
-  }, [ollamaRunning, toggleOllama, toggleTorch, torchRunning]);
+  }, [toggleTorch, torchRunning]);
 
   const handleOpenLog = useCallback(async (appId: string) => {
-    if (appId === 'ollama' && ollamaLaunchLogPath) {
-      await openOllamaLogPath(ollamaLaunchLogPath);
-    } else if (appId === 'torch' && torchLaunchLogPath) {
+    if (appId === 'torch' && torchLaunchLogPath) {
       await openTorchLogPath(torchLaunchLogPath);
     }
-  }, [
-    ollamaLaunchLogPath,
-    openOllamaLogPath,
-    openTorchLogPath,
-    torchLaunchLogPath,
-  ]);
+  }, [openTorchLogPath, torchLaunchLogPath]);
 
   return {
     handleLaunchApp,

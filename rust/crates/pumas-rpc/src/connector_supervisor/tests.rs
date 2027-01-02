@@ -6,16 +6,21 @@
 
 use super::*;
 use crate::connector_listener::{
-    ConnectorEndpoint, ConnectorListenerDeps, ConnectorServingPath, OwnerActivity,
+    cloud::fake::FakeCloud, CloudSharing, ConnectorEndpoint, ConnectorListenerDeps,
+    ConnectorServingPath, OwnerActivity,
 };
 use crate::contract::{ConnectorModelPick, ConnectorStatus};
 use axum::body::Body;
 use axum::http::Request;
 use axum::response::Response;
 use futures::future::BoxFuture;
+use pumas_library::access::{
+    AccessPolicy, Grant, GrantRequest, ModelRef, ModelSelector, OperationName, Principal,
+};
 use pumas_library::secret_store::{MemorySecrets, SecretKind};
+use pumas_library::usage::{Outcome, UsageFilter, UsageLedger, UsageReportQuery};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -56,6 +61,7 @@ struct FakeHost {
     served: Arc<Mutex<Vec<ServedModelFact>>>,
     changes: broadcast::Sender<()>,
     owner: OwnerActivity,
+    cloud: FakeCloud,
     /// `(model_id, record metadata)`.
     library: Mutex<Vec<(String, serde_json::Value)>>,
     library_changes: broadcast::Sender<()>,
@@ -68,6 +74,7 @@ impl FakeHost {
         Arc::new(Self {
             served: Arc::new(Mutex::new(vec![served("llm/qwen/qwen3-8b")])),
             changes: broadcast::channel(8).0,
+            cloud: FakeCloud::default(),
             library: Mutex::new(vec![
                 (
                     "llm/qwen/qwen3-8b".into(),
@@ -116,6 +123,8 @@ fn served(model_id: &str) -> ServedModelFact {
         served_id: model_id.into(),
         endpoints: [ConnectorEndpoint::Chat].into(),
         slots: Some(4),
+        endpoint: None,
+        is_this_pumas: false,
     }
 }
 
@@ -141,7 +150,11 @@ impl ConnectorHost for FakeHost {
                 served: self.served.clone(),
             }),
             owner_activity: self.owner.clone(),
+            cloud: Arc::new(self.cloud.clone()),
         })
+    }
+    fn cloud(&self) -> Arc<dyn CloudSharing> {
+        Arc::new(self.cloud.clone())
     }
     fn owner_activity(&self) -> OwnerActivity {
         self.owner.clone()
@@ -165,10 +178,12 @@ struct Harness {
     secrets: pumas_library::secret_store::SecretStore,
     memory: Arc<MemorySecrets>,
     host: Arc<FakeHost>,
+    access: AccessPolicy,
+    usage: UsageLedger,
 }
 
 /// Install the fake as if `source_build` had built it.
-fn install_fake(connector_dir: &Path) {
+pub(crate) fn install_fake(connector_dir: &Path) {
     let dir = connector_dir.join("installs").join(COMMIT);
     std::fs::create_dir_all(&dir).unwrap();
     let executable = dir.join("ct-agent");
@@ -209,6 +224,11 @@ mod sha2_digest {
 }
 
 fn start(install: bool) -> Harness {
+    start_with(install, None)
+}
+
+/// [`start`], with `site` in place of the network's download site.
+fn start_with(install: bool, site: Option<url::Url>) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("connectors");
     if install {
@@ -216,7 +236,9 @@ fn start(install: bool) -> Harness {
     }
     let (secrets, memory) = pumas_library::secret_store::SecretStore::in_memory();
     let host = FakeHost::new();
-    let supervisor = supervise(&root, &secrets, &host);
+    let access = open_access(&root, &secrets);
+    let usage = open_usage(&root);
+    let supervisor = supervise(&root, &secrets, &host, &access, &usage, site);
     Harness {
         _dir: dir,
         dir: root.join(CONNECTOR),
@@ -224,25 +246,51 @@ fn start(install: bool) -> Harness {
         secrets,
         memory,
         host,
+        access,
+        usage,
     }
+}
+
+fn policy_file(root: &Path) -> PathBuf {
+    root.join("metadata")
+        .join(pumas_library::access::POLICY_FILE)
+}
+
+fn open_access(root: &Path, secrets: &pumas_library::secret_store::SecretStore) -> AccessPolicy {
+    AccessPolicy::open(&root.join("metadata"), secrets.clone())
+}
+
+fn open_usage(root: &Path) -> UsageLedger {
+    UsageLedger::open(&root.join("usage"))
+}
+
+/// Nothing answers here: no test may reach the real download site.
+fn no_site() -> Option<url::Url> {
+    url::Url::parse("http://127.0.0.1:9/dl/").ok()
 }
 
 fn supervise(
     root: &Path,
     secrets: &pumas_library::secret_store::SecretStore,
     host: &Arc<FakeHost>,
+    access: &AccessPolicy,
+    usage: &UsageLedger,
+    site: Option<url::Url>,
 ) -> ConnectorSupervisor {
     ConnectorSupervisor::start(
         SupervisorConfig {
             connectors_dir: root.to_owned(),
             registry: Arc::new(crate::plugins::registry()),
             secrets: secrets.clone(),
+            access: access.clone(),
+            usage: usage.clone(),
             tools: HostTools {
                 git: None,
                 go: None,
                 path: Default::default(),
             },
             github: None,
+            download_site: site.or_else(no_site),
         },
         host.clone(),
     )
@@ -256,7 +304,16 @@ impl Harness {
             .await
             .expect("the supervisor stops");
         let root = self.dir.parent().unwrap().to_owned();
-        self.supervisor = supervise(&root, &self.secrets, &self.host);
+        self.access = open_access(&root, &self.secrets);
+        self.usage = open_usage(&root);
+        self.supervisor = supervise(
+            &root,
+            &self.secrets,
+            &self.host,
+            &self.access,
+            &self.usage,
+            None,
+        );
     }
 
     fn instance(&self) -> PathBuf {
@@ -317,6 +374,7 @@ impl Harness {
                         })
                         .collect(),
                 ),
+                picked_cloud_models: None,
                 allowed_endpoints: Some(vec!["chat".into()]),
                 allow_tools: None,
                 vouched_only: None,
@@ -382,9 +440,18 @@ impl Harness {
     /// A shared chat call for `model` at the running connector's listener:
     /// its status and error code.
     async fn shared_chat(&self, model: &str) -> (u16, Value) {
-        let listener = self.status()["listener"].as_str().unwrap().to_owned();
+        self.try_shared_chat(model).await.unwrap()
+    }
+
+    /// The same, or why the listener cannot be reached, as while the
+    /// connector is relaunched.
+    async fn try_shared_chat(&self, model: &str) -> Result<(u16, Value), String> {
+        let listener = self.status()["listener"]
+            .as_str()
+            .ok_or("no listener")?
+            .to_owned();
         let secrets = self.read("run.secrets");
-        let key = secrets.lines().nth(1).unwrap().to_owned();
+        let key = secrets.lines().nth(1).ok_or("no key")?.to_owned();
         let response = reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -394,9 +461,9 @@ impl Harness {
             .json(&json!({"model": model, "messages": []}))
             .send()
             .await
-            .unwrap();
+            .map_err(|error| error.to_string())?;
         let status = response.status().as_u16();
-        (status, response.json().await.unwrap_or(Value::Null))
+        Ok((status, response.json().await.unwrap_or(Value::Null)))
     }
 
     /// Wait until the listener lists `models`.
@@ -422,8 +489,25 @@ impl Harness {
     }
 }
 
+/// The connectors that act as if the system did not end them, by PID.
+static CANNOT_END: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// What `child.rs` ends a process with in these tests.
+pub(super) fn end(
+    child: &mut pumas_library::platform::managed_child::ManagedChild,
+    deadline: Duration,
+) -> std::io::Result<std::process::ExitStatus> {
+    if CANNOT_END.lock().unwrap().contains(&child.id()) {
+        return Err(std::io::Error::other("the system did not end it"));
+    }
+    child.terminate_and_drain(deadline)
+}
+
 fn on_this_host() -> bool {
-    cfg!(all(target_os = "linux", target_arch = "x86_64"))
+    cfg!(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    ))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -767,6 +851,14 @@ async fn a_refused_box_token_fails_with_the_owners_action() {
     );
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
+
+    // Done as told, that is over. The line it wrote that was no JSON still is
+    // one Pumas could not read.
+    let outcome = harness.command(Command::RemoveEnrollment).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let error = &harness.status()["last_error"];
+    assert!(error["message"].is_string(), "{error}");
+    assert!(error.get("code").is_none(), "{error}");
 }
 
 /// A run that reports `disconnected` and keeps reconnecting.
@@ -900,6 +992,428 @@ async fn a_failed_enrolment_shows_its_code_and_cancel_stops_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn links_lead_to_the_server_this_box_is_enrolled_with() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    let before = harness.status()["links"].clone();
+    assert_eq!(
+        before,
+        json!([
+            {"label": "Website", "url": "https://communitytokens.org/"},
+            {"label": "Live network", "url": "https://communitytokens.org/dashboard"},
+        ])
+    );
+    harness.enrol().await;
+    assert_eq!(
+        harness.status()["links"],
+        json!([
+            {"label": "Website", "url": "http://127.0.0.1:9/"},
+            {"label": "Live network", "url": "http://127.0.0.1:9/dashboard"},
+            {"label": "This computer", "url": "http://127.0.0.1:9/hero?box=testbox"},
+        ])
+    );
+    let outcome = harness.command(Command::RemoveEnrollment).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    assert_eq!(harness.status()["links"], before);
+}
+
+/// Issue #502, as it happened: the gateway refuses a wrong code, a good one
+/// enrols, and sharing goes online. The refusal is over from the second
+/// attempt on, also after a restart of Pumas.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_code_is_gone_for_good_once_a_good_one_enrols() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = refused_a_wrong_code().await;
+    let mut updates = harness.supervisor.subscribe();
+    let seen = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        while let Ok(status) = updates.recv().await {
+            seen.push(serde_json::to_value(status).unwrap());
+        }
+        seen
+    });
+    std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();
+    enrol_with(&harness, "EXAMPLE2").await;
+    harness
+        .wait("awaiting", |status| {
+            status["state"]["state"] == "awaiting_confirmation"
+        })
+        .await;
+    std::fs::write(harness.instance().join("confirm"), "").unwrap();
+    share_until_online(&harness).await;
+    assert!(harness.status().get("last_error").is_none());
+
+    harness.restart().await;
+    let seen = tokio::time::timeout(Duration::from_secs(30), seen)
+        .await
+        .expect("the first supervisor is gone")
+        .unwrap();
+    let first = seen
+        .iter()
+        .position(|status| status["state"]["state"] == "awaiting_confirmation")
+        .expect("the second attempt was seen");
+    assert!(
+        seen.iter()
+            .any(|status| status["state"]["state"] == "online"),
+        "{seen:#?}"
+    );
+    for status in &seen[first..] {
+        assert!(status.get("last_error").is_none(), "{status:#}");
+    }
+    assert!(harness.status().get("last_error").is_none());
+    share_until_online(&harness).await;
+    let online = harness.status();
+    assert!(online.get("last_error").is_none(), "{online:#}");
+}
+
+/// The same, but between the two codes the settings can no longer be saved.
+/// That is still wrong while the box is online, so it stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_good_code_after_a_refused_one_leaves_an_error_about_something_still_wrong() {
+    use std::os::unix::fs::PermissionsExt;
+    if !on_this_host() {
+        return;
+    }
+    let harness = refused_a_wrong_code().await;
+    let writable = std::fs::metadata(&harness.dir).unwrap().permissions();
+    std::fs::set_permissions(&harness.dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    enrol_with(&harness, "EXAMPLE2").await;
+    harness
+        .wait("enrolment", |status| {
+            status["enrolment"]["state"] == "enrolled"
+        })
+        .await;
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: true,
+            abort: false,
+        })
+        .await;
+    assert_eq!(outcome["success"], false, "{outcome}");
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    let error = &online["last_error"];
+    assert_eq!(error["message"], outcome["reason"], "{online:#}");
+    assert!(error.get("code").is_none(), "{online:#}");
+
+    // Saving works again, so nothing is left, the refused code included.
+    std::fs::set_permissions(&harness.dir, writable).unwrap();
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness
+        .wait("the settings saved", |status| {
+            status.get("last_error").is_none()
+        })
+        .await;
+
+    // Nor does getting online end what was wrong just before it, such as a
+    // line Pumas cannot read.
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: false,
+            abort: true,
+        })
+        .await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    harness
+        .wait("stopped", |status| status["state"]["state"] == "stopped")
+        .await;
+    std::fs::write(harness.instance().join("noise-first"), "").unwrap();
+    share_until_online(&harness).await;
+    let online = harness.status();
+    assert!(online["last_error"]["message"].is_string(), "{online:#}");
+}
+
+/// A box whose first code the gateway refused, and which takes the next one.
+async fn refused_a_wrong_code() -> Harness {
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    std::fs::create_dir_all(harness.instance()).unwrap();
+    std::fs::write(harness.instance().join("quiet"), "").unwrap();
+    let refuse = harness.instance().join("enroll-refused");
+    std::fs::write(&refuse, "").unwrap();
+    enrol_with(&harness, "EXAMPLE1").await;
+    let refused = harness
+        .wait("the refusal", |status| {
+            status["last_error"]["code"] == "gateway_refused"
+        })
+        .await;
+    let reason = refused["last_error"]["message"].as_str().unwrap();
+    assert!(
+        reason.starts_with("unknown enrollment code. A code works only on the gateway"),
+        "{reason}"
+    );
+    std::fs::remove_file(refuse).unwrap();
+    harness
+}
+
+async fn enrol_with(harness: &Harness, code: &str) {
+    let outcome = harness
+        .command(Command::StartEnrollment {
+            invite_code: code.into(),
+            server: None,
+        })
+        .await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+}
+
+async fn share_until_online(harness: &Harness) {
+    harness
+        .wait("enrolment", |status| {
+            status["enrolment"]["state"] == "enrolled"
+        })
+        .await;
+    harness.share().await;
+    harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+}
+
+/// Issue #504: the system does not end the connector when Pumas does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connector_that_does_not_end_is_shown_and_ended_again() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("quiet"), "").unwrap();
+    let (pid, outcome) = abort_one_that_does_not_end(&harness).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let stopping = harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    assert_eq!(stopping["state"]["state"], "stopping", "{stopping:#}");
+    let message = stopping["last_error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("could not be ended yet") && message.contains("did not end it"),
+        "{message}"
+    );
+
+    // It goes on trying, so once the system ends it, that is over.
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+    let stopped = harness
+        .wait("stopped", |status| status["state"]["state"] == "stopped")
+        .await;
+    assert_eq!(stopped["state"]["reason"], "aborted", "{stopped:#}");
+    assert!(stopped.get("last_error").is_none(), "{stopped:#}");
+    share_until_online(&harness).await;
+
+    // Nor does one that cannot be ended hold up Pumas when it quits.
+    let (pid, _) = abort_one_that_does_not_end(&harness).await;
+    tokio::time::timeout(Duration::from_secs(30), harness.supervisor.shutdown())
+        .await
+        .expect("Pumas quits");
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+}
+
+/// The PID of the fake's `command`, which the system does not end from now on.
+async fn cannot_end(harness: &Harness, command: &str) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let pid = loop {
+        if let Ok(pid) = harness.read(&format!("{command}.pid")).trim().parse() {
+            break pid;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no {command}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    CANNOT_END.lock().unwrap().push(pid);
+    pid
+}
+
+/// The same for the one that enrols. Its token is kept before it has ended,
+/// because the network does not accept the code again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enrolment_that_does_not_end_keeps_its_token_and_shows_no_code() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    std::fs::create_dir_all(harness.instance()).unwrap();
+    std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();
+    let not_ended = |status: &Value| {
+        status["state"]["state"] == "stopping"
+            && status["last_error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("could not be ended yet"))
+    };
+
+    // Cancelled before anybody confirmed it.
+    enrol_with(&harness, "EXAMPLE1").await;
+    let pid = cannot_end(&harness, "enroll").await;
+    harness
+        .wait("the code", |status| {
+            status["enrolment"]["confirm_code"] == "ABC-123"
+        })
+        .await;
+    let outcome = harness.command(Command::CancelEnrollment).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let stopping = harness.wait("the reason", not_ended).await;
+    assert!(
+        stopping["enrolment"]["confirm_code"].is_null(),
+        "{stopping:#}"
+    );
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+    let cancelled = harness
+        .wait("cancelled", |status| {
+            status["enrolment"]["state"] == "failed"
+        })
+        .await;
+    assert!(cancelled.get("last_error").is_none(), "{cancelled:#}");
+    assert!(harness.memory.services().is_empty());
+
+    // Confirmed: it is enrolled whatever becomes of the process.
+    std::fs::remove_file(harness.instance().join("enroll.pid")).unwrap();
+    std::fs::write(harness.instance().join("enroll-complains"), "").unwrap();
+    enrol_with(&harness, "EXAMPLE2").await;
+    let pid = cannot_end(&harness, "enroll").await;
+    std::fs::write(harness.instance().join("confirm"), "").unwrap();
+    harness.wait("the reason", not_ended).await;
+    harness
+        .wait("the token kept", |_| !harness.memory.services().is_empty())
+        .await;
+    let outcome = harness.command(Command::CancelEnrollment).await;
+    assert_eq!(outcome["success"], false, "{outcome}");
+    let reason = outcome["reason"].as_str().unwrap();
+    assert!(reason.contains("enrolled already"), "{reason}");
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+    let enrolled = harness
+        .wait("enrolment", |status| {
+            status["enrolment"]["state"] == "enrolled"
+        })
+        .await;
+    assert_eq!(enrolled["enrolment"]["token"], "keychain", "{enrolled:#}");
+    assert!(enrolled.get("last_error").is_none(), "{enrolled:#}");
+}
+
+/// Pumas quits when the box is enrolled and the program has not exited yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_keeps_an_enrolment_that_has_its_token() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    std::fs::create_dir_all(harness.instance()).unwrap();
+    std::fs::write(harness.instance().join("enroll-stays"), "").unwrap();
+    enrol_with(&harness, "EXAMPLE1").await;
+    harness
+        .wait("the token written", |_| {
+            harness.instance().join("enrolled").exists()
+        })
+        .await;
+    harness.restart().await;
+    let status = harness.status();
+    assert_eq!(status["enrolment"]["state"], "enrolled", "{status:#}");
+    assert_eq!(status["enrolment"]["token"], "keychain", "{status:#}");
+}
+
+/// The same for the one that configures: sharing goes on once it has ended,
+/// and its listener answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configure_that_ends_late_still_leads_to_sharing_that_answers() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("quiet"), "").unwrap();
+    std::fs::write(harness.instance().join("hold-configure"), "").unwrap();
+    harness.share().await;
+    let pid = cannot_end(&harness, "configure").await;
+    std::fs::write(harness.instance().join("configure-go"), "").unwrap();
+    harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    CANNOT_END.lock().unwrap().retain(|held| *held != pid);
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    assert!(online.get("last_error").is_none(), "{online:#}");
+    let (status, answer) = harness.shared_chat("qwen3-8b").await;
+    assert_eq!(status, 200, "{answer}");
+}
+
+/// Share, then stop at once a connector that the system does not end.
+async fn abort_one_that_does_not_end(harness: &Harness) -> (u32, Value) {
+    share_until_online(harness).await;
+    let pid = harness.read("connector.pid").trim().parse().unwrap();
+    CANNOT_END.lock().unwrap().push(pid);
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: false,
+            abort: true,
+        })
+        .await;
+    (pid, outcome)
+}
+
+/// Being online ends the error of getting there, and says nothing about
+/// settings that cannot be saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn being_online_ends_a_connection_error_and_keeps_a_settings_error() {
+    use std::os::unix::fs::PermissionsExt;
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("quiet"), "").unwrap();
+    // Every start is refused until the file goes.
+    let run_error = harness.instance().join("run-error");
+    std::fs::write(&run_error, "gateway_refused").unwrap();
+    let writable = std::fs::metadata(&harness.dir).unwrap().permissions();
+    std::fs::set_permissions(&harness.dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: true,
+            abort: false,
+        })
+        .await;
+    assert_eq!(outcome["success"], false, "{outcome}");
+    harness
+        .wait("the refused start", |status| {
+            status["last_error"]["code"] == "gateway_refused"
+        })
+        .await;
+    std::fs::remove_file(&run_error).unwrap();
+    let online = harness
+        .wait_within("online for good", Duration::from_secs(30), |status| {
+            status["state"]["state"] == "online"
+                && !status["last_error"].is_null()
+                && status["last_error"].get("code").is_none()
+        })
+        .await;
+    let message = online["last_error"]["message"].as_str().unwrap();
+    assert_eq!(outcome["reason"], message, "{online:#}");
+
+    // Saving works again, so that is over as well.
+    std::fs::set_permissions(&harness.dir, writable).unwrap();
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness
+        .wait("the settings saved", |status| {
+            status.get("last_error").is_none()
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_store_failure_after_enrolment_keeps_the_token_for_the_session() {
     if !on_this_host() {
         return;
@@ -940,6 +1454,122 @@ async fn enrolment_is_refused_without_the_notice() {
         .await;
     assert_eq!(outcome["success"], false);
     assert!(outcome["reason"].as_str().unwrap().contains("notice"));
+}
+
+/// Issue #502: the network's other code, and a whole command.
+#[tokio::test(flavor = "multi_thread")]
+async fn enrolment_reads_the_code_out_of_a_command_and_refuses_an_invite_code() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    let enrol = |text: String, server: Option<&str>| {
+        harness.command(Command::StartEnrollment {
+            invite_code: text,
+            server: server.map(Into::into),
+        })
+    };
+    let invite = format!("cti_{}", "a2".repeat(26));
+    let outcome = enrol(invite.clone(), None).await;
+    assert_eq!(outcome["success"], false);
+    let reason = outcome["reason"].as_str().unwrap();
+    assert!(reason.starts_with("This is an invite code."), "{reason}");
+
+    // The server of a command is used only once it is given as well.
+    let command =
+        "curl -fsSL http://127.0.0.1:9/install.sh | CT_SERVER=http://127.0.0.1:9 sh -s -- EXAMPLE1";
+    let outcome = enrol(command.into(), None).await;
+    assert_eq!(outcome["success"], false);
+    let reason = outcome["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("enrols with http://127.0.0.1:9"),
+        "{reason}"
+    );
+    assert!(!harness.instance().join("enroll.args").exists());
+
+    let outcome = enrol(command.into(), Some("http://127.0.0.1:9")).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let status = harness
+        .wait("enrolment", |status| {
+            status["enrolment"]["state"] == "enrolled"
+        })
+        .await;
+    let args = harness.read("enroll.args");
+    assert!(args.contains("EXAMPLE1"), "{args}");
+    assert!(!args.contains("install.sh"), "{args}");
+    // Neither code is kept.
+    for kept in [status.to_string(), harness.settings().to_string()] {
+        assert!(
+            !kept.contains("EXAMPLE1") && !kept.contains(&invite),
+            "{kept}"
+        );
+    }
+}
+
+/// Issue #502: installed, the notice accepted, one chat model served, and
+/// nothing picked or allowed yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn before_enrolling_the_status_says_that_a_request_type_is_missing() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    let blocking = |status: &Value| -> Vec<Value> {
+        let missing = status["state"]["missing"].as_array();
+        missing
+            .into_iter()
+            .flatten()
+            .filter(|blocker| blocker["blocks_enrolment"] == true)
+            .cloned()
+            .collect()
+    };
+    let status = harness
+        .wait("only the request type to be missing", |status| {
+            blocking(status).len() == 1
+        })
+        .await;
+    // Nothing is allowed by itself.
+    assert_eq!(status["policy"]["allowed_endpoints"], json!([]));
+    assert_eq!(status["policy"]["picked_models"], json!([]));
+    assert!(!status["policy"]["served_models"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let reason = "no request type is allowed: turn on at least one under \"Requests\"";
+    assert_eq!(
+        blocking(&status)[0],
+        json!({"code": "no_endpoint_allowed", "reason": reason, "blocks_enrolment": true})
+    );
+    let outcome = harness
+        .command(Command::StartEnrollment {
+            invite_code: "INVITE1".into(),
+            server: Some("http://127.0.0.1:9".into()),
+        })
+        .await;
+    assert_eq!(outcome["success"], false);
+    assert_eq!(
+        outcome["reason"],
+        format!("{reason} (set_connector_policy with allowed_endpoints)")
+    );
+    assert!(
+        !harness.instance().join("enroll.args").exists(),
+        "the invite was not used"
+    );
+
+    // With one allowed the same code enrols. A model need not be picked, and
+    // the status says what follows from that.
+    harness.pick(&[]).await;
+    let status = harness.status();
+    assert_eq!(blocking(&status), Vec::<Value>::new());
+    assert_eq!(
+        status["shared_models_reason"],
+        "no model is picked: this box can enrol, and shares nothing until you pick one"
+    );
+    harness.enrol().await;
+    assert!(harness.status().get("shared_models_reason").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1012,17 +1642,37 @@ async fn enrolment_is_refused_when_not_installed() {
         .contains("not installed"));
 }
 
+/// Building from source, which only Linux offers.
+fn build_from_source() -> Command {
+    Command::Install {
+        version: None,
+        source: Some("upstream-main".into()),
+    }
+}
+
+fn install_default() -> Command {
+    Command::Install {
+        version: None,
+        source: None,
+    }
+}
+
+fn builds_here() -> bool {
+    cfg!(all(target_os = "linux", target_arch = "x86_64"))
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn install_without_go_is_refused_with_its_reason() {
-    if !on_this_host() {
+async fn building_without_git_is_refused_with_its_reason() {
+    if !builds_here() {
         return;
     }
     let harness = start(false);
-    let outcome = harness.command(Command::Install { version: None }).await;
+    let outcome = harness.command(build_from_source()).await;
     assert_eq!(outcome["success"], true, "{outcome}");
     assert_eq!(
         outcome["status"]["install"],
-        serde_json::json!({"state": "installing", "stage": "detect_tools", "step": 1, "steps": 6}),
+        serde_json::json!({"state": "installing", "stage": "detect_tools", "step": 1, "steps": 6,
+                           "source": "development"}),
         "the first stage and its place among the build's stages"
     );
     let failed = harness
@@ -1030,6 +1680,7 @@ async fn install_without_go_is_refused_with_its_reason() {
             status["install"]["state"] == "failed"
         })
         .await;
+    assert_eq!(failed["install"]["source"], "development");
     assert!(failed["install"]["reason"]
         .as_str()
         .unwrap()
@@ -1038,13 +1689,17 @@ async fn install_without_go_is_refused_with_its_reason() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rebuild_names_the_build_that_keeps_running() {
-    if !on_this_host() {
+    if !builds_here() {
         return;
     }
     let harness = start(true);
-    let outcome = harness.command(Command::Install { version: None }).await;
+    let outcome = harness.command(build_from_source()).await;
     assert_eq!(outcome["success"], true, "{outcome}");
-    assert_eq!(outcome["status"]["install"]["installed_commit"], COMMIT);
+    let install = &outcome["status"]["install"];
+    assert_eq!(install["installed_commit"], COMMIT);
+    // Pumas 0.9 never asked a build for its version.
+    let label = format!("{} (main)", &COMMIT[..7]);
+    assert_eq!(install["installed"]["label"], label);
     let failed = harness
         .wait("the rebuild failure", |status| {
             status["install"]["state"] == "failed"
@@ -1054,6 +1709,251 @@ async fn a_rebuild_names_the_build_that_keeps_running() {
         failed["install"]["installed_commit"], COMMIT,
         "the earlier build still runs: {failed:#}"
     );
+    assert_eq!(failed["install"]["installed"]["source"], "development");
+}
+
+/// A loopback download site that offers one version of the fake ct-agent.
+struct Site {
+    url: url::Url,
+    files: Arc<Mutex<std::collections::BTreeMap<String, Vec<u8>>>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Site {
+    async fn new() -> Self {
+        type Files = Arc<Mutex<std::collections::BTreeMap<String, Vec<u8>>>>;
+        let files = Files::default();
+        let app = axum::Router::new()
+            .route(
+                "/dl/{name}",
+                axum::routing::get(
+                    |axum::extract::Path(name): axum::extract::Path<String>,
+                     axum::extract::State(files): axum::extract::State<Files>| async move {
+                        let files = files.lock().unwrap();
+                        let version = files
+                            .get("version")
+                            .map(|version| String::from_utf8_lossy(version).into_owned())
+                            .unwrap_or_default();
+                        match files.get(&name) {
+                            Some(body) => Ok(([("X-CT-Agent-Version", version)], body.clone())),
+                            None => Err(axum::http::StatusCode::NOT_FOUND),
+                        }
+                    },
+                ),
+            )
+            .with_state(files.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/dl/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self {
+            url: url::Url::parse(&url).unwrap(),
+            files,
+            server,
+        }
+    }
+
+    /// Offer the fake ct-agent, answering `version`.
+    fn offer(&self, version: &str) {
+        let agent = include_str!("../../tests/fixtures/fake-ct-agent.sh")
+            .replacen(
+                "set -u\n",
+                &format!("[ \"$1\" = version ] && {{ echo '{version}'; exit 0; }}\nset -u\n"),
+                1,
+            )
+            .into_bytes();
+        let sha = sha2_digest::digest(&agent);
+        let sums = ["linux-amd64", "darwin-arm64"]
+            .map(|platform| format!("{sha}  ct-agent-{platform}\n"))
+            .concat();
+        let mut files = self.files.lock().unwrap();
+        for platform in ["linux-amd64", "darwin-arm64"] {
+            files.insert(format!("ct-agent-{platform}"), agent.clone());
+        }
+        files.insert("SHA256SUMS".into(), sums.into_bytes());
+        files.insert("version".into(), version.as_bytes().to_vec());
+    }
+}
+
+impl Harness {
+    async fn install_ends(&self) -> Value {
+        self.wait("the install", |status| {
+            status["install"]["state"] != "installing"
+        })
+        .await
+    }
+
+    async fn offered(&self) -> Value {
+        serde_json::to_value(self.supervisor.versions(CONNECTOR, false).await).unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ready_made_program_installs_updates_when_asked_and_goes_back() {
+    if !on_this_host() {
+        return;
+    }
+    let site = Site::new().await;
+    site.offer("ct-agent 1 (aaa)");
+    // Neither git nor Go is there.
+    let harness = start_with(false, Some(site.url.clone()));
+    let refused = harness.command(Command::RestoreInstall).await;
+    assert_eq!(
+        refused["reason"],
+        "there is no earlier install to go back to"
+    );
+    let outcome = harness.command(install_default()).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    assert_eq!(outcome["status"]["install"]["source"], "download");
+    assert_eq!(outcome["status"]["install"]["steps"], 3);
+    let status = harness.install_ends().await;
+    let install = &status["install"];
+    assert_eq!(install["state"], "installed", "{status:#}");
+    assert_eq!(install["version"], "ct-agent 1 (aaa)");
+    assert_eq!(install["label"], "ct-agent 1 (aaa)");
+    assert!(install["url"]
+        .as_str()
+        .unwrap()
+        .starts_with(site.url.as_str()));
+    assert!(status.get("previous_install").is_none());
+    let listing = harness.offered().await;
+    assert_eq!(listing["success"], true, "{listing}");
+    assert_eq!(listing["offered"]["installed"], true);
+    assert_eq!(listing["offered"]["source"], "upstream-download");
+
+    // A newer one is told of, and installed only when asked.
+    site.offer("ct-agent 2 (bbb)");
+    let listing = harness.offered().await;
+    assert_eq!(listing["offered"]["version"], "ct-agent 2 (bbb)");
+    assert_eq!(listing["offered"]["installed"], false);
+    assert_eq!(harness.status()["install"]["version"], "ct-agent 1 (aaa)");
+    harness.command(install_default()).await;
+    let status = harness.install_ends().await;
+    assert_eq!(status["install"]["version"], "ct-agent 2 (bbb)");
+    assert_eq!(status["previous_install"]["label"], "ct-agent 1 (aaa)");
+
+    let outcome = harness.command(Command::RestoreInstall).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let status = harness.install_ends().await;
+    assert_eq!(status["install"]["version"], "ct-agent 1 (aaa)");
+    assert_eq!(status["previous_install"]["label"], "ct-agent 2 (bbb)");
+    assert_eq!(harness.offered().await["offered"]["installed"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_0_9_build_switches_to_the_ready_made_program_with_its_enrolment() {
+    if !on_this_host() {
+        return;
+    }
+    let site = Site::new().await;
+    site.offer("ct-agent 2 (bbb)");
+    let harness = start_from_v0_9_0_with(|_| (), Some(site.url.clone()));
+    let before = harness.status();
+    assert_eq!(before["install"]["commit"], COMMIT);
+    assert_eq!(before["enrolment"]["state"], "enrolled");
+    harness.command(install_default()).await;
+    let status = harness.install_ends().await;
+    assert_eq!(status["install"]["source"], "download", "{status:#}");
+    assert_eq!(status["enrolment"], before["enrolment"]);
+    assert_eq!(status["previous_install"]["source"], "development");
+
+    // The new program shares with the token the keychain has, and is not
+    // replaced while it runs, whatever the network says about an update.
+    let said = "ct-agent 3 is available (this box runs 2)";
+    std::fs::create_dir_all(harness.instance()).unwrap();
+    std::fs::write(harness.instance().join("update-notice"), said).unwrap();
+    harness.share().await;
+    let told = harness
+        .wait("the notice", |status| !status["network_notice"].is_null())
+        .await;
+    assert_eq!(told["network_notice"]["message"], said);
+    assert_eq!(told["network_notice"]["code"], "update_available");
+    assert_eq!(told["network_notice"]["about_update"], true);
+    assert_eq!(told["install"], status["install"]);
+    harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    assert!(harness.read("run.secrets").contains("ctt_secret_token"));
+    for command in [install_default(), Command::RestoreInstall] {
+        let refused = harness.command(command).await;
+        assert_eq!(refused["success"], false);
+        assert!(refused["reason"].as_str().unwrap().contains("stop sharing"));
+    }
+
+    // Stopping keeps it, and another program ends it.
+    let sharing = |enabled| Command::SetSharing {
+        enabled,
+        abort: false,
+    };
+    harness.command(sharing(false)).await;
+    harness
+        .wait("the stop", |status| status["state"]["state"] == "stopped")
+        .await;
+    assert_eq!(harness.status()["network_notice"]["message"], said);
+    harness.command(Command::RestoreInstall).await;
+    let status = harness.install_ends().await;
+    assert!(status.get("network_notice").is_none(), "{status:#}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_site_that_cannot_be_read_leaves_the_install_and_says_why() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    let listing = harness.offered().await;
+    assert_eq!(listing["success"], false);
+    assert!(listing["reason"]
+        .as_str()
+        .unwrap()
+        .contains("SHA256SUMS cannot be read"));
+    harness.command(install_default()).await;
+    let status = harness.install_ends().await;
+    assert_eq!(status["install"]["state"], "failed");
+    assert_eq!(status["install"]["source"], "download");
+    assert_eq!(status["install"]["installed_commit"], COMMIT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_install_source_or_version_that_is_not_there_is_refused() {
+    if !builds_here() {
+        return;
+    }
+    let harness = start(false);
+    for (version, source, reason) in [
+        (
+            None,
+            Some("upstream-release"),
+            "its sources are: upstream-download, upstream-main",
+        ),
+        (
+            Some("v1"),
+            None,
+            "offers only its newest version, so v1 cannot be chosen",
+        ),
+        (
+            Some("v1"),
+            Some("upstream-main"),
+            "is built from the newest main here and has no versions",
+        ),
+    ] {
+        let outcome = harness
+            .command(Command::Install {
+                version: version.map(str::to_owned),
+                source: source.map(str::to_owned),
+            })
+            .await;
+        assert_eq!(outcome["success"], false, "{outcome}");
+        let given = outcome["reason"].as_str().unwrap();
+        assert!(given.contains(reason), "{given}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1092,6 +1992,7 @@ async fn videos_and_unknown_endpoints_and_duplicate_aliases_are_refused() {
             .command(Command::SetPolicy(Box::new(SetConnectorPolicyParams {
                 connector_id: CONNECTOR.into(),
                 picked_models: None,
+                picked_cloud_models: None,
                 allowed_endpoints: Some(endpoints),
                 allow_tools: None,
                 vouched_only: None,
@@ -1113,6 +2014,7 @@ async fn videos_and_unknown_endpoints_and_duplicate_aliases_are_refused() {
                     alias: None,
                 },
             ]),
+            picked_cloud_models: None,
             allowed_endpoints: None,
             allow_tools: None,
             vouched_only: None,
@@ -1468,6 +2370,9 @@ impl ConnectorHost for StalledHost {
     fn owner_activity(&self) -> OwnerActivity {
         self.0.owner_activity()
     }
+    fn cloud(&self) -> Arc<dyn CloudSharing> {
+        self.0.cloud()
+    }
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<ServedModelFact>, String>> {
         Box::pin(std::future::pending())
     }
@@ -1487,6 +2392,8 @@ async fn quitting_does_not_wait_behind_a_host_read_that_never_answers() {
         SupervisorConfig {
             connectors_dir: dir.path().join("connectors"),
             registry: Arc::new(crate::plugins::registry()),
+            access: AccessPolicy::open(&dir.path().join("metadata"), secrets.clone()),
+            usage: open_usage(dir.path()),
             secrets,
             tools: HostTools {
                 git: None,
@@ -1494,6 +2401,7 @@ async fn quitting_does_not_wait_behind_a_host_read_that_never_answers() {
                 path: Default::default(),
             },
             github: None,
+            download_site: no_site(),
         },
         Arc::new(StalledHost(FakeHost::new())),
     );
@@ -1560,73 +2468,49 @@ async fn the_status_follows_shared_calls_in_flight() {
     assert_eq!(counted["totals"], counted["session"], "{counted:#}");
 }
 
-/// The usage totals in the connector's settings file: what a killed Pumas
-/// finds when it starts again.
-fn saved_usage(harness: &Harness) -> Value {
-    let settings: Value =
-        serde_json::from_slice(&std::fs::read(harness.dir.join("settings.json")).unwrap()).unwrap();
-    settings["usage"].clone()
+/// How many calls of this enrolment the ledger holds with this outcome and
+/// code: what a killed Pumas finds when it starts again.
+async fn in_ledger(harness: &Harness, outcome: Outcome, code: Option<&str>) -> u64 {
+    let report = harness
+        .usage
+        .report(UsageReportQuery {
+            filter: UsageFilter {
+                principal: Some(format!("plugin:{CONNECTOR}")),
+                operation: Some("chat_generation".into()),
+                outcome: Some(outcome),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    match code {
+        Some(code) => report.totals.refusals.get(code).copied().unwrap_or(0),
+        None => report.totals.requests,
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
+async fn each_call_is_in_the_ledger_as_it_ends_and_counted_once() {
     if !on_this_host() {
         return;
     }
-    let harness = start(true);
+    let mut harness = start(true);
     harness.accept_notice().await;
     harness.pick(&["llm/qwen/qwen3-8b"]).await;
     harness.enrol().await;
     harness.share().await;
-    let online = harness
+    harness
         .wait("online", |status| status["state"]["state"] == "online")
         .await;
-    let url = online["listener"].as_str().unwrap().to_owned();
-    let key = harness
-        .read("run.secrets")
-        .lines()
-        .nth(1)
-        .unwrap()
-        .to_owned();
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let call = |model: &'static str| {
-        client
-            .post(format!("{url}/v1/chat/completions"))
-            .bearer_auth(&key)
-            .json(&json!({"model": model, "messages": []}))
-            .send()
-    };
-    let status = call("qwen3-8b").await.unwrap().status();
-    assert!(status.is_success(), "{status}");
+    assert_eq!(harness.shared_chat("qwen3-8b").await.0, 200);
     // A call the listener refuses never enters flight, and the connector
-    // reports nothing for it: it is saved all the same.
-    let status = call("never-picked").await.unwrap().status();
-    assert_eq!(status, 404);
+    // reports nothing for it: it is recorded all the same.
+    assert_eq!(harness.shared_chat("never-picked").await.0, 404);
 
-    // While sharing still runs, the settings file already holds the call
-    // that ended, the listener's refusal and the call the connector
-    // refused (the fake reports one at start): a Pumas killed now keeps
-    // them.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let saved = loop {
-        let saved = saved_usage(&harness);
-        if saved["calls"]["chat:completed"] == 1
-            && saved["calls"]["chat:refused"] == 1
-            && saved["refused_by_connector"]["chat"] == 1
-        {
-            break saved;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the running session's usage was not saved: {saved:#}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    // The status is published after the save, so wait for the one that
-    // shows the same calls. The totals count them once: the saved sums are
-    // not added to again.
+    // The connector refused one call itself (the fake reports one at start).
     let running = harness
-        .wait("the saved calls in the status", |status| {
+        .wait("the calls in the status", |status| {
             let count = |outcome: &str| {
                 status["totals"]["calls"].as_array().and_then(|calls| {
                     calls
@@ -1642,8 +2526,16 @@ async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
         .await;
     assert_eq!(running["state"]["state"], "online", "{running:#}");
     assert_eq!(running["totals"], running["session"], "{running:#}");
+    // The ledger holds them while sharing still runs.
+    assert_eq!(in_ledger(&harness, Outcome::Completed, None).await, 1);
+    for code in ["model_not_shared", "refused_by_connector"] {
+        assert_eq!(
+            in_ledger(&harness, Outcome::Refused, Some(code)).await,
+            1,
+            "{code}"
+        );
+    }
 
-    // A clean stop adds only what no checkpoint saved: nothing here.
     let outcome = harness
         .command(Command::SetSharing {
             enabled: false,
@@ -1654,84 +2546,582 @@ async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
     let stopped = harness
         .wait("stopped", |status| status["state"]["state"] == "stopped")
         .await;
-    assert_eq!(saved_usage(&harness), saved, "counted once");
     assert_eq!(stopped["totals"], running["totals"], "{stopped:#}");
+
+    // A new session of the same enrolment.
+    harness.restart().await;
+    let restarted = harness
+        .wait("the totals", |status| status["totals"] == running["totals"])
+        .await;
+    assert_eq!(restarted["session"]["calls"], json!([]));
+
+    // Clearing the ledger clears what is counted from it.
+    harness.usage.clear().await.unwrap();
+    harness
+        .wait("no calls", |status| {
+            status["totals"]["calls"] == json!([])
+                && status["totals"]["refused_by_connector"] == json!([])
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_usage_save_that_failed_is_tried_again_on_the_next_event() {
+async fn settings_that_could_not_be_saved_are_saved_on_the_next_event() {
     if !on_this_host() {
         return;
     }
     let harness = start(true);
     harness.accept_notice().await;
+    // The settings file cannot be replaced while its temporary path is a
+    // directory.
+    let blocker = harness.dir.join("settings.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let outcome = harness
+        .command(Command::SetPolicy(Box::new(SetConnectorPolicyParams {
+            connector_id: CONNECTOR.into(),
+            picked_models: None,
+            picked_cloud_models: None,
+            allowed_endpoints: None,
+            allow_tools: Some(true),
+            vouched_only: None,
+        })))
+        .await;
+    assert_eq!(outcome["success"], false, "{outcome}");
+    assert!(outcome["reason"]
+        .as_str()
+        .unwrap()
+        .contains("cannot be saved"));
+    std::fs::remove_dir(&blocker).unwrap();
+    harness.host.serve(&["llm/other/second"]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(harness.dir.join("settings.json")).unwrap())
+                .unwrap();
+        if saved["controls"]["allow_tools"] == true {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{saved:#}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The settings and the `get_connector_status` answer that v0.9.0 wrote for
+/// three picked models (one named by the owner), two endpoints, both
+/// controls, an enrolment and one finished call.
+const SETTINGS_V0_9_0: &str = include_str!("../../tests/fixtures/connector_v0_9_0/settings.json");
+const STATUS_V0_9_0: &str = include_str!("../../tests/fixtures/connector_v0_9_0/status.json");
+
+/// A connector whose settings v0.9.0 left, not started yet by this version.
+fn start_from_v0_9_0() -> Harness {
+    start_from_v0_9_0_after(|_| ())
+}
+
+fn start_from_v0_9_0_after(prepare: impl FnOnce(&Path)) -> Harness {
+    start_from_v0_9_0_with(prepare, None)
+}
+
+/// The same, with `prepare` run on the policy file's path once the policy is
+/// open and before the connector starts.
+fn start_from_v0_9_0_with(prepare: impl FnOnce(&Path), site: Option<url::Url>) -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("connectors");
+    install_fake(&root.join(CONNECTOR));
+    std::fs::write(root.join(CONNECTOR).join("settings.json"), SETTINGS_V0_9_0).unwrap();
+    let (secrets, memory) = pumas_library::secret_store::SecretStore::in_memory();
+    memory.put(
+        SecretKind::ConnectorToken,
+        "community-tokens:http://127.0.0.1:9:testbox",
+        "ctt_secret_token",
+    );
+    let host = FakeHost::new();
+    host.serve(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"]);
+    let access = open_access(&root, &secrets);
+    prepare(&policy_file(&root));
+    let usage = open_usage(&root);
+    let supervisor = supervise(&root, &secrets, &host, &access, &usage, site);
+    Harness {
+        _dir: dir,
+        dir: root.join(CONNECTOR),
+        supervisor,
+        secrets,
+        memory,
+        host,
+        access,
+        usage,
+    }
+}
+
+impl Harness {
+    fn settings(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.dir.join("settings.json")).unwrap()).unwrap()
+    }
+
+    /// The models granted to the connector, with the names they go by.
+    fn granted(&self) -> Vec<(String, String)> {
+        self.grants()
+            .into_iter()
+            .map(|grant| {
+                let ModelSelector::Model { model } = grant.selector else {
+                    panic!("a connector shares single models");
+                };
+                (model.to_string(), grant.alias.unwrap())
+            })
+            .collect()
+    }
+
+    fn grants(&self) -> Vec<Grant> {
+        self.access
+            .grants_of(&Principal::plugin(CONNECTOR).unwrap())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v0_9_0_settings_become_grants_once_and_the_connector_is_as_it_was() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start_from_v0_9_0();
+    let mut before: Value = serde_json::from_str(STATUS_V0_9_0).unwrap();
+    // The fake program has changed since that status was taken.
+    let fake = include_bytes!("../../tests/fixtures/fake-ct-agent.sh");
+    before["install"]["sha256"] = sha2_digest::digest(fake).into();
+    let names = [
+        ("llm/qwen/qwen3-8b", "my-qwen"),
+        ("diffusion/flux/flux-2", "flux-2"),
+        ("llm/meta/llama-3", "llama-3"),
+    ]
+    .map(|(id, name)| (id.to_owned(), name.to_owned()));
+    // The first start takes the settings over; the second finds them taken.
+    for _ in 0..2 {
+        harness
+            .wait("the status v0.9.0 reported", |status| {
+                // Added since: what to call the install.
+                let mut status = status.clone();
+                let install = status["install"].as_object_mut().unwrap();
+                let label = install.remove("label");
+                // And the network's pages.
+                status.as_object_mut().unwrap().remove("links");
+                label == Some(json!("e7ce08f (main)")) && status == before
+            })
+            .await;
+        assert_eq!(
+            harness.settings(),
+            serde_json::from_str::<Value>(SETTINGS_V0_9_0).unwrap()
+        );
+        assert_eq!(harness.granted(), names);
+        for grant in harness.grants() {
+            let operations = serde_json::to_value(grant.operations).unwrap();
+            assert_eq!(operations, json!(["chat", "images"]));
+        }
+        // The counts in that status are the ledger's, taken over once.
+        assert_eq!(in_ledger(&harness, Outcome::Completed, None).await, 1);
+        let refused = in_ledger(&harness, Outcome::Refused, Some("refused_by_connector")).await;
+        assert_eq!(refused, 1);
+        harness.restart().await;
+    }
+
+    // What the owner removes is not taken over again.
+    let removed = harness.grants().remove(0);
+    harness.access.remove_grant(&removed.id).unwrap();
+    harness
+        .wait("the removed model gone", |status| {
+            status["policy"]["picked_models"]
+                .as_array()
+                .is_some_and(|picks| picks.len() == 2)
+        })
+        .await;
+    // Nor would an earlier version share it.
+    let copy = harness.settings()["picked_models"].clone();
+    assert_eq!(copy.as_array().unwrap().len(), 2);
+    harness.restart().await;
+    assert_eq!(harness.granted(), names[1..]);
+    harness.pick(&["llm/meta/llama-3"]).await;
+    harness.restart().await;
+    assert_eq!(harness.granted(), names[2..]);
+    // An earlier version finds the owner's present choice.
+    assert_eq!(
+        harness.settings()["picked_models"],
+        json!([{"model_id": "llm/meta/llama-3", "alias": "llama-3"}])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_ledger_the_earlier_counts_show_until_the_enrolment_goes() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start_from_v0_9_0_after(|policy| {
+        let usage = policy.parent().unwrap().parent().unwrap().join("usage");
+        std::fs::create_dir_all(&usage).unwrap();
+        std::fs::write(usage.join("ledger.db"), "not a database").unwrap();
+    });
+    assert!(harness.usage.unavailable().is_some());
+    let before: Value = serde_json::from_str(STATUS_V0_9_0).unwrap();
+    harness
+        .wait("the earlier counts", |status| {
+            status["totals"] == before["totals"]
+        })
+        .await;
+    assert_ne!(before["totals"]["calls"], json!([]));
+    harness.command(Command::RemoveEnrollment).await;
+    harness
+        .wait("no counts", |status| status["totals"]["calls"] == json!([]))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v0_9_0_settings_wait_for_a_policy_that_can_be_read() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start_from_v0_9_0();
+    harness.supervisor.shutdown().await;
+    let policy = policy_file(harness.dir.parent().unwrap());
+    std::fs::write(&policy, "{").unwrap();
+    std::fs::write(harness.dir.join("settings.json"), SETTINGS_V0_9_0).unwrap();
+    harness.restart().await;
+    let status = harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    assert!(status["last_error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("access policy"));
+    assert_eq!(status["policy"]["picked_models"], json!([]));
+    // A change that saves the settings does not lose what they hold.
+    harness.accept_notice().await;
+    let kept = harness.settings()["picked_models"].clone();
+    assert_eq!(kept.as_array().unwrap().len(), 3);
+    std::fs::remove_file(&policy).unwrap();
+    harness.restart().await;
+    assert_eq!(harness.granted().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_takeover_that_cannot_be_saved_is_tried_again_and_loses_nothing() {
+    if !on_this_host() {
+        return;
+    }
+    // The policy file cannot be written while a directory has its name.
+    let block = |file: &Path| std::fs::create_dir_all(file).unwrap();
+    let change = |picked: Option<&str>| {
+        Command::SetPolicy(Box::new(SetConnectorPolicyParams {
+            connector_id: CONNECTOR.into(),
+            picked_models: picked.map(|model| {
+                vec![ConnectorModelPick {
+                    model_id: model.into(),
+                    alias: None,
+                }]
+            }),
+            picked_cloud_models: None,
+            allowed_endpoints: Some(vec!["chat".into()]),
+            allow_tools: None,
+            vouched_only: None,
+        }))
+    };
+    let harness = start_from_v0_9_0_after(block);
+    let file = policy_file(harness.dir.parent().unwrap());
+    harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    let refused = harness.command(change(None)).await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(
+        harness.settings()["picked_models"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    // A choice made from the empty list does not replace the models that
+    // were not on it.
+    std::fs::remove_dir(&file).unwrap();
+    let refused = harness.command(change(Some("llm/meta/llama-3"))).await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert!(refused["reason"].as_str().unwrap().contains("choose again"));
+    assert_eq!(harness.granted().len(), 3);
+    // Now that it is shown, the choice is the owner's.
+    let endpoints = harness.command(change(None)).await;
+    assert_eq!(endpoints["success"], true, "{endpoints}");
+    assert!(endpoints["status"]["last_error"].is_null(), "{endpoints}");
+    assert_eq!(harness.granted().len(), 3);
+    for grant in harness.grants() {
+        assert_eq!(
+            serde_json::to_value(grant.operations).unwrap(),
+            json!(["chat"])
+        );
+    }
+
+    // Without a choice by the owner, any event finishes the takeover. A
+    // grant made meanwhile does not change what the others are for.
+    let harness = start_from_v0_9_0_after(block);
+    harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    let unsaved = harness.status()["last_error"].clone();
+    std::fs::remove_dir(policy_file(harness.dir.parent().unwrap())).unwrap();
+    let other = GrantRequest::new(
+        Principal::plugin(CONNECTOR).unwrap(),
+        ModelSelector::Model {
+            model: ModelRef::local("llm/other/second").unwrap(),
+        },
+    )
+    .with_alias("second")
+    .with_operations([OperationName::parse("chat").unwrap()]);
+    harness.access.set_grant(other).unwrap();
+    harness
+        .wait("the models taken over", |status| {
+            status["policy"]["picked_models"]
+                .as_array()
+                .is_some_and(|picks| picks.len() == 4)
+        })
+        .await;
+    for grant in harness.grants() {
+        let endpoints = match grant.alias.as_deref() {
+            Some("second") => json!(["chat"]),
+            _ => json!(["chat", "images"]),
+        };
+        assert_eq!(serde_json::to_value(grant.operations).unwrap(), endpoints);
+    }
+    // The takeover was what could not be saved.
+    let after = harness.status()["last_error"].clone();
+    assert_ne!(after, unsaved);
+    assert!(after.is_null(), "{after}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_that_cannot_be_read_are_kept_until_the_owner_changes_one() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start_from_v0_9_0();
+    harness
+        .wait("the takeover", |status| {
+            status["policy"]["picked_models"]
+                .as_array()
+                .is_some_and(|picks| picks.len() == 3)
+        })
+        .await;
+    harness.supervisor.shutdown().await;
+    let file = harness.dir.join("settings.json");
+    std::fs::write(&file, "{").unwrap();
+    harness.restart().await;
+    harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    let removed = harness.grants().remove(0);
+    harness.access.remove_grant(&removed.id).unwrap();
+    harness
+        .wait("the removed model gone", |status| {
+            status["policy"]["picked_models"]
+                .as_array()
+                .is_some_and(|picks| picks.len() == 2)
+        })
+        .await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+    harness.pick(&["llm/meta/llama-3"]).await;
+    assert_eq!(harness.settings()["version"], 1);
+    assert_eq!(
+        harness.granted(),
+        [("llm/meta/llama-3".into(), "llama-3".into())]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_grant_reaches_the_running_connector() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness
+        .host
+        .serve(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"]);
+    harness.accept_notice().await;
     harness.pick(&["llm/qwen/qwen3-8b"]).await;
     harness.enrol().await;
     harness.share().await;
-    let online = harness
+    harness
         .wait("online", |status| status["state"]["state"] == "online")
         .await;
-    let url = online["listener"].as_str().unwrap().to_owned();
-    let key = harness
-        .read("run.secrets")
-        .lines()
-        .nth(1)
-        .unwrap()
-        .to_owned();
-    // The settings file cannot be replaced while its temporary path is a
-    // directory, so the checkpoint for this call fails.
-    let blocker = harness.dir.join("settings.json.tmp");
-    // A save that is running now has a file there until it renames it.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while let Err(error) = std::fs::create_dir(&blocker) {
-        assert!(
-            error.kind() == std::io::ErrorKind::AlreadyExists
-                && tokio::time::Instant::now() < deadline,
-            "the temporary path cannot be blocked: {error}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let status = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .post(format!("{url}/v1/chat/completions"))
-        .bearer_auth(key)
-        .json(&json!({"model": "qwen3-8b", "messages": []}))
-        .send()
-        .await
-        .unwrap()
-        .status();
-    assert!(status.is_success(), "{status}");
+    harness.wait_listed(&["qwen3-8b"]).await;
+
+    let principal = Principal::plugin(CONNECTOR).unwrap();
+    let grant = |id: &str, name: &str, operation: &str| {
+        GrantRequest::new(
+            principal.clone(),
+            ModelSelector::Model {
+                model: ModelRef::local(id).unwrap(),
+            },
+        )
+        .with_alias(name)
+        .with_operations([pumas_library::access::OperationName::parse(operation).unwrap()])
+    };
     harness
-        .wait("the failed save", |status| {
-            status["session"]["calls"]
-                .as_array()
-                .is_some_and(|calls| !calls.is_empty())
-                && status["last_error"]["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("cannot be saved"))
+        .access
+        .set_grant(grant("llm/meta/llama-3", "llama", "chat"))
+        .unwrap();
+    harness.wait_listed(&["qwen3-8b", "llama"]).await;
+    // One model for another endpoint: chat still works with the other one.
+    harness
+        .access
+        .set_grant(grant("llm/qwen/qwen3-8b", "qwen3-8b", "images"))
+        .unwrap();
+    harness
+        .wait("both endpoints", |status| {
+            status["policy"]["allowed_endpoints"] == json!(["chat", "images"])
         })
         .await;
-    assert!(saved_usage(&harness)["calls"]["chat:completed"].is_null());
-    // The disk recovers. The next event, which counts nothing new, saves
-    // the call, once.
-    std::fs::remove_dir(&blocker).unwrap();
-    harness
-        .host
-        .serve(&["llm/qwen/qwen3-8b", "llm/other/second"]);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
-        let saved = saved_usage(&harness);
-        if saved["calls"]["chat:completed"] == 1 {
+        // A changed endpoint relaunches the connector.
+        let answer = harness.try_shared_chat("qwen3-8b").await;
+        if let Ok((403, body)) = &answer {
+            assert_eq!(body["error"]["code"], "access_denied");
+            let reason = body["error"]["message"].as_str().unwrap();
+            assert!(!reason.contains("llm/qwen"), "{reason}");
             break;
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the failed save was not tried again: {saved:#}"
+            "still answered {answer:?}"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let running = harness.status();
-    assert_eq!(running["totals"], running["session"], "{running:#}");
+    let (status, body) = harness.shared_chat("llama").await;
+    assert_ne!(status, 403, "{body}");
+}
+
+const CLOUD_MODEL: &str = "openrouter:example/one:free";
+
+fn cloud_pick(alias: Option<&str>) -> Command {
+    let params = json!({"connector_id": CONNECTOR,
+        "picked_cloud_models": [{"model_id": CLOUD_MODEL, "alias": alias}]});
+    Command::SetPolicy(Box::new(serde_json::from_value(params).unwrap()))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_models_are_picked_beside_the_library_models() {
+    let harness = start(true);
+    let refused = async |command: Command, part: &str| {
+        let outcome = harness.command(command).await;
+        assert_eq!(outcome["success"], false, "{part}: {outcome}");
+        let reason = outcome["reason"].as_str().unwrap();
+        assert!(reason.contains(part), "{reason}");
+    };
+    // Every reason it cannot be offered stands in the way of a new one.
+    refused(cloud_pick(None), "allow chat requests first").await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    refused(cloud_pick(None), "UnknownModel").await;
+    harness.host.cloud.offer_now(CLOUD_MODEL);
+    refused(cloud_pick(Some("qwen3-8b")), "names more than one model").await;
+    let outcome = harness.command(cloud_pick(None)).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    // The name says neither who runs it nor where.
+    let picked = outcome["status"]["policy"]["picked_cloud_models"].clone();
+    assert_eq!(
+        picked,
+        json!([{"model_id": CLOUD_MODEL, "alias": "one:free", "offered": true,
+            "most_per_request": "0.012"}])
+    );
+    // The same model of another provider gets a name of its own.
+    let other = "anthropic:one:free";
+    harness.host.cloud.offer_now(other);
+    let both = json!({"connector_id": CONNECTOR, "picked_cloud_models": [
+        {"model_id": CLOUD_MODEL, "alias": "one:free"}, {"model_id": other}]});
+    let both = Command::SetPolicy(Box::new(serde_json::from_value(both).unwrap()));
+    let outcome = harness.command(both).await;
+    let named = &outcome["status"]["policy"]["picked_cloud_models"];
+    let names: Vec<_> = (named.as_array().unwrap().iter())
+        .map(|pick| pick["alias"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2, "{outcome}");
+    assert!(names.contains(&"one:free") && names.contains(&"one:free-2"));
+    let outcome = harness.command(cloud_pick(None)).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+
+    let settings = harness.settings();
+    assert_eq!(settings["picked_models"].as_array().unwrap().len(), 1);
+    assert!(!settings.to_string().contains("openrouter"), "{settings}");
+
+    // Each list replaces its own kind only.
+    harness.pick(&[]).await;
+    assert_eq!(harness.status()["policy"]["picked_models"], json!([]));
+    assert_eq!(
+        harness.status()["policy"]["picked_cloud_models"],
+        picked,
+        "the cloud model stays"
+    );
+    // A cloud model has no place among the library's, nor the reverse.
+    for (field, id) in [
+        ("picked_models", CLOUD_MODEL),
+        ("picked_cloud_models", "llm/qwen/qwen3-8b"),
+    ] {
+        let params = json!({"connector_id": CONNECTOR, field: [{"model_id": id}]});
+        let params = serde_json::from_value(params).unwrap();
+        refused(Command::SetPolicy(Box::new(params)), "is not").await;
+    }
+
+    // One that is shared stays so while it is not offered, and says why.
+    use crate::contract::CloudSharingCode;
+    let withhold = |code| harness.host.cloud.withhold(CLOUD_MODEL, code);
+    withhold(CloudSharingCode::NoBudget);
+    harness
+        .wait("the reason", |status| {
+            let model = &status["policy"]["picked_cloud_models"][0];
+            model["offered"] == false && model["refusal"]["code"] == "no_budget"
+        })
+        .await;
+    let again = harness.command(cloud_pick(Some("renamed"))).await;
+    assert_eq!(again["success"], true, "{again}");
+}
+
+#[test]
+fn a_library_model_behind_an_address_that_leads_back_is_not_shared() {
+    let registry = crate::plugins::registry();
+    let manifest = registry.connector(CONNECTOR).unwrap();
+    let settings = pumas_library::connectors::settings::ConnectorSettings {
+        enrolment: Some(
+            serde_json::from_value(
+                json!({"server": "http://127.0.0.1:9", "box_name": "testbox",
+            "enrolled_at": "2026-12-17T00:00:00Z", "account": "a"}),
+            )
+            .unwrap(),
+        ),
+        ..Default::default()
+    };
+    let policy = AccessPolicy::open(
+        tempfile::tempdir().unwrap().path(),
+        pumas_library::secret_store::SecretStore::in_memory().0,
+    );
+    let principal = Principal::plugin(CONNECTOR).unwrap();
+    policy.set_plugin(CONNECTOR, None).unwrap();
+    let model = ModelRef::local("llm/a/b").unwrap();
+    let grant = GrantRequest::new(principal.clone(), ModelSelector::Model { model });
+    policy.set_grant(grant).unwrap();
+    let picks = policy::picks(
+        &policy.grants_of(&principal),
+        &policy::routable_endpoints(manifest),
+    );
+    for (endpoint, is_this_pumas, loops) in [
+        (None, false, false),
+        (Some("http://127.0.0.1:8080/v1"), false, false),
+        (Some("http://192.168.1.5:8000/v1"), false, false),
+        (Some("https://notcommunitytokens.org/v1"), false, false),
+        (Some("http://127.0.0.1:3456/v1"), true, true),
+        (Some("http://127.0.0.1:9/v1"), false, true),
+        (Some("https://communitytokens.org/v1"), false, true),
+        (Some("https://api.communitytokens.org:8443/v1"), false, true),
+    ] {
+        let fact = ServedModelFact {
+            endpoint: endpoint.map(str::to_owned),
+            is_this_pumas,
+            ..served("llm/a/b")
+        };
+        let effective = policy::effective(manifest, &settings, &picks, std::slice::from_ref(&fact));
+        assert_eq!(effective.shared.is_empty(), loops, "{endpoint:?}");
+        let shown = policy::model_eligibility(manifest, &settings, &[], &[fact]);
+        let reason = shown[0].1.clone().unwrap_or_default();
+        assert_eq!(reason.contains("round in a loop"), loops, "{endpoint:?}");
+    }
 }

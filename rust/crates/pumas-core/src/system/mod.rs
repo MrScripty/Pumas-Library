@@ -12,7 +12,7 @@
 //! use pumas_library::system::SystemUtils;
 //!
 //! #[tokio::main(flavor = "current_thread")]
-//! async fn main() -> anyhow::Result<()> {
+//! async fn main() -> pumas_library::Result<()> {
 //!     let utils = SystemUtils::new("/path/to/launcher");
 //!
 //!     // Get disk space

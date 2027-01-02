@@ -67,6 +67,18 @@ pub struct PersistedDownload {
     /// restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<String>,
+    /// The library volume that the files are written to, for a download that
+    /// does not go to the main drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<DownloadVolume>,
+}
+
+/// A download that goes straight to a library volume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadVolume {
+    pub volume_id: String,
+    /// The model it becomes. Until then its folder has another name.
+    pub model_id: String,
 }
 
 fn deserialize_required_revision<'de, D>(
@@ -3838,6 +3850,7 @@ mod tests {
             huggingface_evidence: None,
             error: None,
             notices: Vec::new(),
+            volume: None,
         };
 
         store.revoke("dl-revoked").unwrap();
@@ -3877,6 +3890,7 @@ mod tests {
             huggingface_evidence: None,
             error: None,
             notices: Vec::new(),
+            volume: None,
         };
         store.admit_test_download(&entry).unwrap();
         assert_eq!(store.load_all().len(), 1);
@@ -3898,6 +3912,7 @@ mod tests {
             huggingface_evidence: None,
             error: None,
             notices: Vec::new(),
+            volume: None,
         }
     }
 

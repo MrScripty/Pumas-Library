@@ -630,6 +630,7 @@ async fn package_selected_files(model_dir: &Path, metadata: &ModelMetadata) -> R
             .min_depth(1)
             .max_depth(2)
             .into_iter()
+            .filter_entry(crate::model_library::card_media::is_model_content)
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.file_type().is_file())
             .filter_map(|entry| {

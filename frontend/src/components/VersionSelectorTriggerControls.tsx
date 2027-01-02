@@ -1,6 +1,5 @@
 import React, { useEffect, useId, useState } from 'react';
 import { motion } from 'framer-motion';
-import { useHover } from '@react-aria/interactions';
 import {
   Anchor,
   CheckCircle2,
@@ -9,6 +8,7 @@ import {
   Globe,
   Loader2,
 } from 'lucide-react';
+import { useHover } from '../hooks/useHover';
 
 type InstallNetworkStatus = 'idle' | 'downloading' | 'stalled' | 'failed';
 
@@ -43,7 +43,7 @@ export function TriggerDefaultButton({
   isLoading,
   onToggleDefault,
 }: TriggerDefaultButtonProps) {
-  const { hoverProps, isHovered } = useHover({});
+  const { hoverProps, isHovered } = useHover();
   const [hoverStartedAsDefault, setHoverStartedAsDefault] = useState(false);
   const isDefault = defaultVersion === activeVersion;
 

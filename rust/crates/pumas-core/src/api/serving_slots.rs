@@ -135,7 +135,6 @@ pub(super) async fn dedicated_default_slots(
             preset: None,
             context,
             device_mode,
-            inherited: None,
         },
         &memory,
     )

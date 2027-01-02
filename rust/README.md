@@ -10,6 +10,7 @@ integration, and experimental host-language adapters.
 | `pumas-library` (`crates/pumas-core`) | Library state, metadata, SQLite index, imports, downloads, reconciliation, runtime profiles, and serving contracts |
 | `pumas-app-manager` | External runtime installation, version selection, processes, and service clients |
 | `pumas-rpc` | Desktop sidecar, HTTP/JSON-RPC dispatch, events, and `/v1` gateway |
+| `pumas-scheduler` | Rules by which gateway requests wait for a model to be loaded, without I/O |
 | `pumas-uniffi` | Experimental UniFFI adapter; no supported host binding ([status](../docs/native-bindings.md)) |
 | `pumas-rustler` | Experimental Rustler/NIF conversion surface; no supported host binding |
 
@@ -29,7 +30,7 @@ boundary rather than duplicating core policy.
 
 ## Provider Model
 
-Inference behavior is provider-scoped. Ollama and llama.cpp use managed
+Inference behavior is provider-scoped. llama.cpp uses managed
 external processes, ONNX Runtime runs in the Rust process, and Torch uses a
 Python sidecar. Runtime profiles, model routes, served-instance identity, and
 gateway capability checks remain separate contracts. See

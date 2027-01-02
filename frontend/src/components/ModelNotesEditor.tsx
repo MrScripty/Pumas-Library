@@ -1,5 +1,5 @@
 import { Eye, PencilLine } from 'lucide-react';
-import { ModelNotesMarkdownPreview } from './ModelNotesMarkdownPreview';
+import { MarkdownDocument } from './markdown/MarkdownDocument';
 
 interface ModelNotesEditorProps {
   notesDraft: string;
@@ -63,7 +63,11 @@ export function ModelNotesEditor({
 
       {notesPreview ? (
         <div className="min-h-64 max-h-80 overflow-y-auto rounded-lg border border-[hsl(var(--border-default))] bg-[hsl(var(--surface-high)/0.35)] p-4">
-          <ModelNotesMarkdownPreview markdown={notesDraft} />
+          {notesDraft.trim() ? (
+            <MarkdownDocument markdown={notesDraft} unlistedMedia="Notes do not show images or media" />
+          ) : (
+            <div className="text-sm text-[hsl(var(--text-muted))]">No notes yet.</div>
+          )}
         </div>
       ) : (
         <textarea

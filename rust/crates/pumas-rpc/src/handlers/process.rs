@@ -13,57 +13,6 @@ use serde_json::Value;
 use tracing::{info, warn};
 
 #[cfg(feature = "inference-plugins")]
-pub async fn launch_ollama(state: &AppState) -> pumas_library::Result<RuntimeLaunchOutcome> {
-    // Get the active version from ollama version_manager and launch it
-    info!("launch_ollama: checking for ollama version manager");
-    if let Some(vm) = get_version_manager(state, "ollama").await {
-        let installed = vm.get_installed_versions().await?;
-        info!(
-            installed_version_count = installed.len(),
-            "launch_ollama: installed versions resolved"
-        );
-        let active = vm.get_active_version().await?;
-        info!(
-            active_version_present = active.is_some(),
-            "launch_ollama: active version resolved"
-        );
-        if let Some(tag) = active {
-            let version_dir = vm.version_path(&tag)?;
-            info!("launch_ollama: launching active version");
-            let response = state.api.launch_ollama(&tag, &version_dir).await?;
-            info!("launch_ollama: result success={}", response.success);
-            Ok(response.into())
-        } else {
-            warn!("launch_ollama: no active version set");
-            Ok(RuntimeLaunchOutcome::failure(
-                "No active Ollama version set",
-            ))
-        }
-    } else {
-        warn!("launch_ollama: version manager not initialized");
-        Ok(RuntimeLaunchOutcome::failure(
-            "Version manager not initialized for ollama",
-        ))
-    }
-}
-
-#[cfg(feature = "inference-plugins")]
-pub async fn stop_ollama(state: &AppState) -> pumas_library::Result<RuntimeStopOutcome> {
-    state
-        .api
-        .stop_ollama_report()
-        .await
-        .map(RuntimeStopOutcome::from_report)
-}
-
-#[cfg(feature = "inference-plugins")]
-pub async fn is_ollama_running(state: &AppState) -> pumas_library::Result<RuntimeRunningOutcome> {
-    Ok(RuntimeRunningOutcome::new(
-        state.api.is_ollama_running().await,
-    ))
-}
-
-#[cfg(feature = "inference-plugins")]
 pub async fn launch_torch(state: &AppState) -> pumas_library::Result<RuntimeLaunchOutcome> {
     info!("launch_torch: checking for torch version manager");
     if let Some(vm) = get_version_manager(state, "torch").await {

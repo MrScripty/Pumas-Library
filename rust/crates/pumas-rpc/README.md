@@ -85,6 +85,13 @@ project their outcomes.
   `--discover-local`, `--describe-local-http`, `--attach-or-start-local-http`,
   `--retain-local-http-owner` and the offline download-store upgrade
   (`--migrate-download-store-offline --confirm-old-writers-stopped`).
+- `--library-volume FOLDER` (with `--launcher-root`) opens the library volume in
+  the folder that holds `.pumas-volume`, without the library it belongs to (ADR
+  0019 §4). The launcher root still gives the settings, runtimes and secrets, and
+  its own library is not opened. Ask `check_library_volume(path)` first: a drive
+  that is refused fails the start with the reason. `opened_alone` in
+  `list_library_volumes` is then the volume's ID, and downloads, moves and
+  registrations are refused with `open_alone`.
 - Desktop launch: after binding, an owned server prints `RPC_PORT=N` and one
   `PUMAS_RPC_READY={"version":1,"port":N,"nonce":...}` line. A parent may pass
   a launch nonce in `PUMAS_RPC_LAUNCH_NONCE` (1–256 visible ASCII characters;
@@ -93,6 +100,9 @@ project their outcomes.
   `--exit-on-stdin-eof` makes the server drain and exit normally when stdin
   reaches end of file, so a parent's exit or crash stops it; without the flag
   stdin is ignored.
+- `PUMAS_VOLUME_ROOTS` replaces this computer's drives, where the backend
+  looks for other library drives and marks its own (ADR 0019), with a list of
+  folders separated as in `PATH`. Empty means none; tests set it so.
 - Logging: a valid `RUST_LOG` selects the filter. Otherwise the default is
   `info`, and `--debug` raises only the Pumas crates to `debug`.
 - Routes: `/rpc` (JSON-RPC), `/health`, `/events/*` update streams, and with
@@ -146,6 +156,16 @@ its clients are unchanged.
 - A pipeline error reaches the shared caller only as its status with the
   neutral code `call_failed`, because the pipeline's reasons may name local
   models.
+- A cloud model (ADR 0018 section 6) is asked about with each use, by
+  `src/handlers/cloud_sharing.rs`: it is listed and called only while it is
+  granted, its provider and notice allow it, and the connector's own budget has
+  room for its longest request. Otherwise a call gets 503 `model_unavailable`.
+  It takes chats with text only. The request is written anew from a closed list
+  of fields (`field_not_allowed` names them), with an answer no longer than the
+  one that was counted, and the answer too, without the provider, its ids or
+  the cost. These calls do not wait for the owner's generations; as many run at
+  once as the connector's `concurrency` control allows. One that runs ends when
+  the owner takes back anything it needs, or turns sharing off.
 - Results are returned inline only; nothing is persisted. Answers name the
   model by its shared alias, in JSON answers and in each streamed event.
 - Status counts shared calls per endpoint and outcome this session, and the
@@ -158,24 +178,43 @@ its clients are unchanged.
 settings, listener and process; the JSON-RPC methods send it commands and
 read the status it publishes.
 
-- **Install** (`install_connector`) installs the host variant: the first
-  qualified variant that targets the host, in manifest order. A
-  `github_release` variant uses the `release_binary` installer in
+- **Install** (`install_connector`) installs from the `source` it is given,
+  one of the descriptor's `install_options`, or from the host variant's: the
+  first qualified variant that targets the host, in manifest order, else the
+  first untested one. A `direct_download` variant uses the `release_binary`
+  installer in `pumas-app-manager`: it reads the site's checksum file, which
+  names the offered SHA-256 and in a header its version, downloads the
+  program from the same https directory with bounded sizes and times and no
+  redirect to another host, and refuses it unless its SHA-256 matches. If the
+  site changed its files meanwhile it follows once, then says so.
+  `list_connector_versions` answers `offered`: what the site has now and
+  whether that is the installed program. Only that call and an install ask
+  the site; Pumas never updates a connector by itself.
+- **Going back**: a new program replaces the current one only once it has
+  started and answered its version request. The one it replaced stays
+  (`previous_install`), and `restore_connector_install` runs it again.
+  Installs of Pumas 0.9 are read as they are and can be gone back to as well.
+  Pumas keeps its own copy under `connectors/<id>/installs` and never touches
+  one installed outside it.
+- **Other sources.** A `github_release` variant uses the `release_binary` installer in
   `pumas-app-manager`: it lists the releases with the shared GitHub client,
   takes the requested `version` (or the newest full release, else the
   newest prerelease), downloads the variant's `asset`, and installs it only
   when its SHA-256 matches GitHub's digest for it and the source's
   `checksums` file. `list_connector_versions` returns every release,
-  prereleases included, each with the reason it cannot install here. Both
-  installers write the same receipt and layout. A `git_source` variant
+  prereleases included, each with the reason it cannot install here. All
+  of them write the same receipt and layout. A `git_source` variant
   builds with the `source_build` installer: the declared ref is
   listed at its head, that commit is fetched and verified, the host's Go is
-  checked against `go.mod`'s `go` line (never installed), and the build runs
+  checked against `go.mod`'s `go` line (never installed; the refusal names
+  the version the source needs), and the build runs
   with `GOTOOLCHAIN=local`, the declared module proxy only, `GOSUMDB=off` and
   scratch Go directories. The receipt records the source as development.
 - **Enrolment** (`start_connector_enrollment`, `cancel_connector_enrollment`)
   needs the notice accepted and a usable secret store before the enrolment
-  code is used. The `confirm` line becomes `awaiting_confirmation`; the `enrolled`
+  code is used. The code may be the network's whole command: its code and
+  server are read and it is never run (`read_connector_enrollment_code` shows
+  what was understood). The `confirm` line becomes `awaiting_confirmation`; the `enrolled`
   line's token is stored, read back and compared. If the store fails after
   that, the token is kept for this session only and the status says so.
 - **Sharing** starts when it is on, the notice is accepted, the box is
@@ -195,7 +234,10 @@ read the status it publishes.
   (such as the network's operator switching the box off) or why the process
   exited. A refused box token sets `token_refused` on `reconnecting` or
   `failed`, whose reason tells the owner to remove the enrolment and enrol
-  again; `last_error` keeps the connector's own code and words.
+  again; `last_error` keeps the connector's own code and words until what it
+  was about succeeds.
+  `network_notice` is what the network last said to this box, such as that an
+  update is available or required. It ends with the next start or install.
 - **Stop** closes listener admission, waits for shared calls, then sends the
   drain signal; quitting Pumas drains. The stale-instance scan stops a
   connector a crashed Pumas left running.
@@ -209,6 +251,75 @@ read the status it publishes.
   exits), so a Pumas that is killed keeps it; `totals` are the saved sums
   plus what is not saved yet, so nothing is counted twice.
   Status changes stream on `/events/connector-updates` (`connector-update`).
+
+## Cloud providers
+
+`get_remote_providers`, `set_remote_provider`, `get_remote_catalog` and
+`refresh_remote_catalog` show and change the cloud providers of
+[ADR 0018](../../../docs/adr/0018-remote-providers-access-policy.md). The core
+library's `remote_providers` module holds their settings and catalogs, in
+`<launcher data>/remote-providers/<id>/`, never in the model library.
+
+- A provider is contacted only while it is on, which needs the current version
+  of its notice accepted.
+- An API key goes in through `set_remote_provider` and into the OS keychain.
+  No answer, event, log line or error holds it.
+- `set_remote_provider` applies its changes together or not at all. An absent
+  field stays as it is. `null` puts `base_url`, `refresh_interval_seconds` or
+  an entry of `data_controls` back to its default and removes an entry of
+  `owner_prices`; elsewhere it is refused. `remove_api_key` removes the key.
+- A refresh that reaches no provider still succeeds: the provider's `status`
+  says what happened, and the last list and prices stay with their age. It is
+  refused with the time while a provider's own waiting time lasts.
+- `/events/remote-provider-updates` sends every provider's state on connect and
+  after each change (`remote-provider-update`).
+
+## Network access
+
+Opt-in access to `/v1` for containers and other computers
+([ADR 0020](../../../docs/adr/0020-network-model-endpoint.md)). It
+needs the `inference-plugins` feature and an OS keychain, where endpoint keys
+live.
+
+```bash
+pumas-rpc --network-address 192.168.1.2 --network-port 9400
+```
+
+- `--network-encryption none` is plain HTTP, only for a loopback address or a
+  virtual network on this computer, such as Docker's bridge.
+- `--network-host-name NAME` (repeatable) is another name clients use. `Host`
+  must be the address or such a name.
+- `--network-certificate FILE --network-certificate-key FILE` replaces the
+  certificate Pumas makes.
+- Flags hold for one run and are not saved. If they cannot be met, `pumas-rpc`
+  exits with the reason.
+- Over JSON-RPC: `get_network_endpoint` (state, addresses, certificate, examples),
+  `set_network_endpoint`, `create_network_certificate` and
+  `use_network_certificate`. These settings are saved.
+- Revoking a key or turning access off ends its open streams at once.
+
+## Loading models on demand
+
+Off by default ([ADR 0021](../../../docs/adr/0021-request-scheduler.md)). While it
+is on, a request for a library model that is not loaded waits until Pumas has
+loaded it. The
+[contract](../../../docs/contracts/model-operations-v1.md#models-that-are-not-loaded)
+has the headers, refusals and routes for clients. The owner's side is JSON-RPC:
+
+- `get_request_scheduler`: settings, queue, and the settings each model last ran
+  with, which it is loaded with again.
+- `set_request_scheduler`: `enabled`, and `settings` (longest wait, requests that
+  may wait, memory to keep free).
+- `set_key_may_load`: whether requests with an endpoint key may cause loads.
+- `set_key_may_be_interactive`: whether they may go ahead of normal ones.
+- `cancel_waiting_request` and `forget_model_run`.
+
+Settings are in `request_scheduler.json` and the runs in `model_runs.json`, in the
+launcher data. A file that cannot be read is kept, and nothing is loaded on
+demand until it is repaired or removed.
+
+`crates/pumas-scheduler` holds the rules, without I/O or a clock.
+`src/request_scheduler/driver.rs` is the only place that acts on them.
 
 ## Explicit S3 model import
 

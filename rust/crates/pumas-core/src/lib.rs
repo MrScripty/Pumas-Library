@@ -30,6 +30,7 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+pub mod access;
 pub mod acquisition;
 pub mod basalt_distribution;
 pub mod build_info;
@@ -46,13 +47,13 @@ pub mod intent;
 pub mod ipc;
 pub mod launcher;
 pub mod llama_cpp_distribution;
+pub mod local_ollama;
 pub mod metadata;
 pub mod model_library;
 pub mod models;
 pub mod native_elf;
 pub mod native_links;
 pub mod network;
-pub mod ollama_distribution;
 #[cfg(feature = "onnx-runtime")]
 pub mod onnx_runtime;
 pub mod onnx_runtime_distribution;
@@ -61,16 +62,21 @@ pub mod plugins;
 pub mod process;
 pub mod providers;
 pub mod registry;
+pub mod remote_providers;
 pub mod runtime_profiles;
 pub mod sd_cpp_distribution;
 pub mod secret_store;
 pub mod serving;
 pub mod sha256;
+mod sqlite_space;
 pub mod strata_distribution;
 pub mod system;
 #[cfg(any(test, feature = "test-support"))]
+pub mod test_http;
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_logs;
 pub mod trellis_cpp_distribution;
+pub mod usage;
 
 mod api;
 
@@ -118,8 +124,7 @@ pub use providers::{
     ProviderUnloadBehavior, ServingRequestControl, ServingTask,
 };
 pub use runtime_profiles::{
-    OllamaRuntimeProviderAdapter, OnnxRuntimeProviderAdapter, RuntimeProviderAdapter,
-    RuntimeProviderCapabilities,
+    OnnxRuntimeProviderAdapter, RuntimeProviderAdapter, RuntimeProviderCapabilities,
 };
 pub use system::{
     check_git, GpuInfo, GpuMonitor, ProcessResources, ResourceTracker, SystemCheckResult,
@@ -130,8 +135,8 @@ pub use system::{
 #[cfg(feature = "s3")]
 pub use api::derived_s3_retry_policy;
 pub use api::{
-    CatalogOwnerCheckpoint, CatalogQueryRequest, CatalogQueryResponse, DeclarationResolution,
-    GitHubTokenStatus, InstanceProfile, PumasApiBuilder,
+    CardMediaSettings, CatalogOwnerCheckpoint, CatalogQueryRequest, CatalogQueryResponse,
+    DeclarationResolution, GitHubTokenStatus, InstanceProfile, PumasApiBuilder,
 };
 #[cfg(feature = "s3")]
 pub use api::{
@@ -235,6 +240,16 @@ impl PumasApi {
             ApiInner::Primary(state) => state.secret_store.clone(),
             ApiInner::Catalog(_) => secret_store::SecretStore::platform_default(),
         }
+    }
+
+    /// The access policy: who may use which model (ADR 0018 section 6).
+    pub fn access_policy(&self) -> Result<access::AccessPolicy> {
+        Ok(self.try_primary()?.access_policy.clone())
+    }
+
+    /// The usage ledger: a record of each model request (ADR 0018 section 7).
+    pub fn usage_ledger(&self) -> Result<usage::UsageLedger> {
+        Ok(self.try_primary()?.usage_ledger.clone())
     }
 
     /// Returns true for an owning instance in either profile. Use
@@ -346,6 +361,16 @@ impl PumasApi {
     /// Get the launcher root directory.
     pub fn launcher_root(&self) -> &PathBuf {
         &self.launcher_root
+    }
+
+    /// The folder of the library that is open: the launcher root's own, or the
+    /// one of a volume that is open alone
+    /// ([`PumasApiBuilder::with_library_volume`]).
+    pub fn library_root(&self) -> PathBuf {
+        match &self.inner {
+            ApiInner::Primary(primary) => primary.model_library.library_root().to_path_buf(),
+            ApiInner::Catalog(_) => self.launcher_root.join("shared-resources").join("models"),
+        }
     }
 
     /// Get the launcher-data directory path.

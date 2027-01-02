@@ -123,9 +123,9 @@ mod tests {
         assert_eq!(served_model_device(&cpu, Some(&kinds)), Some("cpu"));
         assert_eq!(served_model_device(&cpu, None), Some("cpu"));
         // A provider whose CPU mode is not verified is not claimed.
-        let mut ollama = served(RuntimeDeviceMode::Cpu, None);
-        ollama.provider = RuntimeProviderId::Ollama;
-        assert_eq!(served_model_device(&ollama, None), None);
+        let mut strata = served(RuntimeDeviceMode::Cpu, None);
+        strata.provider = RuntimeProviderId::Strata;
+        assert_eq!(served_model_device(&strata, None), None);
     }
 
     #[test]

@@ -103,7 +103,7 @@ describe('useSelectedAppVersions', () => {
       })
     );
 
-    const { result } = renderHook(() => useSelectedAppVersions('ollama'));
+    const { result } = renderHook(() => useSelectedAppVersions('llama-cpp'));
 
     expect(result.current.appVersions.isSupported).toBe(false);
     expect(result.current.appVersions.isLoading).toBe(true);
@@ -119,32 +119,31 @@ describe('useSelectedAppVersions', () => {
     });
 
     expect(result.current.appVersions.isSupported).toBe(true);
-    expect(result.current.appVersions.appId).toBe('ollama');
+    expect(result.current.appVersions.appId).toBe('llama-cpp');
   });
 
   it('keeps full version state only for the selected version-managed app', async () => {
-    const { result } = renderHook(() => useSelectedAppVersions('ollama'));
+    const { result } = renderHook(() => useSelectedAppVersions('llama-cpp'));
 
     await waitFor(() => {
-      expect(result.current.appVersions.appId).toBe('ollama');
+      expect(result.current.appVersions.appId).toBe('llama-cpp');
     });
     expect(useVersionsMock).toHaveBeenLastCalledWith({
-      appId: 'ollama',
+      appId: 'llama-cpp',
       enabled: true,
       trackAvailableVersions: true,
     });
     expect(
       new Set(useVersionsMock.mock.calls.map(([options]) => options?.appId))
-    ).toEqual(new Set([undefined, 'ollama']));
-    expect(result.current.appVersions.activeVersion).toBe('ollama-active');
+    ).toEqual(new Set([undefined, 'llama-cpp']));
+    expect(result.current.appVersions.activeVersion).toBe('llama-cpp-active');
   });
 
   it('lists installed versions of every app the backend version-manages', async () => {
-    const { result } = renderHook(() => useSelectedAppVersions('ollama'));
+    const { result } = renderHook(() => useSelectedAppVersions('llama-cpp'));
 
     await waitFor(() => {
       expect(result.current.installedVersionsByAppId).toEqual({
-        ollama: ['ollama-listed'],
         'llama-cpp': ['llama-cpp-listed'],
         'onnx-runtime': ['onnx-runtime-listed'],
         torch: ['torch-listed'],
@@ -172,7 +171,6 @@ describe('useSelectedAppVersions', () => {
     expect(result.current.appVersions.isSupported).toBe(false);
     await waitFor(() => {
       expect(Object.keys(result.current.installedVersionsByAppId)).toEqual([
-        'ollama',
         'llama-cpp',
         'onnx-runtime',
       ]);
@@ -221,7 +219,7 @@ describe('useSelectedAppVersions', () => {
   it('falls back to unsupported when the provider lookup fails', async () => {
     getRuntimeProvidersMock.mockRejectedValue(new Error('backend unavailable'));
 
-    const { result } = renderHook(() => useSelectedAppVersions('ollama'));
+    const { result } = renderHook(() => useSelectedAppVersions('llama-cpp'));
 
     await waitFor(() => {
       expect(result.current.appVersions.isLoading).toBe(false);
@@ -250,6 +248,6 @@ describe('useSelectedAppVersions', () => {
         'llama-cpp-after-install',
       ]);
     });
-    expect(result.current.installedVersionsByAppId['ollama']).toEqual(['ollama-listed']);
+    expect(result.current.installedVersionsByAppId['onnx-runtime']).toEqual(['onnx-runtime-listed']);
   });
 });

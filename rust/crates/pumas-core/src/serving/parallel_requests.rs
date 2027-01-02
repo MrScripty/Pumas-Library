@@ -14,10 +14,6 @@
 //!   together outgrow it, llama.cpp fails every one of them ("Context size has
 //!   been exceeded", HTTP 500). With split caches (`--no-kv-unified`) each slot
 //!   holds `ctx-size / N`. Requests beyond the slots wait in llama.cpp's queue.
-//! * Ollama 0.23.1: `OLLAMA_NUM_PARALLEL`, default 1, set when `ollama serve`
-//!   starts and shared by every model it loads; each parallel request reserves
-//!   its own context (memory = context x N per model). `OLLAMA_MAX_QUEUE`
-//!   (512) queues the rest.
 //! * Basalt: the form and range the installed release declares in its help,
 //!   default 1, the rest wait their turn. Up to 0.5, `--parallel N` (1 to 8)
 //!   divides `--max-context` among the slots unless `--slot-full-context`
@@ -125,8 +121,6 @@ pub(crate) enum SlotRuntime {
     LlamaCppDedicated,
     /// The llama.cpp router: the preset sets the slots of every model.
     LlamaCppRouter,
-    /// Managed Ollama: the preset sets `OLLAMA_NUM_PARALLEL`.
-    Ollama,
     /// Managed Basalt: the preset sets `--parallel`.
     Basalt,
 }
@@ -149,7 +143,6 @@ impl SlotRuntime {
                 RuntimeProviderMode::LlamaCppDedicated,
             ) => Some(Self::LlamaCppDedicated),
             (ProviderServingAdapterKind::LlamaCppRuntime, _) => Some(Self::LlamaCppRouter),
-            (ProviderServingAdapterKind::OllamaProviderApi, _) => Some(Self::Ollama),
             (ProviderServingAdapterKind::BasaltRuntime, _) => Some(Self::Basalt),
             _ => None,
         }
@@ -166,14 +159,14 @@ impl SlotRuntime {
     pub(crate) fn scope(self) -> ParallelRequestsScope {
         match self {
             Self::LlamaCppDedicated => ParallelRequestsScope::PerRun,
-            Self::LlamaCppRouter | Self::Ollama | Self::Basalt => ParallelRequestsScope::Preset,
+            Self::LlamaCppRouter | Self::Basalt => ParallelRequestsScope::Preset,
         }
     }
 
     pub(crate) fn maximum(self) -> Option<u32> {
         match self {
             // Each release declares its own range; the launch checks it.
-            Self::Basalt | Self::Ollama => None,
+            Self::Basalt => None,
             Self::LlamaCppDedicated | Self::LlamaCppRouter => Some(LLAMA_CPP_MAX_SLOTS),
         }
     }
@@ -184,9 +177,6 @@ impl SlotRuntime {
             Self::LlamaCppDedicated => None,
             Self::LlamaCppRouter => Some(
                 "the llama.cpp router serves every model of the preset from one process; set parallel requests on the preset",
-            ),
-            Self::Ollama => Some(
-                "Ollama takes parallel requests (OLLAMA_NUM_PARALLEL) once, when the preset's Ollama starts; set them on the preset",
             ),
             Self::Basalt => Some(
                 "Basalt takes parallel requests from the preset; set them on the preset",
@@ -211,13 +201,10 @@ pub struct PresetParallelRequests {
 }
 
 /// The parallel-requests setting a managed preset of `mode` takes, or `None`
-/// when Pumas does not set that runtime's slots. `inherited_ollama` is
-/// Pumas' own `OLLAMA_NUM_PARALLEL` ([`inherited_ollama_slots`]), which an
-/// Ollama preset that sets none launches with.
+/// when Pumas does not set that runtime's slots.
 pub fn preset_parallel_requests(
     adapter: ProviderServingAdapterKind,
     mode: RuntimeProviderMode,
-    inherited_ollama: Option<u32>,
 ) -> Option<PresetParallelRequests> {
     let runtime = SlotRuntime::of(adapter, mode, RuntimeManagementMode::Managed)?;
     let (default_slots, description) = match runtime {
@@ -237,14 +224,6 @@ pub fn preset_parallel_requests(
                  {AGENT_CLIENT_SLOTS}, llama.cpp's own automatic choice, enough for an agent \
                  client's usual burst. Applies when this preset's router next starts."
             ),
-        ),
-        SlotRuntime::Ollama => (
-            Some(inherited_ollama.unwrap_or(1)),
-            "Requests Ollama serves at once for each model it loads (OLLAMA_NUM_PARALLEL). Each \
-             reserves its own context, so a model's context memory grows with them. Unset, the \
-             OLLAMA_NUM_PARALLEL Pumas was started with, else 1, Ollama's own default. Applies \
-             when this preset's Ollama next starts."
-                .to_string(),
         ),
         SlotRuntime::Basalt => (
             Some(1),
@@ -346,10 +325,6 @@ pub struct SlotRequest {
     /// Context the run sets, per request.
     pub context: Option<u32>,
     pub device_mode: RuntimeDeviceMode,
-    /// A count the runtime takes from Pumas' own environment when the preset
-    /// sets none: Ollama's `OLLAMA_NUM_PARALLEL` (see
-    /// [`inherited_ollama_slots`]).
-    pub inherited: Option<u32>,
 }
 
 /// How a plan's default count came about, for its description.
@@ -360,8 +335,6 @@ struct DefaultBasis {
     fits: bool,
     /// The memory check used an upper-bound KV figure.
     kv_overstated: bool,
-    /// The count came from Pumas' own environment.
-    inherited: Option<u32>,
 }
 
 /// The slots, context and memory one run would get on `runtime`.
@@ -376,7 +349,7 @@ pub(crate) fn plan_slots(
         SlotRuntime::LlamaCppRouter => false,
         SlotRuntime::LlamaCppDedicated => context.is_some(),
         // Every Basalt slot can reach the whole context.
-        SlotRuntime::Basalt | SlotRuntime::Ollama => true,
+        SlotRuntime::Basalt => true,
     };
     let (default_slots, default_fits) = match runtime {
         SlotRuntime::LlamaCppDedicated => match request.preset {
@@ -384,7 +357,6 @@ pub(crate) fn plan_slots(
             None => memory_aware_default(context, request.device_mode, memory),
         },
         SlotRuntime::LlamaCppRouter => (request.preset.unwrap_or(AGENT_CLIENT_SLOTS), true),
-        SlotRuntime::Ollama => (request.preset.or(request.inherited).unwrap_or(1), true),
         SlotRuntime::Basalt => (request.preset.unwrap_or(1), true),
     };
     let (slots, source) = match (runtime.scope(), request.requested, request.preset) {
@@ -399,12 +371,7 @@ pub(crate) fn plan_slots(
     } else {
         ContextSharing::Shared
     };
-    // Ollama sizes each model's context itself, so its tokens are not known.
-    let known_context = match runtime {
-        SlotRuntime::Ollama => None,
-        _ => context,
-    };
-    let kv_cache_tokens = known_context.map(|context| {
+    let kv_cache_tokens = context.map(|context| {
         if per_request {
             context.saturating_mul(u64::from(slots))
         } else {
@@ -419,7 +386,7 @@ pub(crate) fn plan_slots(
         maximum: runtime.maximum(),
         context_sharing,
         // A shared cache promises no request a size of its own.
-        context_per_request: known_context.filter(|_| per_request),
+        context_per_request: context.filter(|_| per_request),
         kv_cache_tokens,
         description: describe(
             runtime,
@@ -429,7 +396,6 @@ pub(crate) fn plan_slots(
                 slots: default_slots,
                 fits: default_fits,
                 kv_overstated: memory.kv_overstated,
-                inherited: request.inherited.filter(|_| runtime == SlotRuntime::Ollama),
             },
             source,
         ),
@@ -584,11 +550,6 @@ fn describe(
              in flight together outgrow it, llama.cpp fails all of them; set a context length to \
              give each its own.{restart} {queue}"
         ),
-        SlotRuntime::Ollama => format!(
-            "Ollama serves {slots} at once for each model this preset loads. Each reserves its own \
-             context, so a model's context memory grows {slots} times. Set when this preset's \
-             Ollama starts. {queue}"
-        ),
         SlotRuntime::Basalt => format!(
             "Basalt serves {slots} at once. Each has the whole context; their KV cache comes out \
              of Basalt's expert cache, which can slow it. Set when this preset's Basalt starts. \
@@ -621,12 +582,6 @@ fn describe(
              conversation, its title, a summary and a sub-agent), as llama.cpp's own automatic \
              choice does."
         ),
-        (SlotRuntime::Ollama, _) if basis.inherited.is_some() => format!(
-            " Pumas passes on the OLLAMA_NUM_PARALLEL of {default_slots} it was started with."
-        ),
-        (SlotRuntime::Ollama, _) => " Pumas keeps Ollama's own default of 1: the preset starts \
-             before any model is chosen, so the memory of more contexts cannot be checked."
-            .to_string(),
         (SlotRuntime::Basalt, _) => " Pumas keeps Basalt's own default of 1: more slots shrink \
              the expert cache, whose size Basalt plans itself."
             .to_string(),
@@ -650,18 +605,6 @@ pub(crate) fn llama_cpp_slot_args(slots: u32, context: Option<u32>) -> Vec<Strin
         None => args.push("--kv-unified".to_string()),
     }
     args
-}
-
-/// The environment variable managed Ollama reads its slot count from.
-pub(crate) const OLLAMA_NUM_PARALLEL_ENV: &str = "OLLAMA_NUM_PARALLEL";
-
-/// A positive `OLLAMA_NUM_PARALLEL` in Pumas' own environment, which a
-/// managed Ollama whose preset sets none is given, as it would have read it.
-pub fn inherited_ollama_slots() -> Option<u32> {
-    std::env::var(OLLAMA_NUM_PARALLEL_ENV)
-        .ok()
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .filter(|slots| *slots > 0)
 }
 
 #[cfg(test)]

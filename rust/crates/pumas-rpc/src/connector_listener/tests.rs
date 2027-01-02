@@ -1,19 +1,25 @@
 //! Each rule of ADR 0017 section 4, against a stub serving path.
 
+use super::cloud::fake::{FakeCloud, MOST_OUTPUT};
 use super::routes::READERS;
 use super::*;
+use crate::contract::CloudSharingCode;
 use crate::handlers::samples;
+use crate::request_rules::BodyRules;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures::future::BoxFuture;
 use image::ImageFormat;
+use pumas_library::usage::{ConnectorScope, Outcome, UsageLedger, UsageUnit};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
+const CLOUD_MODEL: &str = "openrouter:example/one";
 
 /// What the stub saw of one forwarded request.
 #[derive(Clone, Debug)]
@@ -74,8 +80,8 @@ impl ConnectorServingPath for StubPath {
                     .is_some(),
                 origin: parts
                     .extensions
-                    .get::<ConnectorOrigin>()
-                    .map(|origin| origin.connector_id.clone()),
+                    .get::<crate::access::Caller>()
+                    .map(|caller| caller.principal().to_string()),
             });
             if stub.hold.load(Ordering::SeqCst) {
                 let mut guard = CountDrop(stub.clone(), false);
@@ -94,6 +100,22 @@ impl ConnectorServingPath for StubPath {
                         json!({"error": {"message": format!("model is not served: {path_model}")}}),
                     ),
                 )
+                    .into_response();
+            }
+            if let Some(code) = request["user"]
+                .as_str()
+                .and_then(|user| user.strip_prefix("refuse "))
+            {
+                let error = json!({"type": "pumas_error", "code": code, "message": path_model});
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(json!({"error": error})),
+                )
+                    .into_response();
+            }
+            if request["user"] == json!("too long") {
+                let error = json!({"message": format!("too long for {path_model}")});
+                return (StatusCode::BAD_REQUEST, axum::Json(json!({"error": error})))
                     .into_response();
             }
             if request["user"] == json!("whole error") {
@@ -172,21 +194,51 @@ fn config(endpoints: &[ConnectorEndpoint]) -> ConnectorListenerConfig {
             SharedModel {
                 alias: "llama".into(),
                 served_id: "llm/secret-model".into(),
+                model_id: "llm/acme/secret-model".into(),
+                endpoints: ConnectorEndpoint::ALL.into(),
+                is_cloud: false,
             },
             SharedModel {
                 alias: "idle".into(),
                 served_id: "llm/not-served".into(),
+                model_id: "llm/acme/not-served".into(),
+                endpoints: ConnectorEndpoint::ALL.into(),
+                is_cloud: false,
+            },
+            SharedModel {
+                alias: "cloudy".into(),
+                served_id: CLOUD_MODEL.into(),
+                model_id: CLOUD_MODEL.into(),
+                endpoints: ConnectorEndpoint::ALL.into(),
+                is_cloud: true,
             },
         ],
-        unserved_aliases: ["dropped".to_owned()].into(),
+        unserved_aliases: [("dropped".to_owned(), "llm/acme/dropped".to_owned())].into(),
         endpoints: endpoints.iter().copied().collect(),
         allow_tools: false,
+        cloud_calls: 2,
     }
 }
 
+/// A ledger in a scratch directory, and its use by one listener.
+fn usage() -> (tempfile::TempDir, ListenerUsage) {
+    let directory = tempfile::tempdir().unwrap();
+    let usage = ListenerUsage {
+        ledger: UsageLedger::open(directory.path()),
+        scope: ConnectorScope {
+            enrolment: "enrolment".into(),
+            session: "session".into(),
+        },
+    };
+    (directory, usage)
+}
+
 struct Fixture {
+    _directory: tempfile::TempDir,
+    ledger: UsageLedger,
     stub: Arc<Stub>,
     owner: OwnerActivity,
+    cloud: FakeCloud,
     handle: ConnectorListenerHandle,
     client: reqwest::Client,
 }
@@ -199,18 +251,26 @@ impl Fixture {
             served_entry("llm/unshared"),
         ]);
         let owner = OwnerActivity::default();
+        let cloud = FakeCloud::default();
+        let (directory, usage) = usage();
+        let ledger = usage.ledger.clone();
         let handle = ConnectorListener::open(
             config(endpoints),
             ConnectorListenerDeps {
                 serving: Arc::new(StubPath(stub.clone())),
                 owner_activity: owner.clone(),
+                cloud: Arc::new(cloud.clone()),
             },
+            usage,
         )
         .await
         .unwrap();
         Self {
+            _directory: directory,
+            ledger,
             stub,
             owner,
+            cloud,
             handle,
             client: reqwest::Client::builder().no_proxy().build().unwrap(),
         }
@@ -233,22 +293,40 @@ impl Fixture {
         (status, response.json().await.unwrap_or(Value::Null))
     }
 
-    fn count(&self, endpoint: ConnectorEndpoint, outcome: CallOutcome) -> u64 {
-        self.handle
-            .status()
-            .calls
-            .iter()
-            .find(|count| count.endpoint == endpoint && count.outcome == outcome)
-            .map_or(0, |count| count.count)
+    /// How many calls ended so, by the ledger: `code` for a refusal whose
+    /// code matters.
+    async fn count(&self, endpoint: ConnectorEndpoint, outcome: Outcome) -> u64 {
+        self.count_coded(endpoint, outcome, None).await
     }
 
-    fn total_calls(&self) -> u64 {
-        self.handle
-            .status()
-            .calls
+    async fn count_coded(
+        &self,
+        endpoint: ConnectorEndpoint,
+        outcome: Outcome,
+        code: Option<&str>,
+    ) -> u64 {
+        let operation = crate::handlers::capability_name(endpoint.capability());
+        let calls = self.ledger.session_totals("session").await.unwrap().calls;
+        calls
             .iter()
-            .map(|count| count.count)
+            .filter(|call| call.operation == operation && call.outcome == outcome)
+            .filter(|call| code.is_none_or(|code| call.code.as_deref() == Some(code)))
+            .map(|call| call.count)
             .sum()
+    }
+
+    async fn total_calls(&self) -> u64 {
+        let calls = self.ledger.session_totals("session").await.unwrap().calls;
+        calls.iter().map(|call| call.count).sum()
+    }
+
+    /// Input and output tokens.
+    async fn tokens(&self) -> (f64, f64) {
+        let usage = self.ledger.session_totals("session").await.unwrap().usage;
+        (
+            usage[&UsageUnit::InputTokens],
+            usage[&UsageUnit::OutputTokens],
+        )
     }
 }
 
@@ -295,7 +373,7 @@ async fn every_request_without_the_key_is_401() {
         let body: Value = wrong.json().await.unwrap();
         assert_eq!(body["error"]["code"], "unauthorized");
     }
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
 }
 
@@ -327,7 +405,7 @@ async fn every_path_off_the_shared_surface_is_404_with_the_routes_served() {
             "{path}"
         );
     }
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
 }
 
 #[tokio::test]
@@ -391,7 +469,7 @@ async fn openapi_and_options_describe_exactly_the_allowed_routes() {
             .collect::<Vec<_>>(),
         ["/v1/images/generations"]
     );
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
 }
 
 #[tokio::test]
@@ -418,7 +496,7 @@ async fn a_body_that_fails_to_decode_is_400_before_admission_and_not_counted() {
         .await
         .unwrap();
     assert_eq!(response.status(), 400);
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
 }
 
@@ -457,7 +535,7 @@ async fn the_model_list_has_only_shared_models_served_now_with_the_allowed_field
     ] {
         assert!(!text.contains(hidden), "{hidden} in {text}");
     }
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
 }
 
 #[tokio::test]
@@ -484,15 +562,20 @@ async fn a_shared_call_reaches_the_serving_path_and_names_the_model_by_its_alias
     assert_eq!(seen[0].path, "/v1/chat/completions");
     assert_eq!(seen[0].content_type, "application/json");
     assert!(seen[0].has_disconnect);
-    assert_eq!(seen[0].origin.as_deref(), Some("community-tokens:box"));
+    assert_eq!(
+        seen[0].origin.as_deref(),
+        Some("plugin:community-tokens:box")
+    );
     let forwarded: Value = serde_json::from_slice(&seen[0].body).unwrap();
     assert_eq!(forwarded["model"], "llm/secret-model");
     let status = fixture.handle.status();
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Completed)
+            .await,
         1
     );
-    assert_eq!((status.tokens_in, status.tokens_out), (5, 2));
+    assert_eq!(fixture.tokens().await, (5.0, 2.0));
     assert_eq!(status.in_flight, 0);
 }
 
@@ -510,10 +593,11 @@ async fn streamed_chunks_name_the_model_by_its_alias_and_carry_usage() {
     assert!(!text.contains("/library/"), "{text}");
     assert_eq!(text.matches("\"model\":\"llama\"").count(), 2, "{text}");
     assert!(text.contains("data: [DONE]"));
-    let status = fixture.handle.status();
-    assert_eq!((status.tokens_in, status.tokens_out), (7, 3));
+    assert_eq!(fixture.tokens().await, (7.0, 3.0));
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Completed)
+            .await,
         1
     );
 }
@@ -542,10 +626,65 @@ async fn a_model_not_shared_or_not_served_is_refused_without_naming_anything_loc
         }
     }
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Refused),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Refused)
+            .await,
         5
     );
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    // The ledger names the library model once the call's name is a shared one.
+    let query = pumas_library::usage::UsageReportQuery {
+        group_by: vec![pumas_library::usage::GroupBy::Model],
+        ..Default::default()
+    };
+    let report = fixture.ledger.report(query).await.unwrap();
+    let models: Vec<_> = report
+        .rows
+        .iter()
+        .map(|row| (row.key["model"].as_deref(), row.totals.requests))
+        .collect();
+    assert_eq!(
+        models,
+        [
+            (None, 3),
+            (Some("llm/acme/dropped"), 1),
+            (Some("llm/acme/not-served"), 1)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_ledger_tells_a_call_the_pipeline_refused_from_one_that_failed() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let mut call = json!({"model": "llama", "messages": [], "user": "refuse endpoint_unavailable"});
+    let (status, body) = fixture.chat(call.clone()).await;
+    // The caller is told neither why nor which model.
+    assert_eq!(
+        (status.as_u16(), &body["error"]["code"]),
+        (503, &json!("call_failed"))
+    );
+    let code = Some("endpoint_unavailable");
+    let refused = fixture.count_coded(ConnectorEndpoint::Chat, Outcome::Refused, code);
+    assert_eq!(refused.await, 1);
+
+    // Of an error inside a stream the caller learns only that there was one,
+    // and the call has not completed.
+    call = json!({"model": "llama", "messages": [], "stream": "fails"});
+    let response = fixture
+        .request(reqwest::Method::POST, "/v1/chat/completions")
+        .json(&call)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let told = response.text().await.unwrap();
+    assert!(!told.contains("library"), "{told}");
+    assert!(told.contains("\"hi\"") && told.contains("[DONE]"), "{told}");
+    assert_eq!(told.matches("call_failed").count(), 4, "{told}");
+    let failed = fixture.count(ConnectorEndpoint::Chat, Outcome::Failed);
+    assert_eq!(failed.await, 1);
+    assert_eq!(fixture.total_calls().await, 2);
+    assert_eq!(fixture.handle.in_flight(), 0);
 }
 
 #[tokio::test]
@@ -561,7 +700,9 @@ async fn a_picked_model_that_stops_being_served_is_unavailable_until_unpicked() 
     unserved
         .shared_models
         .retain(|model| model.alias != "llama");
-    unserved.unserved_aliases.insert("llama".into());
+    unserved
+        .unserved_aliases
+        .insert("llama".into(), "llm/acme/secret-model".into());
     fixture.handle.update(unserved.clone()).unwrap();
     let (status, body) = fixture.chat(call.clone()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -747,7 +888,12 @@ async fn what_community_tokens_callers_send_is_passed_on() {
         ),
         (
             "/v1/images/generations",
-            json!({"prompt": "a", "n": 1, "response_format": "b64_json", "stream": true}),
+            json!({"prompt": "a", "n": 1, "response_format": "b64_json", "stream": true,
+                "width": 64, "height": 64}),
+        ),
+        (
+            "/v1/images/generations",
+            json!({"prompt": "a", "n": 1, "size": "512x768"}),
         ),
     ] {
         let mut body = body;
@@ -762,6 +908,11 @@ async fn what_community_tokens_callers_send_is_passed_on() {
         let answer = response.text().await.unwrap();
         // The model here makes no pictures: only the body's rules are asked.
         assert!(!answer.contains("field_not_allowed"), "{body}: {answer}");
+        if body.get("size").is_some() {
+            let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
+            let sent: Value = serde_json::from_slice(&sent.body).unwrap();
+            assert_eq!(sent["size"], body["size"]);
+        }
         if path == "/v1/chat/completions" {
             assert_eq!(status, 200, "{body}: {answer}");
             let sent = fixture.stub.seen.lock().unwrap().pop().unwrap();
@@ -785,24 +936,6 @@ async fn what_community_tokens_callers_send_is_passed_on() {
             }
         }
     }
-}
-
-#[tokio::test]
-async fn an_engine_s_own_words_about_an_error_in_a_stream_are_not_passed_on() {
-    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
-    let response = fixture
-        .request(reqwest::Method::POST, "/v1/chat/completions")
-        .json(&json!({"model": "llama", "messages": [], "stream": "fails"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 200);
-    let told = response.text().await.unwrap();
-    assert!(!told.contains("library"), "{told}");
-    assert!(told.contains("\"hi\"") && told.contains("[DONE]"), "{told}");
-    assert_eq!(told.matches("call_failed").count(), 4, "{told}");
-    let failed = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Failed);
-    assert_eq!(failed, 1);
 }
 
 #[tokio::test]
@@ -852,7 +985,9 @@ async fn a_listed_field_is_checked_and_one_that_holds_nothing_is_left_out() {
     let empty = json!({"model": "llama", "messages": [{"role": "user", "content": "a"}],
         "options": {}, "response_format": {}, "something": {}});
     assert_eq!(fixture.chat(empty).await.0, 200);
-    let refused = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Refused);
+    let refused = fixture
+        .count(ConnectorEndpoint::Chat, Outcome::Refused)
+        .await;
     assert_eq!(refused, 4);
 }
 
@@ -874,7 +1009,7 @@ async fn the_engine_gets_the_files_that_pumas_wrote() {
         let sent: Value = serde_json::from_slice(&sent.body).unwrap();
         let mut own = body;
         let object = own.as_object_mut().unwrap();
-        let files = crate::request_rules::files(object);
+        let files = crate::request_rules::files(BodyRules::Chat, object);
         crate::handlers::rewrite_files(files, 0, &READERS)
             .await
             .unwrap();
@@ -929,7 +1064,9 @@ async fn the_engine_gets_the_files_that_pumas_wrote() {
     let reason = answer["error"]["message"].as_str().unwrap();
     assert!(reason.contains("could not be read"), "{reason}");
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
-    let refused = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Refused);
+    let refused = fixture
+        .count(ConnectorEndpoint::Chat, Outcome::Refused)
+        .await;
     assert_eq!(refused, 1);
 }
 
@@ -1020,8 +1157,8 @@ async fn a_call_that_waits_too_long_for_the_files_of_others_is_told_the_box_is_b
     let answer: Value = answer.json().await.unwrap();
     assert_eq!(answer["error"]["code"], "box_busy");
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
-    let refused = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Busy);
-    assert_eq!(refused, 1);
+    let refused = fixture.count_coded(ConnectorEndpoint::Chat, Outcome::Refused, Some(BUSY_CODE));
+    assert_eq!(refused.await, 1);
 }
 
 /// While a call waits for its picture to be read, nothing else would end it.
@@ -1059,8 +1196,8 @@ async fn a_call_whose_files_are_being_read_ends_with_its_caller_and_its_connecto
     let answer = tokio::time::timeout(within, stopped).await;
     let answer = answer.expect("the connector has stopped").unwrap().unwrap();
     assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let cancelled = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Cancelled);
-    assert_eq!(cancelled, 2);
+    let cancelled = fixture.count(ConnectorEndpoint::Chat, Outcome::Cancelled);
+    assert_eq!(cancelled.await, 2);
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
 }
 
@@ -1082,10 +1219,10 @@ async fn whatever_is_replaced_in_a_stream_counts_as_a_failed_call() {
         assert!(told.contains("call_failed"), "{said}: {told}");
         assert!(!told.contains("library"), "{said}: {told}");
         calls += 1;
-        let failed = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Failed);
-        assert_eq!(failed, calls, "{said}");
+        let failed = fixture.count(ConnectorEndpoint::Chat, Outcome::Failed);
+        assert_eq!(failed.await, calls, "{said}");
     }
-    assert_eq!(fixture.total_calls(), calls);
+    assert_eq!(fixture.total_calls().await, calls);
 }
 
 #[tokio::test]
@@ -1096,9 +1233,11 @@ async fn an_error_that_is_the_whole_answer_is_replaced_and_counted_as_failed() {
     assert_eq!(status, 200);
     assert_eq!(answer["error"]["code"], "call_failed", "{answer}");
     assert!(!answer.to_string().contains("library"), "{answer}");
-    let failed = fixture.count(ConnectorEndpoint::Chat, CallOutcome::Failed);
+    let failed = fixture
+        .count(ConnectorEndpoint::Chat, Outcome::Failed)
+        .await;
     assert_eq!(failed, 1);
-    assert_eq!(fixture.total_calls(), 1);
+    assert_eq!(fixture.total_calls().await, 1);
 }
 
 #[tokio::test]
@@ -1132,9 +1271,16 @@ async fn an_owner_generation_pauses_sharing_with_box_busy_and_sharing_resumes_af
         .chat(json!({"model": "llama", "messages": []}))
         .await;
     assert_eq!(status, 200);
-    assert_eq!(fixture.count(ConnectorEndpoint::Chat, CallOutcome::Busy), 1);
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        fixture
+            .count_coded(ConnectorEndpoint::Chat, Outcome::Refused, Some(BUSY_CODE))
+            .await,
+        1
+    );
+    assert_eq!(
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Completed)
+            .await,
         1
     );
 }
@@ -1167,7 +1313,9 @@ async fn a_shared_call_that_cannot_run_beside_the_owner_is_cancelled() {
     assert_eq!(response.status(), 503);
     assert_eq!(fixture.stub.cancelled.load(Ordering::SeqCst), 1);
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Cancelled),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Cancelled)
+            .await,
         1
     );
     assert_eq!(fixture.handle.in_flight(), 0);
@@ -1203,7 +1351,9 @@ async fn a_shared_call_that_can_run_beside_the_owner_finishes() {
     assert_eq!(response.status(), 200);
     assert_eq!(fixture.stub.cancelled.load(Ordering::SeqCst), 0);
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Completed)
+            .await,
         1
     );
     drop(owner);
@@ -1280,7 +1430,8 @@ fn videos_and_empty_endpoint_sets_are_refused_with_a_reason() {
     short.key = Secret::new("short");
     assert!(short.validate().is_err());
     let mut both = config(&[ConnectorEndpoint::Chat]);
-    both.unserved_aliases.insert("llama".into());
+    both.unserved_aliases
+        .insert("llama".into(), "llm/acme/secret-model".into());
     assert!(both
         .validate()
         .unwrap_err()
@@ -1303,7 +1454,7 @@ async fn the_production_path_serves_the_gateway_handlers_on_the_servers_state() 
     let owner = state.owner_activity.enter();
     assert!(deps.owner_activity.is_active());
     drop(owner);
-    let handle = ConnectorListener::open(config(&[ConnectorEndpoint::Chat]), deps)
+    let handle = ConnectorListener::open(config(&[ConnectorEndpoint::Chat]), deps, usage().1)
         .await
         .unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1332,6 +1483,70 @@ async fn the_production_path_serves_the_gateway_handlers_on_the_servers_state() 
 }
 
 #[tokio::test]
+async fn an_image_request_that_cannot_work_is_refused_with_the_reason() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Images]).await;
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/someone".into());
+    let cases = [
+        (json!({"prompt": "a"}), "width and height are required"),
+        (
+            json!({"prompt": "a", "width": 64}),
+            "width and height are required",
+        ),
+        (
+            json!({"prompt": "a", "size": "auto"}),
+            "width and height are required",
+        ),
+        (json!({"prompt": "a", "size": "big"}), "size must be auto"),
+        (
+            json!({"prompt": "a", "size": "64x64", "width": 32}),
+            "contradicts width or height",
+        ),
+        (
+            json!({"prompt": "a", "width": "wide", "height": 64}),
+            "width must be a whole number",
+        ),
+        (
+            json!({"prompt": "a", "width": home, "height": 64}),
+            "width must be a whole number",
+        ),
+        (json!({"width": 64, "height": 64}), "prompt is required"),
+    ];
+    let calls = cases.len() as u64;
+    let mut wrong_widths = std::collections::BTreeSet::new();
+    for (mut body, reason) in cases {
+        body["model"] = json!("llama");
+        let request = fixture.request(reqwest::Method::POST, "/v1/images/generations");
+        let answer = request.json(&body).send().await.unwrap();
+        assert_eq!(answer.status(), 400, "{body}");
+        let answer: Value = answer.json().await.unwrap();
+        assert_eq!(answer["error"]["code"], "field_not_allowed", "{body}");
+        let told = answer["error"]["message"].as_str().unwrap();
+        assert!(told.contains(reason), "{body}: {told}");
+        assert!(!told.contains("retry"), "{told}");
+        if body["width"].is_string() {
+            wrong_widths.insert(told.to_owned());
+        }
+    }
+    assert_eq!(wrong_widths.len(), 1, "{wrong_widths:?}");
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    let refused = fixture.count(ConnectorEndpoint::Images, Outcome::Refused);
+    assert_eq!(refused.await, calls);
+}
+
+#[tokio::test]
+async fn a_request_that_the_pipeline_cannot_take_is_not_to_be_sent_again() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let (status, body) = fixture
+        .chat(json!({"model": "llama", "messages": [], "user": "too long"}))
+        .await;
+    assert_eq!(status, 400);
+    assert_eq!(
+        body["error"],
+        json!({"code": "call_failed", "message": "The model could not take this request."})
+    );
+}
+
+#[tokio::test]
 async fn a_pipeline_error_reaches_the_caller_only_as_a_neutral_code() {
     let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
     let (status, body) = fixture
@@ -1345,8 +1560,11 @@ async fn a_pipeline_error_reaches_the_caller_only_as_a_neutral_code() {
         "{text}"
     );
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Failed),
-        1
+        fixture
+            .count_coded(ConnectorEndpoint::Chat, Outcome::Refused, Some("http_404"))
+            .await,
+        1,
+        "nothing was asked of a runtime"
     );
     assert_eq!(fixture.handle.in_flight(), 0);
 }
@@ -1409,7 +1627,11 @@ async fn shared_calls_arriving_together_take_one_slot_when_capacity_is_unknown()
     let (first, second) = (send(), send());
     // Exactly one is refused at once; the other holds the one slot.
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while fixture.count(ConnectorEndpoint::Chat, CallOutcome::Busy) == 0 {
+        while fixture
+            .count_coded(ConnectorEndpoint::Chat, Outcome::Refused, Some(BUSY_CODE))
+            .await
+            == 0
+        {
             tokio::task::yield_now().await;
         }
     })
@@ -1423,4 +1645,385 @@ async fn shared_calls_arriving_together_take_one_slot_when_capacity_is_unknown()
     statuses.sort();
     assert_eq!(statuses, [200, 503]);
     assert_eq!(fixture.stub.seen.lock().unwrap().len(), 1);
+}
+
+fn cloudy(more: Value) -> Value {
+    let mut body = json!({"model": "cloudy", "messages": [{"role": "user", "content": "hi"}]});
+    let fields = body.as_object_mut().unwrap();
+    fields.extend(more.as_object().unwrap().clone());
+    body
+}
+
+async fn listed(fixture: &Fixture) -> Vec<String> {
+    let request = fixture.request(reqwest::Method::GET, "/v1/models");
+    let list: Value = request.send().await.unwrap().json().await.unwrap();
+    let entries = list["data"].as_array().unwrap();
+    entries
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_cloud_model_is_listed_and_answered_only_while_it_is_offered() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    let is_listed = async || listed(&fixture).await.contains(&"cloudy".to_owned());
+    assert!(!is_listed().await);
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    assert!(is_listed().await);
+    let request = fixture.request(reqwest::Method::GET, "/v1/models");
+    let list = request.send().await.unwrap().text().await.unwrap();
+    // Neither the provider, nor the model's own id, nor its price.
+    for hidden in ["openrouter", "example/one", "0.012"] {
+        assert!(!list.contains(hidden), "{list}");
+    }
+    assert!(list.contains(r#""execution_location":"remote""#), "{list}");
+    assert_eq!(fixture.chat(cloudy(json!({}))).await.0, StatusCode::OK);
+    for code in [
+        CloudSharingCode::BudgetSpent,
+        CloudSharingCode::CostUnknown,
+        CloudSharingCode::Unavailable,
+    ] {
+        fixture.cloud.withhold(CLOUD_MODEL, code);
+        assert!(!is_listed().await, "{code:?}");
+        fixture.stub.seen.lock().unwrap().clear();
+        let (status, body) = fixture.chat(cloudy(json!({}))).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"]["code"], "model_unavailable");
+        assert!(!body.to_string().contains("fixture says"), "{body}");
+        assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    let part = |part: Value| json!([{"role": "user", "content": [part]}]);
+    for (field, value) in [
+        ("models", json!(["example/dear"])),
+        ("route", json!("fallback")),
+        ("preset", json!("dear")),
+        (
+            "provider",
+            json!({"order": ["dear"], "max_price": {"prompt": 900}}),
+        ),
+        ("plugins", json!([{"id": "web"}])),
+        ("web_search_options", json!({})),
+        ("service_tier", json!("priority")),
+        ("n", json!(2)),
+        ("best_of", json!(4)),
+        ("store", json!(true)),
+        ("metadata", json!({"a": "b"})),
+        ("user", json!("somebody")),
+        ("modalities", json!(["text", "audio"])),
+        ("audio", json!({"voice": "a"})),
+        ("prediction", json!({"type": "content", "content": "x"})),
+        ("prompt_cache_retention", json!("24h")),
+        ("cache_control", json!({"type": "ephemeral"})),
+        ("reasoning", json!({"effort": "high"})),
+        ("reasoning", json!({"enabled": true})),
+        ("reasoning", json!({"effort": "none", "max_tokens": 9000})),
+        ("reasoning_effort", json!("high")),
+        ("reasoning_effort", json!("medium")),
+        ("think", json!(true)),
+        ("chat_template_kwargs", json!({"enable_thinking": true})),
+        ("chat_template_kwargs", json!({"enable_thinking": "false"})),
+        (
+            "chat_template_kwargs",
+            json!({"enable_thinking": false, "chat_template": "x"}),
+        ),
+        ("chat_template_kwargs", json!("no")),
+        ("max_cost", json!("900")),
+        ("max_tokens", json!(0)),
+        ("max_tokens", json!("many")),
+        ("max_tokens", json!(-1)),
+        ("stream", json!("yes")),
+        ("made_up", json!(1)),
+        ("response_format", json!({"type": "grammar"})),
+        ("messages", json!("hi")),
+        ("messages", json!([{"role": "owner", "content": "hi"}])),
+        (
+            "messages",
+            json!([{"role": "user", "content": "hi", "cache_control": {}}]),
+        ),
+        (
+            "messages",
+            part(json!({"type": "text", "text": "hi", "cache_control": {}})),
+        ),
+        (
+            "messages",
+            part(json!({"type": "image_url", "image_url": {"url": "http://a"}})),
+        ),
+        (
+            "messages",
+            part(json!({"type": "file", "file": {"file_id": "a"}})),
+        ),
+        (
+            "messages",
+            part(json!({"type": "input_audio", "input_audio": {}})),
+        ),
+    ] {
+        let (status, body) = fixture.chat(cloudy(json!({field: value}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {body}");
+        assert_eq!(body["error"]["code"], "field_not_allowed", "{field}");
+        assert!(body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("messages"));
+        assert!(!body.to_string().contains("made_up"));
+    }
+    for tools in [
+        json!({"tools": [{"type": "function", "function": {"name": "a"}}]}),
+        json!({"messages": [{"role": "assistant", "tool_calls": []}]}),
+    ] {
+        let (status, body) = fixture.chat(cloudy(tools)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "tools_not_allowed");
+    }
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+
+    // What the connector's gateway sends is taken, and an answer is never
+    // longer than the one whose cost was counted.
+    let (status, body) = fixture
+        .chat(cloudy(
+            json!({"max_tokens": 4096, "n": 1, "think": false, "seed": null,
+            "reasoning_effort": "none", "temperature": 0.5, "stop": ["x"],
+            "chat_template_kwargs": {"enable_thinking": false, "thinking": false},
+            "reasoning": {"effort": "none", "enabled": false},
+            "messages": [{"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "a", "reasoning": "b"}]}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seen = fixture.stub.seen.lock().unwrap()[0].clone();
+    let sent: Value = serde_json::from_slice(&seen.body).unwrap();
+    assert_eq!(
+        sent,
+        json!({"model": CLOUD_MODEL, "messages": [{"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "a"}],
+            "max_tokens": MOST_OUTPUT, "temperature": 0.5, "stop": ["x"]})
+    );
+    assert_eq!(seen.origin.as_deref(), Some("plugin:community-tokens:box"));
+
+    // Asking for little reasoning reaches the provider.
+    for effort in ["low", "minimal"] {
+        fixture.stub.seen.lock().unwrap().clear();
+        let asked = json!({"reasoning_effort": effort, "max_tokens": 5});
+        let (status, body) = fixture.chat(cloudy(asked)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let seen = fixture.stub.seen.lock().unwrap()[0].clone();
+        let sent: Value = serde_json::from_slice(&seen.body).unwrap();
+        assert_eq!(sent["reasoning_effort"], effort);
+        assert_eq!(sent["max_tokens"], 5);
+    }
+
+    // Without a limit it is the counted one, or what fits beside the prompt
+    // in the 2000 tokens that the model takes.
+    let limit = async |bytes: usize| {
+        fixture.stub.seen.lock().unwrap().clear();
+        let prompt = json!({"messages": [{"role": "user", "content": "a".repeat(bytes)}]});
+        let (status, body) = fixture.chat(cloudy(prompt)).await;
+        let seen = fixture.stub.seen.lock().unwrap();
+        let sent = seen.first().map(|seen| {
+            let sent: Value = serde_json::from_slice(&seen.body).unwrap();
+            sent["max_tokens"].as_u64().unwrap()
+        });
+        (status, body["error"]["code"].clone(), sent)
+    };
+    assert_eq!(limit(2).await.2, Some(MOST_OUTPUT));
+    let (status, _, fitting) = limit(3_800).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        fitting.is_some_and(|most| most > 0 && most <= 100),
+        "{fitting:?}"
+    );
+    let (status, code, sent) = limit(5_000).await;
+    assert_eq!(
+        (status, code, sent),
+        (StatusCode::BAD_REQUEST, json!("max_tokens_required"), None)
+    );
+}
+
+#[tokio::test]
+async fn a_cloud_model_is_for_chat_only() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    for path in ["/v1/images/generations", "/v1/audio/speech"] {
+        let request = fixture.request(reqwest::Method::POST, path);
+        let answer = request.json(&cloudy(json!({"prompt": "a"}))).send();
+        let answer = answer.await.unwrap();
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_functions_are_tools_of_a_cloud_model() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    fixture
+        .handle
+        .update(ConnectorListenerConfig {
+            allow_tools: true,
+            ..config(&ConnectorEndpoint::ALL)
+        })
+        .unwrap();
+    let function = json!({"type": "function", "function": {"name": "a", "parameters": {}}});
+    let call = json!({"id": "1", "type": "function", "index": 0,
+        "function": {"name": "a", "arguments": "{}"}});
+    let (status, body) = fixture
+        .chat(cloudy(
+            json!({"tools": [function], "tool_choice": "auto", "messages": [
+                {"role": "user", "content": "hi"},
+                {"role": "assistant", "content": null, "tool_calls": [call], "reasoning": "x"},
+                {"role": "assistant", "content": "b", "reasoning_content": "y"},
+                {"role": "user", "content": "c", "reasoning": "z"},
+                {"role": "tool", "tool_call_id": "1", "content": "ok"},
+            ]}),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Some models refuse the next turn without the reasoning of their calls.
+    let seen = fixture.stub.seen.lock().unwrap()[0].clone();
+    let sent: Value = serde_json::from_slice(&seen.body).unwrap();
+    assert_eq!(sent["messages"][1]["reasoning"], "x");
+    assert_eq!(sent["messages"][2]["reasoning_content"], "y");
+    assert_eq!(sent["messages"][3], json!({"role": "user", "content": "c"}));
+    for tool in [
+        json!({"type": "openrouter:web_search"}),
+        json!({"type": "web_search_20250305", "name": "web_search"}),
+        json!({"type": "code_interpreter", "container": {"type": "auto"}}),
+        json!({"type": "function", "function": {"name": "a"}, "cache_control": {}}),
+    ] {
+        let (status, body) = fixture.chat(cloudy(json!({"tools": [tool]}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{tool}");
+        assert_eq!(body["error"]["code"], "field_not_allowed", "{tool}");
+    }
+    // The provider wants more back with a call than a shared caller gets.
+    fixture.cloud.offer_with(CLOUD_MODEL, false);
+    let (status, body) = fixture.chat(cloudy(json!({"tools": [function]}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "tools_not_allowed");
+}
+
+#[tokio::test]
+async fn calls_to_cloud_models_go_beside_the_owners_work_up_to_the_connectors_maximum() {
+    let fixture = Arc::new(Fixture::open(&ConnectorEndpoint::ALL).await);
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    let _owner = fixture.owner.enter();
+    // A model of this machine gives way, as before.
+    let local = json!({"model": "llama", "messages": []});
+    assert_eq!(fixture.chat(local).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    fixture.stub.hold.store(true, Ordering::SeqCst);
+    let ask = || {
+        let fixture = fixture.clone();
+        tokio::spawn(async move { fixture.chat(cloudy(json!({}))).await })
+    };
+    let running = [ask(), ask()];
+    let mut in_flight = fixture.handle.watch_in_flight();
+    in_flight.wait_for(|count| *count == 2).await.unwrap();
+    let (status, body) = fixture.chat(cloudy(json!({}))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], "box_busy");
+    // A budget that ran out lets them end; what they cost is reserved.
+    fixture
+        .cloud
+        .withhold(CLOUD_MODEL, CloudSharingCode::BudgetSpent);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(fixture.handle.in_flight(), 2);
+    fixture.stub.hold.store(false, Ordering::SeqCst);
+    for call in running {
+        assert_eq!(call.await.unwrap().0, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn a_running_call_to_a_cloud_model_ends_when_the_owner_takes_it_back() {
+    for turned_off in [false, true] {
+        let fixture = Arc::new(Fixture::open(&ConnectorEndpoint::ALL).await);
+        fixture.cloud.offer_now(CLOUD_MODEL);
+        fixture.stub.hold.store(true, Ordering::SeqCst);
+        let call = tokio::spawn({
+            let fixture = fixture.clone();
+            async move { fixture.chat(cloudy(json!({}))).await }
+        });
+        let mut in_flight = fixture.handle.watch_in_flight();
+        in_flight.wait_for(|count| *count == 1).await.unwrap();
+        while fixture.stub.seen.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        match turned_off {
+            true => fixture.handle.end_cloud_calls(),
+            false => fixture
+                .cloud
+                .withhold(CLOUD_MODEL, CloudSharingCode::NoBudget),
+        }
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), call);
+        let (status, _) = ended.await.expect("the call ends at once").unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(fixture.stub.cancelled.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_ended_is_not_watched_on() {
+    let fixture = Fixture::open(&ConnectorEndpoint::ALL).await;
+    fixture.cloud.offer_now(CLOUD_MODEL);
+    let before = fixture.cloud.watchers();
+    for _ in 0..5 {
+        assert_eq!(fixture.chat(cloudy(json!({}))).await.0, StatusCode::OK);
+    }
+    let none_left = async {
+        while fixture.cloud.watchers() > before {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let limit = std::time::Duration::from_secs(5);
+    let ended = tokio::time::timeout(limit, none_left).await;
+    ended.expect("no call is watched after its end");
+}
+
+#[test]
+fn a_cloud_answer_holds_nothing_but_the_answer() {
+    let retold = super::cloud::Retold::new("cloudy".into());
+    let answer = json!({
+        "id": "gen-1", "provider": "Example Host", "model": "example/one-20261201",
+        "object": "chat.completion", "created": 5, "system_fingerprint": "fp",
+        "service_tier": "default", "openrouter_metadata": {"a": 1},
+        "choices": [{"index": 0, "finish_reason": "stop", "native_finish_reason": "end_turn",
+            "logprobs": null, "message": {"role": "assistant", "content": "hi", "refusal": null,
+            "reasoning_details": [{"data": "x"}], "annotations": [{"url": "http://a"}]}}],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3, "cost": 0.5,
+            "is_byok": true, "cost_details": {"upstream_inference_cost": 0.5}},
+    });
+    let told: Value = serde_json::from_slice(&retold.whole(answer.to_string().as_bytes())).unwrap();
+    assert!(told["id"].as_str().unwrap().starts_with("chatcmpl-"));
+    assert_eq!(told["model"], "cloudy");
+    assert_eq!(
+        told["choices"],
+        json!([{"index": 0, "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "hi"}}])
+    );
+    assert_eq!(
+        told["usage"],
+        json!({"prompt_tokens": 1, "completion_tokens": 2, "total_tokens": 3})
+    );
+    let names: Vec<_> = told.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(names.len(), 6, "{names:?}");
+
+    let events = format!(
+        ": EXAMPLE PROCESSING\n\nevent: x\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({"id": "gen-1", "provider": "Example Host", "choices": [{"index": 0,
+            "delta": {"role": "assistant", "content": "hi", "reasoning_details": []}}]}),
+        json!({"error": {"message": "your balance is $3", "code": 402}, "choices": []}),
+    );
+    let told = String::from_utf8(retold.events(events.as_bytes())).unwrap();
+    for hidden in [
+        "EXAMPLE", "Example", "gen-1", "balance", "402", "event:", "details",
+    ] {
+        assert!(!told.contains(hidden), "{told}");
+    }
+    assert!(told.contains(r#""content":"hi""#) && told.ends_with("data: [DONE]\n\n"));
+    assert!(told.contains(r#""code":"call_failed""#));
 }

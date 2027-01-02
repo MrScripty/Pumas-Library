@@ -8,6 +8,7 @@ use pumas_library::intent::{
     EnsureModelOutcome, EnsureModelRequest, GetEnsureStatusOutcome, ListModelDeclarationsOutcome,
     ModelEnsureRef, ModelRequirement, ObservedModelState, QueryModelsOutcome, ReleaseModelOutcome,
 };
+use pumas_library::model_library::VolumeRefusalCode;
 use pumas_library::{
     conversion::{
         BackendStatus, ConversionDirection, ConversionProgress, ConversionRequest,
@@ -22,8 +23,8 @@ use pumas_library::{
     models::{
         BaseResponse, CleanBrokenLinksResponse, DeleteModelResponse, DiskSpaceResponse,
         DownloadStatus, LibraryStatusResponse, LinkExclusionsResponse, LinkHealthResponse,
-        LinksForModelResponse, ModelDownloadProgress, NetworkStatusResponse, PartialDownloadAction,
-        StatusResponse, StatusTelemetrySnapshot, SystemResourcesResponse,
+        LinkLeftInPlace, LinksForModelResponse, ModelDownloadProgress, NetworkStatusResponse,
+        PartialDownloadAction, StatusResponse, StatusTelemetrySnapshot, SystemResourcesResponse,
     },
     DownloadRequest, HfAuthStatus, ModelRecord, PumasError, SystemCheckResult, UpdateApplyResult,
     UpdateCheckResult,
@@ -57,10 +58,32 @@ pub(crate) mod model_operations;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use connectors::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod usage;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use usage::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod access;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use access::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod network_endpoint;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use network_endpoint::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+mod request_scheduler;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+#[allow(unused_imports)]
+pub(crate) use request_scheduler::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod connector_status;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 #[allow(unused_imports)]
 pub(crate) use connector_status::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod remote_providers;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[allow(unused_imports)]
+pub(crate) use remote_providers::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_installs;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -374,13 +397,7 @@ pub(crate) enum RpcCommand {
         operation_id: String,
     },
     #[cfg(feature = "inference-plugins")]
-    IsOllamaRunning,
-    #[cfg(feature = "inference-plugins")]
     IsTorchRunning,
-    #[cfg(feature = "inference-plugins")]
-    LaunchOllama,
-    #[cfg(feature = "inference-plugins")]
-    StopOllama,
     #[cfg(feature = "inference-plugins")]
     StopTorch,
     #[cfg(feature = "inference-plugins")]
@@ -523,6 +540,13 @@ pub(crate) enum RpcCommand {
     GetModelComponents {
         model_id: String,
     },
+    GetModelParts {
+        model_id: String,
+        runtime: Option<String>,
+        recipe: Option<String>,
+        profile_id: Option<String>,
+        candidates: bool,
+    },
     FinishRetainedImport {
         model_id: String,
     },
@@ -576,9 +600,11 @@ pub(crate) enum RpcCommand {
     },
     DownloadModelFromHf {
         request: DownloadRequest,
+        volume_id: Option<String>,
     },
     StartModelDownloadFromHf {
         request: DownloadRequest,
+        volume_id: Option<String>,
     },
     GetModelDownloadStatus {
         download_id: String,
@@ -646,12 +672,34 @@ pub(crate) enum RpcCommand {
     UnregisterLibraryVolume {
         volume_id: String,
     },
+    CheckLibraryVolume {
+        path: String,
+    },
     MoveModelToVolume {
         model_id: String,
         volume_id: String,
     },
     CancelModelMove {
         model_id: String,
+    },
+    /// Forget a volume whose drive is not coming back.
+    ForgetLibraryVolume {
+        volume_id: String,
+        confirmation: Option<String>,
+    },
+    /// Settle which records stay on a volume that went another way.
+    ChooseLibraryVolumeRecords {
+        volume_id: String,
+        keep: pumas_library::model_library::VolumeRecordsChoice,
+    },
+    /// Library drives this library does not use (ADR 0019).
+    FindLibraryVolumes,
+    OpenFoundLibraryVolume {
+        found_id: String,
+    },
+    DismissFoundLibraryVolume {
+        found_id: String,
+        dismissed: bool,
     },
     IntentQueryModels {
         requirement: ModelRequirement,
@@ -706,13 +754,7 @@ impl RpcCommand {
             Self::GetS3ModelImport { .. } => "get_s3_model_import",
             Self::CancelS3ModelImport { .. } => "cancel_s3_model_import",
             #[cfg(feature = "inference-plugins")]
-            Self::IsOllamaRunning => "is_ollama_running",
-            #[cfg(feature = "inference-plugins")]
             Self::IsTorchRunning => "is_torch_running",
-            #[cfg(feature = "inference-plugins")]
-            Self::LaunchOllama => "launch_ollama",
-            #[cfg(feature = "inference-plugins")]
-            Self::StopOllama => "stop_ollama",
             #[cfg(feature = "inference-plugins")]
             Self::StopTorch => "stop_torch",
             #[cfg(feature = "inference-plugins")]
@@ -782,6 +824,7 @@ impl RpcCommand {
             Self::SetModelComponents { .. } => "set_model_components",
             Self::ClearModelComponents { .. } => "clear_model_components",
             Self::GetModelComponents { .. } => "get_model_components",
+            Self::GetModelParts { .. } => "get_model_parts",
             Self::FinishRetainedImport { .. } => "finish_retained_import",
             Self::GetFileLinkCount { .. } => "get_file_link_count",
             Self::CheckFilesWritable { .. } => "check_files_writable",
@@ -825,8 +868,14 @@ impl RpcCommand {
             Self::ListLibraryVolumes => "list_library_volumes",
             Self::RegisterLibraryVolume { .. } => "register_library_volume",
             Self::UnregisterLibraryVolume { .. } => "unregister_library_volume",
+            Self::CheckLibraryVolume { .. } => "check_library_volume",
             Self::MoveModelToVolume { .. } => "move_model_to_volume",
             Self::CancelModelMove { .. } => "cancel_model_move",
+            Self::ForgetLibraryVolume { .. } => "forget_library_volume",
+            Self::ChooseLibraryVolumeRecords { .. } => "choose_library_volume_records",
+            Self::FindLibraryVolumes => "find_library_volumes",
+            Self::OpenFoundLibraryVolume { .. } => "open_found_library_volume",
+            Self::DismissFoundLibraryVolume { .. } => "dismiss_found_library_volume",
             Self::IntentQueryModels { .. } => "intent_query_models",
             Self::IntentGetModel { .. } => "intent_get_model",
             Self::IntentGetModelStatus { .. } => "intent_get_model_status",
@@ -948,6 +997,7 @@ pub(crate) enum RpcOutcome {
     ModelDeclarations(ModelDeclarationsOutcome),
     ModelComponents(Box<ModelComponentsOutcome>),
     ClearedModelComponents(ClearedModelComponentsOutcome),
+    ModelParts(Box<ModelPartsOutcome>),
     FinishRetainedImport(FinishRetainedImportOutcome),
     FileLinkCount(FileLinkCountOutcome),
     FilesWritable(Box<FilesWritableOutcome>),
@@ -983,6 +1033,11 @@ pub(crate) enum RpcOutcome {
     LibraryVolumes(Box<LibraryVolumesOutcome>),
     RegisterLibraryVolume(Box<RegisterLibraryVolumeOutcome>),
     UnregisterLibraryVolume(UnregisterLibraryVolumeOutcome),
+    CheckLibraryVolume(CheckLibraryVolumeOutcome),
+    OpenFoundLibraryVolume(Box<OpenFoundLibraryVolumeOutcome>),
+    DismissFoundLibraryVolume(Box<DismissFoundLibraryVolumeOutcome>),
+    ForgetLibraryVolume(ForgetLibraryVolumeOutcome),
+    ChooseLibraryVolumeRecords(ChooseLibraryVolumeRecordsOutcome),
     ModelMove(Box<ModelMoveRequestOutcome>),
     IntentQueryModels(Box<QueryModelsOutcome>),
     IntentGetModel(Box<ObservedModelState>),
@@ -1096,6 +1151,7 @@ impl RpcOutcome {
             Self::ModelDeclarations(value) => serde_json::to_value(value),
             Self::ModelComponents(value) => serde_json::to_value(value),
             Self::ClearedModelComponents(value) => serde_json::to_value(value),
+            Self::ModelParts(value) => serde_json::to_value(value),
             Self::FinishRetainedImport(value) => serde_json::to_value(value),
             Self::FileLinkCount(value) => serde_json::to_value(value),
             Self::FilesWritable(value) => serde_json::to_value(value),
@@ -1131,6 +1187,11 @@ impl RpcOutcome {
             Self::LibraryVolumes(value) => serde_json::to_value(value),
             Self::RegisterLibraryVolume(value) => serde_json::to_value(value),
             Self::UnregisterLibraryVolume(value) => serde_json::to_value(value),
+            Self::CheckLibraryVolume(value) => serde_json::to_value(value),
+            Self::OpenFoundLibraryVolume(value) => serde_json::to_value(value),
+            Self::DismissFoundLibraryVolume(value) => serde_json::to_value(value),
+            Self::ForgetLibraryVolume(value) => serde_json::to_value(value),
+            Self::ChooseLibraryVolumeRecords(value) => serde_json::to_value(value),
             Self::ModelMove(value) => serde_json::to_value(value),
             Self::IntentQueryModels(value) => serde_json::to_value(value),
             Self::IntentGetModel(value) => serde_json::to_value(value),
@@ -1379,8 +1440,58 @@ impl HfCacheSettingsOutcome {
     }
 }
 
+/// How much card media each model may store.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CardMediaSettingsWire {
+    /// Bytes per model. 0 means card media is not saved.
+    max_bytes: u64,
+    max_files: u32,
+    /// The limits a new install starts with.
+    default_max_bytes: u64,
+    default_max_files: u32,
+}
+
+/// `get_card_media_settings` and `set_card_media_settings` result. A failed
+/// call has no `settings` and names the public reason.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CardMediaSettingsOutcome {
+    success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<CardMediaSettingsWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
+    error: Option<String>,
+}
+
+impl CardMediaSettingsOutcome {
+    pub(crate) fn from_result(
+        result: pumas_library::Result<pumas_library::CardMediaSettings>,
+    ) -> Self {
+        match result {
+            Ok(pumas_library::CardMediaSettings { limits, defaults }) => Self {
+                success: true,
+                settings: Some(CardMediaSettingsWire {
+                    max_bytes: limits.max_bytes,
+                    max_files: limits.max_files,
+                    default_max_bytes: defaults.max_bytes,
+                    default_max_files: defaults.max_files,
+                }),
+                error: None,
+            },
+            Err(error) => Self {
+                success: false,
+                settings: None,
+                error: Some(PublicError::from(&error).message.into_owned()),
+            },
+        }
+    }
+}
+
 /// `search_hf_models` result. A failed search keeps `models` empty and names
-/// the public reason.
+/// the public reason. Each model says whether it is cached and when Hugging
+/// Face was last seen listing it.
 #[derive(Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct HfModelSearchOutcome {
@@ -1389,14 +1500,61 @@ pub(crate) struct HfModelSearchOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
     error: Option<String>,
+    /// Hugging Face just now, its earlier answer to the same search, or the
+    /// models Pumas has seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "pumas_library::model_library::HfAnswerSource")
+    )]
+    answered_from: Option<pumas_library::model_library::HfAnswerSource>,
+    /// When Hugging Face gave this answer (RFC 3339); absent for the models
+    /// Pumas has seen, which each have their own time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
+    observed_at: Option<String>,
+    /// Why Hugging Face did not answer, when it was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "pumas_library::model_library::HfSearchNotice")
+    )]
+    notice: Option<pumas_library::model_library::HfSearchNotice>,
+    /// A later search of the same `session` took this one's place.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "export-contract", schemars(default))]
+    superseded: bool,
 }
 
 impl HfModelSearchOutcome {
-    pub(crate) fn found(models: Vec<pumas_library::models::HuggingFaceModel>) -> Self {
+    /// `asked_for_local` says the caller knows of local answers. Others are
+    /// told of a search that found nothing because Hugging Face did not
+    /// answer as the failure it always was, without word of known models.
+    pub(crate) fn answered(
+        answer: pumas_library::model_library::HfSearchAnswer,
+        asked_for_local: bool,
+    ) -> Self {
+        let unanswered = answer
+            .notice
+            .as_ref()
+            .filter(|_| !asked_for_local && answer.models.is_empty())
+            .map(|notice| {
+                use pumas_library::model_library::HfSearchNoticeCode as Code;
+                match notice.code {
+                    Code::Offline => "Hugging Face could not be reached.",
+                    Code::RateLimited => "Hugging Face is limiting requests for now.",
+                    Code::Unavailable => "Hugging Face gave no usable answer.",
+                }
+                .to_owned()
+            });
         Self {
-            success: true,
-            models,
-            error: None,
+            success: unanswered.is_none(),
+            models: answer.models,
+            error: unanswered,
+            answered_from: Some(answer.answered_from),
+            observed_at: answer.observed_at,
+            notice: answer.notice,
+            superseded: answer.superseded,
         }
     }
 
@@ -1405,6 +1563,10 @@ impl HfModelSearchOutcome {
             success: false,
             models: Vec::new(),
             error: Some(PublicError::from(error).message.into_owned()),
+            answered_from: None,
+            observed_at: None,
+            notice: None,
+            superseded: false,
         }
     }
 }
@@ -1501,6 +1663,9 @@ impl From<pumas_library::GitHubTokenStatus> for GitHubTokenOutcome {
 pub(crate) struct RemoveOrphanedLinksOutcome {
     success: bool,
     removed: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "export-contract", schemars(default))]
+    left: Vec<LinkLeftInPlace>,
 }
 
 /// Validated desktop projection retaining the standalone core report shape.
@@ -1533,10 +1698,11 @@ impl TryFrom<LinkHealthResponse> for LinkHealthOutcome {
 }
 
 impl RemoveOrphanedLinksOutcome {
-    pub(crate) const fn new(removed: usize) -> Self {
+    pub(crate) const fn new(removed: usize, left: Vec<LinkLeftInPlace>) -> Self {
         Self {
             success: true,
             removed,
+            left,
         }
     }
 }
@@ -1631,8 +1797,27 @@ impl ModelDeclarationsOutcome {
     }
 }
 
+/// The parts a model's runtimes need, what is connected and which library
+/// files could fill each one.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ModelPartsOutcome {
+    success: bool,
+    parts: pumas_library::model_library::parts::ModelParts,
+}
+
+impl ModelPartsOutcome {
+    pub(crate) fn new(parts: pumas_library::model_library::parts::ModelParts) -> Self {
+        Self {
+            success: true,
+            parts,
+        }
+    }
+}
+
 /// A model's component declaration (ADR 0011, ADR 0012), absent when it has none.
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct ModelComponentsOutcome {
     success: bool,
     components: Option<pumas_library::model_library::components::ModelComponents>,
@@ -1651,6 +1836,7 @@ impl ModelComponentsOutcome {
 
 /// Whether clearing removed a component declaration.
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct ClearedModelComponentsOutcome {
     success: bool,
     cleared: bool,
@@ -1951,6 +2137,9 @@ pub(crate) struct DownloadStartedSuccess {
 pub(crate) struct DownloadStartedFailure {
     success: bool,
     error: Cow<'static, str>,
+    /// Why the chosen library volume was refused, when that is the reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume_refusal: Option<VolumeRefusalCode>,
 }
 
 impl DownloadStartedOutcome {
@@ -1967,6 +2156,10 @@ impl DownloadStartedOutcome {
         Self::Failed(DownloadStartedFailure {
             success: false,
             error: PublicError::from(error).message,
+            volume_refusal: match error {
+                PumasError::VolumeRefused { code, .. } => Some(*code),
+                _ => None,
+            },
         })
     }
 }
@@ -2039,6 +2232,12 @@ struct DownloadProgressOutcome {
     error: Option<Cow<'static, str>>,
     /// Non-fatal events, oldest first; never a failure (`error` is).
     notices: Vec<String>,
+    /// The library volume its files go to. Absent for the main drive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume_id: Option<String>,
+    /// Why it waits for that volume; it goes on by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_for_volume: Option<String>,
 }
 
 /// Private, closed diagnostics; no domain values or messages reach logs or wire.
@@ -2115,6 +2314,10 @@ impl DownloadProgressOutcome {
                 .iter()
                 .map(|notice| crate::public_text::public_reason(notice))
                 .collect(),
+            volume_id: progress.volume_id,
+            waiting_for_volume: progress
+                .waiting_for_volume
+                .map(|reason| crate::public_text::public_reason(&reason)),
         })
     }
 }
@@ -3901,7 +4104,7 @@ fn inference_settings_view(
 }
 
 /// Settings Pumas applies: a GGUF text model whose chat template toggles
-/// thinking, with one saved value.
+/// thinking, with one saved value and one setting stored for other apps.
 #[cfg(any(test, feature = "export-contract"))]
 fn applied_inference_settings_fixture() -> Vec<pumas_library::models::InferenceParamSchema> {
     let surface = pumas_library::models::InferenceSurface::GgufText {
@@ -3909,6 +4112,11 @@ fn applied_inference_settings_fixture() -> Vec<pumas_library::models::InferenceP
     };
     let mut settings = surface.settings();
     settings[1].default = serde_json::json!(0.6);
+    let stored = pumas_library::models::InferenceParamSchema {
+        key: "gpu_layers".into(),
+        ..settings[1].clone()
+    };
+    settings.extend(surface.stored_for_other_apps(Some(&[stored]), None));
     settings
 }
 
@@ -3938,12 +4146,6 @@ mod inference_settings_tests {
             top_k["runtimes"],
             serde_json::json!([
                 {"provider": "llama_cpp", "applied": true},
-                {
-                    "provider": "ollama",
-                    "applied": false,
-                    "refusal": "not_accepted_by_runtime",
-                    "note": "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting"
-                },
                 {"provider": "strata", "applied": true}
             ])
         );
@@ -6708,7 +6910,7 @@ pub(crate) fn runtime_launch_requests() -> Vec<(Option<Value>, bool)> {
         (Some(json!(true)), false),
         (Some(json!(1)), false),
         (Some(json!("")), false),
-        (Some(json!({"app_id":"ollama"})), false),
+        (Some(json!({"app_id":"torch"})), false),
         (Some(json!({"tag":"v1"})), false),
         (Some(json!({"extra":true})), false),
     ]
@@ -6768,12 +6970,11 @@ mod runtime_running_tests {
             let expected = json!(raw);
             // The original handler serialized the core boolean directly.
             let handler_wire = serde_json::to_value(raw).unwrap();
-            for method in ["is_ollama_running", "is_torch_running"] {
-                assert_eq!(
-                    crate::wrapper::wrap_response(method, handler_wire.clone()),
-                    expected
-                );
-            }
+            let method = "is_torch_running";
+            assert_eq!(
+                crate::wrapper::wrap_response(method, handler_wire.clone()),
+                expected
+            );
             let outcome = RuntimeRunningOutcome::new(raw);
             assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
             #[cfg(feature = "inference-plugins")]
@@ -6799,12 +7000,11 @@ mod runtime_stop_tests {
             // The old handler wrapped the core bool before the passthrough wrapper.
             let handler_wire = json!({"success":raw});
             assert_eq!(handler_wire, expected);
-            for method in ["stop_ollama", "stop_torch"] {
-                assert_eq!(
-                    crate::wrapper::wrap_response(method, handler_wire.clone()),
-                    expected
-                );
-            }
+            let method = "stop_torch";
+            assert_eq!(
+                crate::wrapper::wrap_response(method, handler_wire.clone()),
+                expected
+            );
             let outcome = RuntimeStopOutcome::new(raw);
             assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
             #[cfg(feature = "inference-plugins")]
@@ -6823,7 +7023,7 @@ mod runtime_stop_tests {
             skipped: vec![
                 RuntimeStopSkip {
                     pid: Some(4242),
-                    pid_file: "/private/ollama.pid".into(),
+                    pid_file: "/private/torch-2.pid".into(),
                     reason: "skipped: not owned by Pumas".into(),
                 },
                 RuntimeStopSkip {
@@ -6876,9 +7076,8 @@ mod runtime_launch_tests {
         for ((_, response), expected) in runtime_launch_responses().into_iter().zip(expected) {
             let raw = serde_json::to_value(&response).unwrap();
             assert_eq!(raw, expected);
-            for method in ["launch_ollama", "launch_torch"] {
-                assert_eq!(crate::wrapper::wrap_response(method, raw.clone()), expected);
-            }
+            let method = "launch_torch";
+            assert_eq!(crate::wrapper::wrap_response(method, raw.clone()), expected);
             let outcome = RuntimeLaunchOutcome::from(response);
             assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
             #[cfg(feature = "inference-plugins")]
@@ -7769,12 +7968,39 @@ struct ModelRunOptionsParams {
     parallel_requests: Option<u32>,
 }
 
+/// `get_model_parts` request: the model, and optionally one runtime and the
+/// recipe of it to answer for.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+struct ModelPartsParams {
+    #[serde(alias = "modelId")]
+    model_id: String,
+    #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
+    recipe: Option<String>,
+    /// The runtime profile the model is to run with: its runtime version's
+    /// recipes are read. Without one, the active version's are.
+    #[serde(default, alias = "profileId")]
+    profile_id: Option<String>,
+    /// Whether to look through the library for files that could fill the
+    /// parts; true when absent.
+    #[serde(default)]
+    candidates: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct SetModelComponentsParams {
     #[serde(alias = "modelId")]
     model_id: String,
     /// Read strictly by `ModelComponents::from_request`.
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "pumas_library::model_library::components::ModelComponents")
+    )]
     components: Value,
 }
 
@@ -7976,11 +8202,15 @@ struct DownloadModelFromHfParams {
     model_card_json: Option<String>,
     #[serde(default, alias = "licenseStatus")]
     license_status: Option<String>,
+    /// The library volume to download to. The main drive when absent.
+    #[serde(default, alias = "volumeId")]
+    volume_id: Option<String>,
 }
 
 impl DownloadModelFromHfParams {
-    fn into_request(self) -> Result<DownloadRequest, PublicError> {
-        Ok(DownloadRequest {
+    fn into_request(self) -> Result<(DownloadRequest, Option<String>), PublicError> {
+        let volume_id = validate_optional_bounded("volume_id", self.volume_id)?;
+        let request = DownloadRequest {
             repo_id: validate_bounded_non_empty("repo_id", self.repo_id, MAX_IDENTIFIER_BYTES)?,
             family: validate_bounded_non_empty("family", self.family, MAX_IDENTIFIER_BYTES)?,
             official_name: validate_bounded_non_empty(
@@ -8009,7 +8239,8 @@ impl DownloadModelFromHfParams {
                 MAX_METADATA_JSON_BYTES,
             )?,
             license_status: validate_optional_bounded("license_status", self.license_status)?,
-        })
+        };
+        Ok((request, volume_id))
     }
 }
 
@@ -8124,12 +8355,52 @@ fn parse_request_id(object: &Map<String, Value>) -> Result<Option<Value>, RpcAdm
     }
 }
 
+/// Every method that worked on the local Ollama Pumas ran until v0.9.0. They
+/// answer with why they no longer do, not as unknown methods.
+pub(crate) const LOCAL_OLLAMA_METHODS: [&str; 14] = [
+    "is_ollama_running",
+    "launch_ollama",
+    "stop_ollama",
+    "ollama_list_models",
+    "ollama_list_models_for_profile",
+    "ollama_create_model",
+    "ollama_create_model_for_profile",
+    "ollama_delete_model",
+    "ollama_delete_model_for_profile",
+    "ollama_load_model",
+    "ollama_load_model_for_profile",
+    "ollama_unload_model",
+    "ollama_unload_model_for_profile",
+    "ollama_list_running",
+];
+
+/// Whether a request is for the removed local Ollama: one of its methods, or
+/// a runtime method for the app id it had. The methods that keep an app's
+/// link exclusions take any app id and still read what was saved for it, and
+/// its status is a plain "not running".
+fn names_local_ollama(method: &str, params: Option<&Value>) -> bool {
+    if LOCAL_OLLAMA_METHODS.contains(&method) {
+        return true;
+    }
+    let app_id = params.and_then(|params| params.get("app_id").or_else(|| params.get("appId")));
+    app_id.and_then(Value::as_str) == Some(pumas_library::local_ollama::APP_ID)
+        && !matches!(
+            method,
+            "set_model_link_exclusion" | "get_link_exclusions" | "get_app_status"
+        )
+}
+
 fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, PublicError> {
     let empty = || parse_params::<RuntimeLaunchParams>(params).map(|_| ());
     let download_request = || {
         parse_params::<DownloadModelFromHfParams>(params)
             .and_then(DownloadModelFromHfParams::into_request)
     };
+    if names_local_ollama(method, params) {
+        return Err(PublicError::unavailable_because(
+            pumas_library::local_ollama::REMOVED_REASON,
+        ));
+    }
     match method {
         "get_s3_transfer_retry" => {
             let request = parse_params::<S3ImportStatusParams>(params)?;
@@ -8338,6 +8609,24 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::GetModelComponents { model_id })
         }),
+        "get_model_parts" => parse_params::<ModelPartsParams>(params).and_then(|params| {
+            let optional = |field, value: Option<String>| {
+                value
+                    .map(|value| validate_bounded_non_empty(field, value, MAX_IDENTIFIER_BYTES))
+                    .transpose()
+            };
+            Ok(RpcCommand::GetModelParts {
+                model_id: validate_bounded_non_empty(
+                    "model_id",
+                    params.model_id,
+                    MAX_IDENTIFIER_BYTES,
+                )?,
+                runtime: optional("runtime", params.runtime)?,
+                recipe: optional("recipe", params.recipe)?,
+                profile_id: optional("profile_id", params.profile_id)?,
+                candidates: params.candidates.unwrap_or(true),
+            })
+        }),
         "resolve_model_declarations" => parse_params::<ResolveModelDeclarationsParams>(params)
             .and_then(|params| {
                 let model_id =
@@ -8481,11 +8770,12 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             validate_bounded_non_empty("url", params.url, MAX_IDENTIFIER_BYTES)
                 .map(|url| RpcCommand::OpenUrl { url })
         }),
-        "download_model_from_hf" => {
-            download_request().map(|request| RpcCommand::DownloadModelFromHf { request })
-        }
+        "download_model_from_hf" => download_request()
+            .map(|(request, volume_id)| RpcCommand::DownloadModelFromHf { request, volume_id }),
         "start_model_download_from_hf" => {
-            download_request().map(|request| RpcCommand::StartModelDownloadFromHf { request })
+            download_request().map(
+                |(request, volume_id)| RpcCommand::StartModelDownloadFromHf { request, volume_id },
+            )
         }
         "get_model_download_status" => {
             parse_params::<DownloadIdParams>(params).and_then(|params| {
@@ -8542,19 +8832,13 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             })
         }
         #[cfg(feature = "inference-plugins")]
-        "is_ollama_running" => empty().map(|()| RpcCommand::IsOllamaRunning),
-        #[cfg(feature = "inference-plugins")]
         "is_torch_running" => empty().map(|()| RpcCommand::IsTorchRunning),
         #[cfg(not(feature = "inference-plugins"))]
-        "is_ollama_running" | "is_torch_running" => Err(PublicError::method_not_found()),
-        #[cfg(feature = "inference-plugins")]
-        "stop_ollama" => empty().map(|()| RpcCommand::StopOllama),
+        "is_torch_running" => Err(PublicError::method_not_found()),
         #[cfg(feature = "inference-plugins")]
         "stop_torch" => empty().map(|()| RpcCommand::StopTorch),
         #[cfg(not(feature = "inference-plugins"))]
-        "stop_ollama" | "stop_torch" => Err(PublicError::method_not_found()),
-        #[cfg(feature = "inference-plugins")]
-        "launch_ollama" => empty().map(|()| RpcCommand::LaunchOllama),
+        "stop_torch" => Err(PublicError::method_not_found()),
         #[cfg(feature = "inference-plugins")]
         "launch_torch" => empty().map(|()| RpcCommand::LaunchTorch),
         #[cfg(feature = "inference-plugins")]
@@ -8565,7 +8849,7 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             })
         }
         #[cfg(not(feature = "inference-plugins"))]
-        "launch_ollama" | "launch_torch" | "switch_version" => Err(PublicError::method_not_found()),
+        "launch_torch" | "switch_version" => Err(PublicError::method_not_found()),
         "lookup_model" => parse_params::<ModelLookupParams>(params).and_then(|params| {
             validate_lookup_model_id(params.model_id)
                 .map(|model_id| RpcCommand::LookupModel { model_id })
@@ -8790,6 +9074,12 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
                 })
             })
         }
+        "check_library_volume" => {
+            parse_params::<CheckLibraryVolumeParams>(params).and_then(|params| {
+                validate_bounded_non_empty("path", params.path, MAX_IDENTIFIER_BYTES)
+                    .map(|path| RpcCommand::CheckLibraryVolume { path })
+            })
+        }
         "unregister_library_volume" => {
             parse_params::<LibraryVolumeIdParams>(params).and_then(|params| {
                 validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES)
@@ -8815,6 +9105,49 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::CancelModelMove { model_id })
         }),
+        "forget_library_volume" => {
+            parse_params::<ForgetLibraryVolumeParams>(params).and_then(|params| {
+                let volume_id = validate_bounded_non_empty(
+                    "volume_id",
+                    params.volume_id,
+                    MAX_IDENTIFIER_BYTES,
+                )?;
+                let confirmation = params
+                    .confirmation
+                    .map(|given| {
+                        validate_bounded_non_empty("confirmation", given, MAX_IDENTIFIER_BYTES)
+                    })
+                    .transpose()?;
+                Ok(RpcCommand::ForgetLibraryVolume {
+                    volume_id,
+                    confirmation,
+                })
+            })
+        }
+        "choose_library_volume_records" => parse_params::<ChooseLibraryVolumeRecordsParams>(params)
+            .and_then(|params| {
+                validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES).map(
+                    |volume_id| RpcCommand::ChooseLibraryVolumeRecords {
+                        volume_id,
+                        keep: params.keep,
+                    },
+                )
+            }),
+        "find_library_volumes" => empty().map(|()| RpcCommand::FindLibraryVolumes),
+        "open_found_library_volume" => parse_params::<OpenFoundLibraryVolumeParams>(params)
+            .and_then(|params| {
+                validate_bounded_non_empty("found_id", params.found_id, MAX_IDENTIFIER_BYTES)
+                    .map(|found_id| RpcCommand::OpenFoundLibraryVolume { found_id })
+            }),
+        "dismiss_found_library_volume" => parse_params::<DismissFoundLibraryVolumeParams>(params)
+            .and_then(|params| {
+                validate_bounded_non_empty("found_id", params.found_id, MAX_IDENTIFIER_BYTES).map(
+                    |found_id| RpcCommand::DismissFoundLibraryVolume {
+                        found_id,
+                        dismissed: params.dismissed,
+                    },
+                )
+            }),
         "repair_library_consistency" => parse_params::<RepairLibraryConsistencyParams>(params)
             .and_then(|params| {
                 // A repair moves models and changes their IDs: it is never
@@ -8949,13 +9282,12 @@ fn validate_intent_requirement_shape(value: &Value) -> Result<(), PublicError> {
                 }
             }
         }
-        Some("upstream_repository") => {
+        Some("upstream_repository")
             if selector_object
                 .keys()
-                .any(|key| !matches!(key.as_str(), "kind" | "repository_id" | "revision"))
-            {
-                return Err(PublicError::invalid_params_because("an `upstream_repository` selector accepts only `kind`, `repository_id` and `revision`"));
-            }
+                .any(|key| !matches!(key.as_str(), "kind" | "repository_id" | "revision")) =>
+        {
+            return Err(PublicError::invalid_params_because("an `upstream_repository` selector accepts only `kind`, `repository_id` and `revision`"));
         }
         _ => {}
     }
@@ -9158,6 +9490,25 @@ mod tests {
     use std::path::PathBuf;
 
     const SECRET: &str = "hf_test_rpc_secret_do_not_disclose";
+
+    /// A volume that cannot take a download says why, with its code. Other
+    /// failures have no code.
+    #[test]
+    fn a_refused_volume_download_has_its_code_and_reason() {
+        let refused = PumasError::VolumeRefused {
+            code: VolumeRefusalCode::InsufficientSpace,
+            reason: "Second drive has 1 GB free, and 2 GB are needed".into(),
+        };
+        let answer = serde_json::to_value(DownloadStartedOutcome::failed(&refused)).unwrap();
+        assert_eq!(answer["success"], false);
+        assert_eq!(answer["volume_refusal"], "insufficient_space");
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.contains("2 GB are needed"), "{error}");
+
+        let other = PumasError::Other("network".into());
+        let answer = serde_json::to_value(DownloadStartedOutcome::failed(&other)).unwrap();
+        assert!(answer.get("volume_refusal").is_none(), "{answer}");
+    }
 
     /// Invalid parameters keep their stable code and class and explain why.
     fn assert_invalid_params(error: &PublicError) {
@@ -9721,7 +10072,8 @@ mod tests {
 
     #[test]
     fn link_outcomes_have_typed_non_defaulting_shapes() {
-        let removed = RpcOutcome::RemoveOrphanedLinks(RemoveOrphanedLinksOutcome::new(3));
+        let removed =
+            RpcOutcome::RemoveOrphanedLinks(RemoveOrphanedLinksOutcome::new(3, Vec::new()));
         assert!(!removed.uses_response_wrapper());
         assert_eq!(
             removed.into_value().unwrap(),
@@ -10296,11 +10648,13 @@ mod tests {
                 "modelType": "llm",
                 "filenames": ["model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"],
                 "pipelineTag": "text-generation",
+                "volumeId": "second-drive",
             })),
         ))
         .unwrap();
         match start.command {
-            RpcCommand::StartModelDownloadFromHf { request } => {
+            RpcCommand::StartModelDownloadFromHf { request, volume_id } => {
+                assert_eq!(volume_id.as_deref(), Some("second-drive"));
                 assert_eq!(request.repo_id, "acme/model");
                 assert_eq!(request.model_type.as_deref(), Some("llm"));
                 assert_eq!(request.pipeline_tag.as_deref(), Some("text-generation"));
@@ -10455,6 +10809,8 @@ mod tests {
             next_retry_delay_seconds: None,
             error: Some(format!("credential {SECRET} failed at {PRIVATE_PATH}")),
             notices: Vec::new(),
+            volume_id: Some("second-drive".into()),
+            waiting_for_volume: Some(format!("{PRIVATE_PATH} is not connected")),
         };
         let encoded = RpcOutcome::DownloadStatus(Box::new(
             DownloadStatusOutcome::new(Some(progress.clone())).unwrap(),
@@ -10830,18 +11186,71 @@ mod tests {
             decode("unregister_library_volume", Some(json!({"volume_id": "v"}))),
             RpcCommand::UnregisterLibraryVolume { .. }
         ));
+        for (params, given) in [
+            (json!({"volume_id": "v"}), None),
+            (json!({"volume_id": "v", "confirmation": "c"}), Some("c")),
+        ] {
+            assert!(matches!(
+                decode("forget_library_volume", Some(params)),
+                RpcCommand::ForgetLibraryVolume { volume_id, confirmation }
+                    if volume_id == "v" && confirmation.as_deref() == given
+            ));
+        }
+        assert!(matches!(
+            decode(
+                "choose_library_volume_records",
+                Some(json!({"volume_id": "v", "keep": "library"}))
+            ),
+            RpcCommand::ChooseLibraryVolumeRecords {
+                keep: pumas_library::model_library::VolumeRecordsChoice::Library,
+                ..
+            }
+        ));
+        assert!(matches!(
+            decode("find_library_volumes", None),
+            RpcCommand::FindLibraryVolumes
+        ));
+        assert!(matches!(
+            decode("open_found_library_volume", Some(json!({"found_id": "f"}))),
+            RpcCommand::OpenFoundLibraryVolume { found_id } if found_id == "f"
+        ));
+        for (params, expected) in [
+            (json!({"found_id": "f"}), true),
+            (json!({"found_id": "f", "dismissed": false}), false),
+        ] {
+            assert!(matches!(
+                decode("dismiss_found_library_volume", Some(params)),
+                RpcCommand::DismissFoundLibraryVolume { dismissed, .. } if dismissed == expected
+            ));
+        }
         for (method, params) in [
             ("list_library_volumes", json!({"unexpected": true})),
             ("register_library_volume", json!({})),
             ("register_library_volume", json!({"path": "  "})),
             ("register_library_volume", json!({"path": "/a", "extra": 1})),
             ("unregister_library_volume", json!({"volume_id": ""})),
+            ("check_library_volume", json!({"path": " "})),
+            ("check_library_volume", json!({})),
+            ("forget_library_volume", json!({"confirmation": "c"})),
+            (
+                "forget_library_volume",
+                json!({"volume_id": "v", "confirmation": " "}),
+            ),
             ("move_model_to_volume", json!({"model_id": "llm/a/b"})),
             (
                 "move_model_to_volume",
                 json!({"model_id": " ", "volume_id": "v"}),
             ),
             ("cancel_model_move", json!({})),
+            ("choose_library_volume_records", json!({"volume_id": "v"})),
+            (
+                "choose_library_volume_records",
+                json!({"volume_id": "v", "keep": "newest"}),
+            ),
+            ("find_library_volumes", json!({"path": "/media"})),
+            ("open_found_library_volume", json!({"found_id": " "})),
+            ("open_found_library_volume", json!({"path": "/media/x"})),
+            ("dismiss_found_library_volume", json!({"dismissed": true})),
         ] {
             let error = admission_error(&request(method, Some(params)));
             assert_invalid_params(&error.error);
@@ -10851,7 +11260,7 @@ mod tests {
         let refused =
             serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
                 code: VolumeRefusalCode::InsufficientSpace,
-                reason: "Second drive has 1.0 GiB free; the move needs 2.0 GiB".into(),
+                reason: "Second drive has 1.0 GiB free, and 2.0 GiB is needed".into(),
             }))
             .unwrap();
         assert_eq!(
@@ -10861,7 +11270,7 @@ mod tests {
                 "result": {
                     "outcome": "refused",
                     "code": "insufficient_space",
-                    "reason": "Second drive has 1.0 GiB free; the move needs 2.0 GiB"
+                    "reason": "Second drive has 1.0 GiB free, and 2.0 GiB is needed"
                 }
             })
         );

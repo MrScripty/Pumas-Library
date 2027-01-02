@@ -40,6 +40,13 @@ export type LinkHealthResponse = LinkHealthOutcome;
  */
 export interface CleanBrokenLinksResponse extends BaseResponse {
   cleaned: number;
+  /** Links that could not be removed. They stay listed as broken. */
+  left?: LinkLeftInPlace[];
+}
+
+export interface LinkLeftInPlace {
+  path: string;
+  reason: string;
 }
 
 /**
@@ -47,6 +54,8 @@ export interface CleanBrokenLinksResponse extends BaseResponse {
  */
 export interface RemoveOrphanedLinksResponse extends BaseResponse {
   removed: number;
+  /** Links that could not be removed. They stay listed as broken. */
+  left?: LinkLeftInPlace[];
 }
 
 /**

@@ -19,6 +19,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from loaders import speech_loader  # noqa: E402
 from loaders.speech_loader import (  # noqa: E402
     MAX_AUDIO_SAMPLES,
     MAX_NEW_TOKENS,
@@ -245,6 +246,55 @@ class ArchitectureTests(unittest.TestCase):
                 load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
         weights.from_pretrained.assert_not_called()
 
+    def test_a_package_without_recording_settings_is_refused_by_the_missing_files(self):
+        module = types.ModuleType("transformers")
+        failing = Mock(side_effect=OSError("no file in /private/path"))
+        module.AutoProcessor = types.SimpleNamespace(from_pretrained=failing)
+        module.AutoModelForSpeechSeq2Seq = module.AutoModelForCTC = Mock()
+        module.pipeline = failing
+
+        def refusal(task=SPEECH_RECOGNITION):
+            with patch.dict(sys.modules, {"transformers": module}):
+                with self.assertRaises(ModelLoadRefusal) as refused:
+                    load_speech_model(self.root, "cpu", task)
+            self.assertNotIn("/private/path", str(refused.exception))
+            return str(refused.exception)
+
+        neither = "neither preprocessor_config.json nor processor_config.json"
+        for model_type in ("whisper", "wav2vec2"):
+            self.config(model_type)
+            self.assertIn(neither, refusal())
+        combined = self.root / "processor_config.json"
+        combined.write_text(json.dumps({"processor_class": "GraniteSpeechProcessor"}))
+        self.assertIn("no preprocessor_config.json, and no recording settings", refusal())
+
+        # With the settings there, something else is wrong, and no file is blamed.
+        for section in ("feature_extractor", "audio_processor"):
+            combined.write_text(json.dumps({section: {}}))
+            self.assertNotIn("_config.json", refusal())
+        combined.unlink()
+        preprocessor = self.root / "preprocessor_config.json"
+        preprocessor.write_text("{}")
+        self.assertNotIn("_config.json", refusal())
+        preprocessor.unlink()
+        # Text-to-speech packages load without them.
+        self.config("vits")
+        self.assertNotIn("_config.json", refusal(SPEECH_SYNTHESIS))
+
+    def test_a_package_whose_drive_went_away_is_not_called_incomplete(self):
+        self.config("whisper")
+        module = types.ModuleType("transformers")
+
+        def gone(*args, **kwargs):
+            (self.root / "config.json").unlink()
+            raise OSError("no such device")
+
+        module.AutoProcessor = types.SimpleNamespace(from_pretrained=gone)
+        module.AutoModelForSpeechSeq2Seq = module.AutoModelForCTC = Mock()
+        with patch.dict(sys.modules, {"transformers": module}):
+            with self.assertRaisesRegex(ModelLoadRefusal, "could not read"):
+                load_speech_model(self.root, "cpu", SPEECH_RECOGNITION)
+
     def test_a_model_that_takes_the_language_under_another_name_is_refused(self):
         class TranslationModel:
             def generate(self, input_features=None, tgt_lang=None, **kwargs):
@@ -277,6 +327,40 @@ class ArchitectureTests(unittest.TestCase):
             trust_remote_code=False,
             model_kwargs={"use_safetensors": True},
         )
+
+    def test_a_reinstall_is_advised_only_where_it_helps(self):
+        def refused(package, installation):
+            record = self.root / "runtime.json"
+            record.write_text(json.dumps(installation), encoding="utf-8")
+            with patch.object(sys, "prefix", str(self.root / "venv")):
+                return speech_loader._missing_package(package)
+
+        older = {"modalities": ["text", "audio"], "omitted_packages": {}}
+        reason = "No official torchaudio wheel for Torch 2.14.1+cu130 matches this Python"
+        left_out = {"modalities": ["text", "audio"], "omitted_packages": {"torchaudio": reason}}
+        # An install made before the package was part of every install.
+        for package in ("torchaudio", "mistral-common", "mistral_common", "librosa"):
+            self.assertIn("reinstall the runtime", refused(package, older))
+        self.assertIn("reinstall the runtime", refused("mistral-common", left_out))
+        # The install left it out, so another would too.
+        message = refused("torchaudio", left_out)
+        self.assertIn(reason, message)
+        self.assertNotIn("reinstall", message)
+        message = refused("librosa", {"omitted_modalities": {"audio": "No wheel for llvmlite"}})
+        self.assertIn("No wheel for llvmlite", message)
+        without_image = {"omitted_modalities": {"image": "No wheel for diffusers"}}
+        for package in ("Torchvision", "sdnq"):
+            self.assertIn("No wheel for diffusers", refused(package, without_image))
+        for package in ("protobuf", "google.protobuf", "torchvision"):
+            self.assertIn("reinstall the runtime", refused(package, older))
+        # Speech brings these too, whatever happened to image support.
+        for package in ("accelerate", "protobuf"):
+            self.assertIn("reinstall the runtime", refused(package, without_image))
+        self.assertIn(reason, refused("torchaudio.transforms", left_out))
+        self.assertIn("may not bring", refused("phonemizer", older))
+        self.assertIn("details are in the Torch runtime log", refused(None, older))
+        with patch.object(sys, "prefix", str(self.root / "elsewhere" / "venv")):
+            self.assertIn("reinstall", speech_loader._missing_package("torchaudio"))
 
     def test_a_missing_runtime_package_is_named(self):
         self.config("cohere_asr")
@@ -656,6 +740,40 @@ class SynthesisTests(unittest.TestCase):
         synthesize(loaded, "hi", None, threading.Event())
         options = loaded.model.call_args.kwargs["generate_kwargs"]
         self.assertEqual(len(options["stopping_criteria"]), 1)
+
+    def test_a_model_that_fails_on_the_text_answers_without_the_library_text(self):
+        class SomeModel:
+            can_generate = staticmethod(lambda: False)
+
+            def forward(self, input_ids=None, speaker_id=None):
+                raise AssertionError("called through the pipeline")
+
+        def attempt(error, speaker_id=None):
+            loaded = self.synthesizer(np.zeros(4, dtype=np.float32))
+            loaded.model.model = SomeModel()
+            loaded.model.side_effect = error
+            with (
+                self.assertLogs("loaders.speech_loader", "WARNING") as logged,
+                self.assertRaises((SpeechModelFailed, SpeechCallRefused, ValueError)) as refused,
+            ):
+                synthesize(loaded, "hi", speaker_id, threading.Event())
+            self.assertNotIn("/private/path", str(refused.exception))
+            # The log keeps what the answer leaves out.
+            self.assertIn("/private/path", "".join(logged.output))
+            return refused.exception
+
+        failed = attempt(ValueError("bad vocabulary in /private/path"))
+        self.assertIsInstance(failed, SpeechModelFailed)
+        self.assertRegex(str(failed), r"SomeModel could not process the text \(ValueError\)")
+        failed = attempt(KeyError("/private/path"), speaker_id=3)
+        self.assertIsInstance(failed, SpeechModelFailed)
+        # The speaker is the caller's choice, so it may be what to change.
+        failed = attempt(ValueError("speaker out of range, see /private/path"), speaker_id=99)
+        self.assertIsInstance(failed, ValueError)
+        self.assertIn("speaker_id 99", str(failed))
+        failed = attempt(ImportError("no /private/path", name="phonemizer"))
+        self.assertIsInstance(failed, SpeechCallRefused)
+        self.assertIn("SomeModel needs phonemizer", str(failed))
 
     def test_unusable_outputs_and_inputs_are_refused(self):
         cases = (

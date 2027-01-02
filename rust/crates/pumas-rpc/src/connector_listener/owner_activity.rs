@@ -1,7 +1,8 @@
 //! The owner's generations in flight on `/v1` (ADR 0017 section 3).
 //!
-//! `/v1` has no client identity, so every request there is the owner's. A
-//! generation request holds an [`OwnerGenerationGuard`] from the moment the
+//! A `/v1` request without an endpoint key is the owner's; one with a key is
+//! not, as with any other caller the owner let in. An owner's generation
+//! request holds an [`OwnerGenerationGuard`] from the moment the
 //! gateway routes it until its response body is delivered or dropped, the
 //! same span as its gateway admission permit. Requests that run no
 //! generation (model lists, status, artifacts, embeddings) hold none.
@@ -97,7 +98,11 @@ pub(crate) async fn track_owner_generation(
     request: Request,
     next: Next,
 ) -> Response {
-    if !is_owner_generation(request.method(), request.uri().path()) {
+    let is_owner = request
+        .extensions()
+        .get::<crate::access::Caller>()
+        .is_none_or(crate::access::Caller::is_owner);
+    if !is_owner || !is_owner_generation(request.method(), request.uri().path()) {
         return next.run(request).await;
     }
     let guard = activity.enter();
@@ -183,5 +188,14 @@ mod tests {
         drop(chat);
         assert!(!activity.is_active());
         drop((listing, embedding));
+        // The holder of an endpoint key is not the owner.
+        let mut keyed = Request::post("/v1/chat/completions")
+            .body(Body::empty())
+            .unwrap();
+        keyed
+            .extensions_mut()
+            .insert(crate::access::Caller::connector("somebody-else"));
+        let _keyed = app.clone().oneshot(keyed).await.unwrap();
+        assert!(!activity.is_active());
     }
 }

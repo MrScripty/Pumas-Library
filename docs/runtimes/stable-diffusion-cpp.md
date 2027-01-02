@@ -56,10 +56,36 @@ install the `cuda` build there. The NVIDIA driver is the operating system's:
 a CUDA build is refused on a driver older than its CUDA runtime, with
 NVIDIA's download link.
 
-## Declare the components
+## Connect the parts
 
-stable-diffusion.cpp loads a model from several files. Record which file
-fills each slot of the runtime's recipe for that model:
+stable-diffusion.cpp loads a model from several files: the diffusion model,
+its text encoders, a VAE. In the app, choose which library file is each one
+under **Parts** in the model's details, or with **Connect parts** where you
+run the model. **Parts** shows:
+
+- the parts the model's recipe needs, and which are optional;
+- what is connected, and why a connected file no longer works;
+- the library files that could fill each part, grouped by how well they fit,
+  each with the reason;
+- what kind of file is missing when the library has none.
+
+The recipes come from the stable-diffusion.cpp version your preset uses, or
+the active one in the model's details. The first time you ask, Pumas starts
+that version without a model, on the CPU, and reads its catalog. Pumas
+compares each part with what the files' own headers say. A file that names
+the model or encoder the recipe asks for fits. A VAE does not name its model,
+so one whose channels match is offered as "Likely fits" and you choose it.
+Files Pumas cannot place are offered as unconfirmed.
+
+`get_model_parts` returns the same answer, for every runtime that loads a
+model from several files. Beside `model_id` it takes `runtime`, `recipe`,
+`profile_id` (the preset whose runtime version decides) and `candidates`
+(`false` leaves out the search for files that fit, so only the model's own
+and connected files are read).
+
+### Declare them through the API
+
+Record which file fills each slot of the runtime's recipe for that model:
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "method": "set_model_components", "params": {
@@ -72,8 +98,7 @@ fills each slot of the runtime's recipe for that model:
 ```
 
 A slot without `model_id` names a file in the model's own package. Recipe ids
-and slots are the runtime's (`GET /sdcpp/v1/recipes` of a running server, or
-upstream's [model guides](https://github.com/leejet/stable-diffusion.cpp/tree/master/docs/models)).
+and slots are the runtime's (`get_model_parts`, or upstream's [model guides](https://github.com/leejet/stable-diffusion.cpp/tree/master/docs/models)).
 Serving refuses a declaration the recipe does not accept and names the slot.
 
 ### Example: MiniMax-H3-Image
@@ -117,6 +142,54 @@ refused with the list.
    `video_generation` (a start image makes it image-to-video). A request
    option left out takes the model's saved inference setting (seed, inference
    steps, guidance scale, frame rate), then the runtime's default.
+
+## Edit part of an image
+
+A mask limits an edit to part of the picture: white changes, black is kept.
+Models whose runtime offers it list `"image_roles": ["mask"]` in their
+capability descriptor. In **Try it**, choose the image to edit, then paint over
+what should change, or load a mask file of the same size. Through the API, add
+a second image part with `"role": "mask"`; the rules are in the
+[contract](../contracts/model-operations-v1.md#masks).
+
+What the mask keeps stays exactly as it was, pixel for pixel, when the output
+has the source's own size or only crops it. The new picture starts inside the
+marked area, over three pixels, so mark a little more than you want changed. An
+output of another size holds a scaled copy of the source there, and the answer
+says so.
+
+- Reference-image models (FLUX.2, FLUX.3, Qwen-Image-Edit) see the whole
+  picture as a reference while they redraw the masked part.
+- Inpainting recipes (`flux1-fill`, `sdxl-inpainting`, `sd1-inpainting`) and
+  other image-to-image models take the picture as the source only.
+- Upstream's `qwen-image-layered` recipe declares masks, but the runtime
+  refuses a source image for that model. A masked edit with it fails with the
+  runtime's reason; edit without a mask.
+- `strength` sets how far the masked part may move from the source. Raise it
+  towards 1 when the old look shows through. Left out, the runtime's default
+  applies: 0.75 in upstream's documentation, unless the recipe declares another
+  (`flux1-fill` declares 1).
+
+Measured with FLUX.3 Image Klein Q8_0 on build `master-1257-9496c7b+cuda`: a
+1024x1024 photo of a cottage, the prompt "Change the front door to a bright red
+door", 16 steps, cfg 1 and the same seed. The mask covers the door, about 5% of
+the picture. The numbers are the mean difference from the source per channel,
+out of 255. "From the runtime" is the picture before Pumas puts the source back:
+
+| Edit | In the mask | Outside, from the runtime | Outside, in the answer |
+| --- | --- | --- | --- |
+| No mask | 63.8 | 11.7 | 11.7 |
+| Mask, strength left out | 43.8 | 4.2 | 0 |
+| Mask, `strength` 1 | 61.5 | 4.4 | 0 |
+| Mask, `strength` left out, 1024x640 output | 62.5 | 4.7 | 0 |
+
+With the strength left out the door turned a muted red and its frame stayed
+blue; at 1 both were bright red; at 0.3 the door stayed blue. The mask's edge
+shows no line, neither here nor around a mask in the flat grey sky. The
+1024x640 output cropped the top and bottom of the source and of the mask alike,
+so the mask still sat on the door. No inpainting recipe has been run live: what
+Pumas sends for them is tested against the runtime's own recipe declarations
+only.
 
 ## Placement options
 

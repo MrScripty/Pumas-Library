@@ -1,6 +1,6 @@
 import type { RefObject } from 'react';
-import { useHover } from '@react-aria/interactions';
 import { Check } from 'lucide-react';
+import { useHover } from '../hooks/useHover';
 import { VersionSelectorDefaultButton } from './VersionSelectorDefaultButton';
 
 interface VersionDropdownItemProps {
@@ -26,7 +26,7 @@ function VersionDropdownItem({
   onSwitchVersion,
   switchButtonRef,
 }: VersionDropdownItemProps) {
-  const { hoverProps: rowHoverProps, isHovered: isRowHovered } = useHover({});
+  const { hoverProps: rowHoverProps, isHovered: isRowHovered } = useHover();
 
   return (
     <div

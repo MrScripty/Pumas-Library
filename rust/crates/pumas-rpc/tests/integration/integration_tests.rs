@@ -11,7 +11,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt, AsyncRead};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt};
 use tokio::sync::Mutex;
 
 const MAX_CAPTURED_DIAGNOSTIC_BYTES: usize = 64 * 1024;
@@ -417,6 +417,18 @@ async fn start_rpc_server(launcher_root: &std::path::Path) -> Result<RpcServerHa
     start_rpc_server_with_debug(launcher_root, false).await
 }
 
+/// Start the server with every request to Hugging Face refused at once.
+async fn start_rpc_server_without_upstream(
+    launcher_root: &std::path::Path,
+) -> Result<RpcServerHandle, String> {
+    start_rpc_server_with(launcher_root, |command| {
+        for name in ["HTTPS_PROXY", "https_proxy"] {
+            command.env(name, "http://127.0.0.1:9");
+        }
+    })
+    .await
+}
+
 fn rpc_binary_path() -> Result<PathBuf, String> {
     Ok(crate::rpc_binary())
 }
@@ -458,10 +470,22 @@ where
     })
 }
 
-/// Start the real RPC binary and retain bounded stdout/stderr diagnostics.
 async fn start_rpc_server_with_debug(
     launcher_root: &std::path::Path,
     debug: bool,
+) -> Result<RpcServerHandle, String> {
+    start_rpc_server_with(launcher_root, |command| {
+        if debug {
+            command.arg("--debug");
+        }
+    })
+    .await
+}
+
+/// Start the real RPC binary and retain bounded stdout/stderr diagnostics.
+async fn start_rpc_server_with(
+    launcher_root: &std::path::Path,
+    configure: impl FnOnce(&mut tokio::process::Command),
 ) -> Result<RpcServerHandle, String> {
     let binary = rpc_binary_path()?;
 
@@ -476,9 +500,7 @@ async fn start_rpc_server_with_debug(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::isolate_secrets(&mut command, launcher_root);
-    if debug {
-        command.arg("--debug");
-    }
+    configure(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("failed to spawn pumas-rpc: {e}"))?;
@@ -755,6 +777,137 @@ fn validate_link_health_response(response: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything in `folder`: names, bytes and modification times.
+    fn snapshot(
+        folder: &std::path::Path,
+        into: &mut Vec<(PathBuf, std::time::SystemTime, Vec<u8>)>,
+    ) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = if metadata.is_file() {
+                std::fs::read(&path).unwrap()
+            } else {
+                Vec::new()
+            };
+            into.push((path.clone(), metadata.modified().unwrap(), bytes));
+            if metadata.is_dir() {
+                snapshot(&path, into);
+            }
+        }
+    }
+
+    async fn finished_volume_search(port: u16) -> Value {
+        for _ in 0..200 {
+            let reply = rpc_call(port, "list_library_volumes", json!({}))
+                .await
+                .unwrap();
+            let report = &reply["report"];
+            if report["found_search"]["state"] == "finished"
+                && !report["main_drive_marker"].is_null()
+            {
+                return report.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the search for library drives did not finish");
+    }
+
+    /// One computer's library, found on its drive by another computer's
+    /// Pumas: marked by the first, offered, opened and dismissed by the
+    /// second, and unchanged by it. Folders stand for the drives.
+    #[tokio::test]
+    async fn a_library_on_a_drive_is_found_and_opened_by_another_pumas() {
+        const MODEL_ID: &str = "llm/llama/on-the-drive";
+        let drive = TempDir::new().unwrap();
+        let root = drive.path().join("software/pumas");
+        std::fs::create_dir_all(root.join("launcher-data")).unwrap();
+        create_indexable_test_model(&root, MODEL_ID, "On The Drive");
+        let first = start_rpc_server_with(&root, |command| {
+            command.env("PUMAS_VOLUME_ROOTS", drive.path());
+        })
+        .await
+        .unwrap();
+        refresh_test_model_index(first.port).await;
+        let report = finished_volume_search(first.port).await;
+        assert_eq!(report["main_drive_marker"]["state"], "marked", "{report}");
+        // Its own library is not offered to it.
+        assert_eq!(report["found"], json!([]));
+        // Killed, as when a drive is pulled: its database may keep a `-wal`.
+        first.stop().await;
+        let journal = root.join("shared-resources/models/models.db-wal");
+        let clean = std::fs::metadata(journal).map_or(true, |found| found.len() == 0);
+        assert!(drive.path().join(".pumas-volume/volume.json").is_file());
+
+        let mut before = Vec::new();
+        snapshot(drive.path(), &mut before);
+        let other = create_test_env();
+        let roots = std::env::join_paths([other.path(), drive.path()]).unwrap();
+        // A killed process keeps its claim in the registry of libraries, so
+        // each start has its own.
+        let start = |registry: &str| {
+            let registry = other.path().join(registry);
+            start_rpc_server_with(other.path(), |command| {
+                command
+                    .env("PUMAS_VOLUME_ROOTS", &roots)
+                    .env("PUMAS_REGISTRY_DB_PATH", registry);
+            })
+        };
+        let second = start("first.db").await.unwrap();
+        let report = finished_volume_search(second.port).await;
+        let offers = report["found"].as_array().unwrap();
+        assert_eq!(offers.len(), 1, "{report}");
+        assert_eq!(offers[0]["kind"], "library");
+        assert_eq!(offers[0]["code"], "ready", "{report}");
+        // With a journal the database needs a private copy, which waits until
+        // the drive is opened.
+        let count = if clean { json!(1) } else { Value::Null };
+        assert_eq!(offers[0]["model_count"], count);
+        assert_eq!(offers[0]["owner"]["this_library"], false);
+        // Offered, not added.
+        assert_eq!(report["volumes"].as_array().unwrap().len(), 1);
+
+        let found_id = offers[0]["found_id"].clone();
+        let opened = rpc_call(
+            second.port,
+            "open_found_library_volume",
+            json!({"found_id": found_id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened["success"], true, "{opened}");
+        assert_eq!(opened["result"]["contents"]["volume"]["model_count"], 1);
+        let model = &opened["result"]["contents"]["models"][0];
+        assert_eq!(model["model_id"], MODEL_ID);
+        let files: Vec<&str> = model["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect();
+        assert!(files.contains(&"model.safetensors"), "{files:?}");
+
+        let dismissed = rpc_call(
+            second.port,
+            "dismiss_found_library_volume",
+            json!({"found_id": found_id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dismissed["result"]["volume"]["dismissed"], true);
+        second.stop().await;
+        let second = start("second.db").await.unwrap();
+        let report = finished_volume_search(second.port).await;
+        assert_eq!(report["found"][0]["dismissed"], true, "{report}");
+        second.stop().await;
+
+        let mut after = Vec::new();
+        snapshot(drive.path(), &mut after);
+        before.sort();
+        after.sort();
+        assert_eq!(before, after);
+    }
     use std::io::ErrorKind;
 
     fn can_bind_local_tcp_for_tests() -> bool {
@@ -854,8 +1007,8 @@ mod tests {
             "request": {
                 "model_id": "llm/missing/serving-fixture",
                 "config": {
-                    "provider": "ollama",
-                    "profile_id": "ollama-default",
+                    "provider": "llama_cpp",
+                    "profile_id": "llama-cpp-default",
                     "device_mode": "auto",
                     "keep_loaded": false
                 }
@@ -2010,15 +2163,20 @@ mod tests {
         }
         let env = create_test_env();
         let model_id = create_untracked_partial_test_model(env.path());
-        let server = start_rpc_server(env.path()).await.unwrap();
+        let server = start_rpc_server_without_upstream(env.path()).await.unwrap();
         let recovery_token = recovery_token_for_model(server.port, model_id).await;
-        // A corrupt tree cache is now a refetched miss, so make the lookup
-        // fail locally and deterministically: the cache entry is unreadable.
-        let tree_cache = env
+        // Without its stored file tree the repository must be asked, and
+        // Hugging Face cannot be reached.
+        let tree_file = env
             .path()
             .join("launcher-data/cache/hf/hf_acme_model_files.json");
-        std::fs::remove_file(&tree_cache).unwrap();
-        std::fs::create_dir(&tree_cache).unwrap();
+        if tree_file.exists() {
+            std::fs::remove_file(&tree_file).unwrap();
+        }
+        rusqlite::Connection::open(env.path().join("shared-resources/cache/search.sqlite"))
+            .unwrap()
+            .execute("DELETE FROM repo_trees", [])
+            .unwrap();
 
         let refused = rpc_call(
             server.port,
@@ -2034,7 +2192,7 @@ mod tests {
                 "action": "none",
                 "download_id": null,
                 "status": null,
-                "reason_code": "recover_failed",
+                "reason_code": "network_error",
                 "error": "The partial download could not be resumed."
             })
         );
@@ -2214,6 +2372,86 @@ mod tests {
             diagnostics.contains("RPC shutdown completed"),
             "{diagnostics}"
         );
+    }
+
+    /// Quitting while a request waits on the network: the caller drops its
+    /// request (as the desktop window does) or holds on to it. Either way the
+    /// server stops the request, exits successfully within its grace periods
+    /// and gives up its registry row, so the next start is not blocked.
+    #[tokio::test]
+    async fn quitting_during_a_running_request_exits_cleanly_and_frees_the_library() {
+        if !can_bind_local_tcp_for_tests() {
+            return;
+        }
+        for caller_stays in [false, true] {
+            // An upstream that accepts connections and never answers.
+            let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = format!("http://{}", upstream.local_addr().unwrap());
+            let env = create_test_env();
+            let registry = env.path().join("registry.db");
+            let mut server = start_rpc_server_with(env.path(), |command| {
+                command
+                    .args(["--http-shutdown-grace-ms", "500"])
+                    .env("PUMAS_REGISTRY_DB_PATH", &registry);
+                for name in ["HTTPS_PROXY", "https_proxy"] {
+                    command.env(name, &proxy);
+                }
+            })
+            .await
+            .unwrap();
+
+            let body = r#"{"jsonrpc":"2.0","id":1,"method":"check_launcher_updates","params":{"force_refresh":true}}"#;
+            let mut caller = tokio::net::TcpStream::connect(("127.0.0.1", server.port))
+                .await
+                .unwrap();
+            caller
+                .write_all(
+                    format!(
+                        "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        server.port,
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            // The request is running once its own upstream call arrives.
+            let held = tokio::time::timeout(Duration::from_secs(20), upstream.accept())
+                .await
+                .expect("the update check must reach its upstream")
+                .unwrap();
+
+            let asked = std::time::Instant::now();
+            rpc_call(server.port, "shutdown", json!({})).await.unwrap();
+            let caller = caller_stays.then_some(caller);
+            let status = tokio::time::timeout(Duration::from_secs(20), server.child.wait())
+                .await
+                .expect("quitting must finish within a bounded time")
+                .unwrap();
+            let elapsed = asked.elapsed();
+            if let Some(drain) = server.stdout_drain.take() {
+                drain.await.unwrap();
+            }
+            if let Some(drain) = server.stderr_drain.take() {
+                drain.await.unwrap();
+            }
+            let diagnostics = server.diagnostics().await;
+            assert!(
+                status.success(),
+                "caller_stays={caller_stays}: {status} after {elapsed:?}; {diagnostics}"
+            );
+            drop((held, caller));
+
+            let next = start_rpc_server_with(env.path(), |command| {
+                command.env("PUMAS_REGISTRY_DB_PATH", &registry);
+            })
+            .await;
+            assert!(
+                next.is_ok(),
+                "caller_stays={caller_stays}: the next start was blocked: {:?}",
+                next.err()
+            );
+        }
     }
 
     #[tokio::test]
@@ -2418,7 +2656,7 @@ mod tests {
             .is_some());
 
         // get_active_version
-        let response = rpc_call(port, "get_active_version", json!({"app_id": "ollama"}))
+        let response = rpc_call(port, "get_active_version", json!({"app_id": "llama-cpp"}))
             .await
             .unwrap();
         assert!(response
@@ -2428,7 +2666,7 @@ mod tests {
         // version can be null or a string
 
         // get_default_version
-        let response = rpc_call(port, "get_default_version", json!({"app_id": "ollama"}))
+        let response = rpc_call(port, "get_default_version", json!({"app_id": "llama-cpp"}))
             .await
             .unwrap();
         assert!(response
@@ -2443,9 +2681,7 @@ mod tests {
     async fn test_process_methods() {
         let port = 9999;
 
-        let response = rpc_call(port, "is_ollama_running", json!({}))
-            .await
-            .unwrap();
+        let response = rpc_call(port, "is_torch_running", json!({})).await.unwrap();
         assert!(response.is_boolean());
     }
 
@@ -2593,13 +2829,13 @@ async fn run_all_contract_tests() {
         ("get_network_status", json!({})),
         ("get_library_status", json!({})),
         ("get_link_health", json!({})),
-        ("get_available_versions", json!({"app_id": "ollama"})),
-        ("get_installed_versions", json!({"app_id": "ollama"})),
-        ("get_active_version", json!({"app_id": "ollama"})),
-        ("get_default_version", json!({"app_id": "ollama"})),
-        ("is_ollama_running", json!({})),
+        ("get_available_versions", json!({"app_id": "llama-cpp"})),
+        ("get_installed_versions", json!({"app_id": "llama-cpp"})),
+        ("get_active_version", json!({"app_id": "llama-cpp"})),
+        ("get_default_version", json!({"app_id": "llama-cpp"})),
+        ("is_torch_running", json!({})),
         ("has_background_fetch_completed", json!({})),
-        ("get_github_cache_status", json!({"app_id": "ollama"})),
+        ("get_github_cache_status", json!({"app_id": "llama-cpp"})),
     ];
 
     let mut passed = 0;

@@ -920,13 +920,7 @@ impl PumasApi {
 
         let mut metadata =
             load_model_metadata_or_default(library.clone(), model_dir.clone()).await?;
-        let normalized_notes = notes.and_then(|value| {
-            if value.trim().is_empty() {
-                None
-            } else {
-                Some(value)
-            }
-        });
+        let normalized_notes = notes.filter(|value| !value.trim().is_empty());
         metadata.notes = normalized_notes.clone();
         metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
 
@@ -1320,6 +1314,53 @@ impl PumasApi {
         self.primary().model_library.list_library_volumes().await
     }
 
+    /// Look for library drives this library does not use, now and whenever a
+    /// drive is connected, until the instance shuts down (ADR 0019 §7). Found
+    /// drives are offered in [`Self::list_library_volumes`], never added.
+    ///
+    /// Off until this is called: it reads every local drive in `source`, and
+    /// writes this library's marker at the top of its own drive.
+    pub fn start_library_volume_search(&self, source: model_library::MountSource) -> Result<()> {
+        self.try_primary()?;
+        let search = self.primary().model_library.find_volumes(source);
+        self.runtime_tasks.spawn(search);
+        Ok(())
+    }
+
+    /// Look at every connected drive again. The search runs in the
+    /// background; `found_search` in the report says how far it is.
+    pub async fn find_library_volumes(&self) -> Result<model_library::LibraryVolumesReport> {
+        self.try_primary()?;
+        self.primary().model_library.find_library_volumes().await
+    }
+
+    /// What a found drive holds: its models, their files and sizes, and which
+    /// library owns it. Nothing on the drive is changed.
+    pub async fn open_found_library_volume(
+        &self,
+        found_id: &str,
+    ) -> Result<model_library::OpenFoundVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .open_found_library_volume(found_id)
+            .await
+    }
+
+    /// Dismiss the offer of a found drive, or with `dismissed: false` offer
+    /// it again.
+    pub async fn dismiss_found_library_volume(
+        &self,
+        found_id: &str,
+        dismissed: bool,
+    ) -> Result<model_library::DismissFoundVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .dismiss_found_library_volume(found_id, dismissed)
+            .await
+    }
+
     /// Register a directory on another filesystem as a library volume.
     ///
     /// `take_over` adopts a volume whose owning library cannot be checked
@@ -1337,6 +1378,20 @@ impl PumasApi {
             .await
     }
 
+    /// Whether the volume in `folder` can be opened by itself with
+    /// [`crate::PumasApiBuilder::with_library_volume`], or why not. Nothing on
+    /// the drive is changed.
+    pub async fn check_library_volume(
+        &self,
+        folder: &std::path::Path,
+    ) -> Result<model_library::CheckVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .check_library_volume(folder)
+            .await
+    }
+
     /// Remove a volume registration; refused while any model uses it.
     pub async fn unregister_library_volume(
         &self,
@@ -1346,6 +1401,41 @@ impl PumasApi {
         self.primary()
             .model_library
             .unregister_library_volume(volume_id)
+            .await
+    }
+
+    /// Forget a volume whose drive is not coming back: its models leave the
+    /// library, and nothing on the drive is touched. Without `confirmation`,
+    /// or with one for another state than now, nothing changes and the answer
+    /// says what would happen. Refused while the drive is connected.
+    pub async fn forget_library_volume(
+        &self,
+        volume_id: &str,
+        confirmation: Option<String>,
+    ) -> Result<model_library::ForgetVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .forget_library_volume_with(volume_id, confirmation, |model_id, forgotten| async move {
+                self.primary()
+                    .delete_library_model_forgetting(&model_id, Some(forgotten))
+                    .await
+            })
+            .await
+    }
+
+    /// Choose which records stay on a volume that holds others than the ones
+    /// this library knows (`changes_refused` with `records_diverged`), as
+    /// after an older copy of the drive was restored.
+    pub async fn choose_library_volume_records(
+        &self,
+        volume_id: &str,
+        keep: model_library::VolumeRecordsChoice,
+    ) -> Result<model_library::VolumeRecordsOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .choose_library_volume_records(volume_id, keep)
             .await
     }
 
@@ -1456,7 +1546,27 @@ pub(super) async fn import_in_place_with_source(
             spec.download_url = spec.download_url.or(source.download_url);
         }
     }
-    primary.model_importer.import_in_place(&spec).await
+    // Importing a model that the library already lists changes nothing.
+    let library = &primary.model_library;
+    let existing = match library.get_model_id(&spec.model_dir) {
+        Some(model_id) => library.get_model(&model_id).await?.is_some(),
+        None => false,
+    };
+    let result = primary.model_importer.import_in_place(&spec).await?;
+    if !existing {
+        notify_imported(primary, &result);
+    }
+    Ok(result)
+}
+
+/// A model a person imported has its card's media saved, in the background.
+fn notify_imported(
+    primary: &super::state::PrimaryState,
+    result: &model_library::ModelImportResult,
+) {
+    if let (true, Some(model_id)) = (result.success, result.model_id.as_deref()) {
+        primary.model_library.notify_model_imported(model_id);
+    }
 }
 
 /// One copied import with its source repository's declarations.
@@ -1465,10 +1575,12 @@ pub(super) async fn import_copy(
     spec: &model_library::ModelImportSpec,
 ) -> Result<model_library::ModelImportResult> {
     let source = copy_import_source(primary, spec.repo_id.as_deref()).await;
-    primary
+    let result = primary
         .model_importer
         .import_with_source(spec, source)
-        .await
+        .await?;
+    notify_imported(primary, &result);
+    Ok(result)
 }
 
 /// Copied imports in order, each with its source repository's declarations.
@@ -1508,6 +1620,7 @@ pub(super) async fn import_copies(
                 error: Some(error.to_string()),
                 security_tier: None,
             });
+        notify_imported(primary, &result);
         results.push(result);
     }
     results

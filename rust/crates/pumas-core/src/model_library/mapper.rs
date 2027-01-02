@@ -11,6 +11,7 @@ use crate::model_library::types::{
     ConflictResolution, LinkType, MappingAction, MappingActionType, MappingConfig, MappingPreview,
     MappingRule, SandboxInfo,
 };
+use crate::model_library::volumes::placement::same_path;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -157,7 +158,7 @@ impl ModelMapper {
         }
 
         // Sort by specificity (higher is better)
-        configs.sort_by(|a, b| b.1.cmp(&a.1));
+        configs.sort_by_key(|(_, specificity)| std::cmp::Reverse(*specificity));
 
         Ok(configs.into_iter().map(|(c, _)| c).collect())
     }
@@ -697,7 +698,7 @@ impl ModelMapper {
                     let action = if target_path.exists() {
                         if target_path.is_symlink() {
                             if let Ok(link_target) = std::fs::read_link(&target_path) {
-                                if link_target == file_path {
+                                if same_path(&link_target, &file_path) {
                                     MappingAction {
                                         action: MappingActionType::SkipExists,
                                         model_id: model.id.clone(),
@@ -1069,6 +1070,63 @@ mod tests {
         assert_eq!(preview.total_actions(), 0);
         assert!(preview.skips.is_empty());
         assert!(preview.conflicts.is_empty());
+    }
+
+    /// The model's path as recorded and as Windows may read it back from a link.
+    #[tokio::test]
+    async fn an_apps_link_to_the_model_is_not_a_conflict() {
+        let (temp, library, mapper) = setup().await;
+        let mut model = create_mock_model_record("checkpoint", "test", vec![]);
+        let folder = library.library_root().join("test/model");
+        model.path = folder.display().to_string();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("model.gguf"), b"weights").unwrap();
+        let other = temp.path().join("other.gguf");
+        std::fs::write(&other, b"other").unwrap();
+        let app = temp.path().join("app");
+        std::fs::create_dir_all(app.join("checkpoints")).unwrap();
+        let preview = || {
+            let config = MappingConfig {
+                app: "test-app".into(),
+                version: "1".into(),
+                variant: None,
+                mappings: vec![MappingRule {
+                    target_dir: "checkpoints".into(),
+                    model_types: None,
+                    subtypes: None,
+                    families: None,
+                    tags: None,
+                    exclude_tags: None,
+                }],
+            };
+            let models = vec![model.clone()];
+            mapper
+                .build_preview(config, Default::default(), models, &app)
+                .unwrap()
+        };
+        let source = preview().creates.remove(0).source;
+        #[cfg(windows)]
+        assert!(source.to_string_lossy().starts_with(r"\\?\"), "{source:?}");
+
+        let link = app.join("checkpoints/model.gguf");
+        for (target, is_own) in [
+            (source.clone(), true),
+            (crate::platform::child_process_path(&source), true),
+            (other, false),
+        ] {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            #[cfg(windows)]
+            if let Err(error) = std::os::windows::fs::symlink_file(&target, &link) {
+                use crate::model_library::volumes::filesystem::symlink_privilege_missing;
+                assert!(symlink_privilege_missing(&error), "{error}");
+                return;
+            }
+            let preview = preview();
+            assert_eq!(preview.skips.len(), usize::from(is_own), "{target:?}");
+            assert_eq!(preview.conflicts.len(), usize::from(!is_own), "{target:?}");
+            std::fs::remove_file(&link).unwrap();
+        }
     }
 
     #[test]

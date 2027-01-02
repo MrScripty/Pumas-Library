@@ -1,5 +1,6 @@
 use super::*;
 use crate::http_transport::{self, HttpShutdownPolicy};
+use crate::request_scheduler::OwnerUnloads;
 use axum::{routing::post, Router};
 use futures::StreamExt;
 use tokio::sync::{oneshot, Semaphore};
@@ -13,6 +14,14 @@ async fn start_public_gateway(
     let app = Router::new()
         .route("/v1/chat/completions", post(handle_openai_proxy))
         .route("/v1/completions", post(handle_openai_proxy))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::request_record::record_request,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ))
         .with_state(state);
     let owner = tokio::spawn(http_transport::serve(
         listener,
@@ -50,7 +59,7 @@ async fn public_http_stream_delivers_progress_before_provider_eof() {
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let (release, released) = oneshot::channel();
         let backend = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
             assert!(request.contains("\"stream\":true"));
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
@@ -96,18 +105,70 @@ async fn public_http_stream_delivers_progress_before_provider_eof() {
     }
 }
 
+/// The owner stops the model of a stream: its client is told so.
+#[tokio::test]
+async fn a_stream_that_ends_with_its_model_says_why() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let backend = tokio::spawn(async move {
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
+        read_test_backend_request(&mut socket).await;
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
+        write_chunk(&mut socket, b"data: first\n\n").await;
+        provider_eof(&mut socket).await;
+    });
+    let (_root, state) = gateway_test_state().await;
+    record_llama_served_model(&state, &endpoint).await;
+    let model = state.api.get_serving_status().await.unwrap();
+    let model = &model.snapshot.served_models[0];
+    let key = pumas_scheduler::ServingKey::new(&model.model_id, model.profile_id.as_str());
+    let (public, owner) = start_public_gateway(state.clone()).await;
+    let response = reqwest::Client::new()
+        .post(format!("{public}/v1/chat/completions"))
+        .json(&json!({"model":"llama","messages":[],"stream":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.bytes_stream();
+    assert_eq!(body.next().await.unwrap().unwrap(), "data: first\n\n");
+    let OwnerUnloads::Begun(unload) = state.request_scheduler.unload_by_owner(key, true) else {
+        panic!("nobody else unloads it");
+    };
+    assert_eq!(unload.running(), 1);
+    unload.stop_requests();
+    // Over a connection, where an event is lost when the end comes too soon.
+    let last = body.next().await.unwrap().unwrap();
+    let last: serde_json::Value = serde_json::from_slice(&last[b"data: ".len()..]).unwrap();
+    assert_eq!(last["error"]["code"], "cancelled");
+    let reason = last["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("stopped the model"), "{reason}");
+    // It is not taken for a whole answer.
+    assert!(body.next().await.unwrap().is_err());
+    state.shutdown_request.request();
+    tokio::time::timeout(Duration::from_secs(5), owner)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), backend)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[tokio::test]
 async fn public_http_loss_before_headers_cancels_supervised_generation() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (admitted, admission) = oneshot::channel();
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         read_test_backend_request(&mut socket).await;
         admitted.send(()).unwrap();
         provider_eof(&mut socket).await;
         assert!(
-            futures::poll!(Box::pin(listener.accept())).is_pending(),
+            pumas_library::test_http::nobody_connected(&listener).await,
             "generation was replayed"
         );
     });
@@ -142,13 +203,13 @@ async fn public_http_stream_loss_and_shutdown_close_provider_without_replay() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let backend = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             read_test_backend_request(&mut socket).await;
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
             write_chunk(&mut socket, b"data: first\n\n").await;
             provider_eof(&mut socket).await;
             assert!(
-                futures::poll!(Box::pin(listener.accept())).is_pending(),
+                pumas_library::test_http::nobody_connected(&listener).await,
                 "generation was replayed"
             );
         });
@@ -192,6 +253,7 @@ async fn controlled_stream_body(
     fault: bool,
     max_bytes: usize,
     session_stop: Option<tokio::sync::watch::Receiver<bool>>,
+    caller: Caller,
 ) -> (
     axum::body::Body,
     Arc<Semaphore>,
@@ -202,7 +264,7 @@ async fn controlled_stream_body(
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (release, released) = oneshot::channel();
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         read_test_backend_request(&mut socket).await;
         socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
         write_chunk(&mut socket, b"data: first\n\n").await;
@@ -223,17 +285,33 @@ async fn controlled_stream_body(
         disconnect: None,
         shutdown: crate::server::ShutdownRequest::default(),
         session_stop,
-        _permit: permits.clone().try_acquire_owned().unwrap(),
+        engine: None,
+        _permit: permits.clone().try_acquire_owned().unwrap().into(),
     };
-    let body =
-        gateway_stream::progressive_response(response, lifetime, max_bytes, None).into_body();
+    let body = gateway_stream::progressive_response(response, lifetime, max_bytes, None, caller)
+        .into_body();
     (body, permits, backend, release)
+}
+
+#[test]
+fn an_event_split_between_chunks_is_known_to_be_whole() {
+    let whole = |chunks: &[&str]| {
+        let mut sent = gateway_stream::SentEnd::default();
+        chunks.iter().for_each(|chunk| sent.push(chunk.as_bytes()));
+        sent.is_whole()
+    };
+    assert!(whole(&[]));
+    assert!(whole(&["data: 1\n", "\n", ""]));
+    assert!(whole(&["data: 1\r\n", "\r", "\n"]));
+    assert!(!whole(&["data: 1\n\n", "data"]));
+    assert!(!whole(&["data: 1\r\n"]));
 }
 
 #[tokio::test]
 async fn progressive_body_retains_admission_and_reports_truncation_or_overflow() {
     for fault in [false, true] {
-        let (body, permits, backend, release) = controlled_stream_body(fault, 16, None).await;
+        let (body, permits, backend, release) =
+            controlled_stream_body(fault, 16, None, Caller::owner()).await;
         let mut stream = body.into_data_stream();
         assert_eq!(permits.available_permits(), 0);
         assert_eq!(stream.next().await.unwrap().unwrap(), "data: first\n\n");
@@ -255,7 +333,8 @@ async fn progressive_body_retains_admission_and_reports_truncation_or_overflow()
 
 #[tokio::test]
 async fn progressive_body_has_no_idle_deadline_and_drop_releases_admission() {
-    let (body, permits, backend, release) = controlled_stream_body(false, 1024, None).await;
+    let (body, permits, backend, release) =
+        controlled_stream_body(false, 1024, None, Caller::owner()).await;
     let mut stream = body.into_data_stream();
     assert_eq!(stream.next().await.unwrap().unwrap(), "data: first\n\n");
     tokio::time::pause();
@@ -281,7 +360,7 @@ async fn generation_redirect_is_not_replayed_at_another_provider() {
     let redirect_url = format!("http://{}", redirected.local_addr().unwrap());
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let backend = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         read_test_backend_request(&mut socket).await;
         socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {redirect_url}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
     });
@@ -295,12 +374,13 @@ async fn generation_redirect_is_not_replayed_at_another_provider() {
     .await;
     assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
     backend.await.unwrap();
-    assert!(futures::poll!(Box::pin(redirected.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&redirected).await);
 }
 
 #[tokio::test]
 async fn progressive_clean_eof_releases_admission_without_body_disposal() {
-    let (body, permits, backend, release) = controlled_stream_body(false, 1024, None).await;
+    let (body, permits, backend, release) =
+        controlled_stream_body(false, 1024, None, Caller::owner()).await;
     let mut stream = body.into_data_stream();
     assert_eq!(stream.next().await.unwrap().unwrap(), "data: first\n\n");
     release.send(()).unwrap();
@@ -313,9 +393,17 @@ async fn progressive_clean_eof_releases_admission_without_body_disposal() {
 #[tokio::test]
 async fn exact_session_notification_terminates_body_on_next_poll() {
     for poll_progress in [false, true] {
+        use crate::request_record::RequestRecord;
+        use pumas_library::usage::{Outcome, RequestStart, UsageLedger};
         let (stop, stopped) = tokio::sync::watch::channel(false);
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = UsageLedger::open(directory.path());
+        let start = RequestStart::new("/v1/completions", Caller::owner().principal().clone());
+        let record = RequestRecord::begin(&ledger, start);
+        record.sent();
+        let caller = Caller::owner().with_record(record.clone());
         let (body, permits, backend, release) =
-            controlled_stream_body(false, 1024, Some(stopped)).await;
+            controlled_stream_body(false, 1024, Some(stopped), caller).await;
         let mut stream = body.into_data_stream();
         if poll_progress {
             assert_eq!(stream.next().await.unwrap().unwrap(), "data: first\n\n");
@@ -325,6 +413,8 @@ async fn exact_session_notification_terminates_body_on_next_poll() {
         assert_eq!(permits.available_permits(), 0);
         assert!(stream.next().await.unwrap().is_err());
         assert_eq!(permits.available_permits(), 1);
+        // The model was stopped: its record is cancelled, not unknown.
+        assert_eq!(record.broken_off(false), Outcome::Cancelled);
         drop(release);
         backend.await.unwrap();
     }
@@ -343,16 +433,16 @@ async fn saturated_generation_admission_rejects_before_any_provider_wire_effect(
     gateway_stream::TEST_ADMISSION.scope(permits.clone(), async {
         let (status, _) = openai_proxy_json(state.clone(), "/v1/completions", json!({"model":"llama","prompt":"hi","stream":true})).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+        assert!(pumas_library::test_http::nobody_connected(&listener).await);
         held.pop();
         let backend = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             read_test_backend_request(&mut socket).await;
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
             provider_eof(&mut socket).await;
-            assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+            assert!(pumas_library::test_http::nobody_connected(&listener).await);
         });
-        let response = handle_openai_proxy(State(state), OriginalUri("/v1/completions".parse().unwrap()), None,
+        let response = handle_openai_proxy(State(state), crate::access::Caller::owner(), OriginalUri("/v1/completions".parse().unwrap()), None,
             Bytes::from(json!({"model":"llama","prompt":"hi","stream":true}).to_string())).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(permits.available_permits(), 0, "unpolled stream escaped the admission bound");
@@ -387,5 +477,20 @@ async fn generation_missing_managed_session_fails_before_wire_effect() {
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+    assert!(pumas_library::test_http::nobody_connected(&listener).await);
+}
+
+#[test]
+fn each_kind_of_generation_leaves_places_to_the_other() {
+    use gateway_stream::{Runs, Shares};
+    let shares = Arc::new(Shares::default());
+    let slow: Vec<_> = (0..48)
+        .map(|_| shares.enter(Runs::InCloud, Some(48)).unwrap())
+        .collect();
+    assert!(shares.enter(Runs::InCloud, Some(48)).is_none());
+    assert!(shares.enter(Runs::Here, Some(48)).is_some());
+    // Without scheduling only the number of all counts.
+    assert!(shares.enter(Runs::InCloud, None).is_some());
+    drop(slow);
+    assert!(shares.enter(Runs::InCloud, Some(1)).is_some());
 }

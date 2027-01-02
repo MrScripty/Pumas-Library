@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use tracing::{error, info, warn};
 
-/// Configuration for launching a binary application (like Ollama).
+/// Configuration for launching a binary application (like a Torch or llama.cpp server).
 #[derive(Debug, Clone)]
 pub struct BinaryLaunchConfig {
     /// Version tag being launched.
@@ -20,7 +20,7 @@ pub struct BinaryLaunchConfig {
     pub version_dir: PathBuf,
     /// Path to the binary executable.
     pub binary_path: PathBuf,
-    /// Command to run (e.g., "serve" for "ollama serve").
+    /// Command to run before its arguments, for a binary that takes one.
     pub command: Option<String>,
     /// Additional arguments to pass.
     pub extra_args: Vec<String>,
@@ -37,28 +37,6 @@ pub struct BinaryLaunchConfig {
 }
 
 impl BinaryLaunchConfig {
-    /// Create a new binary launch config for Ollama.
-    pub fn ollama(tag: impl Into<String>, version_dir: impl AsRef<Path>) -> Self {
-        let version_dir = version_dir.as_ref().to_path_buf();
-        // The installer places `ollama` (`ollama.exe` on Windows) at the
-        // version root, beside upstream's `lib/ollama` runners.
-        let binary_path = crate::ollama_distribution::launch_binary(&version_dir);
-        let pid_file = version_dir.join("ollama.pid");
-
-        Self {
-            tag: tag.into(),
-            version_dir: version_dir.clone(),
-            binary_path,
-            command: Some("serve".to_string()),
-            extra_args: vec![],
-            env_vars: HashMap::new(),
-            pid_file,
-            log_file: None,
-            ready_timeout: Duration::from_secs(30),
-            health_check_url: Some(AppId::Ollama.default_base_url().to_string()),
-        }
-    }
-
     /// Create a new binary launch config for the Torch inference server.
     ///
     /// The Torch server is a Python-based FastAPI app launched via its venv
@@ -611,7 +589,7 @@ impl ProcessLauncher {
         })
     }
 
-    /// Launch a binary application (like Ollama) with the given configuration.
+    /// Launch a binary application with the given configuration.
     pub fn launch_binary(config: &BinaryLaunchConfig) -> Result<LaunchResult> {
         // Validate prerequisites
         if !config.binary_path.exists() {
@@ -757,7 +735,6 @@ fn sd_server_library_path(
 /// own variables on top.
 fn launch_command(config: &BinaryLaunchConfig) -> Command {
     let mut cmd = Command::new(&config.binary_path);
-    // The subcommand, e.g. "serve" for "ollama serve".
     if let Some(ref command) = config.command {
         cmd.arg(command);
     }
@@ -844,18 +821,24 @@ mod tests {
     #[test]
     fn test_binary_launch_config_profile_overrides() {
         let temp_dir = TempDir::new().unwrap();
-        let version_dir = temp_dir.path().join("ollama-v1");
-        let pid_file = temp_dir.path().join("profiles/ollama-gpu/runtime.pid");
-        let log_file = temp_dir.path().join("profiles/ollama-gpu/runtime.log");
+        let version_dir = temp_dir.path().join("llama-cpp-v1");
+        let pid_file = temp_dir.path().join("profiles/llama-gpu/runtime.pid");
+        let log_file = temp_dir.path().join("profiles/llama-gpu/runtime.log");
 
-        let config = BinaryLaunchConfig::ollama("v1", &version_dir)
-            .with_pid_file(&pid_file)
-            .with_log_file(&log_file)
-            .with_health_check_url("http://127.0.0.1:12000")
-            .with_env_vars([
-                ("OLLAMA_HOST", "127.0.0.1:12000"),
-                ("CUDA_VISIBLE_DEVICES", "0"),
-            ]);
+        let config = BinaryLaunchConfig::llama_cpp_router(
+            "v1",
+            &version_dir,
+            "127.0.0.1",
+            18080,
+            temp_dir.path(),
+        )
+        .with_pid_file(&pid_file)
+        .with_log_file(&log_file)
+        .with_health_check_url("http://127.0.0.1:12000")
+        .with_env_vars([
+            ("EXAMPLE_HOST", "127.0.0.1:12000"),
+            ("CUDA_VISIBLE_DEVICES", "0"),
+        ]);
 
         assert_eq!(config.pid_file, pid_file);
         assert_eq!(config.log_file, Some(log_file));
@@ -864,7 +847,7 @@ mod tests {
             Some("http://127.0.0.1:12000")
         );
         assert_eq!(
-            config.env_vars.get("OLLAMA_HOST").map(String::as_str),
+            config.env_vars.get("EXAMPLE_HOST").map(String::as_str),
             Some("127.0.0.1:12000")
         );
         assert_eq!(

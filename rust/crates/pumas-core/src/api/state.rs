@@ -12,8 +12,7 @@ use super::state_hf::{
     search_hf_models, search_hf_models_with_hydration, set_hf_token, start_hf_download,
 };
 use super::state_process::{
-    get_last_launch_error, get_last_launch_log, is_ollama_running, is_torch_running, launch_ollama,
-    launch_torch, stop_ollama, stop_torch,
+    get_last_launch_error, get_last_launch_log, is_torch_running, launch_torch, stop_torch,
 };
 use super::state_runtime::{
     disk_space_response, network_status_response, status_response, system_resources_response,
@@ -39,14 +38,6 @@ async fn path_exists(path: &Path) -> std::result::Result<bool, PumasError> {
     fs::try_exists(path)
         .await
         .map_err(|err| PumasError::io_with_path(err, path))
-}
-
-async fn path_is_symlink(path: &Path) -> std::result::Result<bool, PumasError> {
-    match fs::symlink_metadata(path).await {
-        Ok(metadata) => Ok(metadata.file_type().is_symlink()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(PumasError::io_with_path(err, path)),
-    }
 }
 
 fn normalize_absolute_local_path(
@@ -195,6 +186,7 @@ async fn load_model_count(
 /// This is the full set of subsystems that were previously fields on `PumasApi`.
 /// Wrapped in `Arc` so it can be shared with the IPC server dispatch.
 pub(crate) struct PrimaryState {
+    pub(crate) launcher_root: PathBuf,
     pub(crate) _state: Arc<RwLock<ApiState>>,
     pub(crate) network_manager: Arc<network::NetworkManager>,
     pub(crate) process_manager: Arc<RwLock<Option<process::ProcessManager>>>,
@@ -205,8 +197,13 @@ pub(crate) struct PrimaryState {
     pub(crate) hf_client: Option<Arc<model_library::HuggingFaceClient>>,
     /// The one store of secrets kept between sessions (ADR 0016).
     pub(crate) secret_store: crate::secret_store::SecretStore,
+    /// Who may use which model (ADR 0018 section 6).
+    pub(crate) access_policy: crate::access::AccessPolicy,
+    /// What each model request used (ADR 0018 section 7).
+    pub(crate) usage_ledger: crate::usage::UsageLedger,
     pub(crate) acquisition: Arc<crate::acquisition::AcquisitionService>,
     pub(crate) intent_service: Arc<crate::intent::IntentService>,
+    pub(crate) card_media: Arc<super::card_media::CardMediaService>,
     pub(crate) model_importer: model_library::ModelImporter,
     pub(crate) conversion_manager: Arc<conversion::ConversionManager>,
     pub(crate) runtime_profile_service: Arc<runtime_profiles::RuntimeProfileService>,
@@ -1010,21 +1007,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let registry = self.model_library.link_registry().read().await;
                 Ok(serde_json::to_value(boxed(|| registry.health()).await?)?)
             }
-            "clean_broken_links" => {
-                let registry = self.model_library.link_registry().write().await;
-                let broken = boxed(|| registry.cleanup_broken()).await?;
-                for entry in &broken {
-                    if boxed(|| path_exists(&entry.target)).await?
-                        || boxed(|| path_is_symlink(&entry.target)).await?
-                    {
-                        let _ = boxed(|| self.model_library.remove_link_file(&entry.target)).await;
-                    }
-                }
-                Ok(serde_json::to_value(models::CleanBrokenLinksResponse {
-                    success: true,
-                    cleaned: broken.len(),
-                })?)
-            }
+            "clean_broken_links" => Ok(serde_json::to_value(
+                boxed(|| self.clean_broken_links()).await?,
+            )?),
             "get_links_for_model" => {
                 let model_id =
                     params["model_id"]
@@ -1070,8 +1055,8 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     .and_then(|value| value.as_bool())
                     .unwrap_or(true);
                 self.model_library
-                    .index()
-                    .set_link_exclusion(model_id, app_id, excluded)?;
+                    .set_link_exclusion(model_id, app_id, excluded)
+                    .await?;
                 Ok(serde_json::to_value(models::BaseResponse::success())?)
             }
             "get_link_exclusions" => {
@@ -1365,30 +1350,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let response = boxed(|| system_resources_response(self)).await?;
                 Ok(serde_json::to_value(response)?)
             }
-            "is_ollama_running" => Ok(serde_json::to_value(
-                boxed(|| is_ollama_running(self)).await,
-            )?),
-            "stop_ollama" => {
-                let stopped = boxed(|| stop_ollama(self)).await?;
-                Ok(serde_json::to_value(stopped)?)
-            }
-            "launch_ollama" => {
-                let tag = params["tag"]
-                    .as_str()
-                    .ok_or_else(|| PumasError::InvalidParams {
-                        message: "tag is required".to_string(),
-                    })?;
-                let version_dir =
-                    params["version_dir"]
-                        .as_str()
-                        .ok_or_else(|| PumasError::InvalidParams {
-                            message: "version_dir is required".to_string(),
-                        })?;
-                let version_dir =
-                    boxed(|| validate_local_directory_target_path(version_dir, "version_dir"))
-                        .await?;
-                let response = boxed(|| launch_ollama(self, tag, version_dir.as_path())).await?;
-                Ok(serde_json::to_value(response)?)
+            // Pumas no longer runs a local Ollama; an older client learns why.
+            "is_ollama_running" | "stop_ollama" | "launch_ollama" => {
+                Err(crate::local_ollama::refusal())
             }
             "launch_runtime_profile" => {
                 let profile_id: models::RuntimeProfileId =
@@ -1503,12 +1467,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let result = boxed(|| updater.check_for_updates(force_refresh)).await;
                 Ok(serde_json::to_value(result)?)
             }
-            "apply_launcher_update" => {
-                let updater =
-                    crate::launcher::LauncherUpdater::new(launcher_root_from_primary(self));
-                let result = boxed(|| updater.apply_update()).await;
-                Ok(serde_json::to_value(result)?)
-            }
+            "apply_launcher_update" => Ok(serde_json::to_value(
+                boxed(|| self.apply_launcher_update(launcher_root_from_primary(self))).await,
+            )?),
             "ping" => Ok(serde_json::json!("pong")),
             // Conversion methods
             "start_conversion" => {
@@ -1624,6 +1585,7 @@ impl PrimaryState {
         )));
         let provider_registry = crate::providers::ProviderRegistry::builtin();
         Arc::new(Self {
+            launcher_root: root.to_path_buf(),
             _state: Arc::new(RwLock::new(ApiState {
                 background_fetch_completed: false,
             })),
@@ -1653,10 +1615,21 @@ impl PrimaryState {
                 None,
                 tasks.clone(),
             )),
+            card_media: super::card_media::start(
+                &root.join("launcher-data"),
+                &library,
+                None,
+                &tasks,
+            ),
             model_library: library,
             acquisition,
             hf_client: None,
             secret_store: crate::secret_store::SecretStore::platform_default(),
+            access_policy: crate::access::AccessPolicy::open(
+                root,
+                crate::secret_store::SecretStore::platform_default(),
+            ),
+            usage_ledger: crate::usage::UsageLedger::open(&root.join("usage")),
             runtime_tasks: tasks,
             reconciliation: Arc::new(ReconciliationCoordinator::new(
                 Duration::ZERO,
@@ -1680,14 +1653,31 @@ pub(crate) struct ApiState {
     pub(crate) background_fetch_completed: bool,
 }
 
+impl PrimaryState {
+    /// Pull, build and, when that fails, roll back. Shutdown waits for it: a
+    /// pull without its build would look up to date to the next update.
+    pub(crate) async fn apply_launcher_update(
+        &self,
+        launcher_root: PathBuf,
+    ) -> crate::launcher::UpdateApplyResult {
+        let updater = crate::launcher::LauncherUpdater::new(launcher_root);
+        self.runtime_tasks
+            .run_owned("apply launcher update", move |_| async move {
+                Ok(updater.apply_update().await)
+            })
+            .await
+            .unwrap_or_else(|error| crate::launcher::UpdateApplyResult {
+                success: false,
+                message: None,
+                new_commit: None,
+                previous_commit: None,
+                error: Some(error.to_string()),
+            })
+    }
+}
+
 pub(super) fn launcher_root_from_primary(primary: &PrimaryState) -> PathBuf {
-    primary
-        .model_library
-        .library_root()
-        .parent()
-        .and_then(Path::parent)
-        .unwrap_or_else(|| primary.model_library.library_root())
-        .to_path_buf()
+    primary.launcher_root.clone()
 }
 
 fn validate_local_client_connection_token(
@@ -1795,13 +1785,7 @@ async fn store_model_notes(
 
     let mut metadata =
         load_model_metadata_or_default(primary.model_library.clone(), model_dir.clone()).await?;
-    let normalized_notes = notes.and_then(|value| {
-        if value.trim().is_empty() {
-            None
-        } else {
-            Some(value)
-        }
-    });
+    let normalized_notes = notes.filter(|value| !value.trim().is_empty());
     metadata.notes = normalized_notes.clone();
     metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
 

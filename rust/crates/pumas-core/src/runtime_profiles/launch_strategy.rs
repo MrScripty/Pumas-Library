@@ -13,7 +13,6 @@ use crate::{PumasError, Result};
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeProfileBinaryLaunchKind {
     TorchServe,
-    OllamaServe,
     LlamaCppRouter,
     LlamaCppDedicated,
     OnnxHost,
@@ -81,7 +80,6 @@ impl From<ProviderBinaryLaunchTarget> for RuntimeProfileBinaryLaunchKind {
     fn from(target: ProviderBinaryLaunchTarget) -> Self {
         match target {
             ProviderBinaryLaunchTarget::TorchServe => Self::TorchServe,
-            ProviderBinaryLaunchTarget::OllamaServe => Self::OllamaServe,
             ProviderBinaryLaunchTarget::LlamaCppRouter => Self::LlamaCppRouter,
             ProviderBinaryLaunchTarget::LlamaCppDedicated => Self::LlamaCppDedicated,
             ProviderBinaryLaunchTarget::OnnxHost => Self::OnnxHost,
@@ -105,24 +103,20 @@ impl From<ProviderInProcessRuntimeTarget> for RuntimeProfileInProcessRuntimeKind
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{RuntimeProviderId, RuntimeProviderMode};
+    use crate::models::{RuntimeProfileId, RuntimeProviderId, RuntimeProviderMode};
+
+    fn llama_cpp_profile() -> RuntimeProfileConfig {
+        RuntimeProfileConfig::managed(
+            RuntimeProfileId::parse("llama-cpp-default").unwrap(),
+            RuntimeProviderId::LlamaCpp,
+            RuntimeProviderMode::LlamaCppRouter,
+            "llama.cpp Default",
+        )
+    }
 
     #[test]
     fn launch_strategy_maps_existing_managed_profiles_to_binary_processes() {
-        assert_eq!(
-            RuntimeProfileLaunchStrategy::for_profile(
-                &RuntimeProfileConfig::default_ollama(),
-                &ProviderBehavior::ollama()
-            )
-            .unwrap(),
-            RuntimeProfileLaunchStrategy::BinaryProcess(
-                RuntimeProfileBinaryLaunchKind::OllamaServe
-            )
-        );
-
-        let mut profile = RuntimeProfileConfig::default_ollama();
-        profile.provider = RuntimeProviderId::LlamaCpp;
-        profile.provider_mode = RuntimeProviderMode::LlamaCppRouter;
+        let mut profile = llama_cpp_profile();
         assert_eq!(
             RuntimeProfileLaunchStrategy::for_profile(&profile, &ProviderBehavior::llama_cpp())
                 .unwrap(),
@@ -143,7 +137,7 @@ mod tests {
 
     #[test]
     fn launch_strategy_maps_onnx_managed_profile_to_its_host_process() {
-        let mut profile = RuntimeProfileConfig::default_ollama();
+        let mut profile = llama_cpp_profile();
         profile.provider = RuntimeProviderId::OnnxRuntime;
         profile.provider_mode = RuntimeProviderMode::OnnxServe;
 
@@ -156,11 +150,11 @@ mod tests {
 
     #[test]
     fn launch_strategy_represents_external_profiles_explicitly() {
-        let mut profile = RuntimeProfileConfig::default_ollama();
+        let mut profile = llama_cpp_profile();
         profile.management_mode = RuntimeManagementMode::External;
 
         assert_eq!(
-            RuntimeProfileLaunchStrategy::for_profile(&profile, &ProviderBehavior::ollama())
+            RuntimeProfileLaunchStrategy::for_profile(&profile, &ProviderBehavior::llama_cpp())
                 .unwrap(),
             RuntimeProfileLaunchStrategy::ExternalOnly
         );
@@ -168,14 +162,11 @@ mod tests {
 
     #[test]
     fn launch_strategy_rejects_missing_provider_mapping() {
-        let mut behavior = ProviderBehavior::ollama();
+        let mut behavior = ProviderBehavior::llama_cpp();
         behavior.managed_launch_strategies.clear();
 
         assert!(matches!(
-            RuntimeProfileLaunchStrategy::for_profile(
-                &RuntimeProfileConfig::default_ollama(),
-                &behavior
-            ),
+            RuntimeProfileLaunchStrategy::for_profile(&llama_cpp_profile(), &behavior),
             Err(PumasError::InvalidParams { .. })
         ));
     }

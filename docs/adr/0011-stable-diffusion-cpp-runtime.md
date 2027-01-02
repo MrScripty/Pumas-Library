@@ -15,7 +15,8 @@ provider and `sd_serve` mode (`providers/mod.rs`, `runtime_profiles`), model
 metadata (`components`, `model_library/components.rs`, shared with Strata's
 slots of [ADR 0012](0012-strata-runtime.md); the sd-cpp slot table is
 `sd_cpp_distribution::COMPONENT_SLOTS`) and its RPC methods
-(`set_model_components`, `get_model_components`, `clear_model_components`),
+(`set_model_components`, `get_model_components`, `clear_model_components`,
+and `get_model_parts`, which says what could fill each slot),
 the serving adapter (`pumas-rpc/src/handlers/serving_sd_cpp.rs`,
 `sd_cpp_runtime.rs`), and the typed model operations
 (`handlers/model_operations/sd_cpp.rs`,
@@ -96,6 +97,14 @@ which component slots a model has and what it can do (its built-in
   the model, with the reason, when the declaration fills a slot the recipe
   does not have, leaves a required slot empty, or fills none of an
   alternative group (`required_any`, such as VAE or TAE).
+- **The same catalog says what a model needs before it is served.**
+  `get_model_parts` reads it from the installed version, started without a
+  model on the CPU, and compares each slot with the headers of the library's
+  files (`model_library/parts.rs`). A file is proposed only when it is the
+  one file whose header names what the slot asks for; a file that matches by
+  shape alone, or that says nothing, is offered as unconfirmed with the
+  reason. There is no table of model names, and nothing is recorded until a
+  person saves it.
 - **Every file is resolved at every launch** and must stay inside its package
   after symlinks are resolved, or be the payload the library placed on one of
   its volumes that is online ([ADR 0013](0013-library-volumes.md)); a missing
@@ -121,9 +130,30 @@ which component slots a model has and what it can do (its built-in
   `video_generation` are offered as the loaded model's modes allow. Image
   input follows the recipe's features: reference images (`ref_images`) make
   an image generation an edit, and a start frame (`init_image`) makes video
-  generation image-to-video. A video carries sound when the declaration fills
+  generation image-to-video. A model that offers image-to-image and masks
+  (the recipe's `img2img` and `mask_image`, the loaded model's `init_image`
+  and `mask_image`) takes a [mask](../contracts/model-operations-v1.md#masks)
+  beside the image: the image is then the generation's source, and also a
+  reference where the model takes them. Such a model takes image input even
+  without reference images, so inpainting recipes work. A video carries sound when the declaration fills
   the audio VAE slot, and its descriptor then lists `audio` among its outputs.
   Sizes, frame alignment and defaults come from the recipe.
+- **A masked edit keeps the original pixels outside the mask.** The owner
+  decided this on 2026-12-26 ("image edits keep the original pixels outside the
+  masked area"). It replaces this ADR's earlier choice to leave the area as the
+  runtime returned it, a few levels off, because pasting would show a seam at
+  the mask's edge. Pumas now puts the source's pixels back after the engine
+  returns, in one step that every engine shares (Torch's too), and the answer
+  says what was done ([contract](../contracts/model-operations-v1.md#masks)).
+  The seam is dealt with inside the marked area, over its first three pixels,
+  so what is kept stays exact. On real edits a cut without that fade showed a
+  line, a fade of 8 pixels or more let the old picture show through, and
+  spreading the colour difference into the marked area discoloured the edit.
+  A model that paints a plain area in another colour still shows the mask's
+  shape; no fade that keeps the edit whole hides that.
+  There is no option for the engine's untouched picture: a black pixel means
+  "keep", no known caller wants it changed, and an option can be added later
+  without breaking anyone.
 - **Generations are runtime jobs.** Pumas submits a job to the native API,
   streams its progress (stage, step, total), cancels it through the job API
   when the caller leaves, and publishes videos (WebM, written by the runtime

@@ -6,6 +6,8 @@
  * preload decodes each against the generated declaration.
  */
 export type {
+  CardMediaReport,
+  CardMediaSettingsOutcome,
   CompanionBackfillFile,
   CompanionBackfillModelReport,
   CompanionBackfillOutcome,
@@ -14,6 +16,7 @@ export type {
   CompanionMetadataChange,
   CompanionMetadataChangeKind,
   CompanionRevisionBinding,
+  ModelCardAsset,
   ModelCodeFile,
   ModelDocument,
   ModelDocumentsResponse,

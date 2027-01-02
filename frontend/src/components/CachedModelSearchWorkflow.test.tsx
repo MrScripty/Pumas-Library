@@ -1,5 +1,6 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HfSearchOptions, SearchHFModelsResponse } from '../types/api-models';
 import type { RemoteModelInfo } from '../types/apps';
 import { APIError } from '../errors';
 import { ModelManager } from './ModelManager';
@@ -106,10 +107,10 @@ const cachedFixtures = () => [
   fixture('Hidden', 'private', { visibility_observed: 'private' }),
   fixture('Hidden', 'unknown', { visibility_observed: 'unknown' }),
 ];
-async function search(query: string, kind: string | null, limit: number, hydrateLimit: number) {
+async function search(query: string, kind: string | null, limit: number, hydrateLimit: number, refresh?: boolean, options?: HfSearchOptions) {
   if (base) {
-    const response = await fetch(`${base}/rpc`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(5000), body: JSON.stringify({ jsonrpc: '2.0', id: 321, method: 'search_hf_models', params: { query, kind, limit, hydrate_limit: hydrateLimit } }) });
-    const body = await response.json() as { error?: unknown; id: number; result: { success: boolean; error?: string; models?: RemoteModelInfo[] } };
+    const response = await fetch(`${base}/rpc`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(5000), body: JSON.stringify({ jsonrpc: '2.0', id: 321, method: 'search_hf_models', params: { query, kind, limit, hydrate_limit: hydrateLimit, refresh, ...options } }) });
+    const body = await response.json() as { error?: unknown; id: number; result: SearchHFModelsResponse };
     if (body.error || body.id !== 321) throw new APIError('Actual RPC envelope failed', 'search_hf_models');
     return body.result;
   }
@@ -117,24 +118,33 @@ async function search(query: string, kind: string | null, limit: number, hydrate
     const tokens = query.slice(6).trim().toLowerCase().split(/\s+/).filter(Boolean);
     return { success: true, models: cachedFixtures().filter(m => tokens.every(token => `${m.repoId} ${m.name === 'OnlineFixture' ? '' : 'multilingual'}`.toLowerCase().includes(token))) };
   }
-  return query === 'online-fixture' ? { success: true, models: [{ ...fixture('OnlineFixture'), totalSizeBytes: 1048576 }] } : { success: false, error: 'Owned upstream unavailable' };
+  return query === 'online-fixture' ? { success: true, models: [{ ...fixture('OnlineFixture'), totalSizeBytes: 1048576 }] }
+    : { success: true, models: [], answered_from: 'catalog', ...(options?.local === 'only' ? {} : { notice: { code: 'offline', message: 'Hugging Face could not be reached. Showing only models Pumas has seen before.' } }) };
 }
 function mount() {
   render(<ModelManager mode="discover" searchQuery="" filter="all" onFilterChange={vi.fn()} onShowDiscover={vi.fn()} onShowMaintenance={vi.fn()} onShowLibrary={vi.fn()} engineInfo={(provider) => ({ name: provider, iconSrc: "" })} modelGroups={[]} libraryLoadStatus="ready" starredModels={new Set()} excludedModels={new Set()} selectedAppId={null} onToggleStar={vi.fn()} onToggleLink={vi.fn()} onAddModels={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', { name: 'Saved details (offline)' }));
 }
 function query(value: string) { fireEvent.change(screen.getByRole('searchbox'), { target: { value } }); }
+/**
+ * Starts the search that waits for typing to pause, and lets its answer render.
+ * The pause runs on the test's clock and the answer is awaited itself, so a busy
+ * machine only makes this slower.
+ */
+async function answered() {
+  await act(async () => { await vi.runOnlyPendingTimersAsync(); await mocks.search.mock.results.at(-1)?.value; });
+}
 describe('mounted cached discovery workflow (actual loopback RPC when configured)', () => {
-  beforeEach(() => { mocks.search.mockReset().mockImplementation(search); mocks.details.mockReset(); mocks.start.mockReset(); });
-  afterEach(cleanup);
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); mocks.search.mockReset().mockImplementation(search); mocks.details.mockReset(); mocks.start.mockReset(); });
+  afterEach(() => { cleanup(); vi.useRealTimers(); });
   it('shows saved provenance, labels nonpublic and search-cache rows and never offers new downloads', async () => {
-    mount(); await screen.findByText('Beta');
+    mount(); await answered(); expect(screen.getByText('Beta')).toBeInTheDocument();
     expect(screen.getAllByText('Hidden')).toHaveLength(3);
     expect(screen.getByText('Access when observed: private')).toBeInTheDocument();
     expect(screen.getByText('Access when observed: gated')).toBeInTheDocument();
     expect(screen.getByText('Source: https://huggingface.co/api/models/acme/OnlineFixture')).toBeInTheDocument();
     expect(screen.getByText('Seen: not recorded')).toBeInTheDocument();
-    expect(screen.getAllByText('Cached observation · stale').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/^Cached observation/).length).toBeGreaterThan(0);
     expect(screen.getByText('Source: https://huggingface.co/api/models/acme/Beta')).toBeInTheDocument();
     expect(screen.getByText('b'.repeat(40))).toBeInTheDocument();
     expect(screen.getAllByText('Not recorded')).toHaveLength(2);
@@ -142,35 +152,40 @@ describe('mounted cached discovery workflow (actual loopback RPC when configured
     expect(screen.getAllByText(/Switch to Hugging Face search for current download details/)).toHaveLength(7);
     expect(mocks.search).toHaveBeenCalledWith('cache:', null, 25, 0);
     expect(mocks.details).not.toHaveBeenCalled(); expect(mocks.start).not.toHaveBeenCalled();
-    query('Beta multilingual');
-    await waitFor(() => expect(screen.getAllByLabelText('Cached discovery observation')).toHaveLength(1));
+  });
+  it('narrows the saved rows to a query and drops them for a Hugging Face search', async () => {
+    mount(); query('Beta multilingual'); await answered();
+    expect(screen.getAllByLabelText('Cached discovery observation')).toHaveLength(1);
     expect(screen.getByText('Beta')).toBeInTheDocument();
     expect(screen.getByText(/^Observed:/).querySelector('time')).toHaveAttribute('datetime');
     query('online-fixture'); fireEvent.click(screen.getByRole('button', { name: 'Hugging Face' }));
     expect(screen.queryByLabelText('Cached discovery observation')).not.toBeInTheDocument();
-    await screen.findByText('OnlineFixture');
+    await answered(); expect(screen.getByText('OnlineFixture')).toBeInTheDocument();
     expect(screen.queryByLabelText('Cached discovery observation')).not.toBeInTheDocument();
-    expect(mocks.search).toHaveBeenLastCalledWith('online-fixture', null, 25, 0);
+    expect(mocks.search).toHaveBeenLastCalledWith('online-fixture', null, 25, 0, false, expect.objectContaining({ local: 'include' }));
   });
   it('cancels queued queries and ignores a cached reply delivered after source switching', async () => {
     let deliver!: () => void; const held = new Promise<void>(resolve => { deliver = resolve; });
     let entered!: () => void; const fetched = new Promise<void>(resolve => { entered = resolve; });
     mocks.search.mockImplementation(async (...args: Parameters<typeof search>) => { const response = await search(...args); if (args[0] === 'cache:Beta') { entered(); await held; } return response; });
-    mount(); query('will-be-cancelled'); query('Beta'); await fetched;
+    mount(); query('will-be-cancelled'); query('Beta');
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); await fetched; });
     expect(mocks.search.mock.calls.some(call => call[0] === 'cache:will-be-cancelled')).toBe(false);
     query('online-fixture'); fireEvent.click(screen.getByRole('button', { name: 'Hugging Face' }));
-    await screen.findByText('OnlineFixture');
+    await answered(); expect(screen.getByText('OnlineFixture')).toBeInTheDocument();
     await act(async () => { deliver(); await held; });
     expect(screen.queryByText('Beta')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Cached discovery observation')).not.toBeInTheDocument();
     expect(mocks.details).not.toHaveBeenCalled(); expect(mocks.start).not.toHaveBeenCalled();
   });
-  it('keeps ordinary unavailable search an error until cached discovery is explicitly selected', async () => {
-    mount(); await screen.findByText('Beta');
+  it('says why ordinary search shows only saved models, and still offers the offline view', async () => {
+    mount(); await answered(); expect(screen.getByText('Beta')).toBeInTheDocument();
     query('owned-upstream-unavailable'); fireEvent.click(screen.getByRole('button', { name: 'Hugging Face' }));
-    await waitFor(() => expect(screen.getByText(/Owned upstream unavailable|Failed to search|error sending request|Hugging Face search failed|A required operation is currently unavailable/i)).toBeInTheDocument());
+    await answered(); expect(screen.getByText(/Hugging Face could not be reached/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByText('No saved models match your search.')).toBeInTheDocument();
     expect(screen.queryByText('Beta')).not.toBeInTheDocument();
     query('Beta'); fireEvent.click(screen.getByRole('button', { name: 'Saved details (offline)' }));
-    await screen.findByText('Beta'); expect(screen.getByText('Cached observation · stale')).toBeInTheDocument();
+    await answered(); expect(screen.getByText('Beta')).toBeInTheDocument(); expect(screen.getByText(/^Cached observation/)).toBeInTheDocument();
   });
 });

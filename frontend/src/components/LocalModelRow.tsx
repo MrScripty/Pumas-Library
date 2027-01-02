@@ -281,7 +281,8 @@ function RowStatus({
   if (servedStatus) {
     const engine = engineInfo(servedStatus.provider);
     const memory = servedStatus.memory_bytes ? formatGb(servedStatus.memory_bytes) : null;
-    const text = `Loaded in ${engine.name}, ${placementText(servedStatus)}${
+    const unloads = servedStatus.load_state === 'unloading';
+    const text = `${unloads ? 'Unloading from' : 'Loaded in'} ${engine.name}, ${placementText(servedStatus)}${
       memory ? `, ${memory}` : ''
     }${servedStatus.context_size ? `, context ${servedStatus.context_size} tokens` : ''}${
       servedStatus.endpoint_url ? ` at ${servedStatus.endpoint_url}` : ''
@@ -295,7 +296,7 @@ function RowStatus({
             <span className="pip" />
           </span>
           <span className="where">{placementIcon(servedStatus)}</span>
-          <span className="txt" aria-hidden="true">{memory ?? 'Loaded'}</span>
+          <span className="txt" aria-hidden="true">{unloads ? 'Unloading' : (memory ?? 'Loaded')}</span>
         </span>
       </Tooltip>
     );
@@ -383,6 +384,8 @@ export function LocalModelRow({
       : model.format.toUpperCase()
     : '';
   const isLoaded = servedStatus?.load_state === 'loaded';
+  // It is in memory until its unload is over.
+  const isInMemory = isLoaded || servedStatus?.load_state === 'unloading';
   const subtitle = [
     model.repoId?.split('/')[0],
     model.hasDependencies ? 'with dependencies' : null,
@@ -488,7 +491,7 @@ export function LocalModelRow({
                   {rowState.isLinked ? <Link2 className="i sm" aria-hidden="true" /> : <Unlink2 className="i sm" aria-hidden="true" />}
                 </Act>
               )}
-              {canConvert && !isLoaded && (
+              {canConvert && !isInMemory && (
                 <Act
                   label={`Convert to ${model.primaryFormat === 'gguf' ? 'safetensors' : 'GGUF'}`}
                   reveal
@@ -497,7 +500,7 @@ export function LocalModelRow({
                   <ArrowRightLeft className="i sm" aria-hidden="true" />
                 </Act>
               )}
-              {onDeleteModel && !isLoaded && (
+              {onDeleteModel && !isInMemory && (
                 // When the backend offers removal as the way out of a partial
                 // download it cannot resume, the action stays in view.
                 <HoldToDeleteButton
@@ -542,9 +545,9 @@ export function LocalModelRow({
                   <TriangleAlert className="i sm" aria-hidden="true" />
                 </Act>
               )}
-              {isLoaded && stopControl ? (
+              {isInMemory && stopControl ? (
                 <>
-                  {onServeModel && (
+                  {isLoaded && onServeModel && (
                     // The run panel of a running model is where it can be tried.
                     <Act label={`Try ${model.name}`} onClick={() => onServeModel(model)}>
                       <FlaskConical className="i sm" aria-hidden="true" />
@@ -576,6 +579,9 @@ export function LocalModelRow({
       )}
       {!isReadOnly && rowState.partialError && !rowState.isDownloading && (
         <div className="row-extra note">{rowState.partialError}</div>
+      )}
+      {!isReadOnly && rowState.isDownloading && model.downloadWaitingForVolume && (
+        <div className="row-extra note" role="status">Waiting for its drive: {model.downloadWaitingForVolume}</div>
       )}
       {!isReadOnly && rowState.isDownloading && (model.downloadNotices?.length ?? 0) > 0 && (
         // Non-fatal events of the download, such as a file fetched whole.

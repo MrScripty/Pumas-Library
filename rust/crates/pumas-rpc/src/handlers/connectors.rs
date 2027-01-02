@@ -4,9 +4,10 @@
 use super::shared::parse_params;
 use crate::connector_supervisor::{Command, ConnectorSupervisor};
 use crate::contract::{
-    AcceptConnectorNoticeParams, ConnectorCommandOutcome, ConnectorIdParams,
-    ConnectorStatusOutcome, ConnectorStatusParams, ConnectorVersionsParams, InstallConnectorParams,
-    SetConnectorPolicyParams, SetConnectorSharingParams, StartConnectorEnrollmentParams,
+    AcceptConnectorNoticeParams, ConnectorCloudModelsOutcome, ConnectorCommandOutcome,
+    ConnectorIdParams, ConnectorStatusOutcome, ConnectorStatusParams, ConnectorVersionsParams,
+    InstallConnectorParams, ReadConnectorEnrollmentCodeParams, SetConnectorPolicyParams,
+    SetConnectorSharingParams, StartConnectorEnrollmentParams,
 };
 use crate::server::AppState;
 use axum::extract::State;
@@ -80,9 +81,18 @@ pub(crate) async fn install_connector(
         &params.connector_id,
         Command::Install {
             version: params.version,
+            source: params.source,
         },
     )
     .await
+}
+
+pub(crate) async fn restore_connector_install(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: ConnectorIdParams = parse_params("restore_connector_install", params)?;
+    run(state, &params.connector_id, Command::RestoreInstall).await
 }
 
 pub(crate) async fn list_connector_versions(
@@ -96,6 +106,43 @@ pub(crate) async fn list_connector_versions(
                 .versions(&params.connector_id, params.force_refresh)
                 .await,
         )?),
+        Err(refusal) => answer(*refusal),
+    }
+}
+
+/// The cloud models the owner can share through a connector, each with why
+/// not, and what their providers need first.
+pub(crate) async fn list_connector_cloud_models(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: ConnectorIdParams = parse_params("list_connector_cloud_models", params)?;
+    let (reason, (providers, models)) =
+        match super::cloud_sharing::overview(state, &params.connector_id).await {
+            Ok(overview) => (None, overview),
+            Err(reason) => (Some(reason), Default::default()),
+        };
+    Ok(serde_json::to_value(ConnectorCloudModelsOutcome {
+        success: reason.is_none(),
+        reason,
+        providers,
+        models,
+    })?)
+}
+
+/// What the text entered as an enrolment code is, before it is used.
+pub(crate) async fn read_connector_enrollment_code(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: ReadConnectorEnrollmentCodeParams =
+        parse_params("read_connector_enrollment_code", params)?;
+    match supervisor(state) {
+        Ok(supervisor) => Ok(serde_json::to_value(supervisor.read_code(
+            &params.connector_id,
+            &params.invite_code,
+            params.server.as_deref(),
+        ))?),
         Err(refusal) => answer(*refusal),
     }
 }
@@ -223,5 +270,7 @@ pub(crate) async fn handle_connector_update_events(State(state): State<Arc<AppSt
         .chain(changes)
         .take_until(shutdown.requested())
         .boxed();
-    super::observation_response(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }

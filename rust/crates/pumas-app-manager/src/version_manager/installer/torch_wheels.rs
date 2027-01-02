@@ -274,7 +274,7 @@ impl TorchWheelAcquisition {
         let relative = key.clone();
         let grant = self
             .consumer
-            .run_blocking("reserve Torch wheel workspace", move || {
+            .run_blocking("reserve wheel workspace", move || {
                 let directory = root.join(&relative);
                 match std::fs::create_dir(&directory) {
                     Ok(()) => {}
@@ -422,7 +422,7 @@ impl TorchWheelAcquisition {
                         };
                         use_set.withdraw_after_cleanup(cleanup).await?;
                         released_by_use.store(true, Ordering::SeqCst);
-                        Err(PumasError::Other("Torch wheel use released".into()))
+                        Err(PumasError::Other("Wheel use released".into()))
                     },
                     |(), _receipt| async { Ok(()) },
                 )
@@ -483,7 +483,7 @@ impl TorchWheelAcquisition {
                 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
         });
         if !owned_name {
-            warn!(workspace = %name, "Superseded Torch wheel set has an unexpected workspace name; kept");
+            warn!(workspace = %name, "Superseded wheel set has an unexpected workspace name; kept");
             return;
         }
         let root = self.root.clone();
@@ -491,7 +491,7 @@ impl TorchWheelAcquisition {
         let relative = name.clone();
         let captured = self
             .consumer
-            .run_blocking("reserve superseded Torch wheel workspace", move || {
+            .run_blocking("reserve superseded wheel workspace", move || {
                 let directory = root.join(&relative);
                 match std::fs::create_dir(&directory) {
                     Ok(()) => {}
@@ -522,9 +522,9 @@ impl TorchWheelAcquisition {
         }
         .await;
         match result {
-            Ok(()) => info!(workspace = %name, "Removed a superseded unfinished Torch wheel set"),
+            Ok(()) => info!(workspace = %name, "Removed a superseded unfinished wheel set"),
             Err(error) => {
-                warn!(workspace = %name, %error, "Superseded Torch wheel set was kept")
+                warn!(workspace = %name, %error, "Superseded wheel set was kept")
             }
         }
     }
@@ -542,7 +542,7 @@ impl TorchWheelAcquisition {
         let retained = record.clone();
         let receipt = self
             .consumer
-            .run_blocking("read retained Torch wheel receipt", move || {
+            .run_blocking("read retained wheel receipt", move || {
                 receipt_consumer.completion_receipt(&retained)
             })
             .await?;
@@ -577,7 +577,7 @@ impl TorchWheelAcquisition {
         let records = records.to_vec();
         let result = self
             .consumer
-            .run_blocking("remove settled Torch wheel workspaces", move || {
+            .run_blocking("remove settled wheel workspaces", move || {
                 let mut failures = Vec::new();
                 let entries = std::fs::read_dir(&root)
                     .map_err(|error| PumasError::io_with_path(error, &root))?;
@@ -637,13 +637,13 @@ impl TorchWheelAcquisition {
 
 async fn remove_workspace(consumer: &AcquisitionConsumer, grant: ReservedDirectory) {
     let result = consumer
-        .run_blocking("remove Torch wheel workspace", move || {
+        .run_blocking("remove wheel workspace", move || {
             grant.clear_contents()?;
             grant.remove_empty()
         })
         .await;
     if let Err(error) = result {
-        warn!(%error, "Torch wheel workspace was retained for later cleanup");
+        warn!(%error, "Wheel workspace was retained for later cleanup");
     }
 }
 
@@ -728,7 +728,7 @@ impl TorchWheelHost {
                 std::io::Write::write_all(&mut log, format!("{line}\n").as_bytes())
             });
         if let Err(error) = written {
-            warn!(%error, "Torch wheel download note was not written to the install log");
+            warn!(%error, "Wheel download note was not written to the install log");
         }
     }
 }
@@ -816,7 +816,7 @@ impl AcquisitionHost for TorchWheelHost {
     ) -> Result<()> {
         if let Some(error) = error {
             self.log(&format!(
-                "Torch wheel download attempt {attempt} for {} failed: {error}; \
+                "Wheel download attempt {attempt} for {} failed: {error}; \
                  retrying from the bytes already received",
                 self.source().unwrap_or("a wheel")
             ));

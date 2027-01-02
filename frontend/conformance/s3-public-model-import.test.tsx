@@ -305,7 +305,7 @@ describe('public non-GGUF registration through actual desktop layers', () => {
     render(<S3ModelImportDialog onClose={vi.fn()} onImported={imported} />);
     await select(files, primary, env.endpoint, discover, authenticated);
     const registered = await screen.findByText(/^Model registered:/, {}, { timeout: 15000 });
-    const id = registered.textContent?.replace('Model registered: ', '');
+    const id = registered.textContent.replace('Model registered: ', '');
     if (!id) throw new ValidationError('Missing registered fixture identity.', 'fixture');
     expect(screen.getByText(/Registration does not establish backend compatibility/)).toBeInTheDocument();
     await waitFor(() => expect(imported).toHaveBeenCalledTimes(1));

@@ -32,6 +32,10 @@ llama.cpp already reports what a loaded model accepts and produces:
   the Pumas API, its validation and bounds, and its encoding to and from each
   runtime protocol. A primitive is the same whether it is an input or an
   output.
+- **What a primitive is for is a role, not another primitive.** A mask is an
+  `image` with the role `mask`; it has the image's shape, bounds and
+  validation. A served model lists the roles it takes (`image_roles`), and a
+  role it does not take is refused.
 - **Content primitives** are `text`, `image`, `audio` and `video`. **Result
   primitives** are output-only: `json` (valid JSON that must match a schema
   supplied by the capability or the caller) and `vector` (embeddings: fixed
@@ -93,17 +97,17 @@ llama.cpp already reports what a loaded model accepts and produces:
   (`encoding: "file"`) in one of the containers that hold their own sound.
   Pumas knows it by its first bytes and tells FFmpeg which one it reads: left to
   guess, FFmpeg opens the files and addresses that a playlist or manifest names.
-  Pumas decodes it to the PCM primitive for a request that the model takes, so
-  every runtime receives the same samples. Speech on the OpenAI-compatible route
-  is answered as WAV or raw PCM without FFmpeg, or encoded to MP3, Opus, FLAC or
-  AAC with it.
+  Pumas decodes it to the PCM primitive for a request that the model takes and
+  the caller may make, so every runtime receives the same samples. Speech on the
+  OpenAI-compatible route is answered as WAV or raw PCM without FFmpeg, or
+  encoded to MP3, Opus, FLAC or AAC with it.
   FFmpeg is host-owned, with the discovery and reason of ADR 0010: without it
   WAV still works and other formats are refused with a reason naming FFmpeg.
-- No runtime reads a media file of a connector's caller as it was sent (amended
-  2026-12-26). Pumas decodes each inline picture and recording itself and
-  passes on a PNG or a WAV that it wrote
-  (`handlers/model_operations/fresh_media.rs`). It scales a large picture down
-  rather than refuse it, since clients send photos as cameras write them.
+- No runtime reads a media file of another caller as it was sent (amended
+  2026-12-26). For requests from the network or a connector, Pumas decodes each
+  inline picture and recording itself and passes on a PNG or a WAV that it
+  wrote (`handlers/model_operations/fresh_media.rs`). It scales a large picture
+  down rather than refuse it, since clients send photos as cameras write them.
   Video, which Pumas cannot decode, and unreadable files are refused with a
   reason. Requests of the owner's own apps are passed on as they are.
 - Voices are declarations, not Pumas lists: a runtime's own list (llama.cpp

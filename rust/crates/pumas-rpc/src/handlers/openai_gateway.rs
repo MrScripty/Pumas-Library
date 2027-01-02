@@ -1,11 +1,16 @@
 //! OpenAI-compatible gateway handlers backed by Pumas serving state.
 
+use super::engine_exit::EngineWatch;
 use super::gateway_stream::{self, GenerationCancellation, GenerationTransport};
 use super::openai_gateway_onnx::handle_onnx_request;
+use super::remote_requests;
+use crate::access::{self, Caller};
 use crate::contract::model_operations::{Availability, Capability};
 use crate::contract::PublicError;
 use crate::http_transport::RequestDisconnect;
 use crate::provider_clients::ProviderHttp;
+use crate::request_record::RequestRecord;
+use crate::request_scheduler::{Asked, ScheduleRefusal, UnloadedModel, Waited};
 use crate::server::AppState;
 use axum::{
     body::Bytes,
@@ -17,14 +22,17 @@ use axum::{
 use futures::StreamExt;
 use pumas_app_manager::{
     ModelSlot, SlotState, TorchClient, TorchCompatibilityError, TorchHandshakeFailure,
-    TorchImageError, GENERATION_CONNECT_TIMEOUT,
+    TorchImageError, TorchImageRequest, GENERATION_CONNECT_TIMEOUT,
 };
+use pumas_library::access::{Denial, ExecutionLocation, OperationName};
 use pumas_library::models::{
     ModelServeErrorCode, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeProviderId,
     ServedModelLoadState, ServedModelStatus, ServingStatusSnapshot,
 };
+use pumas_library::remote_providers::DiscoveredRemoteModel;
 use pumas_library::runtime_profiles::OwnedRuntimeProfileObservation;
 use pumas_library::{OpenAiGatewayEndpoint, ProviderRegistry};
+use pumas_scheduler::ServingKey;
 use serde_json::{json, Map, Value};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -36,7 +44,7 @@ const OPENAI_CHAT_COMPLETIONS_BODY_BYTES: usize = 32 * 1024 * 1024;
 const OPENAI_COMPLETIONS_BODY_BYTES: usize = 32 * 1024 * 1024;
 const OPENAI_EMBEDDINGS_BODY_BYTES: usize = 32 * 1024 * 1024;
 const OPENAI_GATEWAY_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
-const GENERATION_CANCELLED: &str = "The generation ended before a result: the caller disconnected, Pumas is shutting down or the model's serving session stopped. The provider outcome is unknown; do not assume it was not run.";
+const GENERATION_CANCELLED: &str = "The generation ended before a result: the caller disconnected, the owner of this Pumas stopped the model, or Pumas is shutting down. The provider outcome is unknown; do not assume it was not run.";
 /// Total timeout for non-generation gateway routes (models, embeddings, rerank).
 /// Generation routes never use this budget.
 const OPENAI_GATEWAY_REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
@@ -313,13 +321,18 @@ pub(super) async fn torch_video_facts(
         .generation
 }
 
-/// [`check_live_torch_runtime`] for image generation.
-pub(super) async fn check_live_torch_image_runtime(
+/// What a ready image slot's requests may carry besides text, observed like
+/// [`torch_video_facts`]; `None` from a sidecar that does not report it.
+pub(super) async fn torch_image_facts(
     state: &AppState,
     model: &ServedModelStatus,
-    endpoint: &RuntimeEndpointUrl,
-) -> Result<TorchClient, TorchLiveCheckError> {
-    check_live_torch_runtime(state, model, endpoint, TorchWork::Image).await
+) -> Option<pumas_app_manager::torch_client::ImageGenerationFacts> {
+    let endpoint = model.endpoint_url.as_ref()?;
+    live_torch_slot(state, model, endpoint, TorchWork::Image)
+        .await
+        .ok()?
+        .1
+        .image_generation
 }
 
 /// The Torch work a served library model may be doing. An audio model
@@ -427,10 +440,77 @@ fn torch_unready_reason(error: &TorchLiveCheckError) -> (u8, &'static str) {
     }
 }
 
-/// OpenAI-compatible served-model listing backed by Pumas serving status.
-pub async fn handle_openai_models(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    match state.api.get_serving_status().await {
-        Ok(response) => {
+/// OpenAI-compatible served-model listing backed by Pumas serving status, with
+/// the cloud models the caller was granted.
+pub async fn handle_openai_models(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
+    let mut others: Vec<_> = match state.api.access_policy() {
+        Ok(policy) => super::remote_models::granted(&state, &policy, &caller)
+            .iter()
+            .map(|model| super::remote_models::openai_entry(&state, model, &policy, &caller))
+            .collect(),
+        // The listing below fails for the same reason, and says so.
+        Err(_) => Vec::new(),
+    };
+    match crate::request_scheduler::unloaded_models(&state, &caller).await {
+        Ok(models) => others.extend(models.into_iter().map(unloaded_entry)),
+        Err(error) => tracing::warn!(%error, "Models that could be loaded are not listed"),
+    }
+    list_models(state, caller, others).await
+}
+
+/// The list's entry for a model that is loaded when a request asks for it:
+/// `Err` when it cannot be now.
+fn unloaded_entry(model: UnloadedModel) -> Result<Value, Value> {
+    if let Some(reason) = model.unavailable {
+        return Err(json!({
+            "id": model.name,
+            "profiles": [model.profile_id],
+            "code": ModelServeErrorCode::ModelNotExecutable,
+            "reason": reason,
+        }));
+    }
+    let mut entry = json!({
+        "id": model.name,
+        "object": "model",
+        "created": 0,
+        "owned_by": "pumas",
+        "loaded": false,
+        "profiles": [model.profile_id],
+        "execution_location": ExecutionLocation::Local,
+        "provider": super::model_operations::enum_name(&model.provider),
+    });
+    if let Some(context) = model.context_size {
+        entry["context_length"] = json!(context);
+    }
+    Ok(entry)
+}
+
+/// The same list of the models profiles serve, for a connector: it can share
+/// no cloud model, and whether one is there must not change its answer.
+pub(crate) async fn served_model_list(state: Arc<AppState>) -> Response {
+    list_models(state, Caller::owner(), Vec::new()).await
+}
+
+/// `others` holds the entries of cloud models and of models that are loaded on
+/// demand: `Ok` for `data`, `Err` for `unavailable`.
+async fn list_models(
+    state: Arc<AppState>,
+    caller: Caller,
+    others: Vec<Result<Value, Value>>,
+) -> Response {
+    let policy = state.api.access_policy();
+    match state
+        .api
+        .get_serving_status()
+        .await
+        .and_then(|response| Ok((response, policy?)))
+    {
+        Ok((mut response, policy)) => {
+            // Discovery lists only what the caller may use.
+            response
+                .snapshot
+                .served_models
+                .retain(|model| caller.decide(&policy, &model.model_id, &[]).is_allowed());
             let mut works = std::collections::HashMap::new();
             let mut torch_unready = Vec::new();
             for model in response.snapshot.served_models.iter().filter(|model| {
@@ -456,8 +536,11 @@ pub async fn handle_openai_models(State(state): State<Arc<AppState>>) -> impl In
                 }
             }
             let listed = partition_model_list(response.snapshot, torch_unready);
-            let facts = model_list_facts(&state, &listed.routable).await;
-            model_list_response(listed, &works, &facts)
+            let mut facts = model_list_facts(&state, &listed.routable).await;
+            for ((model_id, _), model_facts) in &mut facts {
+                model_facts.narrow(|names| caller.decide(&policy, model_id, names).is_allowed());
+            }
+            model_list_response(listed, &works, &facts, others)
         }
         Err(error) => openai_public_error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -499,6 +582,7 @@ fn openai_models_snapshot_response(snapshot: ServingStatusSnapshot) -> Response 
         partition_model_list(snapshot, Vec::new()),
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
+        Vec::new(),
     )
 }
 
@@ -556,6 +640,33 @@ struct ModelListFacts {
     available: Vec<Capability>,
     /// Where the model runs (`cpu` or a GPU kind); see `served_device`.
     device: Option<&'static str>,
+    /// The caller may not use everything the model does, so only `available`
+    /// names its work.
+    narrowed: bool,
+    /// Of `available`, what the caller may use only as a model operation:
+    /// the OpenAI route that also runs it asks for more.
+    not_by_endpoint: Vec<Capability>,
+}
+
+impl ModelListFacts {
+    /// Keep only the capabilities whose names the caller is `allowed`.
+    fn narrow(&mut self, allowed: impl Fn(&[OperationName]) -> bool) {
+        let may_use = |capability: &Capability| allowed(&access::capability_names(*capability));
+        // Judged over every capability, not only those available now.
+        self.narrowed = !Capability::ALL.iter().all(may_use);
+        self.available.retain(may_use);
+        self.not_by_endpoint = self
+            .available
+            .iter()
+            .copied()
+            .filter(|capability| !allowed(&access::route_names(*capability)))
+            .collect();
+    }
+
+    /// The OpenAI endpoint the caller can reach the capability through.
+    fn endpoint_name(&self, capability: Capability) -> Option<&'static str> {
+        openai_endpoint_name(capability).filter(|_| !self.not_by_endpoint.contains(&capability))
+    }
 }
 
 /// Facts keyed by library model ID and profile.
@@ -635,6 +746,8 @@ fn model_list_facts_for(
             .collect(),
         device: build_device
             .or_else(|| super::served_device::served_model_device(model, runtime_gpu_kinds)),
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
     }
 }
 
@@ -702,33 +815,61 @@ fn model_list_response(
     listed: ModelListPartition,
     torch_works: &std::collections::HashMap<String, TorchWork>,
     facts: &ModelListFactsByServing,
+    mut others: Vec<Result<Value, Value>>,
 ) -> Response {
     let ModelListPartition {
         routable,
         mut unroutable,
         router_reconnecting,
     } = listed;
-    if routable.is_empty() && router_reconnecting {
+    // A request takes a served model before another of the same name, so the
+    // name is listed for that one only.
+    let served = || {
+        routable
+            .iter()
+            .chain(unroutable.iter().map(|item| &item.model))
+    };
+    others.retain(|entry| {
+        let (Ok(entry) | Err(entry)) = entry;
+        let id = entry["id"].as_str();
+        !served().any(|model| id == Some(&model.model_id) || id == model.model_alias.as_deref())
+    });
+    if routable.is_empty() && !others.iter().any(Result::is_ok) && router_reconnecting {
         return router_observation_unavailable(
             "Managed router model discovery is unavailable; retry after observation reconnects",
         );
     }
-    let data = openai_model_entries(
+    let mut data = openai_model_entries(
         routable,
         |model| model,
         |model, profile| {
             let work = torch_works.get(&model.model_id).copied();
             let model_facts = facts.get(&(model.model_id.clone(), profile.clone()));
+            let location = super::remote_models::execution_location(&model);
+            let provider = super::model_operations::enum_name(&model.provider);
             let mut entry = openai_model_entry_with(model, work, model_facts);
             entry["profiles"] = json!([profile]);
+            entry["execution_location"] = json!(location);
+            entry["provider"] = json!(provider);
             entry
         },
     );
+    let mut unavailable = Vec::new();
+    for model in others {
+        match model {
+            Ok(entry) => data.push(entry),
+            Err(entry) => unavailable.push(entry),
+        }
+    }
+    let by_id = |entries: &mut Vec<Value>| {
+        entries.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+    };
+    by_id(&mut data);
     let mut list = json!({
         "object": "list",
         "data": data
     });
-    if !unroutable.is_empty() {
+    if !unroutable.is_empty() || !unavailable.is_empty() {
         // One entry per ID and profile: each serving has its own reason (one
         // may need a restart, another only a retry).
         unroutable.sort_by(|left, right| {
@@ -745,17 +886,15 @@ fn model_list_response(
             openai_model_id(&left.model) == openai_model_id(&right.model)
                 && left.model.profile_id == right.model.profile_id
         });
-        let unavailable = unroutable
-            .iter()
-            .map(|unroutable| {
-                json!({
-                    "id": openai_model_id(&unroutable.model),
-                    "profiles": [unroutable.model.profile_id.as_str()],
-                    "code": ModelServeErrorCode::EndpointUnavailable,
-                    "reason": unroutable.reason,
-                })
+        unavailable.extend(unroutable.iter().map(|unroutable| {
+            json!({
+                "id": openai_model_id(&unroutable.model),
+                "profiles": [unroutable.model.profile_id.as_str()],
+                "code": ModelServeErrorCode::EndpointUnavailable,
+                "reason": unroutable.reason,
             })
-            .collect();
+        }));
+        by_id(&mut unavailable);
         list["unavailable"] = Value::Array(unavailable);
     }
     Json(list).into_response()
@@ -810,7 +949,14 @@ fn keep_facts_every_profile_shares(entry: &mut Value, other: &Value) {
             engine.remove("version");
         }
     }
-    for key in ["context_length", "device", "tool_calls", "reasoning"] {
+    for key in [
+        "context_length",
+        "device",
+        "tool_calls",
+        "reasoning",
+        "execution_location",
+        "provider",
+    ] {
         if entry.get(key) != other.get(key) {
             entry.remove(key);
         }
@@ -840,11 +986,18 @@ pub(super) struct OperationAdmission<'a> {
     /// Non-text input modalities the request carries; each must be live in
     /// the selected session (ADR 0005).
     pub media: Vec<super::model_operations::types::Modality>,
+    /// The names the operation can be granted by.
+    pub operation: &'a [OperationName],
+    /// The picture a Torch image request edits; `None` makes one from text.
+    pub image_edit: Option<pumas_app_manager::torch_client::TorchImageEdit>,
+    /// The steps and guidance a Torch image request states.
+    pub image_sampling: pumas_app_manager::TorchImageSampling,
 }
 
 /// OpenAI-compatible proxy for served models.
 pub async fn handle_openai_proxy(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     path: axum::extract::OriginalUri,
     disconnect: Option<Extension<RequestDisconnect>>,
     body_bytes: Bytes,
@@ -877,16 +1030,17 @@ pub async fn handle_openai_proxy(
             );
         }
     };
-    dispatch_openai(state, path, disconnect, body, None, None).await
+    dispatch_openai(state, &caller, path, disconnect, body, None, None).await
 }
 
 /// The typed operation lane shares routing, adapters and transport custody.
 /// Its marker records possible provider execution, never idempotency.
 pub(super) async fn dispatch_openai(
     state: Arc<AppState>,
+    caller: &Caller,
     path: axum::extract::OriginalUri,
     disconnect: Option<Extension<RequestDisconnect>>,
-    mut body: Value,
+    body: Value,
     profile: Option<&str>,
     admission: Option<&OperationAdmission<'_>>,
 ) -> Response {
@@ -897,13 +1051,33 @@ pub(super) async fn dispatch_openai(
             format!("unsupported OpenAI-compatible endpoint: {request_path}"),
         );
     };
+    let endpoint_names;
+    let operation = match admission {
+        Some(context) => context.operation,
+        None => {
+            endpoint_names = endpoint_operation_names(policy.endpoint);
+            &endpoint_names
+        }
+    };
+    let access = AccessTo { caller, operation };
 
     if policy.endpoint == OpenAiGatewayEndpoint::ImagesGenerations {
         // A model that does not generate images is refused for that reason
         // before the request's fields are checked against the image contract.
         if let Some(model) = body.get("model").and_then(Value::as_str) {
-            if let Some(served) = served_model_that_makes_no_images(&state, model, profile).await {
-                return images_unsupported_by(&state, model, &served).await;
+            // A cloud provider has an image contract of its own.
+            if state.remote_providers.split_model_id(model).is_some() {
+                if let Ok(OpenAiServedModelLookup::Remote(model)) =
+                    find_selected_served_model(&state, access, model, profile).await
+                {
+                    let endpoint = policy.endpoint;
+                    return remote_answer(&state, access, endpoint, &model, disconnect, body).await;
+                }
+            }
+            if let Some(served) =
+                served_model_that_makes_no_images(&state, access, model, profile).await
+            {
+                return images_unsupported_by(&state, access, model, &served).await;
             }
         }
         let request = match super::openai_gateway_images::parse(&body) {
@@ -916,7 +1090,8 @@ pub(super) async fn dispatch_openai(
                 );
             }
         };
-        return handle_image_generation(&state, request, profile, admission).await;
+        return handle_image_generation(&state, access, disconnect, request, profile, admission)
+            .await;
     }
 
     let Some(requested_model) = body
@@ -930,8 +1105,13 @@ pub(super) async fn dispatch_openai(
         );
     };
 
-    let served = match find_selected_served_model(&state, requested_model.as_str(), profile).await {
+    let endpoint = Some(policy.endpoint);
+    let model = requested_model.as_str();
+    let served = match served_model_for(&state, access, model, profile, endpoint, admission).await {
         Ok(OpenAiServedModelLookup::Found(model)) => model,
+        Ok(OpenAiServedModelLookup::Refused(refusal)) => {
+            return schedule_refusal(request_path, refusal);
+        }
         Ok(OpenAiServedModelLookup::NotFound) => {
             return openai_error_response(
                 StatusCode::NOT_FOUND,
@@ -941,6 +1121,14 @@ pub(super) async fn dispatch_openai(
         Ok(OpenAiServedModelLookup::Unavailable(target)) => {
             return unroutable_target_response(target);
         }
+        Ok(OpenAiServedModelLookup::Denied(denial)) => {
+            return access::denied(request_path, &denial.reason);
+        }
+        Ok(OpenAiServedModelLookup::Remote(model)) if admission.is_none() => {
+            let endpoint = policy.endpoint;
+            return remote_answer(&state, access, endpoint, &model, disconnect, body).await;
+        }
+        Ok(OpenAiServedModelLookup::Remote(_)) => return now_a_cloud_model(),
         Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
             return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
         }
@@ -979,6 +1167,38 @@ pub(super) async fn dispatch_openai(
         );
     }
 
+    let engine = EngineWatch::new(&state, &served);
+    let response = dispatch_served(
+        state,
+        access,
+        served,
+        requested_model,
+        policy,
+        path,
+        disconnect,
+        body,
+        profile,
+        admission,
+    )
+    .await;
+    engine.explain_response(response).await
+}
+
+/// Run a request on the served model it selected.
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_served(
+    state: Arc<AppState>,
+    access: AccessTo<'_>,
+    served: Box<ServedModelStatus>,
+    requested_model: String,
+    policy: OpenAiGatewayEndpointPolicy,
+    path: axum::extract::OriginalUri,
+    disconnect: Option<Extension<RequestDisconnect>>,
+    mut body: Value,
+    profile: Option<&str>,
+    admission: Option<&OperationAdmission<'_>>,
+) -> Response {
+    let caller = access.caller;
     if served.provider == RuntimeProviderId::Torch
         && matches!(
             policy.endpoint,
@@ -991,6 +1211,7 @@ pub(super) async fn dispatch_openai(
             requested_model.as_str(),
             policy.endpoint,
             body,
+            caller,
         )
         .await;
     }
@@ -1002,6 +1223,7 @@ pub(super) async fn dispatch_openai(
             requested_model.as_str(),
             policy.endpoint,
             body,
+            caller,
             admission.map(|context| context.marker),
         )
         .await;
@@ -1037,7 +1259,10 @@ pub(super) async fn dispatch_openai(
 
     let target_url = format!("{}{}", endpoint.as_str().trim_end_matches('/'), path.path());
     let mut lifetime = if policy.generation {
-        let permit = match gateway_stream::try_admit() {
+        let permit = match gateway_stream::try_admit(
+            gateway_stream::Runs::Here,
+            state.request_scheduler.is_on(),
+        ) {
             Ok(permit) => permit,
             Err(()) => return generation_capacity_occupied(),
         };
@@ -1056,6 +1281,7 @@ pub(super) async fn dispatch_openai(
             disconnect: disconnect.map(|Extension(signal)| signal),
             shutdown: state.shutdown_request.clone(),
             session_stop,
+            engine: Some(EngineWatch::new(&state, &served)),
             _permit: permit,
         })
     } else {
@@ -1081,7 +1307,7 @@ pub(super) async fn dispatch_openai(
             if !super::model_operations::vision::supported_profile(&state, &served).await {
                 return false;
             }
-            matches!(find_selected_served_model(&state, requested_model.as_str(), profile).await,
+            matches!(find_selected_served_model(&state, access, requested_model.as_str(), profile).await,
                 Ok(OpenAiServedModelLookup::Found(fresh))
                     if same_selection(&fresh, &served) && fresh.loaded_at == served.loaded_at)
         };
@@ -1117,6 +1343,17 @@ pub(super) async fn dispatch_openai(
                 },
             );
         }
+    }
+    // Its router would load it again for a request that the unload does not wait for.
+    let mut is_awaited = false;
+    access.caller.record(|record| {
+        is_awaited = (state.request_scheduler).has_let_on(record.slot(), &served);
+    });
+    if !is_awaited && (state.api).is_serving_unload(&served.model_id, &served.profile_id) {
+        return unroutable_target_response(UnroutableTarget {
+            reason: "the model is being unloaded; retry the request",
+            retryable: true,
+        });
     }
     let streaming = policy.generation && body.get("stream").and_then(Value::as_bool) == Some(true);
     // Generation routes use the shared duration-unbounded transport without
@@ -1160,12 +1397,13 @@ pub(super) async fn dispatch_openai(
         if let Some(marker) = admission {
             marker.marker.store(true, Ordering::Release);
         }
+        caller.record(RequestRecord::sent);
         send.await
     };
     let response = match lifetime.as_mut() {
         Some(lifetime) => tokio::select! {
             biased;
-            () = lifetime.cancelled() => return openai_public_error_response(StatusCode::BAD_GATEWAY, PublicError::unavailable_because(GENERATION_CANCELLED)),
+            () = lifetime.cancelled() => return generation_cancelled(caller),
             response = send => response,
         },
         None => send.await,
@@ -1195,21 +1433,37 @@ pub(super) async fn dispatch_openai(
                 lifetime.expect("generation owns transport"),
                 OPENAI_GATEWAY_RESPONSE_BYTES,
                 echo_model.map(super::openai_gateway_model_echo::SseModelEcho::new),
+                caller.clone(),
             )
         }
         Ok(response) => match lifetime.as_mut() {
             Some(lifetime) => tokio::select! {
                 biased;
-                () = lifetime.cancelled() => openai_public_error_response(StatusCode::BAD_GATEWAY, PublicError::unavailable_because(GENERATION_CANCELLED)),
-                response = proxy_response(response, echo_model.as_deref()) => response,
+                () = lifetime.cancelled() => generation_cancelled(caller),
+                response = proxy_response(response, echo_model.as_deref(), caller) => response,
             },
-            None => proxy_response(response, echo_model.as_deref()).await,
+            None => proxy_response(response, echo_model.as_deref(), caller).await,
         },
-        Err(error) => openai_public_error_response(
-            StatusCode::BAD_GATEWAY,
-            PublicError::unavailable_because(provider_send_failure(&error)),
-        ),
+        Err(error) => {
+            // A provider that was never reached did not run the request.
+            if !error.is_connect() {
+                caller.record(RequestRecord::result_unknown);
+            }
+            openai_public_error_response(
+                StatusCode::BAD_GATEWAY,
+                PublicError::unavailable_because(provider_send_failure(&error)),
+            )
+        }
     }
+}
+
+/// The caller left, or the model's session or Pumas stopped.
+fn generation_cancelled(caller: &Caller) -> Response {
+    caller.record(RequestRecord::stopped);
+    openai_public_error_response(
+        StatusCode::BAD_GATEWAY,
+        PublicError::unavailable_because(GENERATION_CANCELLED),
+    )
 }
 
 /// Tell an unreachable provider from a slow one; the URL is not repeated.
@@ -1281,34 +1535,45 @@ pub(super) async fn generation_session_stop(
 /// projects its typed result into the public response shape.
 async fn handle_image_generation(
     state: &Arc<AppState>,
+    access: AccessTo<'_>,
+    disconnect: Option<Extension<RequestDisconnect>>,
     request: super::openai_gateway_images::PublicImageGenerationRequest,
     profile: Option<&str>,
     admission: Option<&OperationAdmission<'_>>,
 ) -> Response {
-    let served = match find_selected_served_model(state, request.model.as_str(), profile).await {
-        Ok(OpenAiServedModelLookup::Found(model)) => model,
-        Ok(OpenAiServedModelLookup::NotFound) => {
-            return openai_error_response(
-                StatusCode::NOT_FOUND,
-                format!("model is not served: {}", request.model.as_str()),
-            );
-        }
-        Ok(OpenAiServedModelLookup::Unavailable(target)) => {
-            return unroutable_target_response(target);
-        }
-        Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
-            return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
-        }
-        Err(error) => {
-            return openai_public_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                PublicError::from(&error),
-            );
-        }
-    };
+    let endpoint = Some(OpenAiGatewayEndpoint::ImagesGenerations);
+    let served =
+        match served_model_for(state, access, &request.model, profile, endpoint, admission).await {
+            Ok(OpenAiServedModelLookup::Found(model)) => model,
+            Ok(OpenAiServedModelLookup::Refused(refusal)) => {
+                return schedule_refusal("/v1/images/generations", refusal);
+            }
+            Ok(OpenAiServedModelLookup::NotFound) => {
+                return openai_error_response(
+                    StatusCode::NOT_FOUND,
+                    format!("model is not served: {}", request.model.as_str()),
+                );
+            }
+            Ok(OpenAiServedModelLookup::Unavailable(target)) => {
+                return unroutable_target_response(target);
+            }
+            Ok(OpenAiServedModelLookup::Denied(denial)) => {
+                return access::denied("/v1/images/generations", &denial.reason);
+            }
+            Ok(OpenAiServedModelLookup::Remote(_)) => return now_a_cloud_model(),
+            Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
+                return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
+            }
+            Err(error) => {
+                return openai_public_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    PublicError::from(&error),
+                );
+            }
+        };
 
     if !generates_images(&served, &state.provider_registry) {
-        return images_unsupported_by(state, request.model.as_str(), &served).await;
+        return images_unsupported_by(state, access, request.model.as_str(), &served).await;
     }
 
     let Some(endpoint) = served.endpoint_url.as_ref() else {
@@ -1332,13 +1597,16 @@ async fn handle_image_generation(
             Vec::new()
         }
     };
-    let (seed, sampling) = super::openai_gateway_images::saved_sampling(request.seed, &saved);
+    let stated = admission.map_or_else(Default::default, |context| context.image_sampling);
+    let (seed, sampling) = super::openai_gateway_images::sampling(request.seed, stated, &saved);
 
     // Recheck process identity, protocol/capability and the ready image slot
     // immediately before admission. Endpoint equality alone is insufficient:
     // the same URL may belong to a replacement process.
-    let torch_client = match check_live_torch_image_runtime(state, &served, endpoint).await {
-        Ok(client) => client,
+    let (torch_client, slot) = match live_torch_slot(state, &served, endpoint, TorchWork::Image)
+        .await
+    {
+        Ok(found) => found,
         Err(TorchLiveCheckError::ProcessIdentity) => {
             return openai_error_response_with_code(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1381,7 +1649,17 @@ async fn handle_image_generation(
             );
         }
     };
-    // A sidecar from before saved sampling refuses the fields: say so,
+    let edit = admission.and_then(|context| context.image_edit.clone());
+    if let Some(reason) =
+        super::model_operations::torch_image::refusal(slot.image_generation.as_ref(), edit.as_ref())
+    {
+        return super::openai_gateway_images::error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_input",
+            reason,
+        );
+    }
+    // A sidecar from before image sampling refuses the fields: say so,
     // rather than let it fail the request without a reason.
     if !sampling.is_empty() {
         match torch_client.handshake().await {
@@ -1397,7 +1675,7 @@ async fn handle_image_generation(
     // Bind admission to the current process/profile identity: when serving
     // state moved to another endpoint while we handshook, the observation is
     // stale and the request is not admitted against the old process.
-    match find_selected_served_model(state, request.model.as_str(), profile).await {
+    match find_selected_served_model(state, access, request.model.as_str(), profile).await {
         Ok(OpenAiServedModelLookup::Found(fresh))
             if fresh.endpoint_url.as_ref() == Some(endpoint)
                 && admission.is_none_or(|context| same_selection(&fresh, context.expected)) => {}
@@ -1416,27 +1694,44 @@ async fn handle_image_generation(
         }
     }
 
-    // Awaiting inline keeps disconnect propagation: dropping this future
-    // drops the sidecar request at a denoising checkpoint, which requests
-    // cancellation without proving that sidecar work stopped. A lost
+    // Dropping the call drops the sidecar request at a denoising checkpoint,
+    // which requests cancellation without proving that sidecar work stopped: when
+    // the caller leaves, and when the owner stops the model. A lost
     // transport before a terminal result is an unknown outcome and is never
     // replayed here.
     if let Some(marker) = admission {
         marker.marker.store(true, Ordering::Release);
     }
-    match torch_client
-        .generate_image(
-            provider_request_model_id(&served, &state.provider_registry).as_str(),
-            request.prompt.as_str(),
-            request.width,
-            request.height,
-            seed,
-            sampling,
-        )
-        .await
-    {
-        Ok(result) => super::openai_gateway_images::success(&result),
-        Err(error) => super::openai_gateway_images::provider_error(&error),
+    access.caller.record(RequestRecord::sent);
+    let engine = EngineWatch::new(state, &served);
+    let image = TorchImageRequest {
+        model_id: provider_request_model_id(&served, &state.provider_registry),
+        prompt: request.prompt,
+        width: request.width,
+        height: request.height,
+        seed,
+        sampling,
+        edit,
+    };
+    let made = tokio::select! {
+        biased;
+        () = async { match disconnect { Some(Extension(signal)) => signal.disconnected().await, None => std::future::pending().await } } => {
+            return generation_cancelled(access.caller);
+        }
+        made = torch_client.generate_image(&image) => made,
+    };
+    match made {
+        Ok(result) => {
+            access.caller.record(|record| record.report_images(1));
+            super::openai_gateway_images::success(&result)
+        }
+        Err(error) => {
+            if matches!(error, TorchImageError::Transport) {
+                access.caller.record(RequestRecord::result_unknown);
+            }
+            let response = super::openai_gateway_images::provider_error(&error);
+            engine.explain_response(response).await
+        }
     }
 }
 
@@ -1459,7 +1754,6 @@ async fn apply_saved_settings(
         served.provider,
         RuntimeProviderId::Basalt
             | RuntimeProviderId::LlamaCpp
-            | RuntimeProviderId::Ollama
             | RuntimeProviderId::Vllm
             | RuntimeProviderId::Sglang
             | RuntimeProviderId::Strata
@@ -1478,7 +1772,7 @@ async fn apply_saved_settings(
     {
         Ok(saved) => saved,
         // Basalt has always refused a request whose saved settings cannot
-        // be read. llama.cpp, Ollama, Strata, vLLM and SGLang served
+        // be read. llama.cpp, Strata, vLLM and SGLang served
         // requests before they took saved settings; an unreadable record
         // leaves them unchanged.
         Err(error) if served.provider != RuntimeProviderId::Basalt => {
@@ -1493,13 +1787,6 @@ async fn apply_saved_settings(
         RuntimeProviderId::Vllm => GenerationDialect::Vllm,
         RuntimeProviderId::Sglang => GenerationDialect::Sglang,
         RuntimeProviderId::Strata => GenerationDialect::Strata,
-        RuntimeProviderId::Ollama => GenerationDialect::Ollama {
-            thinks: route == GenerationRoute::Chat
-                && body.as_object().is_some_and(|options| {
-                    pumas_library::models::ollama_thinking_effort_pending(&saved, options)
-                })
-                && ollama_reports_thinking(state, served, body).await,
-        },
         // Checked above: no other runtime takes saved generation settings.
         _ => return Ok(()),
     };
@@ -1507,33 +1794,6 @@ async fn apply_saved_settings(
         pumas_library::models::apply_saved_generation_settings(dialect, route, &saved, options);
     }
     Ok(())
-}
-
-/// Whether Ollama reports that the requested model can think. Ollama refuses
-/// a thinking effort for a model without that capability, so a saved effort
-/// is sent only when it is reported. An Ollama that cannot be
-/// asked is taken not to report it; the reason is logged.
-async fn ollama_reports_thinking(
-    state: &AppState,
-    served: &ServedModelStatus,
-    body: &Value,
-) -> bool {
-    let Some(model) = body.get("model").and_then(Value::as_str) else {
-        return false;
-    };
-    let client = state
-        .ollama_client_factory
-        .client(served.endpoint_url.as_ref().map(|url| url.as_str()));
-    match client.model_capabilities(model).await {
-        Ok(capabilities) => capabilities.iter().any(|name| name == "thinking"),
-        Err(error) => {
-            tracing::warn!(
-                "Sending no saved thinking level to Ollama for {}: {error}",
-                served.model_id
-            );
-            false
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1605,7 +1865,7 @@ fn openai_gateway_policy_for_path(path: &str) -> Option<OpenAiGatewayEndpointPol
     }
 }
 
-fn provider_supports_openai_gateway_endpoint(
+pub(crate) fn provider_supports_openai_gateway_endpoint(
     provider: pumas_library::models::RuntimeProviderId,
     endpoint: OpenAiGatewayEndpoint,
     registry: &ProviderRegistry,
@@ -1650,7 +1910,7 @@ fn openai_model_entry_with(
     facts: Option<&ModelListFacts>,
 ) -> Value {
     let mut capabilities = Vec::new();
-    if model.provider == RuntimeProviderId::Torch {
+    if model.provider == RuntimeProviderId::Torch && !facts.is_some_and(|facts| facts.narrowed) {
         capabilities.push(torch_work.unwrap_or(TorchWork::Image).label().to_owned());
     }
     let mut operations = Vec::new();
@@ -1669,25 +1929,8 @@ fn openai_model_entry_with(
             }
         }
         for capability in &facts.available {
-            let mut add_label = |name: &str| {
-                if !capabilities.iter().any(|label| label == name) {
-                    capabilities.push(name.to_owned());
-                }
-            };
-            // The work label comes first, so a model doing the same work
-            // reports the same label on every runtime.
-            if let Some(label) = work_label(*capability) {
-                add_label(label);
-            }
-            match openai_endpoint_name(*capability) {
-                Some(endpoint) => add_label(endpoint),
-                None => {
-                    let name = super::model_operations::enum_name(capability);
-                    if !name.is_empty() && !operations.contains(&name) {
-                        operations.push(name);
-                    }
-                }
-            }
+            let endpoint = facts.endpoint_name(*capability);
+            add_work(*capability, endpoint, &mut capabilities, &mut operations);
         }
     }
     if !capabilities.is_empty() {
@@ -1709,6 +1952,45 @@ fn openai_model_entry_with(
         entry["reasoning"] = json!(reasoning);
     }
     entry
+}
+
+/// Add what `/v1/models` calls a capability to an entry's `capabilities` and
+/// `operations`.
+fn add_work(
+    capability: Capability,
+    endpoint: Option<&str>,
+    capabilities: &mut Vec<String>,
+    operations: &mut Vec<String>,
+) {
+    let mut add_label = |name: &str| {
+        if !capabilities.iter().any(|label| label == name) {
+            capabilities.push(name.to_owned());
+        }
+    };
+    // The work label comes first, so a model doing the same work reports the
+    // same label on every runtime.
+    if let Some(label) = work_label(capability) {
+        add_label(label);
+    }
+    match endpoint {
+        Some(endpoint) => add_label(endpoint),
+        None => {
+            let name = super::model_operations::enum_name(&capability);
+            if !name.is_empty() && !operations.contains(&name) {
+                operations.push(name);
+            }
+        }
+    }
+}
+
+/// The `capabilities` and `operations` of a model that has these.
+pub(super) fn openai_work(available: &[Capability]) -> (Vec<String>, Vec<String>) {
+    let (mut capabilities, mut operations) = (Vec::new(), Vec::new());
+    for capability in available {
+        let endpoint = openai_endpoint_name(*capability);
+        add_work(*capability, endpoint, &mut capabilities, &mut operations);
+    }
+    (capabilities, operations)
 }
 
 /// The work label `/v1/models` lists in `capabilities` for a capability
@@ -1744,7 +2026,7 @@ fn work_label(capability: Capability) -> Option<&'static str> {
 /// capability now comes from its descriptors, which require the provider
 /// registry to support the endpoint. `videos` is not named: this gateway has
 /// no OpenAI video route, so video generation is an operation.
-fn openai_endpoint_name(capability: Capability) -> Option<&'static str> {
+pub(crate) fn openai_endpoint_name(capability: Capability) -> Option<&'static str> {
     Some(match capability {
         Capability::ChatGeneration | Capability::ImageToText => "chat",
         Capability::ImageGeneration => "images",
@@ -1787,6 +2069,13 @@ pub(super) enum OpenAiServedModelLookup {
     NotFound,
     /// Served, but its llama.cpp router cannot route it now.
     Unavailable(UnroutableTarget),
+    /// The caller may not use it for this operation.
+    Denied(Denial),
+    /// It is not loaded, and the scheduler did not have it loaded for the
+    /// request. Only [`select_served_model`] answers this.
+    Refused(ScheduleRefusal),
+    /// A cloud provider's model the caller may use.
+    Remote(Box<DiscoveredRemoteModel>),
     Ambiguous {
         code: ModelServeErrorCode,
         message: String,
@@ -1814,6 +2103,39 @@ fn unroutable_target_response(target: UnroutableTarget) -> Response {
     )
 }
 
+/// The answer of a cloud provider's model.
+async fn remote_answer(
+    state: &Arc<AppState>,
+    access: AccessTo<'_>,
+    endpoint: OpenAiGatewayEndpoint,
+    model: &DiscoveredRemoteModel,
+    disconnect: Option<Extension<RequestDisconnect>>,
+    body: Value,
+) -> Response {
+    let request = remote_requests::RemoteRequest {
+        caller: access.caller,
+        operation: access.operation,
+        endpoint,
+        body,
+        disconnect: disconnect.map(|Extension(signal)| signal),
+        only_text: false,
+    };
+    match remote_requests::answer(state, model, request).await {
+        Ok(answer) => answer.into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// The local model the request began with is not served any more, and a cloud
+/// one has its name. A request never moves from one to the other.
+fn now_a_cloud_model() -> Response {
+    openai_error_response_with_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ModelServeErrorCode::EndpointUnavailable,
+        "The served model changed after this request was admitted; retry the request",
+    )
+}
+
 /// Whether the served model's provider generates images through the gateway.
 fn generates_images(served: &ServedModelStatus, registry: &ProviderRegistry) -> bool {
     provider_supports_openai_gateway_endpoint(
@@ -1829,11 +2151,12 @@ fn generates_images(served: &ServedModelStatus, registry: &ProviderRegistry) -> 
 /// it is rather than asked to retry.
 async fn served_model_that_makes_no_images(
     state: &AppState,
+    access: AccessTo<'_>,
     requested: &str,
     profile: Option<&str>,
 ) -> Option<ServedModelStatus> {
     let registry = &state.provider_registry;
-    match find_selected_served_model(state, requested, profile).await {
+    match find_selected_served_model(state, access, requested, profile).await {
         Ok(OpenAiServedModelLookup::Found(served)) => {
             (!generates_images(&served, registry)).then_some(*served)
         }
@@ -1857,10 +2180,21 @@ async fn served_model_that_makes_no_images(
 /// names and other operations, as `/v1/models` lists them), when known.
 async fn images_unsupported_by(
     state: &AppState,
+    access: AccessTo<'_>,
     requested: &str,
     served: &ServedModelStatus,
 ) -> Response {
-    let facts = model_list_facts(state, std::slice::from_ref(served)).await;
+    let mut facts = model_list_facts(state, std::slice::from_ref(served)).await;
+    if let Ok(policy) = state.api.access_policy() {
+        for facts in facts.values_mut() {
+            facts.narrow(|names| {
+                access
+                    .caller
+                    .decide(&policy, &served.model_id, names)
+                    .is_allowed()
+            });
+        }
+    }
     let serves = facts
         .values()
         .next()
@@ -1883,7 +2217,7 @@ fn served_work_names(facts: &ModelListFacts) -> Vec<String> {
     let mut endpoints = Vec::new();
     let mut operations = Vec::new();
     for capability in &facts.available {
-        let (names, name) = match openai_endpoint_name(*capability) {
+        let (names, name) = match facts.endpoint_name(*capability) {
             Some(endpoint) => (&mut endpoints, endpoint.to_owned()),
             None => (
                 &mut operations,
@@ -1898,9 +2232,141 @@ fn served_work_names(facts: &ModelListFacts) -> Vec<String> {
     endpoints
 }
 
-/// Profile selection narrows the same alias-first resolver used by legacy routes.
+/// Who asks for a model, and the names of what for (empty: for anything).
+#[derive(Clone, Copy)]
+pub(super) struct AccessTo<'a> {
+    pub(super) caller: &'a Caller,
+    pub(super) operation: &'a [OperationName],
+}
+
+/// The names the gateway route at `path` can be granted by.
+pub(super) fn operation_names(path: &str) -> Option<Vec<OperationName>> {
+    openai_gateway_policy_for_path(path).map(|policy| endpoint_operation_names(policy.endpoint))
+}
+
+/// The names a gateway endpoint can be granted by.
+fn endpoint_operation_names(endpoint: OpenAiGatewayEndpoint) -> Vec<OperationName> {
+    let capability = match endpoint {
+        OpenAiGatewayEndpoint::ChatCompletions => Capability::ChatGeneration,
+        OpenAiGatewayEndpoint::Completions => Capability::TextGeneration,
+        OpenAiGatewayEndpoint::Embeddings => Capability::TextEmbedding,
+        OpenAiGatewayEndpoint::ImagesGenerations => Capability::ImageGeneration,
+        OpenAiGatewayEndpoint::Rerank => Capability::Rerank,
+        OpenAiGatewayEndpoint::SystemOne => Capability::Decision,
+        OpenAiGatewayEndpoint::Models => return Vec::new(),
+    };
+    access::capability_names(capability)
+}
+
+/// [`find_selected_served_model`] for a request that will run on the model. If
+/// the model is not loaded and the owner turned request scheduling on, the
+/// request waits here while it is loaded (ADR 0021). `endpoint` is the OpenAI
+/// one it came to.
+pub(super) async fn select_served_model(
+    state: &AppState,
+    access: AccessTo<'_>,
+    requested_model: &str,
+    profile: Option<&str>,
+    endpoint: Option<OpenAiGatewayEndpoint>,
+) -> pumas_library::Result<OpenAiServedModelLookup> {
+    let found = find_for_request(state, access, requested_model, profile).await?;
+    if !matches!(
+        found,
+        OpenAiServedModelLookup::NotFound | OpenAiServedModelLookup::Denied(_)
+    ) {
+        return Ok(found);
+    }
+    let asked = Asked {
+        caller: access.caller,
+        operation: access.operation,
+        model: requested_model,
+        profile,
+        endpoint,
+    };
+    // Boxed: a request for a served model does not carry its state.
+    match Box::pin(state.request_scheduler.wait(state, asked)).await? {
+        Waited::NotScheduled => Ok(found),
+        Waited::Admitted => find_for_request(state, access, requested_model, profile).await,
+        Waited::Refused(refusal) => Ok(OpenAiServedModelLookup::Refused(refusal)),
+    }
+}
+
+/// [`find_selected_served_model`], for a request that may have waited. The model
+/// it waited for can go by another name than the request used: someone else may
+/// have started it.
+pub(super) async fn find_for_request(
+    state: &AppState,
+    access: AccessTo<'_>,
+    requested_model: &str,
+    profile: Option<&str>,
+) -> pumas_library::Result<OpenAiServedModelLookup> {
+    let record = access.caller.open_record();
+    match record.and_then(|record| record.slot().admitted_to()) {
+        Some(ServingKey { model, profile }) => {
+            find_selected_served_model(state, access, &model, Some(&profile)).await
+        }
+        None => find_selected_served_model(state, access, requested_model, profile).await,
+    }
+}
+
+/// The endpoint a request at `path` is for, when it is one of OpenAI's.
+pub(super) fn endpoint_of(path: &str) -> Option<OpenAiGatewayEndpoint> {
+    openai_gateway_policy_for_path(path).map(|policy| policy.endpoint)
+}
+
+/// The model for a request. One with an `admission` had its model before, and
+/// does not wait for it again.
+async fn served_model_for(
+    state: &AppState,
+    access: AccessTo<'_>,
+    model: &str,
+    profile: Option<&str>,
+    endpoint: Option<OpenAiGatewayEndpoint>,
+    admission: Option<&OperationAdmission<'_>>,
+) -> pumas_library::Result<OpenAiServedModelLookup> {
+    match admission {
+        Some(_) => find_for_request(state, access, model, profile).await,
+        None => select_served_model(state, access, model, profile, endpoint).await,
+    }
+}
+
+/// Wait for the model a request at `path` names, before the listener takes its
+/// turn on it. What came of it is kept with the request, for the handler.
+pub(crate) async fn wait_for_model(
+    state: &AppState,
+    caller: &Caller,
+    path: &str,
+    model: &str,
+    profile: Option<&str>,
+    capability: Option<Capability>,
+) {
+    let endpoint = endpoint_of(path);
+    let operation = match path {
+        "/v1/audio/transcriptions" => access::capability_names(Capability::AudioTranscription),
+        "/v1/audio/speech" => access::capability_names(Capability::SpeechGeneration),
+        _ => match endpoint {
+            Some(endpoint) => endpoint_operation_names(endpoint),
+            None => capability.map(access::capability_names).unwrap_or_default(),
+        },
+    };
+    let operation = &operation;
+    let access = AccessTo { caller, operation };
+    // The handler asks again, and answers.
+    let _ = select_served_model(state, access, model, profile, endpoint).await;
+}
+
+/// The scheduler's refusal in the error shape of the route at `path`.
+fn schedule_refusal(path: &str, refusal: ScheduleRefusal) -> Response {
+    let status = super::model_operations::status_for(refusal.code);
+    access::refusal(path, status, refusal.code, &refusal.reason)
+}
+
+/// The one place a request is matched to a served model, so the caller's
+/// access is decided for exactly the model that would run it. Profile
+/// selection narrows the same alias-first resolver used by legacy routes.
 pub(super) async fn find_selected_served_model(
     state: &AppState,
+    access: AccessTo<'_>,
     requested_model: &str,
     profile: Option<&str>,
 ) -> pumas_library::Result<OpenAiServedModelLookup> {
@@ -1913,7 +2379,106 @@ pub(super) async fn find_selected_served_model(
             .router_profiles
             .retain(|item| item.profile_id.as_str() == profile);
     }
-    Ok(resolve_openai_served_model(snapshot, requested_model))
+    // A model that is being unloaded still is there for the requests it has.
+    access.caller.record(|record| {
+        for model in &mut snapshot.served_models {
+            if model.load_state == ServedModelLoadState::Unloading
+                && state.request_scheduler.has_let_on(record.slot(), model)
+            {
+                model.load_state = ServedModelLoadState::Loaded;
+            }
+        }
+    });
+    let policy = state.api.access_policy()?;
+    let denied = |model_id: &str| {
+        access
+            .caller
+            .decide(&policy, model_id, access.operation)
+            .denied()
+    };
+    let named: Vec<String> = snapshot
+        .served_models
+        .iter()
+        .filter(|model| {
+            model.model_id == requested_model
+                || model.model_alias.as_deref() == Some(requested_model)
+        })
+        .map(|model| model.model_id.clone())
+        .collect();
+    if named.is_empty() {
+        let remote = super::remote_models::find(state, &policy, access, requested_model, profile);
+        if let Some(found) = remote {
+            return Ok(found);
+        }
+    }
+    // Which model was meant, for the request's record: also when it is
+    // refused.
+    let meant = snapshot
+        .served_models
+        .iter()
+        .find(|model| named.first() == Some(&model.model_id))
+        .cloned();
+    let found = resolve_openai_served_model(snapshot, requested_model);
+    access.caller.record(|record| {
+        let model = match &found {
+            OpenAiServedModelLookup::Found(model) => Some(&**model),
+            _ => meant.as_ref(),
+        };
+        match model {
+            Some(model) => record.set_model(model, access.operation),
+            None => record.set_operation(access.operation),
+        }
+    });
+    let denial = match &found {
+        OpenAiServedModelLookup::Found(model) => denied(&model.model_id),
+        // Not served, or not routable to one: say so only to a caller that
+        // may use a model of that name. The owner may use every local one.
+        _ if named.is_empty() && access.caller.is_owner() => None,
+        _ if named.is_empty() => access.caller.unknown_model(&policy),
+        _ => {
+            let denials: Vec<_> = named.iter().map_while(|id| denied(id)).collect();
+            (denials.len() == named.len())
+                .then(|| denials.into_iter().next())
+                .flatten()
+        }
+    };
+    Ok(match denial {
+        Some(denial) => OpenAiServedModelLookup::Denied(access.caller.told(denial)),
+        None => {
+            let mut goes = false;
+            if let OpenAiServedModelLookup::Found(model) = &found {
+                access.caller.record(|record| {
+                    let scheduler = &state.request_scheduler;
+                    if scheduler.has_let_on(record.slot(), model) {
+                        return;
+                    }
+                    goes = !scheduler.runs_on(record.slot(), access.caller, model);
+                    // An unload that began since the list was read may have
+                    // looked for requests before this one was counted.
+                    if !goes && (state.api).is_serving_unload(&model.model_id, &model.profile_id) {
+                        record.slot().leave();
+                        goes = true;
+                    }
+                    if !goes {
+                        record.started();
+                    }
+                });
+            }
+            match &found {
+                OpenAiServedModelLookup::Found(model) if goes => {
+                    let scheduler = &state.request_scheduler;
+                    if scheduler.may_have_stayed(access.caller, model).await {
+                        let again =
+                            find_selected_served_model(state, access, requested_model, profile);
+                        return Box::pin(again).await;
+                    }
+                    // It is being unloaded, which is as good as not loaded.
+                    OpenAiServedModelLookup::NotFound
+                }
+                _ => found,
+            }
+        }
+    })
 }
 
 fn resolve_openai_served_model(
@@ -2001,10 +2566,14 @@ fn resolve_openai_served_model(
 /// generation may legitimately remain silent until completion.
 /// Buffer a provider answer into the public response. With `echo_model`, a
 /// successful JSON object answer's `model` becomes the ID the client requested.
-async fn proxy_response(response: reqwest::Response, echo_model: Option<&str>) -> Response {
+async fn proxy_response(
+    response: reqwest::Response,
+    echo_model: Option<&str>,
+    caller: &Caller,
+) -> Response {
     let status = response.status();
     if !status.is_success() {
-        let reason = provider_error_reason(response).await;
+        let reason = provider_error_reason(response, caller).await;
         return openai_public_error_response_with_reason(
             status,
             PublicError::unavailable_because(format!(
@@ -2024,6 +2593,7 @@ async fn proxy_response(response: reqwest::Response, echo_model: Option<&str>) -
         let chunk = match chunk {
             Ok(chunk) => chunk,
             Err(_) => {
+                caller.record(RequestRecord::result_unknown);
                 return openai_public_error_response(
                     StatusCode::BAD_GATEWAY,
                     PublicError::unavailable_because(
@@ -2112,7 +2682,7 @@ const PROVIDER_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// The provider's `error.message` (OpenAI and llama.cpp shape) or a top-level
 /// string `error`/`message`, bounded. Other provider fields are not forwarded.
-async fn provider_error_reason(response: reqwest::Response) -> Option<String> {
+async fn provider_error_reason(response: reqwest::Response, caller: &Caller) -> Option<String> {
     let mut bytes = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(Ok(chunk)) = stream.next().await {
@@ -2131,7 +2701,10 @@ async fn provider_error_reason(response: reqwest::Response) -> Option<String> {
     if reason.is_empty() {
         return None;
     }
-    Some(crate::public_text::public_reason(reason))
+    Some(match caller.is_owner() {
+        true => crate::public_text::public_reason(reason),
+        false => crate::public_text::engine_reason_for_others(reason),
+    })
 }
 
 fn openai_public_error_response(status: StatusCode, error: PublicError) -> Response {

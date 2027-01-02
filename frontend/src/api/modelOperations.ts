@@ -45,12 +45,16 @@ export interface CapabilityDescriptor {
   option_bounds: OptionBound[];
   voices: string[];
   option_choices: OptionChoices[];
+  /** Roles an image part may have for this model (`mask`); empty when it takes none. */
+  image_roles: string[];
 }
 
 export interface ModelCapabilities {
   model: string;
   profile: string;
   max_request_bytes: number;
+  /** Who runs the model when this machine does not; null for a local one. */
+  remote_provider: string | null;
   capabilities: CapabilityDescriptor[];
 }
 
@@ -68,7 +72,14 @@ export type OperationResult =
   | { kind: 'audio'; encoding: 'pcm_s16le' | 'pcm_f32le'; sample_rate_hz: number; channels: number; sample_count: number; data_base64: string }
   | { kind: 'video'; artifact: ArtifactRef; width: number; height: number; frames: number; fps: number; seed: number }
   | { kind: 'mesh'; artifact: ArtifactRef; vertices: number; faces: number; seed: number }
-  | { kind: 'image'; png_base64: string; seed: number };
+  | {
+      kind: 'image';
+      png_base64: string;
+      /** Null for a cloud model. */
+      seed: number | null;
+      /** Why the area a mask keeps is not the source's own pixels; absent when it is, or without a mask. */
+      kept_area_reason?: string;
+    };
 
 export interface ArtifactRecord {
   id: string;
@@ -120,13 +131,14 @@ function fail(message: string): never {
 type Field =
   | 'state' | 'reason' | 'detail' | 'option' | 'minimum' | 'maximum' | 'multiple_of' | 'offset' | 'default' | 'values'
   | 'capability' | 'semantic_task' | 'input_formats' | 'output_formats' | 'input_modalities' | 'output_modalities'
-  | 'availability' | 'option_bounds' | 'voices' | 'option_choices' | 'model' | 'profile' | 'max_request_bytes'
+  | 'availability' | 'option_bounds' | 'voices' | 'option_choices' | 'image_roles' | 'model' | 'profile' | 'max_request_bytes'
   | 'capabilities' | 'id' | 'media_type' | 'bytes' | 'sha256' | 'kind' | 'text' | 'finish_reason' | 'vectors'
   | 'results' | 'index' | 'relevance_score' | 'encoding' | 'sample_rate_hz' | 'channels' | 'sample_count'
   | 'data_base64' | 'artifact' | 'width' | 'height' | 'frames' | 'fps' | 'seed' | 'vertices' | 'faces' | 'result' | 'png_base64'
   | 'file' | 'created_unix' | 'facts' | 'max_bytes' | 'max_bytes_source' | 'max_bytes_unavailable_reason'
   | 'max_age_seconds' | 'max_age_source' | 'max_age_unavailable_reason' | 'artifacts' | 'total_bytes'
-  | 'retention' | 'recent_evictions' | 'evicted_unix' | 'deleted' | 'status' | 'path';
+  | 'retention' | 'recent_evictions' | 'evicted_unix' | 'deleted' | 'status' | 'path'
+  | 'execution_location' | 'remote' | 'provider_name' | 'kept_area';
 type Fields = Partial<Record<Field, unknown>>;
 
 function record(value: unknown, what: string): Fields {
@@ -225,7 +237,15 @@ function descriptor(value: unknown, what: string): CapabilityDescriptor {
     option_bounds: raw.option_bounds === undefined ? [] : list(raw.option_bounds, `${what}.option_bounds`, bound),
     voices: strings(raw.voices, `${what}.voices`),
     option_choices: raw.option_choices === undefined ? [] : list(raw.option_choices, `${what}.option_choices`, choices),
+    image_roles: strings(raw.image_roles, `${what}.image_roles`),
   };
+}
+
+/** Who runs a model that does not run on this machine; null for one that does. */
+function remoteProvider(raw: Fields): string | null {
+  if (raw.execution_location !== 'remote') return null;
+  if (raw.remote === undefined) return 'another machine';
+  return str(record(raw.remote, 'remote').provider_name, 'remote.provider_name');
 }
 
 /** `get_model_capabilities`: the served model's descriptors, or the backend's refusal. */
@@ -238,6 +258,7 @@ export function decodeModelCapabilities(value: unknown): Decoded<ModelCapabiliti
       model: str(raw.model, 'model'),
       profile: str(raw.profile, 'profile'),
       max_request_bytes: num(raw.max_request_bytes, 'max_request_bytes'),
+      remote_provider: remoteProvider(raw),
       capabilities: list(raw.capabilities, 'capabilities', descriptor),
     };
   });
@@ -299,7 +320,13 @@ function result(value: unknown): OperationResult {
       const png = str(raw.png_base64, 'result.png_base64');
       // A PNG starts with 0x89 'P' 'N' 'G', which base64 encodes as "iVBORw0KGgo".
       if (!png.startsWith('iVBORw0KGgo')) return fail('result.png_base64 is not a PNG');
-      return { kind: 'image', png_base64: png, seed: num(raw.seed, 'result.seed') };
+      const reason = raw.kept_area === undefined ? undefined : record(raw.kept_area, 'result.kept_area').reason;
+      return {
+        kind: 'image',
+        png_base64: png,
+        seed: raw.seed === undefined ? null : num(raw.seed, 'result.seed'),
+        ...(reason === undefined ? {} : { kept_area_reason: str(reason, 'result.kept_area.reason') }),
+      };
     }
     case 'mesh':
       return {

@@ -146,6 +146,7 @@ export function useModelServingActions(
   const [message, setMessage] = useState<ServingMessage | null>(null);
   const [serveError, setServeError] = useState<ModelServeError | null>(null);
   const [servedStatus, setServedStatus] = useState<ServingControlStatus | null>(null);
+  const [stopFailure, setStopFailure] = useState<string | null>(null);
   const invocationRef = useRef(0);
   const pendingStartRef = useRef<number | null>(null);
   const targetKey = [modelId, target.profileId, target.provider, target.providerMode, target.modelAlias]
@@ -169,6 +170,7 @@ export function useModelServingActions(
     setMessage(null);
     setServeError(null);
     setServedStatus(null);
+    setStopFailure(null);
   }, [targetKey]);
 
   useEffect(() => () => {
@@ -229,9 +231,14 @@ export function useModelServingActions(
         }
         if (current === 'idle' && matchingRows.some((row) =>
           (row.load_state === 'requested' || row.load_state === 'loading' || row.load_state === 'unloading')
-        )) return 'uncertain';
+        )) {
+          // Somebody else's unload is over when the model is off the list.
+          if (matchingRows.every((row) => row.load_state === 'unloading')) actionDirectionRef.current = 'stop';
+          return 'uncertain';
+        }
         return current;
       });
+      if (matchingRows.length === 0) setStopFailure(null);
     }
   }, [controlRows, modelId, target.modelAlias, target.profileId, target.provider, targetKey]);
 
@@ -258,6 +265,7 @@ export function useModelServingActions(
       setActionPhase('starting');
       setMessage(actionMessage('Starting serving...'));
       setServeError(null);
+      setStopFailure(null);
 
       try {
         const result = await serveModelWithValidation({ api, config, modelId });
@@ -309,6 +317,7 @@ export function useModelServingActions(
     setActionPhase('stopping');
     setMessage(null);
     setServeError(null);
+    setStopFailure(null);
 
     try {
       const response = await api.unserve_model({
@@ -319,12 +328,16 @@ export function useModelServingActions(
       });
       if (invocation !== invocationRef.current || invocationTarget !== targetKeyRef.current) return;
       if (!response.unloaded) {
-        setMessage(actionMessage(response.error ?? 'Model was not loaded'));
+        const reason = response.error ?? 'Model was not loaded';
+        setMessage(actionMessage(reason));
+        setStopFailure(reason);
         setActionPhase('uncertain');
       }
     } catch (caught) {
       if (invocation !== invocationRef.current || invocationTarget !== targetKeyRef.current) return;
-      setMessage(actionMessage(caught instanceof Error ? caught.message : 'Unload request failed'));
+      const reason = caught instanceof Error ? caught.message : 'Unload request failed';
+      setMessage(actionMessage(reason));
+      setStopFailure(reason);
       setActionPhase('uncertain');
     }
   }, [servedStatus, targetKey]);
@@ -347,6 +360,9 @@ export function useModelServingActions(
     /** Whether `message` is the loaded-model status or an action's result. */
     messageSource: message?.source ?? null,
     serveError,
+    /** Why this stop failed, also when Pumas did not answer. The serving status
+     * tells of every stop, and what else a forced one ends. */
+    stopFailure,
     servedStatus,
     serveModel,
     unloadModel,

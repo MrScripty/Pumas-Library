@@ -20,11 +20,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
+use url::Url;
 
 use super::manifest::{
-    identity_violations, is_app_id, is_shipped_image, release_violations, variant_violations,
-    Identity, License, Maintainer, PluginKind, Qualification, Release, StorageNames, Variant,
-    VariantOs,
+    identity_violations, is_app_id, presentation_mark_violations, release_violations,
+    variant_violations, Identity, License, Maintainer, PluginKind, Qualification, Release,
+    StorageNames, Variant, VariantOs,
 };
 use crate::providers::OpenAiGatewayEndpoint;
 
@@ -111,6 +112,21 @@ pub struct Network {
     /// enrolment on the network's page. Absent: no steps are shown.
     #[serde(default)]
     pub enroll_steps: Option<Vec<String>>,
+    /// Codes of the network that are not the one `enroll` takes, so that one
+    /// entered by mistake is recognised before anything is sent.
+    #[serde(default)]
+    pub other_codes: Vec<OtherCode>,
+    /// What to add to the network's own words when it refuses a code.
+    #[serde(default)]
+    pub enroll_hints: Vec<EnrollHint>,
+    /// The commands the network's page shows with the code in them. The user
+    /// may enter a whole one: its code and server are read, and it is never
+    /// run.
+    #[serde(default)]
+    pub enroll_commands: Vec<EnrollCommand>,
+    /// Pages of the network's site to link to, beside its `homepage`.
+    #[serde(default)]
+    pub links: Vec<NetworkLink>,
     /// The gateway `{server_url}` names unless the user overrides it.
     pub default_server: String,
     /// Whether the user may name another gateway.
@@ -119,6 +135,91 @@ pub struct Network {
     /// What the network's operator receives from this machine, shown in the
     /// sharing notice.
     pub discloses: Vec<String>,
+}
+
+/// A page that every server of the network has.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct NetworkLink {
+    /// What the link is called, such as "Live network".
+    pub label: String,
+    /// The page's path on the server. With `{box}`, the enrolled box's name,
+    /// it is a page about this computer, and there is none before enrolling.
+    pub path: String,
+}
+
+impl NetworkLink {
+    const BOX: &'static str = "{box}";
+
+    /// The page on `server`, for the box enrolled there. None when the page
+    /// needs a box and there is none, or the address is not http or https.
+    pub fn on(&self, server: &str, box_name: Option<&str>) -> Option<String> {
+        let path = match box_name {
+            Some(name) => self.path.replace(Self::BOX, &urlencoding::encode(name)),
+            None if self.path.contains(Self::BOX) => return None,
+            None => self.path.clone(),
+        };
+        page(server, &path)
+    }
+}
+
+impl Network {
+    /// The homepage on `server`, the one this box is enrolled with. A
+    /// homepage that is not on the network's default server stays.
+    pub fn homepage_on(&self, server: &str) -> Option<String> {
+        let homepage = Url::parse(&self.homepage).ok()?;
+        let default = Url::parse(&self.default_server).ok()?;
+        if homepage.origin() != default.origin() {
+            return Some(self.homepage.clone());
+        }
+        page(server, homepage.path())
+    }
+}
+
+/// `path` on `server`, which has to be an http or https address.
+fn page(server: &str, path: &str) -> Option<String> {
+    let server = Url::parse(server).ok()?;
+    let page = server.join(path).ok()?;
+    (matches!(server.scheme(), "http" | "https") && page.origin() == server.origin())
+        .then(|| page.into())
+}
+
+/// What a refusal of the network may mean.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct EnrollHint {
+    /// The refusal, in the connector's words.
+    pub message: String,
+    /// What the user can do about it.
+    pub hint: String,
+}
+
+/// A code that does not belong in the enrolment field.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct OtherCode {
+    /// What every such code starts with, and no enrolment code does.
+    pub prefix: String,
+    /// What it is and where it goes.
+    pub reason: String,
+}
+
+/// A command that ends in, or is followed by, the enrolment code.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct EnrollCommand {
+    /// The words before the code, programs without directory or `.exe`.
+    pub before: Vec<String>,
+    /// The environment variable that names the server, set before them.
+    #[serde(default)]
+    pub server_variable: Option<String>,
+    /// The option that names the server, after them.
+    #[serde(default)]
+    pub server_flag: Option<String>,
 }
 
 /// A call a connector relays, from the closed set ADR 0017 names.
@@ -393,6 +494,8 @@ pub enum ConnectorEvent {
     Stopping,
     Stopped,
     Error,
+    /// The network says something to this box, such as that there is an update.
+    Notice,
 }
 
 impl ConnectorEvent {
@@ -407,6 +510,7 @@ impl ConnectorEvent {
             Self::Stopping => "stopping",
             Self::Stopped => "stopped",
             Self::Error => "error",
+            Self::Notice => "notice",
         }
     }
 }
@@ -478,12 +582,15 @@ pub struct DetailedEventMapping {
     /// `stopped`: reasons that need the user rather than a restart.
     #[serde(default)]
     pub terminal_reasons: Vec<String>,
-    /// `error`: the error code.
+    /// `error` and `notice`: its code.
     #[serde(default)]
     pub code: Option<String>,
-    /// `error`: the error message.
+    /// `error` and `notice`: its text.
     #[serde(default)]
     pub message: Option<String>,
+    /// `notice`: the codes of notices about an update of the connector.
+    #[serde(default)]
+    pub update_codes: Vec<String>,
 }
 
 impl DetailedEventMapping {
@@ -501,6 +608,7 @@ impl DetailedEventMapping {
             ("terminalReasons", !self.terminal_reasons.is_empty()),
             ("code", self.code.is_some()),
             ("message", self.message.is_some()),
+            ("updateCodes", !self.update_codes.is_empty()),
         ] {
             if present {
                 fields.push(name);
@@ -540,6 +648,7 @@ fn allowed_fields(event: ConnectorEvent) -> &'static [&'static str] {
         ConnectorEvent::Call => &["outcome", "endpoint"],
         ConnectorEvent::Stopped => &["reason", "terminalReasons"],
         ConnectorEvent::Error => &["code", "message"],
+        ConnectorEvent::Notice => &["code", "message", "updateCodes"],
         ConnectorEvent::Starting
         | ConnectorEvent::Online
         | ConnectorEvent::EngineLost
@@ -745,38 +854,14 @@ impl ConnectorManifest {
                 display_name: &self.display_name,
                 description: &self.description,
                 icon: self.icon.as_deref(),
-                license: &self.license,
+                license: Some(&self.license),
             },
             &mut fail,
         );
         release_violations(&self.release, &mut fail);
         variant_violations(&self.variants, &self.release, &mut fail);
         if let Some(presentation) = &self.presentation {
-            for (field, image) in [
-                ("image", &presentation.image),
-                ("imageDark", &presentation.image_dark),
-            ] {
-                if let Some(image) = image {
-                    if !is_shipped_image(image) {
-                        fail(format!(
-                            "presentation.{field} {image:?} must be a shipped file name such as \
-                             \"community-tokens-icon.png\""
-                        ));
-                    }
-                }
-            }
-            if presentation.image.is_none()
-                && (presentation.image_dark.is_some() || presentation.credit.is_some())
-            {
-                fail("presentation.imageDark and presentation.credit need an image".to_string());
-            }
-            if let Some(credit) = &presentation.credit {
-                if !is_one_line_text(credit) {
-                    fail(format!(
-                        "presentation.credit {credit:?} must be one line of text"
-                    ));
-                }
-            }
+            presentation_mark_violations(presentation, &mut fail);
         }
         if let Some(storage) = &self.storage {
             if storage.versions_dir.is_some()
@@ -842,7 +927,7 @@ fn is_snake_name(value: &str) -> bool {
         && chars.all(|ch| matches!(ch, 'a'..='z' | '0'..='9' | '_'))
 }
 
-fn is_https_url(value: &str) -> bool {
+pub(super) fn is_https_url(value: &str) -> bool {
     value
         .strip_prefix("https://")
         .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
@@ -851,8 +936,15 @@ fn is_https_url(value: &str) -> bool {
             .any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
+fn is_one_word(value: &str) -> bool {
+    !value.is_empty()
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
 /// Text the desktop shows as one line: not blank, no control characters.
-fn is_one_line_text(value: &str) -> bool {
+pub(super) fn is_one_line_text(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
@@ -903,6 +995,68 @@ fn network_violations(network: &Network, fail: &mut impl FnMut(String)) {
                     "connector.network.enrollSteps entry {step:?} must be one line of text"
                 ));
             }
+        }
+    }
+    for EnrollHint { message, hint } in &network.enroll_hints {
+        if !is_one_line_text(message) || !is_one_line_text(hint) {
+            fail(format!(
+                "connector.network.enrollHints entry {message:?} must have one line of text for \
+                 its message and its hint"
+            ));
+        }
+    }
+    for other in &network.other_codes {
+        if !is_one_word(&other.prefix) {
+            fail(format!(
+                "connector.network.otherCodes prefix {:?} must be one word",
+                other.prefix
+            ));
+        }
+        if !is_one_line_text(&other.reason) {
+            fail(format!(
+                "connector.network.otherCodes reason {:?} must be one line of text",
+                other.reason
+            ));
+        }
+    }
+    for command in &network.enroll_commands {
+        if command.before.is_empty() || !command.before.iter().all(|word| is_one_word(word)) {
+            fail(format!(
+                "connector.network.enrollCommands before {:?} must name the words before the code",
+                command.before
+            ));
+        }
+        for (field, value) in [
+            ("serverVariable", &command.server_variable),
+            ("serverFlag", &command.server_flag),
+        ] {
+            if let Some(value) = value {
+                if !is_one_word(value) || value.contains('=') {
+                    fail(format!(
+                        "connector.network.enrollCommands {field} {value:?} must be one name"
+                    ));
+                }
+            }
+        }
+    }
+    for link in &network.links {
+        if !is_one_line_text(&link.label) {
+            fail(format!(
+                "connector.network.links label {:?} must be one line of text",
+                link.label
+            ));
+        }
+        let rest = link.path.replace(NetworkLink::BOX, "box");
+        if !is_one_word(&rest)
+            || !rest.starts_with('/')
+            || rest.contains(['{', '}', '\\'])
+            || rest.starts_with("//")
+        {
+            fail(format!(
+                "connector.network.links path {:?} must be a path on the network's server, in \
+                 which {{box}} may stand for the enrolled box",
+                link.path
+            ));
         }
     }
     if network.discloses.is_empty() {

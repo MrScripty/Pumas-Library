@@ -182,8 +182,10 @@ pub(in crate::handlers) fn downmix(pcm: Pcm) -> Pcm {
             .chunks_exact(2 * channels)
             .flat_map(|frame| {
                 let sum: i32 = frame
-                    .chunks_exact(2)
-                    .map(|s| i32::from(i16::from_le_bytes([s[0], s[1]])))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|s| i32::from(i16::from_le_bytes(*s)))
                     .sum();
                 ((sum / channels as i32) as i16).to_le_bytes()
             })
@@ -193,8 +195,10 @@ pub(in crate::handlers) fn downmix(pcm: Pcm) -> Pcm {
             .chunks_exact(4 * channels)
             .flat_map(|frame| {
                 let sum: f32 = frame
-                    .chunks_exact(4)
-                    .map(|s| f32::from_le_bytes(s.try_into().expect("four-byte sample")))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|s| f32::from_le_bytes(*s))
                     .sum();
                 (sum / channels as f32).to_le_bytes()
             })
@@ -216,17 +220,21 @@ pub(super) fn convert(pcm: Pcm, encoding: SampleFormat) -> Pcm {
     let data = match encoding {
         SampleFormat::F32le => pcm
             .data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|sample| {
-                let value = f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32768.0;
+                let value = f32::from(i16::from_le_bytes(*sample)) / 32768.0;
                 value.to_le_bytes()
             })
             .collect(),
         SampleFormat::S16le => pcm
             .data
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|sample| {
-                let value = f32::from_le_bytes(sample.try_into().expect("four-byte sample"));
+                let value = f32::from_le_bytes(*sample);
                 let scaled = (value * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
                 scaled.to_le_bytes()
             })
@@ -243,8 +251,8 @@ pub(super) fn convert(pcm: Pcm, encoding: SampleFormat) -> Pcm {
 /// finite and within [-1, 1], as the primitive requires.
 pub(super) fn result(pcm: Pcm, encoding: SampleFormat) -> Result<OperationResult, String> {
     if pcm.encoding == SampleFormat::F32le
-        && pcm.data.chunks_exact(4).any(|sample| {
-            let value = f32::from_le_bytes(sample.try_into().expect("four-byte sample"));
+        && pcm.data.as_chunks::<4>().0.iter().any(|sample| {
+            let value = f32::from_le_bytes(*sample);
             !(value.is_finite() && (-1.0..=1.0).contains(&value))
         })
     {
@@ -389,8 +397,10 @@ mod tests {
         let int = convert(float.clone(), SampleFormat::S16le);
         let samples: Vec<i16> = int
             .data
-            .chunks_exact(2)
-            .map(|s| i16::from_le_bytes([s[0], s[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|s| i16::from_le_bytes(*s))
             .collect();
         assert_eq!(samples, [32767, -32768, 16384, 0]);
         assert_eq!(int.frames(), 4);

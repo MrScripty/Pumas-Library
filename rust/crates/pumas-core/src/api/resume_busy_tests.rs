@@ -7,20 +7,21 @@ use crate::model_library::DownloadStatus;
 use crate::{PumasApi, PumasError};
 use sha2::Digest as _;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const REPO: &str = "acme/flux";
-const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+pub(super) const REPO: &str = "acme/flux";
+pub(super) const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 /// Two tensor-free safetensors shards: an 8-byte header length, then the header.
-const FIRST: &[u8] = b"\x42\x00\x00\x00\x00\x00\x00\x00{\"__metadata__\":{\"part\":\"first shard, transferred in two halves\"}}";
-const SECOND: &[u8] =
+pub(super) const FIRST: &[u8] = b"\x42\x00\x00\x00\x00\x00\x00\x00{\"__metadata__\":{\"part\":\"first shard, transferred in two halves\"}}";
+pub(super) const SECOND: &[u8] =
     b"\x28\x00\x00\x00\x00\x00\x00\x00{\"__metadata__\":{\"part\":\"second shard\"}}";
 /// Bytes of the first file sent before the transfer stalls.
-const SENT: usize = 11;
-const WAIT: Duration = Duration::from_secs(30);
+pub(super) const SENT: usize = 11;
+pub(super) const WAIT: Duration = Duration::from_secs(30);
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(sha2::Sha256::digest(bytes))
@@ -29,14 +30,18 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// Loopback Hub. A full request for the first file sends [`SENT`] bytes and
 /// then stalls until the connection is dropped; ranged requests are answered
 /// from the requested offset. Every request line is recorded.
-struct Hub {
-    base: String,
+pub(super) struct Hub {
+    pub(super) base: String,
     requests: Arc<Mutex<Vec<String>>>,
     task: tokio::task::JoinHandle<()>,
+    /// Whether a full request for the first file stalls.
+    pub(super) stalls: Arc<AtomicBool>,
+    /// Drops the connections that stall.
+    pub(super) dropped: Arc<tokio::sync::Notify>,
 }
 
 impl Hub {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let tree = serde_json::to_vec(&serde_json::json!([
@@ -75,6 +80,9 @@ impl Hub {
         .collect();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let served = requests.clone();
+        let stalls = Arc::new(AtomicBool::new(true));
+        let dropped = Arc::new(tokio::sync::Notify::new());
+        let (stalling, dropping) = (stalls.clone(), dropped.clone());
         let task = tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
@@ -83,6 +91,7 @@ impl Hub {
                 let routes = routes.clone();
                 let files = files.clone();
                 let served = served.clone();
+                let (stalling, dropping) = (stalling.clone(), dropping.clone());
                 tokio::spawn(async move {
                     let mut header = Vec::new();
                     while !header.ends_with(b"\r\n\r\n") {
@@ -132,7 +141,7 @@ impl Hub {
                             let _ = socket.write_all(head.as_bytes()).await;
                             let _ = socket.write_all(&body[offset..]).await;
                         }
-                        None if body == FIRST => {
+                        None if body == FIRST && stalling.load(Ordering::SeqCst) => {
                             let head = format!(
                                 "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                                 body.len()
@@ -142,7 +151,15 @@ impl Hub {
                             let _ = socket.flush().await;
                             // Stall until the client drops the connection.
                             let mut sink = [0_u8; 64];
-                            while matches!(socket.read(&mut sink).await, Ok(read) if read > 0) {}
+                            tokio::select! {
+                                () = dropping.notified() => {}
+                                () = async {
+                                    while matches!(
+                                        socket.read(&mut sink).await,
+                                        Ok(read) if read > 0
+                                    ) {}
+                                } => {}
+                            }
                         }
                         None => {
                             let head = format!(
@@ -160,10 +177,12 @@ impl Hub {
             base,
             requests,
             task,
+            stalls,
+            dropped,
         }
     }
 
-    fn requests(&self) -> Vec<String> {
+    pub(super) fn requests(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
     }
 }
@@ -174,7 +193,7 @@ impl Drop for Hub {
     }
 }
 
-fn request() -> crate::model_library::DownloadRequest {
+pub(super) fn request() -> crate::model_library::DownloadRequest {
     serde_json::from_value(serde_json::json!({
         "repo_id": REPO,
         "family": "acme",
@@ -185,12 +204,15 @@ fn request() -> crate::model_library::DownloadRequest {
     .unwrap()
 }
 
-async fn status(api: &PumasApi, id: &str) -> Option<crate::models::ModelDownloadProgress> {
+pub(super) async fn status(
+    api: &PumasApi,
+    id: &str,
+) -> Option<crate::models::ModelDownloadProgress> {
     api.get_hf_download_progress(id).await.unwrap()
 }
 
 /// Start the download and pause it once the first file has [`SENT`] bytes.
-async fn paused_download(api: &PumasApi) -> String {
+pub(super) async fn paused_download(api: &PumasApi) -> String {
     let id = api.start_hf_download(&request()).await.unwrap();
     tokio::time::timeout(WAIT, async {
         loop {
@@ -210,7 +232,7 @@ async fn paused_download(api: &PumasApi) -> String {
     id
 }
 
-async fn wait_for(api: &PumasApi, id: &str, wanted: DownloadStatus) {
+pub(super) async fn wait_for(api: &PumasApi, id: &str, wanted: DownloadStatus) {
     tokio::time::timeout(WAIT, async {
         loop {
             let current = status(api, id).await.map(|progress| progress.status);

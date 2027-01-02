@@ -5,10 +5,12 @@ pub(super) mod ffmpeg;
 mod fresh_media;
 mod fresh_picture;
 mod generation;
+mod kept_area;
 mod mesh;
 mod modality;
 mod parts;
 mod projection;
+mod remote;
 mod runtime_modalities;
 mod sd_cpp;
 mod speech;
@@ -16,7 +18,8 @@ mod speech;
 mod speech_tests;
 mod stream;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
+pub(super) mod torch_image;
 pub(super) mod types;
 #[cfg(test)]
 mod video_tests;
@@ -25,8 +28,14 @@ pub(super) mod vision;
 mod vision_tests;
 mod webp_codes;
 
+pub(super) use self::stream::Decoder as SseDecoder;
 use self::types::*;
-use super::openai_gateway::{self, OpenAiServedModelLookup};
+use super::engine_exit::EngineWatch;
+use super::openai_gateway::{self, AccessTo, OpenAiServedModelLookup};
+use super::remote_models;
+use crate::access::{self, Caller};
+use crate::request_record::{self, Ending, RequestRecord};
+use crate::request_scheduler::Hints;
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
     body::{to_bytes, Bytes},
@@ -40,6 +49,7 @@ pub(crate) use fresh_media::samples;
 pub(crate) use fresh_media::{rewrite_files, Readers, Unread};
 use pumas_library::{
     models::{RuntimeProviderId, ServedModelStatus},
+    remote_providers::DiscoveredRemoteModel,
     OpenAiGatewayEndpoint,
 };
 use std::sync::{
@@ -68,17 +78,104 @@ fn reject(id: Option<String>, rejection: impl Into<Rejection>) -> Response {
     let rejection = rejection.into();
     error(status_for(rejection.code), id, rejection, false)
 }
-async fn selected(
+/// Who reads the files of a request.
+pub(crate) enum FilesFor {
+    Runtime,
+    /// A cloud provider, by the rules for its requests.
+    Cloud,
+    /// Nobody: the request is refused.
+    Refused(Response),
+}
+
+/// Decide who reads the files in `body`, a request to `path`, before Pumas
+/// does. Whatever else is wrong with the request is for its handler to say.
+pub(crate) async fn files_for(
     state: &AppState,
+    caller: &Caller,
+    path: &str,
+    body: &serde_json::Value,
+) -> FilesFor {
+    let text = |name| body.get(name).and_then(serde_json::Value::as_str);
+    let refused = |code, reason: String| {
+        FilesFor::Refused(match openai_gateway::operation_names(path) {
+            Some(_) => access::refusal(path, status_for(code), code, &reason),
+            None => reject(readable_request_id(body), Rejection::new(code, reason)),
+        })
+    };
+    let Some(model) = text("model") else {
+        let reason = "the request must name a model";
+        return refused(ErrorCode::InvalidRequest, reason.to_owned());
+    };
+    // The operation of a typed request is known once it is resolved.
+    let operation = openai_gateway::operation_names(path).unwrap_or_default();
+    let find = async |caller: &Caller| {
+        let operation = &operation;
+        let access = AccessTo { caller, operation };
+        openai_gateway::find_selected_served_model(state, access, model, text("profile")).await
+    };
+    // The request's record is told by whoever answers it.
+    let mut found = find(&caller.principal().clone().into()).await;
+    if matches!(found, Ok(OpenAiServedModelLookup::Denied(_))) {
+        // It may be a model that is loaded when it is asked for.
+        let operation = &operation;
+        let access = AccessTo { caller, operation };
+        let profile = text("profile");
+        let endpoint = openai_gateway::endpoint_of(path);
+        found = openai_gateway::select_served_model(state, access, model, profile, endpoint).await;
+    }
+    match found {
+        Ok(OpenAiServedModelLookup::Denied(denial)) => {
+            refused(ErrorCode::AccessDenied, denial.reason)
+        }
+        Ok(OpenAiServedModelLookup::Refused(refusal)) => refused(refusal.code, refusal.reason),
+        Ok(OpenAiServedModelLookup::Remote(_)) => FilesFor::Cloud,
+        _ => FilesFor::Runtime,
+    }
+}
+
+/// The model a caller named.
+enum Selected {
+    Local(Box<ServedModelStatus>),
+    Remote(Box<DiscoveredRemoteModel>),
+}
+
+/// The model of that name. With `wait_for` it is for a request, which may wait
+/// for one that is not loaded, for one of these operations (empty: for any).
+async fn named(
+    state: &AppState,
+    caller: &Caller,
     model: &str,
     profile: Option<&str>,
-) -> Result<Box<ServedModelStatus>, Rejection> {
+    wait_for: Option<&[pumas_library::access::OperationName]>,
+) -> Result<Selected, Rejection> {
     let target = match profile {
         Some(profile) => format!("model \"{model}\" on profile \"{profile}\""),
         None => format!("model \"{model}\""),
     };
-    match openai_gateway::find_selected_served_model(state, model, profile).await {
-        Ok(OpenAiServedModelLookup::Found(model)) => Ok(model),
+    // What it is used for is known, and decided, once it is resolved.
+    let access = AccessTo {
+        caller,
+        operation: &[],
+    };
+    let mut found = openai_gateway::find_for_request(state, access, model, profile).await;
+    if let (
+        Some(operation),
+        Ok(OpenAiServedModelLookup::NotFound | OpenAiServedModelLookup::Denied(_)),
+    ) = (wait_for, &found)
+    {
+        // It is loaded only for what the caller may have it do.
+        let access = AccessTo { caller, operation };
+        let waited = openai_gateway::select_served_model(state, access, model, profile, None).await;
+        if !matches!(
+            waited,
+            Ok(OpenAiServedModelLookup::NotFound | OpenAiServedModelLookup::Denied(_))
+        ) {
+            found = waited;
+        }
+    }
+    match found {
+        Ok(OpenAiServedModelLookup::Found(model)) => Ok(Selected::Local(model)),
+        Ok(OpenAiServedModelLookup::Remote(model)) => Ok(Selected::Remote(model)),
         Ok(OpenAiServedModelLookup::NotFound) => Err(Rejection::new(
             ErrorCode::ModelNotFound,
             format!("no served {target}; list served models with GET /v1/served-models"),
@@ -90,6 +187,12 @@ async fn selected(
             ErrorCode::CapabilityUnavailable,
             format!("{target} cannot be routed now: {}", unroutable.reason),
         )),
+        Ok(OpenAiServedModelLookup::Denied(denial)) => {
+            Err(Rejection::new(ErrorCode::AccessDenied, denial.reason))
+        }
+        Ok(OpenAiServedModelLookup::Refused(refusal)) => {
+            Err(Rejection::new(refusal.code, refusal.reason))
+        }
         Err(_) => Err(Rejection::new(
             ErrorCode::CapabilityUnavailable,
             format!("serving status for {target} could not be read"),
@@ -98,6 +201,7 @@ async fn selected(
 }
 pub async fn handle_capabilities(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     query: Result<Query<CapabilityQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
     let query = match query {
@@ -113,11 +217,28 @@ pub async fn handle_capabilities(
     if let Some(Err(rejection)) = query.profile.as_deref().map(projection::valid_profile) {
         return reject(None, rejection);
     }
-    let served = match selected(&state, &query.model, query.profile.as_deref()).await {
-        Ok(model) => model,
+    let policy = match access_policy(&state) {
+        Ok(policy) => policy,
         Err(rejection) => return reject(None, rejection),
     };
-    let (modalities, capabilities) = describe(&state, &served).await;
+    let served = match named(
+        &state,
+        &caller,
+        &query.model,
+        query.profile.as_deref(),
+        None,
+    )
+    .await
+    {
+        Ok(Selected::Local(model)) => model,
+        Ok(Selected::Remote(model)) => {
+            let described = remote_models::capabilities(&state, &model, &policy, &caller);
+            return Json(ModelCapabilitiesReply::Described(Box::new(described))).into_response();
+        }
+        Err(rejection) => return reject(None, rejection),
+    };
+    let (modalities, mut capabilities) = describe(&state, &served).await;
+    keep_allowed(&policy, &caller, &served, &mut capabilities);
     let license = model_license(&state, &served.model_id).await;
     Json(ModelCapabilitiesReply::Described(Box::new(
         CapabilitiesResponse {
@@ -133,9 +254,41 @@ pub async fn handle_capabilities(
             capabilities,
             tool_calls: served.tool_calls.clone(),
             reasoning: served.reasoning.clone(),
+            execution_location: remote_models::execution_location(&served),
+            remote: None,
+            pricing: None,
+            pricing_reason: None,
+            data_controls: Default::default(),
         },
     )))
     .into_response()
+}
+
+fn access_policy(state: &AppState) -> Result<pumas_library::access::AccessPolicy, Rejection> {
+    state.api.access_policy().map_err(|_| {
+        Rejection::new(
+            ErrorCode::CapabilityUnavailable,
+            "the access policy could not be read",
+        )
+    })
+}
+
+/// Keep the capabilities the caller may use.
+fn keep_allowed(
+    policy: &pumas_library::access::AccessPolicy,
+    caller: &Caller,
+    served: &ServedModelStatus,
+    capabilities: &mut Vec<CapabilityDescriptor>,
+) {
+    capabilities.retain(|descriptor| {
+        caller
+            .decide(
+                policy,
+                &served.model_id,
+                &access::capability_names(descriptor.capability),
+            )
+            .is_allowed()
+    });
 }
 
 /// The license the library records for a model, when it records one.
@@ -181,7 +334,11 @@ fn license_of(metadata: &serde_json::Value) -> Option<ModelLicense> {
 }
 
 /// List every served (model, profile) pair with its current capabilities.
-pub async fn handle_served_models(State(state): State<Arc<AppState>>) -> Response {
+pub async fn handle_served_models(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
+    let policy = match access_policy(&state) {
+        Ok(policy) => policy,
+        Err(rejection) => return reject(None, rejection),
+    };
     let snapshot = match state.api.get_serving_status().await {
         Ok(response) => response.snapshot,
         Err(_) => {
@@ -209,6 +366,9 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>) -> Respons
             .entry(served_alias(model).to_owned())
             .or_default() += 1;
     }
+    // Only now: a request by a shared name needs its profile also when the
+    // caller may not use the other model of that name.
+    served.retain(|model| caller.decide(&policy, &model.model_id, &[]).is_allowed());
     let described =
         futures::future::join_all(served.iter().map(|model| describe(&state, model))).await;
     let licenses = futures::future::join_all(
@@ -217,12 +377,10 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>) -> Respons
             .map(|model| model_license(&state, &model.model_id)),
     )
     .await;
-    let models = served
-        .iter()
-        .zip(described)
-        .zip(licenses)
-        .map(
-            |((model, (modalities, capabilities)), license)| ServedModelEntry {
+    let models = served.iter().zip(described).zip(licenses).map(
+        |((model, (modalities, mut capabilities)), license)| {
+            keep_allowed(&policy, &caller, model, &mut capabilities);
+            ServedModelEntry {
                 model: served_alias(model).to_owned(),
                 profile: model.profile_id.as_str().to_owned(),
                 model_id: model.model_id.clone(),
@@ -235,9 +393,23 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>) -> Respons
                 capabilities,
                 tool_calls: model.tool_calls.clone(),
                 reasoning: model.reasoning.clone(),
-            },
+                execution_location: remote_models::execution_location(model),
+                remote: None,
+                pricing: None,
+                pricing_reason: None,
+                data_controls: Default::default(),
+            }
+        },
+    );
+    let remote = remote_models::granted(&state, &policy, &caller);
+    let mut models: Vec<_> = models
+        .chain(
+            remote
+                .iter()
+                .map(|model| remote_models::served_entry(&state, model, &policy, &caller)),
         )
         .collect();
+    models.sort_by(|left, right| (&left.model, &left.profile).cmp(&(&right.model, &right.profile)));
     Json(ServedModelsResponse {
         supported_contract_versions: vec![CONTRACT_VERSION],
         max_request_bytes: MAX_BYTES,
@@ -292,7 +464,22 @@ pub(super) async fn rpc(
         // The JSON-RPC body limit bounds the request as the route's own does.
         RpcOperation::Run => {
             let id = params.get("request").and_then(readable_request_id);
-            match serde_json::from_value::<RunModelOperationParams>(params.clone()) {
+            let mut caller = Caller::owner();
+            let record = state.api.usage_ledger().ok().map(|ledger| {
+                let start = request_record::start(&state, &caller, "rpc", None);
+                let record = RequestRecord::begin(&ledger, start);
+                let signal = disconnect.as_ref().map(|Extension(signal)| signal.clone());
+                record.slot().set_hints(Hints::none(signal));
+                record
+            });
+            if let Some(record) = record.clone() {
+                caller = caller.with_record(record);
+            }
+            let ending = Ending::new(
+                disconnect.as_ref().map(|Extension(signal)| signal.clone()),
+                state.shutdown_request.clone(),
+            );
+            let response = match serde_json::from_value::<RunModelOperationParams>(params.clone()) {
                 // A JSON-RPC reply is one JSON value; streamed events need SSE.
                 Ok(RunModelOperationParams { request }) if request.stream => reject(
                     id,
@@ -304,7 +491,7 @@ pub(super) async fn rpc(
                     // The desktop's operations are the owner's generations,
                     // as `/v1` ones are: connector listeners pause for them.
                     let _owner = state.owner_activity.enter();
-                    operate(state, disconnect, request).await
+                    operate(state, &caller, disconnect, request).await
                 }
                 Err(error) => reject(
                     id,
@@ -312,12 +499,18 @@ pub(super) async fn rpc(
                         "params.request does not match the contract: {error}"
                     )),
                 ),
+            };
+            match record {
+                Some(record) => request_record::observe(record, ending, response),
+                None => response,
             }
         }
-        RpcOperation::ServedModels => handle_served_models(State(state)).await,
+        RpcOperation::ServedModels => handle_served_models(State(state), Caller::owner()).await,
         RpcOperation::Capabilities => {
             match serde_json::from_value::<CapabilityQuery>(params.clone()) {
-                Ok(query) => handle_capabilities(State(state), Ok(Query(query))).await,
+                Ok(query) => {
+                    handle_capabilities(State(state), Caller::owner(), Ok(Query(query))).await
+                }
                 Err(error) => reject(
                     None,
                     Rejection::invalid(format!(
@@ -356,21 +549,34 @@ fn reply_json(reply: impl serde::Serialize) -> serde_json::Value {
 fn served_alias(model: &ServedModelStatus) -> &str {
     model.model_alias.as_deref().unwrap_or(&model.model_id)
 }
-pub(super) fn enum_name(value: &impl serde::Serialize) -> String {
+/// A capability's name in the contract.
+pub(crate) fn capability_name(capability: Capability) -> String {
+    enum_name(&capability)
+}
+pub(crate) fn enum_name(value: &impl serde::Serialize) -> String {
     serde_json::to_value(value)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
-fn status_for(code: ErrorCode) -> StatusCode {
+pub(crate) fn status_for(code: ErrorCode) -> StatusCode {
     match code {
         ErrorCode::ModelNotFound => StatusCode::NOT_FOUND,
         ErrorCode::AmbiguousModel | ErrorCode::AmbiguousOperation => StatusCode::CONFLICT,
         ErrorCode::UnsupportedModality => StatusCode::UNPROCESSABLE_ENTITY,
-        ErrorCode::CapabilityUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::CapabilityUnavailable
+        | ErrorCode::QueueFull
+        | ErrorCode::WaitExpired
+        | ErrorCode::ModelDoesNotFit
+        | ErrorCode::Cancelled => StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::LoadFailed | ErrorCode::LoadOutcomeUnknown => StatusCode::BAD_GATEWAY,
         ErrorCode::RequestLimit => StatusCode::PAYLOAD_TOO_LARGE,
         ErrorCode::TransportLost => StatusCode::BAD_GATEWAY,
+        ErrorCode::BudgetExceeded => StatusCode::PAYMENT_REQUIRED,
+        ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        ErrorCode::AccessDenied => StatusCode::FORBIDDEN,
+        ErrorCode::Unauthenticated => StatusCode::UNAUTHORIZED,
         _ => StatusCode::BAD_REQUEST,
     }
 }
@@ -403,12 +609,28 @@ fn not_admitted_code(status: StatusCode) -> ErrorCode {
     match status {
         StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => ErrorCode::InvalidRequest,
         StatusCode::PAYLOAD_TOO_LARGE => ErrorCode::RequestLimit,
+        StatusCode::FORBIDDEN => ErrorCode::AccessDenied,
         _ => ErrorCode::CapabilityUnavailable,
     }
 }
 
+/// Decode a request from its original bytes, so that duplicate fields are
+/// refused: a `Value` would keep only the last one.
+fn decode(bytes: &[u8]) -> Result<modality::ModalityRequest, Rejection> {
+    serde_json::from_slice(bytes).map_err(|schema| {
+        Rejection::invalid(format!("request does not match the contract: {schema}"))
+    })
+}
+
+/// Why `bytes` are no model operation request, for a listener that writes the
+/// request anew before the route reads it.
+pub(crate) fn contract_refusal(bytes: &[u8]) -> Option<String> {
+    decode(bytes).err().map(|rejection| rejection.message)
+}
+
 pub async fn handle_model_operations(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     bytes: Result<Bytes, axum::extract::rejection::BytesRejection>,
 ) -> Response {
@@ -451,30 +673,30 @@ pub async fn handle_model_operations(
         }
     };
     let id = readable_request_id(&value);
-    // Deserialize from the original bytes so duplicate fields remain invalid
-    // rather than being collapsed by the inspection Value above.
-    let request: modality::ModalityRequest = match serde_json::from_slice(&bytes) {
+    let request = match decode(&bytes) {
         Ok(request) => request,
-        Err(schema) => {
-            return reject(
-                id,
-                Rejection::invalid(format!("request does not match the contract: {schema}")),
-            )
-        }
+        Err(rejection) => return reject(id, rejection),
     };
-    operate(state, disconnect, request).await
+    operate(state, &caller, disconnect, request).await
 }
 
 /// Run one decoded model operation request; the HTTP route and the
 /// `run_model_operation` JSON-RPC method share it.
 async fn operate(
     state: Arc<AppState>,
+    caller: &Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     request: modality::ModalityRequest,
 ) -> Response {
     let id = Some(request.request_id.clone());
+    if let Some(capability) = request.capability {
+        // Known already when the request is refused below.
+        caller.record(|record| record.set_operation(&access::capability_names(capability)));
+    }
     let mut request = request;
-    if let Err(rejection) = decode_audio_files(&mut request, &state, disconnect.as_ref()).await {
+    if let Err(rejection) =
+        decode_audio_files(&mut request, &state, caller, disconnect.as_ref()).await
+    {
         return reject(id, rejection);
     }
     if let Err(rejection) = request.validate() {
@@ -492,8 +714,13 @@ async fn operate(
         Ok(None) => None,
         Err(rejection) => return reject(id, rejection),
     };
-    let served = match selected(&state, &request.model, request.profile.as_deref()).await {
-        Ok(model) => model,
+    let (model, profile) = (request.model.as_str(), request.profile.as_deref());
+    let operation = requested_operation(&request);
+    let served = match named(&state, caller, model, profile, Some(&operation)).await {
+        Ok(Selected::Local(model)) => model,
+        Ok(Selected::Remote(model)) => {
+            return remote::run(&state, caller, disconnect, request, image_body, &model).await
+        }
         Err(rejection) => return reject(id, rejection),
     };
     let (modalities, declarations) =
@@ -512,6 +739,19 @@ async fn operate(
         Ok(request) => request,
         Err(rejection) => return reject(id, rejection),
     };
+    let operation = access::capability_names(request.capability);
+    caller.record(|record| record.set_operation(&operation));
+    match access_policy(&state) {
+        Ok(policy) => {
+            if let Some(denial) = caller
+                .decide(&policy, &served.model_id, &operation)
+                .denied()
+            {
+                return reject(id, Rejection::new(ErrorCode::AccessDenied, denial.reason));
+            }
+        }
+        Err(rejection) => return reject(id, rejection),
+    }
     if served.provider != RuntimeProviderId::Basalt
         && matches!(
             request.options,
@@ -533,15 +773,29 @@ async fn operate(
             Capability::ImageGeneration | Capability::VideoGeneration
         )
     {
-        return sd_cpp::dispatch(state, disconnect, request, &served).await;
+        return sd_cpp::dispatch(state, caller, disconnect, request, &served).await;
     }
     // Artifact generation has its own adapter projection (ADR 0010).
     if request.capability == Capability::VideoGeneration {
-        return generation::dispatch_video(state, disconnect, request, &served).await;
+        let engine = EngineWatch::new(&state, &served);
+        let response =
+            generation::dispatch_video(state, caller, disconnect, request, &served).await;
+        return engine.explain_response(response).await;
     }
     if request.capability == Capability::MeshGeneration {
-        return mesh::dispatch_mesh(state, disconnect, request, &served).await;
+        return mesh::dispatch_mesh(state, caller, disconnect, request, &served).await;
     }
+    // An image to edit and stated sampling travel beside the image request's
+    // body, which has no field for them.
+    let (image_edit, image_sampling) = if request.capability == Capability::ImageGeneration {
+        let edit = torch_image::edit(&request).await;
+        match edit.and_then(|edit| Ok((edit, torch_image::stated_sampling(&request.options)?))) {
+            Ok(beside) => beside,
+            Err(rejection) => return reject(id, rejection),
+        }
+    } else {
+        Default::default()
+    };
     let mut body = match image_body {
         Some(body)
             if matches!(
@@ -569,7 +823,7 @@ async fn operate(
         // gateway sends the saved value; Basalt always uses its own default.
         let saved_limit = match served.provider {
             RuntimeProviderId::Basalt => true,
-            RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama => state
+            RuntimeProviderId::LlamaCpp => state
                 .api
                 .get_applied_inference_settings(&served.model_id)
                 .await
@@ -588,19 +842,31 @@ async fn operate(
         request.capability,
         Capability::AudioTranscription | Capability::SpeechGeneration
     ) {
+        let access_to = AccessTo {
+            caller,
+            operation: &operation,
+        };
         let voices = declarations
             .iter()
             .find(|descriptor| descriptor.capability == request.capability)
             .map(|descriptor| descriptor.voices.clone())
             .unwrap_or_default();
-        return speech::dispatch(state, disconnect, &request, &served, body, &voices).await;
+        let engine = EngineWatch::new(&state, &served);
+        let response = speech::dispatch(
+            state, access_to, disconnect, &request, &served, body, &voices,
+        )
+        .await;
+        return engine.explain_response(response).await;
     }
     let admitted = AtomicBool::new(false);
     let cancellation = Mutex::new(None);
     let admission = openai_gateway::OperationAdmission {
         marker: &admitted,
+        operation: &operation,
         expected: &served,
         cancellation: &cancellation,
+        image_edit,
+        image_sampling,
         // Non-text parts must be live in the session that receives them.
         media: modality::input_modalities(&request.input)
             .into_iter()
@@ -620,6 +886,7 @@ async fn operate(
     // transport retains its own exact-session stop and admission-permit custody.
     let dispatch = openai_gateway::dispatch_openai(
         state.clone(),
+        caller,
         path,
         disconnect,
         body,
@@ -666,6 +933,7 @@ async fn operate(
             cancellation
                 .into_inner()
                 .expect("request-local cancellation mutex"),
+            caller.clone(),
         );
     }
     let bytes = match to_bytes(response.into_body(), MAX_BYTES).await {
@@ -682,6 +950,7 @@ async fn operate(
     let result = serde_json::from_slice(&bytes)
         .map_err(|_| ErrorCode::InvalidProviderResult)
         .and_then(|value: serde_json::Value| {
+            caller.record(|record| record.report_answer(&value));
             if request.capability == Capability::ImageToText
                 && value.get("model").and_then(serde_json::Value::as_str)
                     != Some(served.model_id.as_str())
@@ -690,6 +959,10 @@ async fn operate(
             }
             projection::result(&request, value, served.provider)
         });
+    let result = match result {
+        Ok(result) => kept_area::restore(&request, result).await,
+        Err(code) => Err(code.into()),
+    };
     match result {
         Ok(result) => {
             let response = ModelOperationReply::Completed(OperationResponse {
@@ -767,6 +1040,7 @@ async fn prepare_provider_request(
 async fn decode_audio_files(
     request: &mut modality::ModalityRequest,
     state: &AppState,
+    caller: &Caller,
     disconnect: Option<&Extension<RequestDisconnect>>,
 ) -> Result<(), Rejection> {
     use base64::{engine::general_purpose::STANDARD, Engine};
@@ -798,7 +1072,7 @@ async fn decode_audio_files(
     for fields in silent.audio_files() {
         fields.hold(&silence);
     }
-    may_run(state, disconnect, silent).await?;
+    may_run(state, caller, disconnect, silent).await?;
     for (fields, encoded) in request.audio_files().into_iter().zip(encoded) {
         let file = STANDARD.decode(encoded).map_err(|_| {
             Rejection::invalid("an audio file's data_base64 is not standard padded base64")
@@ -820,17 +1094,56 @@ async fn decode_audio_files(
     Ok(())
 }
 
-/// Whether the served model can do what `request` asks for.
+/// The names of the operation a request states; none when it leaves that to its
+/// input and output.
+fn requested_operation(
+    request: &modality::ModalityRequest,
+) -> Vec<pumas_library::access::OperationName> {
+    request
+        .capability
+        .map(access::capability_names)
+        .unwrap_or_default()
+}
+
+/// Whether the served model can do what `request` asks for, and the caller may
+/// use it for that.
 async fn may_run(
     state: &AppState,
+    caller: &Caller,
     disconnect: Option<&Extension<RequestDisconnect>>,
     request: modality::ModalityRequest,
 ) -> Result<(), Rejection> {
     request.validate()?;
-    let served = selected(state, &request.model, request.profile.as_deref()).await?;
-    let (modalities, declarations) = operation_descriptors(state, &served, disconnect).await?;
-    request.resolve_with(&declarations, &modalities.unavailable)?;
-    Ok(())
+    let operation = requested_operation(&request);
+    let (model, profile) = (request.model.as_str(), request.profile.as_deref());
+    let served = named(state, caller, model, profile, Some(&operation)).await?;
+    let policy = access_policy(state)?;
+    let decide = |capability| {
+        let operation = access::capability_names(capability);
+        caller.record(|record| record.set_operation(&operation));
+        let denial = match &served {
+            Selected::Local(model) => caller.decide(&policy, &model.model_id, &operation).denied(),
+            Selected::Remote(model) => {
+                remote_models::denied(state, model, &policy, caller, &operation)
+            }
+        };
+        denial.map_or(Ok(()), |denial| {
+            Err(Rejection::new(ErrorCode::AccessDenied, denial.reason))
+        })
+    };
+    // "You may not" comes before "it cannot".
+    request.capability.map_or(Ok(()), decide)?;
+    let resolved = match &served {
+        Selected::Local(model) => {
+            let (modalities, declarations) =
+                operation_descriptors(state, model, disconnect).await?;
+            request.resolve_with(&declarations, &modalities.unavailable)
+        }
+        Selected::Remote(model) => {
+            request.resolve_with(&remote_models::capabilities_of(state, model), &[])
+        }
+    }?;
+    decide(resolved.capability)
 }
 
 /// Chat over messages with image or audio parts.
@@ -854,7 +1167,9 @@ async fn operation_descriptors(
 
 /// Modalities a capability's protocol can carry and those it produces. A
 /// descriptor accepts the intersection with what the served model declares.
-fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static [Modality]) {
+pub(super) fn protocol_modalities(
+    capability: Capability,
+) -> (&'static [Modality], &'static [Modality]) {
     use Modality::*;
     match capability {
         Capability::ChatGeneration => (&[Text, Image, Audio, Video], &[Text]),
@@ -929,9 +1244,16 @@ async fn describe(
     };
     let speech_task = matches!(task, Some("text-to-speech" | "text-to-audio"));
     let recognition_task = task == Some("automatic-speech-recognition");
+    // What the loaded image pipelines take besides text.
+    let image_facts = if torch_work == Some(openai_gateway::TorchWork::Image) {
+        openai_gateway::torch_image_facts(state, served).await
+    } else {
+        None
+    };
     let hints = runtime_modalities::Hints {
         model_type,
         projector,
+        image_input: torch_image::accepts_image(image_facts.as_ref()),
         media_task: semantic_match(Capability::ImageToText, task, model_type, served.provider)
             == Some(true)
             || matches!(task, Some("audio-text-to-text" | "any-to-any")),
@@ -998,7 +1320,10 @@ async fn describe(
                 Capability::ImageToText => observation.declares_input(Modality::Image),
                 _ => false,
             };
-        if by_runtime {
+        // A Torch slot that reports what its image pipelines take generates
+        // images, whether its package is recorded as text-to-image or an edit.
+        let image_pipeline = capability == Capability::ImageGeneration && image_facts.is_some();
+        if by_runtime || image_pipeline {
             Some(true)
         } else {
             semantic_match(capability, task, model_type, served.provider)
@@ -1096,15 +1421,22 @@ async fn describe(
                 }
                 Capability::ImageGeneration => (
                     SemanticTask::TextToImage,
-                    vec![InputFormat::Text],
+                    torch_image::input_formats(image_facts.as_ref()),
                     vec![OutputFormat::PngBase64],
                     Some(OpenAiGatewayEndpoint::ImagesGenerations),
-                    vec![
+                    [
                         bound(OptionName::Width, 1., u32::MAX as f64),
                         bound(OptionName::Height, 1., u32::MAX as f64),
                         bound(OptionName::Seed, 0., u32::MAX as f64),
+                        // Their domain, as for video: the package declares
+                        // no limit, and a pipeline without one refuses it.
+                        bound(OptionName::Steps, 1., u32::MAX as f64),
+                        bound(OptionName::Guidance, 0., u32::MAX as f64),
                         bound(OptionName::InputCharacters, 1., 4000.),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(torch_image::edit_bounds(image_facts.as_ref()))
+                    .collect(),
                 ),
                 Capability::AudioTranscription => (
                     SemanticTask::SpeechToText,
@@ -1340,7 +1672,8 @@ async fn describe(
                 .filter(|modality| observation.usable_input(*modality))
                 // A video pipeline takes an image only when it declares one;
                 // a stable-diffusion.cpp model when its runtime declares
-                // reference images (editing) or a start frame.
+                // reference images, masked editing or a start frame; a Torch
+                // image model when its pipelines report one.
                 .filter(|modality| {
                     *modality != Modality::Image
                         || match (capability, sd_facts.as_deref()) {
@@ -1351,7 +1684,9 @@ async fn describe(
                             (Capability::VideoGeneration, None) => video_facts
                                 .as_ref()
                                 .is_some_and(|facts| facts.accepts_image),
-                            (Capability::ImageGeneration, None) => false,
+                            (Capability::ImageGeneration, None) => {
+                                torch_image::accepts_image(image_facts.as_ref())
+                            }
                             _ => true,
                         }
                 })
@@ -1401,6 +1736,13 @@ async fn describe(
                     }
                     _ => Vec::new(),
                 }
+            },
+            image_roles: match sd_facts.as_deref() {
+                Some(facts) => sd_cpp::image_roles(facts, capability),
+                None if capability == Capability::ImageGeneration => {
+                    torch_image::image_roles(image_facts.as_ref())
+                }
+                None => Vec::new(),
             },
             voices: if capability == Capability::SpeechGeneration {
                 if torch_work == Some(openai_gateway::TorchWork::Speech) {
@@ -1674,7 +2016,7 @@ fn embedding_bounds(
 /// The qualified transcription adapter's fixed native generation bound
 /// (`torch-server/owned_model_operations.py`); it accepts no other value.
 const AUDIO_MAX_OUTPUT_TOKENS: u32 = 512;
-fn bound(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
+pub(super) fn bound(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
     OptionBound {
         option,
         minimum,

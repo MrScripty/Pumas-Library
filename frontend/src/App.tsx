@@ -6,21 +6,27 @@ import { getHeaderStatusInfo, selectHeaderInstall } from './components/HeaderSta
 import { ModelManager } from './components/ModelManager';
 import { ModelImportDialog } from './components/ModelImportDialog';
 import { ModelImportDropZone } from './components/ModelImportDropZone';
+import { LocalOllamaNotice } from './components/LocalOllamaNotice';
+import { OpenedVolumeBanner } from './components/OpenedVolumeBanner';
 import { StatusNoticesBanner } from './components/StatusNoticesBanner';
 import { EnginePage, type PresetSetup } from './components/calm/EnginePage';
 import { MemoryBand, type MemoryPreview } from './components/calm/MemoryBand';
 import { Rail } from './components/calm/Rail';
 import { RunPanel } from './components/calm/RunPanel';
+import { StopLoading } from './components/calm/StopLoading';
 import { StopServedButton } from './components/calm/StopServedButton';
 import { TitleBar } from './components/calm/TitleBar';
 import { Toasts, useToasts } from './components/calm/Toasts';
 import { projectEngines, type Engine } from './components/calm/engines';
+import { AccessPage } from './components/calm/access/AccessPage';
+import { CloudPage } from './components/calm/cloud/CloudPage';
 import { SharingPage } from './components/calm/sharing/SharingPage';
+import { RequestsPage } from './components/calm/requests/RequestsPage';
+import { UsagePage } from './components/calm/usage/UsagePage';
 import type { CalmView, EngineSetupNeed, LibraryFilter } from './components/calm/navigation';
 import { useThemePreference } from './components/calm/useThemePreference';
 import { useStatus } from './hooks/useStatus';
 import { useDiskSpace } from './hooks/useDiskSpace';
-import { useOllamaProcess } from './hooks/useOllamaProcess';
 import { useTorchProcess } from './hooks/useTorchProcess';
 import { useModels } from './hooks/useModels';
 import { useActiveModelDownload } from './hooks/useActiveModelDownload';
@@ -97,7 +103,6 @@ export default function InferencePluginsApp() {
     openLauncherUpdate,
   } = useLauncherUpdates();
   const runningState = useMemo(() => getAppRunningState(status), [status]);
-  const ollama = useOllamaProcess(runningState.ollamaRunning);
   const torch = useTorchProcess(runningState.torchRunning);
   const { modelGroups, libraryLoadStatus, libraryDiagnostics, scanModels, fetchModels } = useModels();
   const { activeDownload, activeDownloadCount, activeDownloadError } = useActiveModelDownload();
@@ -111,16 +116,11 @@ export default function InferencePluginsApp() {
     ? (providers?.find((provider) => provider.provider === selectedProvider)?.app_id ?? null)
     : null;
   const { appVersions, installationProgress, installedVersionsByAppId } = useSelectedAppVersions(selectedAppId);
-  const { excludedModels, starredModels, toggleLink, toggleStar } = useModelPreferences({ selectedAppId });
+  const { excludedModels, linkError, starredModels, toggleLink, toggleStar } = useModelPreferences({ selectedAppId });
   const { closeWindow, minimizeWindow, openModelsRoot, chooseLibraryRoot } = useAppWindowActions();
   const { handleImportComplete, handleImportDialogClose, handlePathsDropped, importPaths, showImportDialog } =
     useAppImportDialog({ onImportComplete: fetchModels });
   const { handleLaunchApp, handleOpenLog, handleStopApp } = useAppProcessActions({
-    ollamaRunning: runningState.ollamaRunning,
-    launchOllama: ollama.launchOllama,
-    stopOllama: ollama.stopOllama,
-    ollamaLaunchLogPath: ollama.launchLogPath,
-    openOllamaLogPath: ollama.openLogPath,
     torchRunning: runningState.torchRunning,
     launchTorch: torch.launchTorch,
     stopTorch: torch.stopTorch,
@@ -141,10 +141,9 @@ export default function InferencePluginsApp() {
     const state = (running: boolean, starting: boolean, error: string | null): AppIconState =>
       starting ? 'starting' : running ? 'running' : error ? 'error' : 'offline';
     return {
-      ollama: state(runningState.ollamaRunning, ollama.isStarting, ollama.launchError),
       torch: state(runningState.torchRunning, torch.isStarting, torch.launchError),
     };
-  }, [ollama.isStarting, ollama.launchError, runningState, torch.isStarting, torch.launchError]);
+  }, [runningState, torch.isStarting, torch.launchError]);
 
   const engines = useMemo(
     () =>
@@ -241,6 +240,7 @@ export default function InferencePluginsApp() {
 
   const libraryModels = useMemo(() => modelGroups.flatMap((group) => group.models), [modelGroups]);
   const modelNames = useMemo(() => new Map(libraryModels.map((model) => [model.id, model.name])), [libraryModels]);
+  const nameOfModel = useCallback((modelId: string) => modelNames.get(modelId) ?? modelId, [modelNames]);
   const engineInfo = useCallback(
     (provider: string) => {
       const engine = engineByProvider.get(provider as Engine['provider']);
@@ -264,17 +264,32 @@ export default function InferencePluginsApp() {
   }, [runtimeProfiles, servingStatus]);
 
   const renderStop = useCallback(
-    (row: ServedModelStatus) => (
-      <StopServedButton
-        modelName={modelNames.get(row.model_id) ?? row.model_alias ?? row.model_id}
-        served={row}
-        profiles={runtimeProfiles.profiles}
-        servedModels={servingStatus.servedModels}
-        observation={servingStatus.controlObservation}
-        onSettled={refreshServing}
-      />
-    ),
-    [modelNames, refreshServing, runtimeProfiles.profiles, servingStatus.controlObservation, servingStatus.servedModels]
+    (row: ServedModelStatus) => {
+      const modelName = modelNames.get(row.model_id) ?? row.model_alias ?? row.model_id;
+      const load = servingStatus.snapshot?.loads?.find(
+        (candidate) => candidate.model_id === row.model_id && candidate.profile_id === row.profile_id
+      );
+      if (load) return <StopLoading load={load} modelName={modelName} />;
+      if (row.load_state !== 'loaded' && row.load_state !== 'unloading') return <span />;
+      return (
+        <StopServedButton
+          modelName={modelName}
+          served={row}
+          unload={servingStatus.snapshot?.unloads?.find(
+            (candidate) => candidate.model_id === row.model_id && candidate.profile_id === row.profile_id
+          )}
+          failed={servingStatus.snapshot?.failed_unloads?.find(
+            (candidate) => candidate.model_id === row.model_id && candidate.profile_id === row.profile_id
+          )}
+          nameOf={nameOfModel}
+          profiles={runtimeProfiles.profiles}
+          servedModels={servingStatus.servedModels}
+          observation={servingStatus.controlObservation}
+          onSettled={refreshServing}
+        />
+      );
+    },
+    [modelNames, nameOfModel, refreshServing, runtimeProfiles.profiles, servingStatus.controlObservation, servingStatus.snapshot, servingStatus.servedModels]
   );
 
   const navigate = useCallback((next: CalmView) => {
@@ -341,11 +356,9 @@ export default function InferencePluginsApp() {
     onOpenLog: () => void handleOpenLog(appId),
   });
   const legacyProcess =
-    engine?.appId === 'ollama'
-      ? legacy('ollama', runningState.ollamaRunning, ollama.isStarting || ollama.isStopping)
-      : engine?.appId === 'torch'
-        ? legacy('torch', runningState.torchRunning, torch.isStarting || torch.isStopping)
-        : null;
+    engine?.appId === 'torch'
+      ? legacy('torch', runningState.torchRunning, torch.isStarting || torch.isStopping)
+      : null;
 
   return (
     <div className="calm app calm-ground">
@@ -379,18 +392,21 @@ export default function InferencePluginsApp() {
         onClose={closeWindow}
       />
       <div className="notices">
+        <OpenedVolumeBanner />
         <StatusNoticesBanner notices={status?.notices ?? []} />
+        <LocalOllamaNotice onShowDetails={() => setView({ kind: 'maintenance' })} />
       </div>
       <Rail
         view={view}
         engines={engines}
         showEngines={true}
-        showSharing={true}
+        showServing={true}
         ramTotalBytes={systemResources?.ram.total ?? null}
         vramTotalBytes={systemResources?.gpu.memory_total ?? null}
         onNavigate={navigate}
       />
       <main className="main">
+        {linkError && <p role="alert" className="note">{linkError}</p>}
         {view.kind === 'engine' && engine ? (
           <EnginePage
             key={engine.provider}
@@ -411,6 +427,14 @@ export default function InferencePluginsApp() {
           />
         ) : view.kind === 'sharing' ? (
           <SharingPage libraryModels={libraryModels} theme={theme.resolved} />
+        ) : view.kind === 'cloud' ? (
+          <CloudPage theme={theme.resolved} />
+        ) : view.kind === 'access' ? (
+          <AccessPage libraryModels={libraryModels} onCopy={copy} onShowSharing={() => setView({ kind: 'sharing' })} />
+        ) : view.kind === 'requests' ? (
+          <RequestsPage libraryModels={libraryModels} unloads={servingStatus.snapshot?.unloads} failedUnloads={servingStatus.snapshot?.failed_unloads} />
+        ) : view.kind === 'usage' ? (
+          <UsagePage libraryModels={libraryModels} engineNames={engineNames} />
         ) : view.kind === 'engine' ? (
           <div className="view">
             <p className="note">This engine is not registered by the backend.</p>
@@ -458,6 +482,7 @@ export default function InferencePluginsApp() {
             engines={engines}
             initialProvider={runTarget.provider}
             initialProfileId={runTarget.profileId ?? null}
+            nameOf={nameOfModel}
             onClose={() => setRunTarget(null)}
             onOpenEngine={(provider) => {
               setRunTarget(null);

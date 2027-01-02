@@ -451,6 +451,23 @@
 .calm .try-code { font-size: 11.5px; opacity: 0.8; }
 .calm .try-save { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
 
+/* The mask of an image to edit: marks painted over the image itself. */
+.calm .mask { margin: 12px 0 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 8px; }
+.calm .mask legend { padding: 0; margin-bottom: 4px; font-size: 13px; color: var(--text-2); }
+.calm .mask .note { margin: 0; }
+.calm .mask-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.calm .mask-tools .seg-option { flex-direction: row; gap: 6px; padding: 7px 12px; }
+.calm .mask-size { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; font-size: 13px; color: var(--text-2); }
+.calm .mask-size .note { display: inline-block; min-width: 52px; font-variant-numeric: tabular-nums; }
+.calm .mask-size input[type=range] { width: 100%; margin: 0; height: 32px; accent-color: var(--hue, var(--text)); }
+.calm .mask-stage { position: relative; overflow: hidden; border-radius: 8px; line-height: 0; }
+.calm .mask-stage img { width: 100%; }
+.calm .mask-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.55; cursor: crosshair; touch-action: none; }
+.calm .mask-stage:has(canvas:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* The key help shows while the image has keyboard focus; it always describes it. */
+.calm .mask:not(:has(canvas:focus-visible)) .mask-keys { display: none; }
+.calm .mask-cursor { position: absolute; aspect-ratio: 1; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.7), inset 0 0 0 1px rgb(0 0 0 / 0.7); transform: translate(-50%, -50%); pointer-events: none; }
+
 /* Engine page */
 .calm .p-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
 .calm .p-head .engine { width: 56px; height: 56px; }
@@ -473,8 +490,8 @@
 .calm .list { border-top: 1px solid var(--rule-soft); list-style: none; margin: 0; padding: 0; }
 .calm .li { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; min-height: 48px; padding: 4px 8px 4px 10px; border-bottom: 1px solid var(--rule-soft); }
 .calm .li:hover { background: var(--shelf); }
-.calm .li .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 12px; align-items: center; white-space: nowrap; }
-.calm .li .meta span { display: inline-flex; align-items: center; gap: 4px; }
+.calm .li .meta, .calm .dr-foot .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 12px; align-items: center; white-space: nowrap; }
+.calm .li .meta span, .calm .dr-foot .meta span { display: inline-flex; align-items: center; gap: 4px; }
 .calm .empty { max-width: 460px; margin: 9vh auto 0; text-align: center; }
 .calm .empty .engine { margin: 0 auto 16px; width: 72px; height: 72px; }
 .calm .empty .engine img, .calm .empty .engine .engine-mark, .calm .empty .engine .mono-glyph { width: 52px; height: 52px; }
@@ -498,6 +515,8 @@
 .calm .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .calm .chips li { padding: 3px 10px; border-radius: 999px; background: var(--shelf); color: var(--text-2); font-size: 12.5px; }
 .calm .notice-points { list-style: disc; margin: 10px 0 0; padding-left: 20px; display: grid; gap: 4px; color: var(--text-2); font-size: 13px; }
+.calm form > .blockers { margin-bottom: 8px; }
+.calm form > .blockers + .note, .calm form > .note:first-child { margin-bottom: 12px; }
 .calm .steps { list-style: decimal; margin: 0 0 12px; padding-left: 22px; display: grid; gap: 3px; color: var(--text-2); font-size: 13px; }
 .calm .steps li::marker { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .calm .enrol-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
@@ -506,6 +525,7 @@
 .calm .confirm { display: grid; justify-items: start; gap: 6px; padding: 14px 16px; border-radius: 12px; background: var(--ink); border: 1px solid var(--rule-soft); }
 .calm .confirm-code { font-size: 30px; letter-spacing: 0.14em; line-height: 1.2; color: var(--text); }
 .calm .confirm-actions { display: flex; gap: 8px; margin-top: 4px; }
+.calm .enrol-read { margin-top: 8px; }
 .calm .enrolled-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 32px; }
 .calm .enrolled-row .btn { margin-left: auto; }
 .calm .message .msg-actions { display: flex; gap: 8px; margin-left: auto; flex: none; }
@@ -518,9 +538,109 @@
 .calm .group-h { margin: 16px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-3); }
 .calm .field-value { justify-self: end; color: var(--text); font-variant-numeric: tabular-nums; }
 /* A connector's update builds in its version cell: the bar takes its own line. */
-.calm .fact dd .mono.commit { flex: none; }
-.calm .fact dd:has(> .prog) { flex-wrap: wrap; }
+.calm .fact dd:has(> .prog), .calm .fact dd:has(> .fact-actions) { flex-wrap: wrap; }
+.calm .fact dd:has(> .fact-actions) > .mono { max-width: calc(100% - 30px); white-space: normal; overflow-wrap: anywhere; }
+.calm .fact-actions { display: flex; flex-wrap: wrap; gap: 2px; margin-left: -6px; }
+.calm .fact-actions:empty { display: none; }
+.calm .btn.slim { height: 24px; padding: 0 6px; }
+/* An unload that waits, in any row: what for, and the way not to wait. */
+.calm .meta.unload, .calm .unload { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 10px; color: var(--text-2); font-size: 12.5px; white-space: normal; }
+.calm .fact-actions .btn.slim { color: var(--hue); }
 .calm .fact dd > .prog { flex: 1 0 100%; min-width: 0; }
+
+/* Cloud models: a provider's page and its catalog. */
+.calm .sec-h .search.end { flex: 0 1 260px; height: 32px; margin-left: auto; }
+.calm .cloud-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.calm .cloud-choice { display: flex; align-items: center; gap: 8px; }
+.calm .cloud-choice.end { margin-left: auto; }
+.calm .cloud-choice .lbl { white-space: nowrap; }
+.calm .cloud-count { margin: 8px 0 4px; }
+.calm .cloud-model > summary {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto auto auto; align-items: center; gap: 12px;
+  min-height: 52px; padding: 6px 8px; border-bottom: 1px solid var(--rule-soft); cursor: pointer; list-style: none;
+}
+.calm .cloud-model > summary::-webkit-details-marker { display: none; }
+.calm .cloud-model > summary:hover { background: var(--shelf); }
+.calm .cloud-model .chev { display: flex; color: var(--text-3); transition: transform 0.15s; }
+.calm .cloud-model[open] > summary .chev { transform: rotate(90deg); }
+.calm .cloud-model .name { grid-column: 2; }
+.calm .cloud-price { grid-column: 4; text-align: right; font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.calm .cloud-price small { display: block; color: var(--text-3); font-size: 11.5px; }
+.calm .warn-text { color: var(--warn); font-size: 12.5px; }
+.calm .remote-badge {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 11px;
+  background: color-mix(in srgb, var(--hue) 12%, transparent); color: var(--text-2); font-size: 12px; white-space: nowrap;
+}
+.calm .cloud-model .remote-badge { grid-column: 5; }
+.calm .cloud-details { display: grid; gap: 8px; padding: 10px 8px 16px 38px; border-bottom: 1px solid var(--rule-soft); font-size: 13px; color: var(--text-2); }
+.calm .cloud-details p { margin: 0; }
+.calm .cloud-details-provider { display: grid; gap: 8px; }
+.calm .cloud-details form > p { flex-basis: 100%; }
+.calm .cloud-result { margin: 0; }
+.calm .cloud-result:not(:empty) { margin-top: 8px; }
+.calm .cloud-details ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font-variant-numeric: tabular-nums; }
+.calm .cloud-own { display: grid; gap: 4px; flex: 0 1 230px; }
+.calm .cloud-own:has(select) { flex-basis: 260px; }
+.calm .field .enrol-row { flex-wrap: nowrap; align-items: center; }
+.calm .field:has(.enrol-row) { grid-template-columns: 1fr minmax(150px, 320px); }
+
+/* Access: one row per principal, its grants as chips under its name. */
+.calm .access-row { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 12px 8px 12px 10px; border-bottom: 1px solid var(--rule-soft); }
+.calm .access-row > svg { margin-top: 3px; color: var(--text-3); }
+.calm .access-main { display: grid; gap: 8px; min-width: 0; }
+.calm .chips .grant { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.calm .chips .grant button { flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin: -4px -7px -4px 0; border-radius: 50%; color: var(--text-3); }
+.calm .chips .grant button:hover:not(:disabled) { color: var(--text); background: var(--shelf-3); }
+.calm .chips .none { padding: 3px 0; background: none; color: var(--text-3); }
+.calm .access-form { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.calm .access-form label:not(.chip) { display: grid; gap: 4px; flex: 0 1 220px; }
+.calm .access-form .filters { flex: 1 0 100%; margin: 4px 0; }
+.calm .access-form > .warn-text { flex: 1 0 100%; margin: 0; }
+.calm .copyline.access-value { width: 100%; height: auto; min-height: 36px; margin-top: 4px; }
+.calm .copyline.access-value .mono.access-command { white-space: pre-wrap; padding: 8px 0; }
+.calm .copyline.access-value .mono { white-space: normal; overflow-wrap: anywhere; user-select: all; }
+
+/* Cloud models shared through a connector. */
+.calm .cloud-notice { margin-top: 8px; }
+.calm .cloud-notice .notice-points { margin-top: 0; }
+.calm .cloud-notice-links { display: flex; flex-wrap: wrap; gap: 14px; margin: 12px 0; font-size: 12.5px; }
+.calm .cloud-share-search { max-width: 260px; height: 32px; margin: 10px 0; }
+.calm .li.cloud-share { grid-template-columns: minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: auto; }
+.calm .li.cloud-share .n2 { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .calm .li.cloud-share { grid-auto-flow: row; justify-items: start; } }
+
+/* Budgets: what is left of each, in the pages that spend. */
+.calm .budgets { display: grid; justify-items: start; gap: 10px; }
+.calm .budgets > .list, .calm .budgets > .message, .calm .budgets .access-form { width: 100%; }
+.calm .budgets > .note, .calm .budgets .access-form { margin: 0; }
+.calm .budget { display: grid; gap: 8px; padding: 10px 8px; border-bottom: 1px solid var(--rule-soft); }
+.calm .budgets:focus { outline: none; }
+.calm .budget-row { display: grid; grid-template-columns: minmax(120px, 240px) minmax(120px, 1fr) auto auto; gap: 14px; align-items: center; }
+.calm .budget-row .name > * { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .calm .budget-row { grid-template-columns: minmax(0, 1fr) auto; } .calm .budget-use { grid-column: 1 / -1; grid-row: 2; } .calm .budget-row .actions { grid-column: 1 / -1; } }
+@media (max-width: 480px) { .calm .budget-row { grid-template-columns: minmax(0, 1fr); } }
+.calm .budget-use { display: grid; gap: 4px; min-width: 0; }
+.calm .budget-use .bar { height: 8px; --hue: var(--text-2); }
+.calm .budget-use .bar.over { --hue: var(--error); }
+.calm .budget-use .note, .calm .budget-use .warn-text { font-size: 12px; }
+.calm .budget-left { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.calm .access-form .budget-amount, .calm .access-form .budget-unit { flex-basis: 130px; }
+
+/* Usage: figures in a table, one row per group. */
+.calm .usage-choices { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 14px; }
+.calm .usage-choices .filters { margin: 0; }
+.calm .usage-by { display: flex; align-items: center; gap: 8px; }
+.calm .usage-scroll { overflow-x: auto; }
+.calm .usage-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.calm .usage-table th, .calm .usage-table td { padding: 9px 10px; border-bottom: 1px solid var(--rule-soft); text-align: right; color: var(--text-2); }
+.calm .usage-table thead th { color: var(--text-3); font-weight: 400; font-size: 12.5px; white-space: nowrap; }
+.calm .usage-table th:first-child { text-align: left; }
+.calm .usage-table tbody th { min-width: 150px; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.calm .usage-table td:not(.outcomes) { white-space: nowrap; }
+.calm .usage-table .outcomes small { display: block; color: var(--text-3); font-size: 12px; }
+.calm .usage-table td small { display: block; color: var(--text-3); font-size: 12px; }
+.calm .usage-cost { list-style: none; margin: -12px 0 20px; padding: 0; display: grid; gap: 3px; color: var(--text-2); font-size: 13px; }
+.calm .usage-budgets, .calm .usage-records { margin-top: 32px; }
 
 /* Find models: one result row per Hugging Face model. It shares the Library
    row's kind, name, status, progress and action styles; its own grid keeps
@@ -617,7 +737,7 @@
   .calm .row .fmt, .calm .row .quant { display: none; }
 }
 @media (max-width: 720px) {
-  .calm.app { grid-template-columns: 1fr; grid-template-rows: 46px auto auto minmax(0, 1fr) auto; grid-template-areas: "title" "notice" "rail" "main" "band"; }
+  .calm.app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 46px auto auto minmax(0, 1fr) auto; grid-template-areas: "title" "notice" "rail" "main" "band"; }
   /* `safe`: when the row is wider than the window, its first places stay reachable. */
   .calm .rail { flex-direction: row; align-items: center; justify-content: safe center; padding: 6px 16px; border-right: 0; border-bottom: 1px solid var(--rule-soft); overflow: auto hidden; }
   .calm .rail-btn[aria-current="page"]::before { left: 12px; right: 12px; top: auto; bottom: -6px; width: auto; height: 3px; }
@@ -635,6 +755,32 @@
   .calm .result .status:has(.prog) { grid-column: 1 / -1; grid-row: 2; width: auto; }
   .calm .result .kind { display: none; }
   .calm .result .row-extra { grid-column: 1 / -1; }
-  .calm .band { grid-template-columns: 1fr; gap: 8px; padding: 10px 16px; }
+  .calm .band { grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 16px; }
   .calm .gpu-load { display: none; }
 }
+
+/* Parts: connecting the files a model is loaded from. Also shown in the
+   model details dialog, which is outside the shell. */
+.calm.parts { margin-top: 8px; background: none; font-size: 13px; }
+.calm .parts-form { margin-top: 14px; }
+.calm .parts-form + .parts-form { padding-top: 14px; border-top: 1px solid var(--rule-soft); }
+.calm .parts-form h3 { font-weight: 600; font-size: 14px; }
+.calm .parts-state { display: flex; gap: 8px; margin: 6px 0 0; color: var(--text-2); }
+.calm .parts-state svg { margin-top: 2px; }
+.calm .parts-state.ready svg { color: var(--ok); }
+.calm .parts-state.incomplete svg,
+.calm .parts-state.unknown svg { color: var(--warn); }
+.calm .parts-state.invalid svg { color: var(--error); }
+.calm .part { margin-top: 14px; min-width: 0; }
+.calm .part-name { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 5px; color: var(--text); font-weight: 500; }
+.calm .part-name small { color: var(--text-3); font-size: 12px; font-weight: 400; }
+.calm .part select.input { width: 100%; text-overflow: ellipsis; }
+.calm .part-detail { color: var(--text-3); font-size: 12.5px; overflow-wrap: anywhere; }
+.calm .part-detail p { display: flex; gap: 6px; margin: 5px 0 0; }
+.calm .part-detail svg { margin-top: 3px; }
+.calm .part-detail svg.ok { color: var(--ok); }
+.calm .part-detail.warn,
+.calm .part-detail .warn { color: var(--warn); }
+.calm .parts-actions { display: flex; gap: 10px; margin-top: 18px; }
+.calm .parts-line { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 9px 11px; border-radius: 10px; background: var(--ink); font-size: 13px; color: var(--text-2); }
+.calm .parts-line span { flex: 1; min-width: 0; }

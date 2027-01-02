@@ -74,6 +74,7 @@ def backend_environment(root: Path) -> dict[str, str]:
     env["TMPDIR"] = str(root / "tmp")
     env["TMP"] = str(root / "tmp")
     env["TEMP"] = str(root / "tmp")
+    env["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
     # The backend reads saved tokens from the OS keychain at startup: never the
     # caller's Secret Service (ADR 0016).
     if sys.platform.startswith("linux"):
@@ -2384,7 +2385,7 @@ def exercise(base: str, root: Path, state: dict) -> dict:
     state["gpu_probe"] = gpu_probe_evidence(probe)
     state["device_modes"] = check_preset_device_modes(base, root, capabilities)
     # Every install carries the text stack, compressed-tensors included; each
-    # image component imports or names why the install left it out.
+    # component imports or names why the install left it out.
     # The text modality's import probe covers compressed_tensors; the lock
     # records the package itself.
     locked = json.loads(
@@ -2396,14 +2397,17 @@ def exercise(base: str, root: Path, state: dict) -> dict:
         "text modality with compressed-tensors",
         {"text_modality": capabilities.get("text_modality")},
     )
-    components = {name: capabilities.get(name, {}) for name in ("sdnq_backend", "video_io")}
+    components = {
+        name: capabilities.get(name, {})
+        for name in ("sdnq_backend", "video_io", "torchaudio_backend", "mistral_backend")
+    }
     require(
         all(
             entry.get("status") in {"passed", "inconclusive"}
             or (entry.get("status") == "unavailable" and entry.get("reason"))
             for entry in components.values()
         ),
-        "image components import or name why they were left out",
+        "modality components import or name why they were left out",
         components,
     )
     state["components"] = {name: entry.get("status") for name, entry in components.items()}

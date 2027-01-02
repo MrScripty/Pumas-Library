@@ -97,7 +97,7 @@ class BuildCandidateTests(unittest.TestCase):
                 else self.reported_root
             )
         elif command == ["rustc", "-Vv"]:
-            stdout = "rustc 1.92.0 (ded5c06cf 2025-12-08)\nhost: x86_64-unknown-linux-gnu\n"
+            stdout = "rustc 1.99.1 (58cf8f9c3 2026-10-13)\nhost: x86_64-unknown-linux-gnu\n"
         elif command == [str(self.inputs["pumas-rpc"]), "--build-info"]:
             info = copy.deepcopy(self.contract["expected"]["build_info"])
             if self.changed_info:

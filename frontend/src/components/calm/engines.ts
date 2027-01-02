@@ -109,7 +109,7 @@ export interface ProjectEnginesInput {
   statuses: readonly RuntimeProfileStatus[];
   servedModels: readonly ServedModelStatus[];
   installedVersionsByAppId: Readonly<Record<string, readonly string[]>>;
-  /** Lifecycle of engines the shell starts itself (Ollama, Torch), keyed by app id. */
+  /** Lifecycle of engines the shell starts itself (Torch), keyed by app id. */
   legacyIconStates: Readonly<Record<string, AppIconState>>;
   /** The theme the shell draws, which picks a plugin's dark engine image. */
   theme: ResolvedTheme;

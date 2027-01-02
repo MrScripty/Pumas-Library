@@ -11,6 +11,7 @@ use pumas_app_manager::torch_client::{
     TORCH_SPEECH_GENERATION_CAPABILITY, TORCH_SPEECH_SYNTHESIS_MODEL_TYPE,
     TORCH_VIDEO_GENERATION_CAPABILITY,
 };
+use pumas_app_manager::TorchIdentityFailure;
 use pumas_library::models::{
     AssetValidationState, ModelServeErrorCode, RuntimeDeviceMode, RuntimeProfileId,
     RuntimeProviderId, ServeModelRequest, ServeModelResponse, ServedModelLoadState,
@@ -19,6 +20,10 @@ use pumas_library::models::{
 use pumas_library::runtime_profiles::OwnedRuntimeProfileObservation;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long the sidecar waits for its device in one go.
+const UNLOAD_WAIT: Duration = Duration::from_secs(20);
 
 pub(super) async fn serve_torch_model(
     state: &AppState,
@@ -873,16 +878,16 @@ async fn start_torch_runtime(
                 }
             };
             if let Err(error) = manager.verify_torch_identity(&tag).await {
-                tracing::warn!(%error, %tag, "Selected Torch runtime identity check failed");
-                return non_critical_failure_response(
-                    state,
-                    fail(
-                        ModelServeErrorCode::MissingRuntime,
-                        super::versions::TORCH_IDENTITY_REPAIR,
-                    ),
-                )
-                .await
-                .map(Err);
+                tracing::warn!(?error, %tag, "Selected Torch runtime identity check failed");
+                let code = match &error {
+                    TorchIdentityFailure::Damaged { .. } => ModelServeErrorCode::MissingRuntime,
+                    TorchIdentityFailure::TookTooLong { .. } => {
+                        ModelServeErrorCode::ProviderLoadFailed
+                    }
+                };
+                return non_critical_failure_response(state, fail(code, &error.to_string()))
+                    .await
+                    .map(Err);
             }
             let receipt = state
                 .api
@@ -1049,12 +1054,15 @@ async fn publish_torch_slot(
     })?)
 }
 
+/// `waits`: the sidecar may take a while to finish what its device computes, for
+/// whichever model. Otherwise it refuses at once.
 pub(super) async fn unserve_torch_model(
     state: &AppState,
+    waits: bool,
     request: UnserveModelRequest,
     profile_id: RuntimeProfileId,
     model_alias: String,
-) -> pumas_library::Result<Value> {
+) -> pumas_library::Result<super::serving::Unserved> {
     let endpoint = state
         .api
         .resolve_model_runtime_profile_endpoint_for_operation(
@@ -1071,14 +1079,22 @@ pub(super) async fn unserve_torch_model(
         .iter()
         .filter(|slot| slot.model_name == request.model_id)
     {
-        if let Err(error) = client.unload_model(&slot.slot_id).await {
-            tracing::warn!(%error, "Torch unload failed");
-            return Ok(serde_json::to_value(UnserveModelResponse {
-                success: true,
-                error: Some("Image runtime is busy or unavailable".into()),
-                unloaded: false,
-                snapshot: Some(current_serving_snapshot(state).await?),
-            })?);
+        let wait = if waits { UNLOAD_WAIT } else { Duration::ZERO };
+        let unloaded = client.unload_model_when_idle(&slot.slot_id, wait).await;
+        if !matches!(unloaded, Ok(true)) {
+            if let Err(error) = &unloaded {
+                tracing::warn!(%error, "Torch unload failed");
+            }
+            return Ok(super::serving::Unserved {
+                told: serde_json::to_value(UnserveModelResponse {
+                    success: true,
+                    error: Some("the Torch runtime is busy or did not unload the model".into()),
+                    unloaded: false,
+                    force_also_stops: Vec::new(),
+                    snapshot: Some(current_serving_snapshot(state).await?),
+                })?,
+                busy: unloaded.is_ok(),
+            });
         }
     }
     let mut snapshot = state
@@ -1095,8 +1111,10 @@ pub(super) async fn unserve_torch_model(
         success: true,
         error: None,
         unloaded: true,
+        force_also_stops: Vec::new(),
         snapshot: Some(snapshot),
-    })?)
+    })?
+    .into())
 }
 
 #[cfg(test)]
@@ -1229,6 +1247,37 @@ mod tests {
             "{reason}"
         );
         assert!(reason.contains("device is busy"), "{reason}");
+    }
+
+    /// The owner's unload lets the sidecar wait for its device; the scheduler's,
+    /// which has others to look after, does not.
+    #[tokio::test]
+    async fn an_unload_says_how_long_the_device_may_take() {
+        for (wait, sent) in [(UNLOAD_WAIT, true), (Duration::ZERO, false)] {
+            let (endpoint, requests) = spawn_slot_stub(FAILED_SLOT, UNLOADED).await;
+            let client = TorchClient::new(Some(&endpoint));
+            let unloaded = client.unload_model_when_idle("failed", wait).await;
+            assert!(matches!(unloaded, Ok(true)), "{unloaded:?}");
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests[0].contains(r#""wait_seconds":20"#), sent);
+        }
+    }
+
+    /// The scheduler tries an unload again when the device is only at work.
+    #[tokio::test]
+    async fn an_unload_tells_a_busy_device_from_a_failure() {
+        for (status, code, busy) in [
+            (409, "runtime_busy", true),
+            (409, "slot_loading", false),
+            (500, "internal_error", false),
+        ] {
+            let refusal = format!(r#"{{"detail":{{"code":"{code}","message":"no"}}}}"#);
+            let (endpoint, _) = spawn_slot_stub(FAILED_SLOT, (status, refusal.leak())).await;
+            let client = TorchClient::new(Some(&endpoint));
+            let unloaded = client.unload_model_unless_busy("failed").await;
+            assert_eq!(matches!(unloaded, Ok(false)), busy, "{code}: {unloaded:?}");
+            assert_eq!(unloaded.is_err(), !busy, "{code}");
+        }
     }
 
     #[tokio::test]

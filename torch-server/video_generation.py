@@ -55,9 +55,10 @@ from diffusers_package import (  # noqa: F401 - re-exported for the video adapte
     prepare_declared_quantization,
     read_pipeline_index,
     require_safetensors_components,
+    unshared_components,
     validate_pipeline_index,
 )
-from diffusion import GenerationCancelled, finish_device_work
+from diffusion import GenerationCancelled, SharedOffload, finish_device_work
 from validation import ModelLoadRefusal
 
 logger = logging.getLogger(__name__)
@@ -187,10 +188,6 @@ def find_image_sibling(pipeline_class: type) -> type | None:
     return None
 
 
-def _is_scalar(value: Any) -> bool:
-    return value is None or isinstance(value, (bool, int, float, str))
-
-
 def build_image_sibling(sibling_class: type, pipeline: Any) -> Any | None:
     """Build the sibling from the loaded pipeline's components, sharing every module.
 
@@ -210,16 +207,12 @@ def build_image_sibling(sibling_class: type, pipeline: Any) -> Any | None:
             exc_info=True,
         )
         return None
-    unshared = [
-        name
-        for name, value in loaded.items()
-        if not _is_scalar(value) and getattr(sibling, name, None) is not value
-    ]
+    unshared = unshared_components(loaded, sibling)
     if unshared:
         logger.warning(
             "%s did not share components %s; image input stays unavailable",
             sibling_class.__name__,
-            ", ".join(sorted(unshared)),
+            ", ".join(unshared),
         )
         return None
     return sibling
@@ -604,9 +597,6 @@ class VideoPipelineAdapter:
     ``facts`` are the slot's reported facts: the declared pipeline's, with
     ``accepts_image`` true when either pipeline takes an image. A request with
     an image runs the image pipeline; a text-only request the declared one.
-    Model CPU offload hooks live on the shared modules, so the pipeline about
-    to run installs its own hooks first when the other one ran last; each
-    pipeline's ``maybe_free_model_hooks`` then re-arms its own after a call.
     """
 
     memory_policy = MEMORY_POLICY
@@ -632,8 +622,7 @@ class VideoPipelineAdapter:
                 self._image[1].sampling_parameters if self._image is not None else None
             ),
         )
-        # The pipeline whose offload hooks are installed on the shared modules.
-        self._offloaded = pipeline
+        self._offload = SharedOffload(device, armed=pipeline)
 
     def _variant(self, has_image: bool) -> tuple[Any, GenerationFacts]:
         if has_image and self._image is not None:
@@ -643,13 +632,6 @@ class VideoPipelineAdapter:
     def check(self, width, height, frames, fps, has_image, steps=None, guidance=None):
         facts = self._variant(has_image)[1]
         return check_request(facts, width, height, frames, fps, has_image, steps, guidance)
-
-    def _arm_offload(self, pipeline: Any) -> None:
-        if getattr(self.device, "type", None) == "cpu":
-            return
-        if self._offloaded is not pipeline:
-            pipeline.enable_model_cpu_offload(device=self.device)
-            self._offloaded = pipeline
 
     def generate(
         self,
@@ -701,7 +683,7 @@ class VideoPipelineAdapter:
             arguments[SAMPLING_OPTIONS["steps"]] = steps
         if guidance is not None:
             arguments[SAMPLING_OPTIONS["guidance"]] = guidance
-        self._arm_offload(pipeline)
+        self._offload.arm(pipeline)
         failure = None
         try:
             with torch.inference_mode():

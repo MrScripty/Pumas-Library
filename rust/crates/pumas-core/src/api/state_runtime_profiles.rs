@@ -51,10 +51,10 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         .managed_profile_launch_spec(profile_id.clone())
         .await?;
 
-    primary
-        .runtime_profile_service
-        .process_owner
-        .ensure_inactive(&profile_id)?;
+    // An engine that ended by itself is out of the way; no stop is needed.
+    let owner = &primary.runtime_profile_service.process_owner;
+    owner.settle_ended(&profile_id).await?;
+    owner.ensure_inactive(&profile_id)?;
     let (spec, mut model_path) = prepare_runtime_profile_launch_spec(
         primary,
         spec,
@@ -188,9 +188,6 @@ fn runtime_profile_binary_launch_config(
                 crate::runtime_profiles::torch_sidecar_entry(launcher_root),
             )
         }
-        RuntimeProfileLaunchStrategy::BinaryProcess(
-            RuntimeProfileBinaryLaunchKind::OllamaServe,
-        ) => BinaryLaunchConfig::ollama(tag, version_dir),
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::LlamaCppRouter,
         ) => BinaryLaunchConfig::llama_cpp_router(
@@ -446,9 +443,9 @@ async fn prepare_runtime_profile_launch_spec(
                 .and_then(|metadata| metadata.components.map(|components| *components))
                 .ok_or_else(|| PumasError::InvalidParams {
                     message: format!(
-                        "{model_id} declares no components: record which file fills each \
-                         stable-diffusion.cpp slot (diffusion model, text encoder, VAE) with \
-                         set_model_components before serving it"
+                        "stable-diffusion.cpp loads {model_id} from several files, and none are \
+                         connected yet (it declares no components). Connect them under Parts in \
+                         the model's details, or with set_model_components."
                     ),
                 })?;
             if components.runtime != crate::sd_cpp_distribution::COMPONENTS_RUNTIME {
@@ -643,9 +640,7 @@ async fn prepare_runtime_profile_launch_spec(
                 .await?,
             );
         }
-        RuntimeProfileLaunchStrategy::BinaryProcess(
-            RuntimeProfileBinaryLaunchKind::OllamaServe | RuntimeProfileBinaryLaunchKind::OnnxHost,
-        )
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::OnnxHost)
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
         | RuntimeProfileLaunchStrategy::ExternalOnly => {}
     }

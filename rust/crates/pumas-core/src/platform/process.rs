@@ -395,6 +395,26 @@ pub(crate) fn terminate_owned_linux_group(
     }
 }
 
+/// End this process at once, as a lost process ends: no destructor runs and
+/// nothing is flushed. Unlike `abort`, the system does not report a crash.
+#[cfg(test)]
+#[allow(unsafe_code)]
+pub(crate) fn kill_this_process() -> ! {
+    #[cfg(unix)]
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::this(), nix::sys::signal::Signal::SIGKILL);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY: the pseudo handle of this process is always valid and is
+        // not closed; no memory is passed.
+        unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+    }
+    // Nothing goes on should the end take a moment.
+    loop {
+        std::thread::park();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

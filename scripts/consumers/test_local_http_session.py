@@ -206,6 +206,7 @@ class NativeConsumerTests(unittest.IsolatedAsyncioTestCase):
         # the caller's tokens or Secret Service (ADR 0016).
         for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "PUMAS_GITHUB_TOKEN"):
             self.environment.pop(name, None)
+        self.environment["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
         if sys.platform.startswith("linux"):
             self.environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
         self.external = []

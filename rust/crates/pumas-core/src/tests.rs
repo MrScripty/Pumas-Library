@@ -172,7 +172,11 @@ async fn builder_requires_download_restore_grant_but_no_client_reads_do_not() {
         .with_process_manager(false)
         .build()
         .await;
-    assert!(matches!(busy, Err(PumasError::DownloadRootBusy)));
+    assert!(
+        matches!(busy, Err(PumasError::DownloadRootBusy)),
+        "{:?}",
+        busy.err()
+    );
     assert_eq!(std::fs::read(&store_path).ok(), store_before);
 
     drop(grant);
@@ -650,6 +654,7 @@ async fn acquisition_integration_startup_retains_separate_pending_custody() {
         huggingface_evidence: None,
         error: None,
         notices: Vec::new(),
+        volume: None,
     };
     let mut client = HuggingFaceClient::new(temp.path().join("fixture-cache")).unwrap();
     client
@@ -915,7 +920,7 @@ async fn test_api_paths() {
 
     assert!(api.launcher_data_dir().ends_with("launcher-data"));
     assert!(api.metadata_dir().ends_with("metadata"));
-    assert!(api.versions_dir(AppId::Ollama).ends_with("ollama-versions"));
+    assert!(api.versions_dir(AppId::Torch).ends_with("torch-versions"));
 }
 
 #[tokio::test]

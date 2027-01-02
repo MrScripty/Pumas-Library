@@ -22,6 +22,7 @@ mod stages;
 use super::{error, reject, stream, types::*};
 use crate::artifacts::{retention::Limit, ArtifactStore, PublishError};
 use crate::handlers::artifacts::store;
+use crate::handlers::engine_exit::EngineWatch;
 use crate::handlers::serving_trellis;
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
@@ -178,11 +179,12 @@ fn prepare(
             data_base64,
         } => (*encoding, data_base64.clone()),
         OperationInput::Prompt { parts }
-            if parts.len() == 1 && matches!(parts[0], ContentPart::Image { .. }) =>
+            if parts.len() == 1 && matches!(parts[0], ContentPart::Image { role: None, .. }) =>
         {
             let ContentPart::Image {
                 encoding,
                 data_base64,
+                role: None,
             } = &parts[0]
             else {
                 unreachable!("matched an image part above")
@@ -263,6 +265,7 @@ fn failure_status(rejection: &Rejection, admitted: bool) -> StatusCode {
 
 pub(super) async fn dispatch_mesh(
     state: Arc<AppState>,
+    caller: &crate::access::Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     request: OperationRequest,
     served: &ServedModelStatus,
@@ -319,7 +322,7 @@ pub(super) async fn dispatch_mesh(
                 .into(),
         );
     };
-    let store = store(&state);
+    let store = store(&state).made_by(caller);
     let (artifact_id, staging) = match store.stage().await {
         Ok(staged) => staged,
         Err(error) => {
@@ -365,6 +368,7 @@ pub(super) async fn dispatch_mesh(
         log,
         log_start,
         stopped,
+        engine: EngineWatch::new(&state, served),
         events,
     };
     // The task owns the generation, the admission and any restart after it.
@@ -499,6 +503,7 @@ struct Generation {
     log: Option<PathBuf>,
     log_start: u64,
     stopped: tokio::sync::watch::Receiver<bool>,
+    engine: EngineWatch,
     events: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
 }
 
@@ -555,6 +560,7 @@ impl Generation {
             }
             Err(Failure::Report(rejection, admitted)) => {
                 self.store.discard(&self.artifact_id).await;
+                let rejection = self.engine.explain(rejection).await;
                 let _ = self.events.send(StreamEvent::Failed {
                     request_id,
                     error: OperationError::new(rejection, admitted),
@@ -584,6 +590,8 @@ impl Generation {
                     "trellis.cpp did not restart; serve the model again"
                 ),
             }
+            // It was neither loaded nor gone until now.
+            self.state.request_scheduler.look_again();
         }
         drop(admission);
     }

@@ -400,7 +400,19 @@ pub struct LinkHealthResponse {
 #[serde(rename_all = "snake_case")]
 pub struct CleanBrokenLinksResponse {
     pub success: bool,
+    /// Links that are gone.
     pub cleaned: usize,
+    /// Links whose file could not be removed. They stay listed as broken.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<LinkLeftInPlace>,
+}
+
+/// A broken link that a cleanup could not remove, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct LinkLeftInPlace {
+    pub path: String,
+    pub reason: String,
 }
 
 /// Link information for a model.

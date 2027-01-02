@@ -32,7 +32,6 @@ pub async fn get_runtime_providers(state: &AppState) -> crate::contract::Runtime
             &state.provider_registry,
             &state.plugin_registry,
             |app_id| managers.contains_key(app_id),
-            pumas_library::serving::parallel_requests::inherited_ollama_slots(),
         );
         let managers: Vec<_> = managers
             .iter()
@@ -178,6 +177,14 @@ pub async fn launch_runtime_profile(
     params: &Value,
 ) -> pumas_library::Result<Value> {
     let command: LaunchRuntimeProfileParams = parse_params("launch_runtime_profile", params)?;
+    let _start = match &command.model_id {
+        Some(model_id) => {
+            let scheduler = &state.request_scheduler;
+            let start = scheduler.started_by_owner(model_id, &command.profile_id);
+            Some(start.await)
+        }
+        None => None,
+    };
     // Ordered with an automatic trellis.cpp restart of the same profile.
     let _lifecycle = state.trellis_runtimes.lifecycle(&command.profile_id).await;
     let snapshot = state.api.get_runtime_profiles_snapshot().await?;
@@ -193,6 +200,9 @@ pub async fn launch_runtime_profile(
         )));
     };
 
+    if profile.provider == RuntimeProviderId::Ollama {
+        return Err(pumas_library::local_ollama::refusal());
+    }
     let Some(behavior) = state.provider_registry.get(profile.provider) else {
         return Err(PumasError::InvalidParams {
             message: "runtime profile provider is not registered".to_string(),
@@ -380,7 +390,7 @@ pub async fn stop_runtime_profile(
     let command: StopRuntimeProfileParams = parse_params("stop_runtime_profile", params)?;
     // A stop that lands while a trellis.cpp restart runs waits for it and then
     // stops the restarted process, instead of being undone by the restart.
-    let _lifecycle = state.trellis_runtimes.lifecycle(&command.profile_id).await;
+    let _lifecycle = super::serving::unless_llama_cpp(state, &command.profile_id).await?;
     let success = state.api.stop_runtime_profile(command.profile_id).await?;
     Ok(serde_json::to_value(RuntimeProfileStopOutcome { success })?)
 }
@@ -472,7 +482,6 @@ mod tests {
             })
             .collect();
         let mut expected = vec![
-            ("ollama", "ollama"),
             ("llama_cpp", "llama-cpp"),
             ("onnx_runtime", "onnx-runtime"),
             ("torch", "torch"),
@@ -487,7 +496,7 @@ mod tests {
         assert!(providers
             .iter()
             .all(|provider| provider["version_managed"] == false));
-        let onnx = &providers[2];
+        let onnx = &providers[1];
         assert_eq!(
             onnx["device_modes"],
             serde_json::json!(["auto", "cpu", "gpu"])

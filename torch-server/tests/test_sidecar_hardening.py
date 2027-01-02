@@ -23,7 +23,10 @@ TORCH_SERVER_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TORCH_SERVER_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_validation_and_app import _install_optional_dependency_stubs  # noqa: E402
+from test_validation_and_app import (  # noqa: E402
+    _install_optional_dependency_stubs,
+    mounted_routes,
+)
 
 _install_optional_dependency_stubs()
 
@@ -145,7 +148,7 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         model = _ControlledModel()
         manager = _manager_with_text_model(model)
         request = _request(manager)
-        health = next(r.endpoint for r in serve.create_app().routes if r.path == "/health")
+        health = next(r.endpoint for r in mounted_routes(serve.create_app()) if r.path == "/health")
 
         task = asyncio.create_task(openai_api.completions(_completion(), request))
         try:
@@ -165,6 +168,50 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
             model.release.set()
         response = await task
         self.assertEqual(response.choices[0].text, "ok")
+        self.assertFalse(manager._get_device_lock("cpu").locked())
+
+    async def test_unload_waits_for_the_device_and_takes_no_new_work_meanwhile(self):
+        model = _ControlledModel()
+        manager = _manager_with_text_model(model)
+        other = _manager_with_text_model(_ControlledModel()).slots["text"]
+        for slot in (manager.slots["text"], other):
+            slot._loaded.device = types.SimpleNamespace(type="cpu")
+        other.slot_id = other.model_name = "other"
+        manager.slots["other"] = other
+        request = _request(manager)
+        task = asyncio.create_task(openai_api.completions(_completion(), request))
+        self.assertTrue(
+            await asyncio.get_running_loop().run_in_executor(None, model.started.wait, 3)
+        )
+
+        # Its time is over before the device is idle: the model is there as before.
+        with self.assertRaisesRegex(SlotConflict, "busy"):
+            await manager.unload("other", 0.05)
+        self.assertEqual(other.state, SlotState.READY)
+
+        unloads = [asyncio.create_task(manager.unload(slot, 5)) for slot in ("text", "other")]
+        await asyncio.sleep(0.05)
+        self.assertFalse(any(unload.done() for unload in unloads))
+        # Both still hold their models.
+        with self.assertRaises(SlotConflict) as full:
+            await manager.set_max_loaded_models(1)
+        self.assertEqual(full.exception.code, "slot_limit_conflict")
+        with self.assertRaises(HTTPException) as gone:
+            await openai_api.completions(_completion(), request)
+        self.assertEqual(gone.exception.status_code, 404)
+        with self.assertRaisesRegex(SlotConflict, "busy"):
+            await manager.unload("other", 5)
+
+        # One that gives up leaves the model usable and the device free.
+        unloads.pop().cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        self.assertEqual(other.state, SlotState.READY)
+
+        model.release.set()
+        self.assertEqual((await task).choices[0].text, "ok")
+        await asyncio.wait_for(unloads.pop(), 3)
+        self.assertEqual(list(manager.slots), ["other"])
         self.assertFalse(manager._get_device_lock("cpu").locked())
 
     async def test_disconnect_stops_decoding_and_holds_lease_until_worker_returns(self):

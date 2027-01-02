@@ -111,6 +111,8 @@ class LoadModelRequest(BaseModel):
 class UnloadModelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     slot_id: str = Field(min_length=1, max_length=64)
+    # How long the unload may wait for work on the slot's device to end.
+    wait_seconds: float = Field(default=0, ge=0, le=60)
 
 
 class ConfigureRequest(BaseModel):
@@ -223,7 +225,7 @@ async def unload_model(req: UnloadModelRequest, request: Request):
     manager = request.app.state.model_manager
 
     try:
-        await manager.unload(req.slot_id)
+        await manager.unload(req.slot_id, req.wait_seconds)
         return {"success": True}
     except KeyError:
         raise failure(404, "slot_not_found", f"Slot not found: {req.slot_id}") from None

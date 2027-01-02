@@ -9,7 +9,7 @@
 //!    checks on, and the checkout is verified to be that commit.
 //! 3. The host's Go is detected and checked against the fetched `go.mod`'s
 //!    `go` line. Go is never installed: a missing or older Go is refused
-//!    with that reason.
+//!    with the version the source needs.
 //! 4. The package is built with the host's own toolchain only
 //!    (`GOTOOLCHAIN=local`), the declared module proxy only (no `direct`),
 //!    `go.sum` as the only checksum source (`GOSUMDB=off`), no cgo, and
@@ -17,15 +17,16 @@
 //!    from the user's Go setup applies.
 //! 5. The executable is copied into `<install root>/<commit>/` with a
 //!    receipt that records the source as development: repository, ref,
-//!    commit, Go version and the executable's SHA-256.
+//!    commit, Go version and the executable's version and SHA-256.
 //!
 //! Every process gets an argument vector and a cleared environment; no
 //! value reaches a shell. Git reaches only `https://github.com`, and Go only
 //! the declared proxy.
 
-use pumas_library::plugins::manifest::{ReleaseSource, ReleaseSourceKind, SumDb};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+pub use crate::executable_installs::{installed, previous, restore_previous, SourceBuildReceipt};
+use crate::executable_installs::{is_commit, publish, NewInstall};
+use pumas_library::plugins::manifest::{Release, ReleaseSource, ReleaseSourceKind, SumDb};
+use serde::Serialize;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -43,11 +44,17 @@ pub struct GoSourceSpec {
     pub module_proxy: String,
     /// The executable's file name in the install.
     pub entry: String,
+    /// Makes the built executable print its version.
+    pub version_args: Vec<String>,
 }
 
 impl GoSourceSpec {
     /// The spec of a manifest's `git_source`, or why it cannot be built.
-    pub fn from_source(source: &ReleaseSource, entry: &str) -> Result<Self, String> {
+    pub fn from_source(
+        release: &Release,
+        source: &ReleaseSource,
+        entry: &str,
+    ) -> Result<Self, String> {
         if source.kind != ReleaseSourceKind::GitSource {
             return Err(format!("source {:?} is not a git_source", source.id));
         }
@@ -64,6 +71,7 @@ impl GoSourceSpec {
             package: build.package.clone(),
             module_proxy: build.module_proxy.clone(),
             entry: entry.to_owned(),
+            version_args: release.version_args.clone(),
         };
         spec.validate()?;
         Ok(spec)
@@ -142,38 +150,6 @@ impl HostTools {
     }
 }
 
-/// The install record of a connector's executable: a development build
-/// ([`build_and_install`]) or a published release
-/// ([`crate::release_binary`]). One record and one install layout serve
-/// both.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SourceBuildReceipt {
-    /// `development` for a build from a repository ref, `release` for a
-    /// published release.
-    pub source: String,
-    pub repo: String,
-    /// The branch a development build was listed at, or a release's tag.
-    #[serde(rename = "ref")]
-    pub git_ref: String,
-    /// The commit built, or the one a release's tag points at.
-    pub commit: String,
-    /// The Go a development build ran; empty for a release, which Pumas
-    /// did not build.
-    pub go_version: String,
-    /// The `go.mod` `go` line a development build was checked against.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub go_mod_go: Option<String>,
-    /// The release asset a release install is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asset: Option<String>,
-    /// SHA-256 of the installed executable, lowercase hex.
-    pub sha256: String,
-    pub built_at: String,
-    /// The executable's path.
-    pub executable: PathBuf,
-}
-
 /// A stage of the build, for progress and refusals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -229,36 +205,6 @@ fn fail(stage: BuildStage, reason: impl Into<String>) -> SourceBuildError {
     }
 }
 
-const RECEIPT: &str = "receipt.json";
-const CURRENT: &str = "current";
-
-/// The install a connector runs now, verified against its receipt's digest.
-pub fn installed(install_root: &Path) -> Result<Option<SourceBuildReceipt>, String> {
-    let commit = match std::fs::read_to_string(install_root.join(CURRENT)) {
-        Ok(commit) => commit.trim().to_owned(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("the install record cannot be read: {error}")),
-    };
-    if !is_commit(&commit) {
-        return Err("the install record names no commit".into());
-    }
-    let receipt: SourceBuildReceipt = std::fs::read(install_root.join(&commit).join(RECEIPT))
-        .map_err(|error| format!("the install receipt cannot be read: {error}"))
-        .and_then(|bytes| {
-            serde_json::from_slice(&bytes)
-                .map_err(|error| format!("the install receipt does not decode: {error}"))
-        })?;
-    let digest = sha256_file(&receipt.executable)
-        .map_err(|error| format!("the installed executable cannot be read: {error}"))?;
-    if digest != receipt.sha256 {
-        return Err(format!(
-            "the installed executable's SHA-256 is {digest}, not the {} its receipt records; install again",
-            receipt.sha256
-        ));
-    }
-    Ok(Some(receipt))
-}
-
 /// Resolve, fetch, check and build `spec`, and install it under
 /// `install_root`. `scratch` is a directory this build owns; it is removed
 /// afterwards. `cancel` is checked between stages. `progress` hears each
@@ -280,12 +226,6 @@ pub fn build_and_install(
             "git is not installed; install git from your system's package manager",
         )
     })?;
-    let go = tools.go.clone().ok_or_else(|| {
-        fail(
-            BuildStage::DetectTools,
-            "Go is not installed; Pumas builds this connector with the Go on your PATH and never installs one. Install Go from your system's package manager or go.dev",
-        )
-    })?;
     remove_scratch(scratch);
     let dirs = Scratch::create(scratch).map_err(|reason| fail(BuildStage::DetectTools, reason))?;
     let result = (|| {
@@ -296,13 +236,18 @@ pub fn build_and_install(
                 Ok(())
             }
         };
-        let go_version = go_version(&go, tools, &dirs, spec)?;
+        let go = match &tools.go {
+            Some(go) => (go, go_version(go, tools, &dirs, spec)?),
+            // The source says which Go it needs, and git can still fetch it.
+            None => return Err(missing_go(&git, tools, &dirs, spec, &check, &mut progress)),
+        };
+        let (go, go_version) = go;
 
         check(BuildStage::ResolveRef)?;
         progress(BuildStage::ResolveRef);
         let commit = resolve_ref(&git, tools, &dirs, spec)?;
         if let Ok(Some(current)) = installed(install_root) {
-            if current.commit == commit {
+            if current.source == "development" && current.commit == commit {
                 return Ok(current);
             }
         }
@@ -320,7 +265,7 @@ pub fn build_and_install(
             return Err(fail(
                 BuildStage::CheckGo,
                 format!(
-                    "this connector needs Go {go_mod_go} or newer (its go.mod's go line), and the Go on your PATH is {go_version}; Pumas never installs Go, so update it from your system's package manager or go.dev"
+                    "building this connector needs Go {go_mod_go} or newer (its go.mod says so), and the Go on your PATH is {go_version}. {GET_GO}"
                 ),
             ));
         }
@@ -328,7 +273,7 @@ pub fn build_and_install(
         check(BuildStage::Build)?;
         progress(BuildStage::Build);
         let built = dirs.root.join("out").join(&spec.entry);
-        let mut build = Command::new(&go);
+        let mut build = Command::new(go);
         build
             .arg("build")
             .arg("-trimpath")
@@ -341,10 +286,57 @@ pub fn build_and_install(
 
         check(BuildStage::Install)?;
         progress(BuildStage::Install);
-        install(spec, install_root, &built, &commit, &go_version, &go_mod_go)
+        install(
+            spec,
+            install_root,
+            &built,
+            &commit,
+            &go_version,
+            &go_mod_go,
+            cancel,
+        )
     })();
     remove_scratch(scratch);
     result
+}
+
+/// Where a new enough Go comes from.
+const GET_GO: &str = "Get it from https://go.dev/dl/ and restart Pumas; the one your system's package manager has may be older. Pumas never installs Go";
+
+/// Why a build without Go is refused, naming the Go its source needs when
+/// git can fetch the source.
+fn missing_go(
+    git: &Path,
+    tools: &HostTools,
+    dirs: &Scratch,
+    spec: &GoSourceSpec,
+    check: &impl Fn(BuildStage) -> Result<(), SourceBuildError>,
+    progress: &mut impl FnMut(BuildStage),
+) -> SourceBuildError {
+    let mut floor = || {
+        check(BuildStage::ResolveRef)?;
+        progress(BuildStage::ResolveRef);
+        let commit = resolve_ref(git, tools, dirs, spec)?;
+        check(BuildStage::Fetch)?;
+        progress(BuildStage::Fetch);
+        fetch_commit(git, tools, dirs, spec, &commit)?;
+        go_mod_floor(&dirs.source)
+    };
+    match floor() {
+        Ok(floor) => fail(
+            BuildStage::CheckGo,
+            format!(
+                "Go is not installed. Building this connector needs Go {floor} or newer (its go.mod says so). {GET_GO}"
+            ),
+        ),
+        Err(error) => {
+            tracing::debug!("the Go version the source needs is not known: {error}");
+            fail(
+                BuildStage::DetectTools,
+                format!("Go is not installed, and building this connector needs it. {GET_GO}"),
+            )
+        }
+    }
 }
 
 /// Remove the build scratch. Go writes its module cache read-only, so a
@@ -542,13 +534,6 @@ fn go_version(
     Ok(version)
 }
 
-fn is_commit(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .chars()
-            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-}
-
 fn resolve_ref(
     git: &Path,
     tools: &HostTools,
@@ -678,25 +663,6 @@ pub fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
     left.cmp(&right)
 }
 
-pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex_lower(&hasher.finalize()))
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn install(
     spec: &GoSourceSpec,
     install_root: &Path,
@@ -704,75 +670,32 @@ fn install(
     commit: &str,
     go_version: &str,
     go_mod_go: &str,
+    cancel: &AtomicBool,
 ) -> Result<SourceBuildReceipt, SourceBuildError> {
-    publish(
-        install_root,
-        &spec.entry,
-        commit,
-        built,
-        None,
-        |sha256, executable| SourceBuildReceipt {
-            source: "development".into(),
-            repo: spec.repo.clone(),
-            git_ref: spec.git_ref.clone(),
-            commit: commit.to_owned(),
-            go_version: go_version.to_owned(),
-            go_mod_go: Some(go_mod_go.to_owned()),
-            asset: None,
-            sha256,
-            built_at: chrono::Utc::now().to_rfc3339(),
-            executable,
-        },
-    )
+    let new = NewInstall {
+        install_root: install_root.to_owned(),
+        id: commit.to_owned(),
+        entry: spec.entry.clone(),
+        from: built.to_owned(),
+        expected: None,
+        version_args: spec.version_args.clone(),
+        notices: Vec::new(),
+    };
+    publish(&new, cancel, |staged| SourceBuildReceipt {
+        source: "development".into(),
+        repo: spec.repo.clone(),
+        git_ref: spec.git_ref.clone(),
+        commit: commit.to_owned(),
+        go_version: go_version.to_owned(),
+        go_mod_go: Some(go_mod_go.to_owned()),
+        asset: None,
+        url: None,
+        version: staged.version,
+        sha256: staged.sha256,
+        built_at: chrono::Utc::now().to_rfc3339(),
+        executable: staged.executable,
+    })
     .map_err(|reason| fail(BuildStage::Install, reason))
-}
-
-/// Install the executable at `from` as `install_root/<commit>/<entry>` with
-/// the receipt `receipt` makes from its SHA-256 and path, and make it the
-/// install that runs. The previous install stays current until the new one
-/// is whole. With `expected`, a staged copy whose SHA-256 differs is refused
-/// before anything is replaced.
-pub(crate) fn publish(
-    install_root: &Path,
-    entry: &str,
-    commit: &str,
-    from: &Path,
-    expected: Option<&str>,
-    receipt: impl FnOnce(String, PathBuf) -> SourceBuildReceipt,
-) -> Result<SourceBuildReceipt, String> {
-    if !is_commit(commit) {
-        return Err(format!("{commit:?} is not a full commit id"));
-    }
-    let io = |error: std::io::Error| format!("the install failed: {error}");
-    let dir = install_root.join(commit);
-    let staging = install_root.join(format!(".{commit}.staging"));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(io)?;
-    let staged = staging.join(entry);
-    std::fs::copy(from, &staged).map_err(io)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).map_err(io)?;
-    }
-    let sha256 = sha256_file(&staged).map_err(io)?;
-    if let Some(expected) = expected.filter(|expected| *expected != sha256) {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!(
-            "the staged {entry} has SHA-256 {sha256}, not the {expected} checked; it was not \
-             installed"
-        ));
-    }
-    let receipt = receipt(sha256, dir.join(entry));
-    let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
-    std::fs::write(staging.join(RECEIPT), bytes).map_err(io)?;
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::rename(&staging, &dir).map_err(io)?;
-    let pointer = install_root.join(format!("{CURRENT}.tmp"));
-    std::fs::write(&pointer, commit)
-        .and_then(|()| std::fs::rename(&pointer, install_root.join(CURRENT)))
-        .map_err(io)?;
-    Ok(receipt)
 }
 
 #[cfg(all(test, unix))]

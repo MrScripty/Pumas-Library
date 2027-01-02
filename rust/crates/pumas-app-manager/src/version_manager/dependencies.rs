@@ -234,7 +234,7 @@ impl DependencyManager {
         }
 
         // Nothing is created for a version that declares no Python
-        // dependencies, such as a native Ollama or llama.cpp runtime.
+        // dependencies, such as a native llama.cpp runtime.
         let requirements_path = version_path.join("requirements.txt");
         if !path_exists(&requirements_path).await? {
             info!("No requirements.txt found for {}", tag);
@@ -315,6 +315,10 @@ impl DependencyManager {
             cmd.args(["setproctitle"]);
         }
         cmd.current_dir(&version_path);
+        // Quitting drops this wait. pip must not go on changing the runtime
+        // once Pumas has given up its claim; the next dependency check finds
+        // what is missing.
+        cmd.kill_on_drop(true);
 
         // Set up for streaming output
         cmd.stdout(Stdio::piped());
@@ -531,7 +535,7 @@ optional-package
     fn native_manager(temp: &TempDir) -> DependencyManager {
         DependencyManager::new(
             temp.path().to_path_buf(),
-            AppId::Ollama,
+            AppId::LlamaCpp,
             temp.path().join("pip-cache"),
         )
     }

@@ -8,6 +8,7 @@ use crate::model_library::artifact_identity::{
     apply_download_artifact_metadata_at_revision, keep_recorded_artifact_identity,
     keep_recorded_download_facts, recorded_source_matches, DownloadRevision,
 };
+use crate::model_library::card_media::is_model_content;
 use crate::model_library::external_assets::{
     build_diffusers_bundle_metadata, build_external_diffusers_metadata,
     validate_diffusers_directory_for_import, DiffusersBundleMetadataSpec,
@@ -27,6 +28,7 @@ use crate::model_library::types::{
     ModelFileInfo, ModelHashes, ModelImportResult, ModelImportSpec, ModelMetadata, ModelType,
     SecurityTier,
 };
+use crate::model_library::volumes::placement::is_payload_file;
 use crate::model_library::{
     normalize_artifact_path_slug, normalize_task_signature, push_review_reason,
     resolve_model_type_with_rules, validate_metadata_v2_with_index, AuxFilesCompleteInfo,
@@ -204,7 +206,7 @@ async fn resolve_model_type_with_rules_async(
 ) -> Result<crate::model_library::ModelTypeResolution> {
     let index = library.index().clone();
     library
-        .run_import_blocking("resolve imported model type", move || {
+        .run_import_read("resolve imported model type", move || {
             resolve_model_type_with_rules(
                 &index,
                 &model_dir,
@@ -285,7 +287,7 @@ async fn record_stored_companions(
     let source = companion_source(repo_id, revision);
     let model_dir = model_dir.to_path_buf();
     library
-        .run_import_blocking("record stored companion files", move || {
+        .run_import_read("record stored companion files", move || {
             record_stored_companions_blocking(&model_dir, metadata, source.as_ref())
         })
         .await
@@ -439,6 +441,10 @@ impl ModelImporter {
             #[cfg(test)]
             import_hook: None,
         }
+    }
+
+    pub(crate) fn library(&self) -> &Arc<ModelLibrary> {
+        &self.library
     }
 
     /// Import a single model file or directory.
@@ -675,6 +681,19 @@ impl ModelImporter {
         info: &DownloadCompletionInfo,
         revision: &DownloadRevision,
     ) -> Result<ModelImportResult> {
+        self.finalize_downloaded_directory_holding(info, revision, None)
+            .await
+    }
+
+    /// The same under the library `grant` of the caller, when it has one: a
+    /// download to a volume, which can stop after its import and go on.
+    pub(crate) async fn finalize_downloaded_directory_holding(
+        &self,
+        info: &DownloadCompletionInfo,
+        revision: &DownloadRevision,
+        grant: Option<Arc<crate::model_library::download_recovery::RootExecutionGrant>>,
+    ) -> Result<ModelImportResult> {
+        let goes_on = grant.is_some();
         let authority = self.library.mutation_authority()?;
         if self.library.get_model_id(&info.dest_dir).is_none() {
             return Err(PumasError::Validation {
@@ -695,8 +714,14 @@ impl ModelImporter {
                             let model_dir = info.dest_dir.clone();
                             let guard_context = context.clone();
                             let guard = context
-                                .run_blocking("protect model import", move || {
-                                    authority.protect_import(&model_dir, guard_context)
+                                .run_blocking("protect model import", move || match grant {
+                                    Some(grant) => authority.protect_import_under_grant(
+                                        &model_dir,
+                                        guard_context,
+                                        &Default::default(),
+                                        grant,
+                                    ),
+                                    None => authority.protect_import(&model_dir, guard_context),
                                 })
                                 .await??;
                             let importer = Self {
@@ -705,7 +730,7 @@ impl ModelImporter {
                                 import_hook: importer.import_hook.clone(),
                             };
                             importer
-                                .finalize_downloaded_directory_guarded(&info, &revision)
+                                .finalize_downloaded_directory_guarded(&info, &revision, goes_on)
                                 .await
                         }
                         .await,
@@ -749,7 +774,7 @@ impl ModelImporter {
             import_hook: self.import_hook.clone(),
         };
         importer
-            .finalize_downloaded_directory_guarded(info, revision)
+            .finalize_downloaded_directory_guarded(info, revision, false)
             .await
     }
 
@@ -797,6 +822,7 @@ impl ModelImporter {
         &self,
         info: &DownloadCompletionInfo,
         revision: &DownloadRevision,
+        goes_on: bool,
     ) -> Result<ModelImportResult> {
         let model_id =
             self.library
@@ -824,17 +850,25 @@ impl ModelImporter {
             license_status: info.download_request.license_status.clone(),
             source_unavailable: None,
         };
-        self.keep_recorded_facts_on_finalize(&mut spec, revision)
-            .await;
-        let result = self
-            .import_in_place_effects(
+        let imported = if goes_on {
+            self.imported_before(&model_id, info, revision).await?
+        } else {
+            None
+        };
+        let result = if let Some(imported) = imported {
+            imported
+        } else {
+            self.keep_recorded_facts_on_finalize(&mut spec, revision)
+                .await;
+            self.import_in_place_effects(
                 &spec,
                 InPlaceImportMode::FinalizeDownload,
                 revision,
                 // Not read here: every failed finalization counts.
                 &AtomicBool::new(false),
             )
-            .await?;
+            .await?
+        };
         if !result.success || result.model_id.as_deref() != Some(model_id.as_str()) {
             return Err(PumasError::Validation {
                 field: "download_finalization".into(),
@@ -852,7 +886,45 @@ impl ModelImporter {
         self.library
             .issue_managed_hf_completion_receipt(&model_id, revision.as_persisted().is_some())
             .await?;
+        self.library.notify_model_imported(&model_id);
         Ok(result)
+    }
+
+    /// The import of an earlier attempt to finish this download, when the
+    /// library has its model. A person may have written to it since, so it is
+    /// not made again.
+    async fn imported_before(
+        &self,
+        model_id: &str,
+        info: &DownloadCompletionInfo,
+        revision: &DownloadRevision,
+    ) -> Result<Option<ModelImportResult>> {
+        if self.library.index().get(model_id)?.is_none() {
+            return Ok(None);
+        }
+        let library = self.library.clone();
+        let model_dir = info.dest_dir.clone();
+        let recorded = self
+            .library
+            .run_import_blocking("load importer metadata", move || {
+                library.load_metadata(&model_dir)
+            })
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!("The imported model could not be read: {error}"))
+            })??;
+        let same = recorded.is_some_and(|recorded| {
+            recorded.repo_id.as_deref() == Some(info.download_request.repo_id.as_str())
+                && recorded.upstream_revision.as_deref() == Some(revision.as_str())
+        });
+        Ok(same.then(|| ModelImportResult {
+            path: info.dest_dir.display().to_string(),
+            success: true,
+            model_id: Some(model_id.to_string()),
+            model_path: Some(model_id.to_string()),
+            error: None,
+            security_tier: None,
+        }))
     }
 
     /// Persist a preliminary metadata record for a queued/partial download.
@@ -1227,7 +1299,7 @@ impl ModelImporter {
         let mut best: Option<(PathBuf, (u8, u64))> = None;
 
         for entry in WalkDir::new(dir).into_iter().filter_map(|e| e.ok()) {
-            if !entry.file_type().is_file() {
+            if !is_payload_file(entry.path(), entry.file_type()) {
                 continue;
             }
 
@@ -1249,7 +1321,7 @@ impl ModelImporter {
                 continue;
             }
 
-            if let Ok(meta) = entry.metadata() {
+            if let Ok(meta) = std::fs::metadata(entry.path()) {
                 let key = crate::model_library::primary_file_key(&filename, meta.len());
                 if best.as_ref().is_none_or(|(_, previous)| key > *previous) {
                     best = Some((entry.path().to_path_buf(), key));
@@ -1563,7 +1635,7 @@ impl ModelImporter {
         let library = self.library.clone();
         let model_dir = model_dir.to_path_buf();
         self.library
-            .run_import_blocking("observe in-place publication readiness", move || {
+            .run_import_read("observe in-place publication readiness", move || {
                 let metadata_path = model_dir.join("metadata.json");
                 if metadata_path
                     .try_exists()
@@ -1633,7 +1705,7 @@ impl ModelImporter {
         let bundle_validation_dir = model_dir.to_path_buf();
         let bundle_validation = self
             .library
-            .run_import_blocking("importer blocking effect", move || {
+            .run_import_read("read model to import", move || {
                 validate_diffusers_directory_for_import(&bundle_validation_dir)
             })
             .await
@@ -1660,7 +1732,7 @@ impl ModelImporter {
         let model_dir_for_primary = model_dir.to_path_buf();
         let primary_file = self
             .library
-            .run_import_blocking("importer blocking effect", move || {
+            .run_import_read("read model to import", move || {
                 importer.choose_primary_file(&model_dir_for_primary)
             })
             .await
@@ -1686,7 +1758,7 @@ impl ModelImporter {
         let primary_file_for_type = primary_file.clone();
         let type_info = self
             .library
-            .run_import_blocking("importer blocking effect", move || {
+            .run_import_read("read model to import", move || {
                 identify_model_type(&primary_file_for_type)
             })
             .await
@@ -1713,7 +1785,7 @@ impl ModelImporter {
             let model_dir_for_subtype = model_dir.to_path_buf();
             let is_dllm = self
                 .library
-                .run_import_blocking("importer blocking effect", move || {
+                .run_import_read("read model to import", move || {
                     detect_dllm_from_config_json(&model_dir_for_subtype)
                 })
                 .await
@@ -1737,7 +1809,7 @@ impl ModelImporter {
         let model_dir_for_enumeration = model_dir.to_path_buf();
         let files = self
             .library
-            .run_import_blocking("importer blocking effect", move || {
+            .run_import_read("read model to import", move || {
                 importer.enumerate_model_files(&model_dir_for_enumeration)
             })
             .await
@@ -1771,7 +1843,7 @@ impl ModelImporter {
             let primary_file_for_hash = primary_file.clone();
             Some(
                 self.library
-                    .run_import_blocking("importer blocking effect", move || {
+                    .run_import_read("read model to import", move || {
                         compute_dual_hash(&primary_file_for_hash)
                     })
                     .await
@@ -1899,13 +1971,17 @@ impl ModelImporter {
     /// Missing metadata or traversal errors cannot establish a complete set.
     fn enumerate_model_files(&self, dir: &Path) -> Result<Vec<ModelFileInfo>> {
         let mut files = Vec::new();
-        for entry in WalkDir::new(dir).min_depth(1) {
+        for entry in WalkDir::new(dir)
+            .min_depth(1)
+            .into_iter()
+            .filter_entry(is_model_content)
+        {
             let entry = entry.map_err(|error| PumasError::Io {
                 message: "Could not enumerate the complete in-place import".into(),
                 path: error.path().map(Path::to_path_buf),
                 source: error.into_io_error(),
             })?;
-            if !entry.file_type().is_file() {
+            if !is_payload_file(entry.path(), entry.file_type()) {
                 continue;
             }
             let filename = entry.file_name().to_string_lossy();
@@ -1929,12 +2005,11 @@ impl ModelImporter {
                     message: "Import filename must be valid UTF-8".into(),
                 })?
                 .replace(std::path::MAIN_SEPARATOR, "/");
-            let size = entry
-                .metadata()
+            let size = std::fs::metadata(entry.path())
                 .map_err(|error| PumasError::Io {
                     message: "Could not observe an in-place import file".into(),
-                    path: error.path().map(Path::to_path_buf),
-                    source: error.into_io_error(),
+                    path: Some(entry.path().to_path_buf()),
+                    source: Some(error),
                 })?
                 .len();
             files.push(ModelFileInfo {
@@ -2365,6 +2440,7 @@ mod tests {
                 huggingface_evidence: None,
                 error: None,
                 notices: Vec::new(),
+                volume: None,
             },
             domain: DownloadAdmissionDomain::Ambient,
             destination: root

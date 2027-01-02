@@ -1,5 +1,5 @@
 use super::*;
-use crate::provider_clients::{LlamaCppRouterClient, OllamaClientFactory};
+use crate::provider_clients::LlamaCppRouterClient;
 use pumas_app_manager::SizeCalculator;
 use pumas_library::models::{ModelServingConfig, RuntimeDeviceMode};
 use pumas_library::{OnnxEmbeddingBackendKind, OnnxSessionManager};
@@ -13,9 +13,16 @@ async fn serving_test_state() -> (TempDir, AppState) {
     let api = crate::handlers::test_support::build_test_api(&launcher_root).await;
     let onnx_session_manager =
         OnnxSessionManager::new(OnnxEmbeddingBackendKind::fake(), 2).unwrap();
+    let remote_providers = pumas_library::remote_providers::RemoteProviders::new(
+        &crate::plugins::registry(),
+        &api.launcher_data_dir(),
+        api.secret_store(),
+    );
+    let request_scheduler = crate::request_scheduler::RequestScheduler::open(&api.metadata_dir());
     (
         temp_dir,
         AppState {
+            request_scheduler,
             #[cfg(feature = "s3")]
             s3_imports: crate::s3_imports::S3Imports::unavailable(),
             shutdown_request: crate::server::ShutdownRequest::default(),
@@ -33,14 +40,13 @@ async fn serving_test_state() -> (TempDir, AppState) {
             .unwrap(),
             provider_registry: ProviderRegistry::builtin(),
             llama_cpp_router_client: LlamaCppRouterClient::new(reqwest::Client::new()),
-            ollama_client_factory: OllamaClientFactory::new(
-                pumas_app_manager::OllamaHttpClients::new().unwrap(),
-            ),
             onnx_session_manager,
             runtime_probes: Default::default(),
             owner_activity: Default::default(),
             #[cfg(feature = "inference-plugins")]
             connectors: Default::default(),
+            remote_providers,
+            network: Default::default(),
             trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
@@ -204,6 +210,7 @@ async fn unserve_onnx_model_removes_stale_status_when_session_is_absent() {
             provider: Some(RuntimeProviderId::OnnxRuntime),
             profile_id: Some(request.config.profile_id.clone()),
             model_alias: request.config.model_alias.clone(),
+            force: false,
         },
         request.config.profile_id,
         "public-nomic".to_string(),

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum InstallationType {
-    /// Standalone binary download (Ollama, etc.)
+    /// Standalone binary download (llama.cpp, etc.)
     Binary,
     /// Runtime executes inside the Pumas process. Its native library may still
     /// be a downloaded, version-managed runtime (ONNX Runtime).
@@ -161,7 +161,7 @@ pub struct PanelSection {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct PluginConfig {
-    /// Unique runtime identifier (e.g., "ollama", "llama-cpp").
+    /// Unique runtime identifier (e.g., "llama-cpp").
     pub id: String,
     /// Display name for the UI.
     pub display_name: String,

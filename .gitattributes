@@ -19,3 +19,5 @@ frontend/public/*.LICENSE.txt -text -whitespace
 # The Community Tokens logo is a byte copy whose digest
 # community-tokens-icon.LICENSE.txt records.
 frontend/public/community-tokens-icon.png binary
+# Tests replace text that spans lines in these invented price pages.
+rust/crates/pumas-core/src/remote_providers/fixtures/* text eol=lf

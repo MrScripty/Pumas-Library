@@ -90,7 +90,10 @@ fn stable_root_locator(locator: String) -> String {
             u64::from_str_radix(file, 16),
         ) {
             if locator == root_locator(Identity(volume, file)) {
-                return root_locator(Identity(crate::model_library::stable_volume(volume), file));
+                return root_locator(Identity(
+                    crate::model_library::recorded_volume(volume),
+                    file,
+                ));
             }
         }
     }
@@ -118,7 +121,7 @@ impl<'de> Deserialize<'de> for Identity {
     ) -> std::result::Result<Self, D::Error> {
         let (volume, file) = <(u64, u64)>::deserialize(deserializer)?;
         #[cfg(unix)]
-        let volume = crate::model_library::stable_volume(volume);
+        let volume = crate::model_library::recorded_volume(volume);
         Ok(Self(volume, file))
     }
 }
@@ -174,6 +177,9 @@ struct HeldParent {
 #[derive(Clone)]
 struct VerifiedBinding {
     identity: Identity,
+    /// When it was last written. A file that was written since, although it
+    /// kept its size, is verified again.
+    modified: cap_std::time::SystemTime,
     receipt: VerifiedFile,
 }
 
@@ -806,10 +812,12 @@ impl AcquisitionWorkspace {
                 .map_err(|_| changed())?
                 .get(&key)
                 .cloned();
+            let written = before.modified()?;
             if let Some(VerifiedBinding {
                 identity: original,
                 receipt,
-            }) = cached
+                ..
+            }) = cached.filter(|cached| cached.modified == written)
             {
                 let current =
                     Metadata::from_file(&parent.open_with(&name, &read_options)?.into_std())?;
@@ -903,6 +911,7 @@ impl AcquisitionWorkspace {
             key,
             VerifiedBinding {
                 identity: binding,
+                modified: after.modified()?,
                 receipt: receipt.clone(),
             },
         );
@@ -971,20 +980,20 @@ impl AcquisitionWorkspace {
         read_options.read(true);
         let current = parent.open_with(&name, &read_options)?.into_std();
         let binding = identity(&Metadata::from_file(&current)?)?;
-        if self
+        let modified = self
             .held
             .verified
             .lock()
             .map_err(|_| changed())?
             .get(&(file.logical_path().into(), true))
-            .is_none_or(|original| original.identity != binding)
-        {
-            return Err(changed());
-        }
+            .filter(|original| original.identity == binding)
+            .map(|original| original.modified)
+            .ok_or_else(changed)?;
         self.held.verified.lock().map_err(|_| changed())?.insert(
             (file.logical_path().into(), false),
             VerifiedBinding {
                 identity: binding,
+                modified,
                 receipt: staged.clone(),
             },
         );
@@ -1131,11 +1140,14 @@ impl AcquisitionWorkspace {
                 return Err(changed());
             }
             let handle = self.open_verified_readonly(selected, receipt)?;
-            let binding = identity(&Metadata::from_file(&handle)?)?;
+            let metadata = Metadata::from_file(&handle)?;
+            let binding = identity(&metadata)?;
+            let modified = metadata.modified()?;
             self.held.verified.lock().map_err(|_| changed())?.insert(
                 (selected.logical_path().into(), false),
                 VerifiedBinding {
                     identity: binding,
+                    modified,
                     receipt: receipt.clone(),
                 },
             );
@@ -1558,6 +1570,37 @@ mod tests {
                 && actual == format!("SHA-256 {}", hex::encode(Sha256::digest(b"EVIL"))))
         );
         assert!(!temp.path().join("payload.bin").exists());
+    }
+
+    /// A person can write a finished file while others still arrive. With
+    /// its old length it is not the one that was verified either.
+    #[test]
+    fn a_file_written_after_it_was_verified_is_verified_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("payload.bin");
+        std::fs::write(&path, b"DATA").unwrap();
+        let workspace = AcquisitionWorkspace::from_capability(
+            crate::platform::capability_fs::open_directory(temp.path()).unwrap(),
+            WorkspaceIdentity {
+                root_identity: "written-since".into(),
+                relative_target: "stage".into(),
+            },
+            Arc::new(()),
+            || Ok(()),
+        )
+        .unwrap();
+        let manifest = verification_manifest(b"DATA");
+        workspace.verify_file(&manifest.files()[0], false).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        (&file).write_all(b"EVIL").unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        drop(file);
+        assert!(matches!(
+            workspace.seal(&manifest),
+            Err(PumasError::HashMismatch { .. })
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"EVIL");
     }
 
     #[test]

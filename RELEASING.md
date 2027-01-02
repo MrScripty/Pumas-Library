@@ -30,7 +30,7 @@ Do not dispatch this merely because a PR is green. Complete native artifact and
 trained-model acceptance before the maintainer's later tag/publication decision.
 The same existing package jobs and final inventory checker serve rehearsals and
 tags; branch rehearsal does not imply a prerelease or final release. A tag must
-match source manifests exactly; the manifests identify `0.9.1`.
+match source manifests exactly; the manifests identify `0.10.0`.
 
 1. Update `CHANGELOG.md` and the version's release notes. Keep an empty
    `Unreleased` section for subsequent changes.
@@ -84,7 +84,7 @@ failures.
 # the pumas-rpc export; later frontend and Electron commands keep it current.
 pnpm install --frozen-lockfile
 npm run check:dependency-ownership
-npm run check:release-versions -- v0.9.1
+npm run check:release-versions -- v0.10.0
 node --test scripts/release/*.test.mjs
 ./scripts/rust/check.sh
 cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
@@ -242,7 +242,7 @@ collection from another version or checkout.
 `scripts/release/licenses/` is source, committed and reviewed like code. It
 holds upstream license texts pinned by `sources.json` (SHA-256 and source URL
 at an exact revision) for bundled crates whose published archives omit their
-license (`binrw`, `governor`, the `objc2` family, the `simd` crates and the
+license (two `objc2` framework crates, the `simd` crates and the
 `turbojpeg-sys` wrapper). The bundled JPEG codec keeps both its `LICENSE.md`
 and the IJG terms from `README.ijg`; the wrapper MIT text is pinned to the
 published crate's VCS revision. Add a text here only for a component Pumas

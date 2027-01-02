@@ -1,7 +1,8 @@
 //! `/v1/artifacts`: list, read and delete generated artifacts (ADR 0010).
+use crate::access::Caller;
 use crate::artifacts::{valid_id, ArtifactStore};
 use crate::contract::generated_artifacts::{
-    ArtifactDeleted, ArtifactListing, ArtifactRefusal, ArtifactRefusalCode,
+    ArtifactDeleted, ArtifactListing, ArtifactRecord, ArtifactRefusal, ArtifactRefusalCode,
     DeleteGeneratedArtifactParams, DeleteGeneratedArtifactReply, GeneratedArtifactsReply,
 };
 use crate::server::AppState;
@@ -55,14 +56,29 @@ fn unavailable(error: std::io::Error) -> Response {
 }
 
 /// `GET /v1/artifacts`: every published artifact, newest first, with the
-/// retention limits in force and the most recent evictions, newest first.
-pub async fn handle_list_artifacts(State(state): State<Arc<AppState>>) -> Response {
-    list_response(&store(&state)).await
+/// retention limits in force and the most recent evictions, newest first. An
+/// endpoint key sees only what it made.
+pub async fn handle_list_artifacts(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
+    list_response(&store(&state), &caller).await
 }
 
-async fn list_response(store: &ArtifactStore) -> Response {
+/// Whether `caller` may read and delete the artifact `record`. The owner may
+/// use every one; anyone else, only what it made.
+fn may_use(caller: &Caller, record: &ArtifactRecord) -> bool {
+    caller.is_owner() || record.principal.as_deref() == Some(&caller.principal().to_string())
+}
+
+async fn list_response(store: &ArtifactStore, caller: &Caller) -> Response {
     match listing(store).await {
-        Ok(listing) => Json(listing).into_response(),
+        Ok(mut listing) => {
+            if !caller.is_owner() {
+                listing.artifacts.retain(|record| may_use(caller, record));
+                listing.total_bytes = listing.artifacts.iter().map(|record| record.bytes).sum();
+                // An eviction does not say whose artifact it removed.
+                listing.recent_evictions.clear();
+            }
+            Json(listing).into_response()
+        }
         Err(error) => unavailable(error),
     }
 }
@@ -123,17 +139,18 @@ async fn rpc_delete_in(
 /// `GET /v1/artifacts/{id}`: the artifact's bytes with its media type.
 pub async fn handle_get_artifact(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
 ) -> Response {
-    artifact_response(&store(&state), &id).await
+    artifact_response(&store(&state), &caller, &id).await
 }
 
 /// The response body owns a read lease on the artifact, so eviction keeps
 /// it until the body is finished or dropped.
-async fn artifact_response(store: &ArtifactStore, id: &str) -> Response {
+async fn artifact_response(store: &ArtifactStore, caller: &Caller, id: &str) -> Response {
     let (record, path, lease) = match store.open_for_reading(id).await {
-        Ok(Some(found)) => found,
-        Ok(None) => return not_found(id),
+        Ok(Some(found)) if may_use(caller, &found.0) => found,
+        Ok(_) => return not_found(id),
         Err(error) => return unavailable(error),
     };
     let file = match tokio::fs::File::open(&path).await {
@@ -172,9 +189,18 @@ async fn artifact_response(store: &ArtifactStore, id: &str) -> Response {
 /// `DELETE /v1/artifacts/{id}`.
 pub async fn handle_delete_artifact(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     Path(id): Path<String>,
 ) -> Response {
-    match store(&state).delete(&id).await {
+    let store = store(&state);
+    if !caller.is_owner() {
+        match store.open(&id).await {
+            Ok(Some((record, _))) if may_use(&caller, &record) => {}
+            Ok(_) => return not_found(&id),
+            Err(error) => return unavailable(error),
+        }
+    }
+    match store.delete(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => not_found(&id),
         Err(error) => unavailable(error),
@@ -222,7 +248,7 @@ mod tests {
     async fn a_streamed_artifact_is_kept_until_its_response_body_ends() {
         let root = tempfile::tempdir().unwrap();
         let (store, id) = store_with_one(root.path()).await;
-        let response = artifact_response(&store, &id).await;
+        let response = artifact_response(&store, &Caller::owner(), &id).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert!(store.is_leased(&id));
         let pass = store.evict_at(PUBLISHED + 600).await.unwrap();
@@ -235,7 +261,7 @@ mod tests {
         assert!(!store.is_leased(&id));
 
         // A dropped (disconnected) body releases it too.
-        let response = artifact_response(&store, &id).await;
+        let response = artifact_response(&store, &Caller::owner(), &id).await;
         assert!(store.is_leased(&id));
         drop(response);
         assert!(!store.is_leased(&id));
@@ -249,7 +275,7 @@ mod tests {
     async fn the_listing_reports_retention_and_recent_evictions() {
         let root = tempfile::tempdir().unwrap();
         let (store, id) = store_with_one(root.path()).await;
-        let listing = json_body(list_response(&store).await).await;
+        let listing = json_body(list_response(&store, &Caller::owner()).await).await;
         assert_eq!(listing["artifacts"][0]["id"], json!(id));
         assert_eq!(listing["total_bytes"], json!(WEBM.len()));
         assert_eq!(listing["retention"]["max_age_seconds"], json!(60));
@@ -260,7 +286,7 @@ mod tests {
 
         let now = PUBLISHED + 61;
         assert_eq!(store.evict_at(now).await.unwrap().evicted.len(), 1);
-        let listing = json_body(list_response(&store).await).await;
+        let listing = json_body(list_response(&store, &Caller::owner()).await).await;
         assert_eq!(listing["artifacts"], json!([]));
         assert_eq!(
             listing["recent_evictions"],
@@ -271,7 +297,9 @@ mod tests {
         );
         // Reading or deleting an evicted artifact by id is a 404.
         assert_eq!(
-            artifact_response(&store, &id).await.status(),
+            artifact_response(&store, &Caller::owner(), &id)
+                .await
+                .status(),
             StatusCode::NOT_FOUND
         );
         assert!(!store.delete(&id).await.unwrap());
@@ -319,7 +347,7 @@ mod tests {
                 max_age_seconds: None,
             },
         );
-        let listing = json_body(list_response(&store).await).await;
+        let listing = json_body(list_response(&store, &Caller::owner()).await).await;
         let retention = &listing["retention"];
         assert_eq!(retention["max_bytes"], json!(null));
         assert_eq!(retention["max_bytes_source"], json!(null));

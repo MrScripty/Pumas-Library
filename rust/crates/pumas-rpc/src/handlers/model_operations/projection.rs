@@ -158,29 +158,18 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
         }
         (
             Capability::ImageGeneration,
-            OperationInput::Text { text },
+            OperationInput::Text { .. } | OperationInput::Prompt { .. },
             OperationOptions::ImageGeneration {
                 width,
                 height,
                 seed,
-                steps,
-                guidance,
-                sampling_method,
-                scheduler,
+                // Travel beside the body (`torch_image`), which has no field
+                // for them.
+                ..
             },
             OutputFormat::PngBase64,
         ) => {
-            if steps.is_some()
-                || guidance.is_some()
-                || sampling_method.is_some()
-                || scheduler.is_some()
-            {
-                return Err(Rejection::invalid(
-                    "this image runtime takes only width, height and seed; omit steps, \
-                     guidance, sampling_method and scheduler",
-                ));
-            }
-            body["prompt"] = json!(text);
+            body["prompt"] = json!(super::parts::image_prompt(&request.input)?.text);
             body["width"] = json!(width);
             body["height"] = json!(height);
             body["seed"] = json!(seed);
@@ -390,6 +379,24 @@ pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rej
         _ => Vec::new(),
     };
     let count = |modality: Modality| parts.iter().filter(|p| p.modality() == modality).count();
+    let masks = parts
+        .iter()
+        .filter(|part| {
+            matches!(
+                part,
+                ContentPart::Image {
+                    role: Some(ImageRole::Mask),
+                    ..
+                }
+            )
+        })
+        .count();
+    if masks > 0 && request.capability != Capability::ImageGeneration {
+        return Err(Rejection::new(
+            ErrorCode::UnsupportedModality,
+            "an image with role \"mask\" is only accepted by image_generation",
+        ));
+    }
     match (request.capability, &request.options) {
         (
             Capability::VideoGeneration,
@@ -433,17 +440,28 @@ pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rej
                     "image_generation width and height must be positive",
                 ));
             }
+            if masks > 1 {
+                return Err(Rejection::invalid(format!(
+                    "the prompt has {masks} images with role \"mask\"; an image takes one mask"
+                )));
+            }
+            if masks == 1 && count(Modality::Image) == 1 {
+                return Err(Rejection::invalid(
+                    "the prompt has a mask but no image to edit; add the source image as an \
+                     image part without a role",
+                ));
+            }
             match &request.input {
                 OperationInput::Text { .. } => Ok(()),
                 OperationInput::Prompt { .. }
                     if count(Modality::Text) >= 1
-                        && count(Modality::Image) <= 1
+                        && count(Modality::Image) - masks <= 1
                         && count(Modality::Text) + count(Modality::Image) == parts.len() =>
                 {
                     Ok(())
                 }
                 _ => Err(Rejection::invalid(
-                    "image_generation takes text, or a prompt of text parts and at most one reference image part",
+                    "image_generation takes text, or a prompt of text parts, at most one image to edit and its mask",
                 )),
             }
         }
@@ -661,7 +679,7 @@ fn rerank_result(request: &OperationRequest, value: &Value) -> Option<OperationR
 }
 
 /// Matryoshka truncation for providers that ignore a requested dimension
-/// (llama.cpp, Ollama): keep the leading `dimensions` values and renormalize.
+/// (llama.cpp): keep the leading `dimensions` values and renormalize.
 /// A provider that already returned `dimensions` values is passed through; a
 /// shorter vector than requested cannot be extended.
 fn truncate_embedding(mut vector: Vec<f32>, dimensions: usize) -> Option<Vec<f32>> {
@@ -690,8 +708,9 @@ fn truncate_embedding(mut vector: Vec<f32>, dimensions: usize) -> Option<Vec<f32
 pub fn result(
     request: &OperationRequest,
     value: Value,
-    provider: RuntimeProviderId,
+    provider: impl Into<Option<RuntimeProviderId>>,
 ) -> Result<OperationResult, ErrorCode> {
+    let provider = provider.into();
     let invalid = ErrorCode::InvalidProviderResult;
     if value.get("error").is_some() {
         return Err(ErrorCode::ProviderFailure);
@@ -727,7 +746,7 @@ pub fn result(
                     Some(Value::String(text)) => text.as_str(),
                     // Basalt uses null when generation ends without answer text.
                     Some(Value::Null)
-                        if provider == RuntimeProviderId::Basalt
+                        if provider == Some(RuntimeProviderId::Basalt)
                             && matches!(
                                 finish_reason,
                                 FinishReason::Stop | FinishReason::Length
@@ -809,7 +828,11 @@ pub fn result(
                 .and_then(Value::as_u64)
                 .and_then(|v| u32::try_from(v).ok())
                 .ok_or(invalid)?;
-            Ok(OperationResult::Image { png_base64, seed })
+            Ok(OperationResult::Image {
+                png_base64,
+                seed: Some(seed),
+                kept_area: None,
+            })
         }
         _ => Err(invalid),
     }

@@ -27,6 +27,7 @@ ALL = HOSTS
 UNIX = ("Linux", "macOS")
 WINDOWS = ("Windows",)
 LINUX = ("Linux",)
+MACOS = ("macOS",)
 
 # `--tests` selects the library's unit tests, binaries and integration tests,
 # and leaves out doctests (Rust quality runs those on Linux).
@@ -94,6 +95,12 @@ GROUPS = (
             # name, unpacks and installs each engine through its own launcher
             # (a stand-in; no real Strata package is downloaded or run).
             f("version_manager::installer::strata::tests"),
+            # A connector's program is downloaded from a loopback site,
+            # checked, asked for its version, switched to and gone back to
+            # with this host's files and processes (a stand-in; no real
+            # connector is downloaded).
+            f("executable_installs::"),
+            f("release_binary::"),
         ),
     ),
     Group(
@@ -119,7 +126,7 @@ GROUPS = (
             # passes it, and refuses a path outside them.
             f("runtime_profiles::launch_specs::torch_tests::torch_model_roots_admit"),
             f("runtime_profiles::launch_specs::torch_tests::joined_model_roots"),
-            # trellis.cpp, llama.cpp (dedicated and router), Ollama,
+            # trellis.cpp, llama.cpp (dedicated and router),
             # stable-diffusion.cpp and Strata (through its own launcher)
             # profiles' process trees start, own their listener, restart and
             # stop with nothing left running (Unix process groups, Windows
@@ -144,9 +151,6 @@ GROUPS = (
             f("sd_cpp_distribution::tests"),
             f("runtime_profiles::launch_specs::sd_serve_tests"),
             f("api::state_runtime_profiles::tests::sd_cpp_"),
-            # Upstream's exact Ollama archive names per host (Windows zips;
-            # add-ons and installers never selected).
-            f("ollama_distribution::tests"),
             # Basalt on every platform it publishes: the archive by OS and
             # arch, the server requirements its archive declares, the slot
             # flags its help declares, and a launch refused before Basalt runs
@@ -160,6 +164,8 @@ GROUPS = (
             # exact asset names, and the AMD targets read from KFD topology.
             f("strata_distribution::tests"),
             f("platform::amd_gpu::tests"),
+            # Loopback is among the adapters Windows lists for network access.
+            f("platform::windows_adapters::tests", WINDOWS),
             # Library volumes (ADR 0013): filesystem facts (FAT, network,
             # read-only), the symbolic-link probe, links replacing files in
             # one rename (Windows file symbolic links), native libraries
@@ -169,10 +175,30 @@ GROUPS = (
             f("model_library::volumes::journal::tests::links_replace_files_in_one_rename"),
             f("model_library::volumes::placement::tests::onnx_directories_move_whole"),
             f("model_library::volumes::placement::tests::volume_roots_match_links"),
-            f("windows_folders_on_one_volume_are_one_filesystem", WINDOWS),
+            # An app's link to a model, as Windows reads its target back.
+            f("model_library::mapper::tests::an_apps_link_to_the_model"),
+            # Test servers tell a foreign request apart without reading it.
+            f("test_http::tests"),
+            # Whether the folder at a registered place is the volume.
+            f("model_library::volumes::registry::tests::"),
+            # One lock and one marker at the top of a drive.
+            f("model_library::volumes::drive_lock::tests::"),
+            f("model_library::volumes::main_drive::tests::"),
             # Interrupted moves at every phase and their recovery (Unix).
             f("model_library::library::volume_moves::volume_moves_tests::", UNIX),
+            # Models at home on a volume, stopped at every step (ADR 0019).
+            f("model_library::library::volume_moves::volume_homes_tests::", UNIX),
+            f("model_library::library::volume_moves::volume_migration_tests::", UNIX),
             f("model_library::library::volume_moves::volume_platform_tests::"),
+            # A real drive at a new letter or mount point.
+            f("model_library::library::volume_moves::volume_places_tests::"),
+            # A drive that is gone for good.
+            f("model_library::library::volume_moves::volume_forget_tests::"),
+            # A drive opened by itself, or added to another library.
+            f("model_library::library::volume_moves::volume_alone_tests::"),
+            # Downloads that go straight to a drive.
+            f("api::volume_download_tests::"),
+            f("model_library::download_recovery::volume_identity::tests", UNIX),
         ),
         test_args=("--nocapture",),
     ),
@@ -235,17 +261,11 @@ GROUPS = (
             # A connector's secrets on inherited pipe handles and its
             # Ctrl-Break drain in a console process group of its own.
             f("connectors::process::windows_tests", WINDOWS),
-            # Binary profile launches through the API: llama.cpp and Ollama
-            # spawn on every host (a missing binary fails the spawn with the
+            # Binary profile launches through the API: llama.cpp
+            # spawns on every host (a missing binary fails the spawn with the
             # profile's reason).
-            f("api_tests::test_launch_runtime_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_router_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_dedicated_profile_requires_model_binding"),
-            # A stand-in `ollama serve` (ollama.exe on Windows) launched
-            # through the profile API: command line, OLLAMA_HOST, the
-            # inherited OLLAMA_MODELS, health and API answers, and a stop
-            # that ends it and its runner. Never upstream's Ollama.
-            f("managed_ollama_launches_answers_and_stops_with_its_whole_tree"),
         ),
         test_args=("--nocapture",),
     ),
@@ -296,6 +316,15 @@ GROUPS = (
             # declaration the recipe does not fit with the reason.
             f("handlers::serving_sd_cpp::tests"),
             f("sd_cpp_runtime::tests"),
+            # Network access (ADR 0020) over real loopback sockets: this
+            # host's own addresses are listed (Windows adapters are read
+            # directly), and the key check, route list, limits and turning
+            # off hold with its sockets and files.
+            f("network_listener::"),
+            # Installing, enrolling with, draining and ending a stand-in
+            # connector (a shell script). Windows does it with the real
+            # ct-agent in the connector E2E job.
+            f("connector_supervisor::tests::", MACOS),
         ),
         # As the shutdown step before it builds this package.
         features=("--features", "test-support"),

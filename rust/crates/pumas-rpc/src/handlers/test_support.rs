@@ -1,5 +1,5 @@
 #[cfg(feature = "inference-plugins")]
-use crate::provider_clients::{LlamaCppRouterClient, OllamaClientFactory};
+use crate::provider_clients::LlamaCppRouterClient;
 use crate::server::AppState;
 #[cfg(feature = "inference-plugins")]
 use pumas_app_manager::SizeCalculator;
@@ -20,6 +20,15 @@ pub(crate) async fn build_test_api(launcher_root: &Path) -> PumasApi {
     build_test_api_with_services(launcher_root, false, false, None).await
 }
 
+/// A test API whose secrets are in `secrets` instead of nowhere.
+#[cfg(feature = "inference-plugins")]
+pub(crate) async fn build_test_api_with_secrets(
+    launcher_root: &Path,
+    secrets: pumas_library::secret_store::SecretStore,
+) -> PumasApi {
+    build_test_api_with(launcher_root, false, false, None, Some(secrets)).await
+}
+
 pub(crate) async fn build_test_api_with_hf(launcher_root: &Path) -> PumasApi {
     build_test_api_with_services(launcher_root, true, true, None).await
 }
@@ -37,6 +46,23 @@ async fn build_test_api_with_services(
     with_process_manager: bool,
     fixture: Option<pumas_library::model_library::test_support::HfLoopbackFixture>,
 ) -> PumasApi {
+    build_test_api_with(
+        launcher_root,
+        with_hf_client,
+        with_process_manager,
+        fixture,
+        None,
+    )
+    .await
+}
+
+async fn build_test_api_with(
+    launcher_root: &Path,
+    with_hf_client: bool,
+    with_process_manager: bool,
+    fixture: Option<pumas_library::model_library::test_support::HfLoopbackFixture>,
+    secrets: Option<pumas_library::secret_store::SecretStore>,
+) -> PumasApi {
     std::fs::create_dir_all(launcher_root.join("launcher-data")).unwrap();
     let registry_path = launcher_root.join("registry-test").join("registry.db");
     let _registry_guard = REGISTRY_TEST_LOCK
@@ -51,6 +77,9 @@ async fn build_test_api_with_services(
         .with_process_manager(with_process_manager);
     if let Some(source) = fixture {
         builder = builder.with_loopback_hf_fixture(source);
+    }
+    if let Some(secrets) = secrets {
+        builder = builder.with_secret_store(secrets);
     }
     let api = builder.build().await;
     std::env::remove_var("PUMAS_REGISTRY_DB_PATH");
@@ -89,10 +118,18 @@ pub(crate) async fn build_test_app_state_with_api(
         let onnx_session_manager =
             OnnxSessionManager::new(OnnxEmbeddingBackendKind::fake(), 2).unwrap();
 
+        let remote_providers = pumas_library::remote_providers::RemoteProviders::new(
+            &crate::plugins::registry(),
+            &api.launcher_data_dir(),
+            api.secret_store(),
+        );
+        let request_scheduler =
+            crate::request_scheduler::RequestScheduler::open(&api.metadata_dir());
         AppState {
             #[cfg(feature = "s3")]
             s3_imports: crate::s3_imports::S3Imports::unavailable(),
             shutdown_request: crate::server::ShutdownRequest::default(),
+            request_scheduler,
             catalog_projection: crate::catalog_projection::CatalogProjection::unavailable(),
             api: api.into(),
             version_managers: Arc::new(RwLock::new(Default::default())),
@@ -107,14 +144,13 @@ pub(crate) async fn build_test_app_state_with_api(
             .unwrap(),
             provider_registry: ProviderRegistry::builtin(),
             llama_cpp_router_client: LlamaCppRouterClient::new(reqwest::Client::new()),
-            ollama_client_factory: OllamaClientFactory::new(
-                pumas_app_manager::OllamaHttpClients::new().unwrap(),
-            ),
             onnx_session_manager,
             runtime_probes: Default::default(),
             owner_activity: Default::default(),
             #[cfg(feature = "inference-plugins")]
             connectors: Default::default(),
+            remote_providers,
+            network: Default::default(),
             trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),

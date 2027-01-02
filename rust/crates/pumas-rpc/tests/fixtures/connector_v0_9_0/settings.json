@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "notice": {
+    "version": "1-7b4d4e3a358d",
+    "accepted_at": "2026-12-25T13:24:52.707081001+00:00"
+  },
+  "picked_models": [
+    {
+      "model_id": "llm/qwen/qwen3-8b",
+      "alias": "my-qwen"
+    },
+    {
+      "model_id": "diffusion/flux/flux-2",
+      "alias": "flux-2"
+    },
+    {
+      "model_id": "llm/meta/llama-3",
+      "alias": "llama-3"
+    }
+  ],
+  "allowed_endpoints": [
+    "chat",
+    "images"
+  ],
+  "controls": {
+    "allow_tools": true,
+    "vouched_only": true
+  },
+  "enrolment": {
+    "server": "http://127.0.0.1:9",
+    "box_name": "testbox",
+    "account": "community-tokens:http://127.0.0.1:9:testbox",
+    "enrolled_at": "2026-12-25T13:24:52.778618057+00:00"
+  },
+  "usage": {
+    "calls": {
+      "chat:completed": 1
+    },
+    "refused_by_connector": {
+      "chat": 1
+    },
+    "tokens_in": 0,
+    "tokens_out": 0
+  }
+}

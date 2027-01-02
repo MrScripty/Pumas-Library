@@ -263,15 +263,15 @@ mod tests {
     #[test]
     fn version_requests_keep_v1_leniency() {
         for params in [
-            json!({"app_id": "ollama", "force_refresh": null}),
-            json!({"app_id": "ollama", "forceRefresh": "yes"}),
-            json!({"app_id": "ollama", "appId": "torch", "force_refresh": false, "forceRefresh": true}),
+            json!({"app_id": "llama-cpp", "force_refresh": null}),
+            json!({"app_id": "llama-cpp", "forceRefresh": "yes"}),
+            json!({"app_id": "llama-cpp", "appId": "torch", "force_refresh": false, "forceRefresh": true}),
         ] {
             let decoded = available_versions_params(&params).unwrap();
-            assert_eq!(decoded.app_id, "ollama", "{params}");
+            assert_eq!(decoded.app_id, "llama-cpp", "{params}");
             assert!(!decoded.force_refresh, "{params}");
         }
-        let both = json!({"app_id": "ollama", "appId": "torch", "force_refresh": true, "forceRefresh": false});
+        let both = json!({"app_id": "llama-cpp", "appId": "torch", "force_refresh": true, "forceRefresh": false});
         assert!(available_versions_params(&both).unwrap().force_refresh);
 
         for params in [
@@ -294,10 +294,10 @@ mod tests {
 
         let app: RuntimeAppParams = parse_params(
             "get_installed_versions",
-            &json!({"app_id": "ollama", "appId": "torch"}),
+            &json!({"app_id": "llama-cpp", "appId": "torch"}),
         )
         .unwrap();
-        assert_eq!(app.app_id, "ollama");
+        assert_eq!(app.app_id, "llama-cpp");
         // A required field is still required.
         assert!(available_versions_params(&json!({"force_refresh": true})).is_err());
     }

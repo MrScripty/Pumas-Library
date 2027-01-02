@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/pumas-core", "crates/pumas-app-manager", "crates/pumas-rpc", "crates/pumas-uniffi", "crates/pumas-rustler"]
+members = ["crates/pumas-core", "crates/pumas-app-manager", "crates/pumas-rpc", "crates/pumas-scheduler", "crates/pumas-uniffi", "crates/pumas-rustler"]
 # pumas-rustler is a cdylib loaded into the BEAM VM; its tests cannot link
 # without the Erlang runtime, so exclude it from default `cargo test`.
-default-members = ["crates/pumas-core", "crates/pumas-app-manager", "crates/pumas-rpc", "crates/pumas-uniffi"]
+default-members = ["crates/pumas-core", "crates/pumas-app-manager", "crates/pumas-rpc", "crates/pumas-scheduler", "crates/pumas-uniffi"]
 
 [workspace.package]
-version = "0.9.1"
+version = "0.10.0"
 edition = "2021"
 authors = ["Jeremy"]
 license = "MIT"
@@ -23,9 +23,9 @@ unsafe_op_in_unsafe_fn = "deny"
 tokio = { version = "1" }
 
 # HTTP server
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "original-uri", "query", "tokio", "tracing"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "original-uri", "query", "tokio", "tracing"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tower-http = { version = "0.6", features = ["cors"] }
 
 # HTTP client
 # native-tls without ALPN is the TLS stack reqwest 0.12 used by default (OS
@@ -33,7 +33,7 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls-no-alpn", "charset", "http2", "system-proxy", "query"] }
 
 # Database (bundled SQLite includes FTS5 by default)
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled", "fallible_uint", "hooks", "limits"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -50,9 +50,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # System information
 sysinfo = { version = "0.32", default-features = false, features = ["system", "disk", "multithread"] }
 
-# Cross-platform signal handling
-ctrlc = "3.4"
-
 # File operations
 tempfile = "3"
 walkdir = "2"
@@ -63,7 +60,7 @@ fs2 = "0.4"
 zip = { version = "9.4", default-features = false, features = ["deflate-flate2", "bzip2", "deflate64", "lzma", "zstd", "xz"] }
 flate2 = "1"
 tar = "0.4"
-zstd = "0.13"
+zstd = "0.14"
 
 # Hashing
 sha2 = "0.11"
@@ -100,14 +97,11 @@ regex = "1"
 # Time handling
 chrono = { version = "0.4", features = ["serde"] }
 
-# TTL Cache
-mini-moka = "0.10"
-
-# Rate limiting
-governor = "0.10"
-
 # UUID generation
 uuid = { version = "1", features = ["v4"] }
+
+# Random number generation: keys, tokens and unique names
+rand = "0.10"
 
 # Directory utilities
 dirs = "7"
@@ -126,9 +120,11 @@ nix = { version = "0.32", features = ["signal", "process"] }
 libc = "0.2"
 windows-sys = { version = "0.61", features = [
     "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Foundation",
     "Win32_System_Console",
@@ -136,12 +132,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_IO",
     "Win32_Storage_FileSystem",
     "Win32_System_Threading",
-    "Win32_UI_Shell",
 ] }
 
 # Internal crates
 pumas-library = { path = "crates/pumas-core", default-features = false }
 pumas-app-manager = { path = "crates/pumas-app-manager" }
+pumas-scheduler = { path = "crates/pumas-scheduler" }
 
 [profile.release]
 lto = true

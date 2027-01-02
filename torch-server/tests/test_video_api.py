@@ -6,10 +6,8 @@ test so lease custody across a disconnect is observed, not assumed.
 """
 
 import asyncio
-import base64
 import contextvars
 import functools
-import io
 import json
 import os
 import sys
@@ -26,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_validation_and_app import (  # noqa: E402
     _install_optional_dependency_stubs as _install_dependency_stubs,
+    mounted_routes,
 )
 
 _install_dependency_stubs()
@@ -40,7 +39,7 @@ from diffusion import GenerationCancelled  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from model_manager import LoadedModel, ModelManager, ModelSlot, SlotState  # noqa: E402
 from test_model_manager import _FakeDeviceManager  # noqa: E402
-from video_api import VideoRequest, decode_image, generate_video, resolve_output_dir  # noqa: E402
+from video_api import VideoRequest, generate_video, resolve_output_dir  # noqa: E402
 from video_generation import (  # noqa: E402
     DIFFUSERS_VIDEO,
     GenerationFacts,
@@ -49,11 +48,6 @@ from video_generation import (  # noqa: E402
     VideoRefusal,
     check_request,
 )
-
-try:
-    from PIL import Image
-except ModuleNotFoundError:
-    Image = None
 
 
 def _run_with_test_executor(coroutine):
@@ -250,27 +244,6 @@ class OutputDirectoryTests(unittest.TestCase):
             self.assertEqual(resolve_output_dir(str(link)), staging.staging)
 
 
-@unittest.skipIf(Image is None, "Pillow is not installed")
-class ImageDecodingTests(unittest.TestCase):
-    def encoded(self, fmt):
-        output = io.BytesIO()
-        Image.new("RGBA", (8, 4)).save(output, format=fmt)
-        return base64.b64encode(output.getvalue()).decode("ascii")
-
-    def test_declared_format_decodes_to_rgb(self):
-        image = decode_image(video_api.VideoImage(encoding="png", data_base64=self.encoded("PNG")))
-        self.assertEqual((image.mode, image.size), ("RGB", (8, 4)))
-
-    def test_mismatched_or_noncanonical_data_is_invalid(self):
-        for image in (
-            video_api.VideoImage(encoding="jpeg", data_base64=self.encoded("PNG")),
-            video_api.VideoImage(encoding="png", data_base64="not base64!"),
-        ):
-            with self.subTest(image.encoding), self.assertRaises(VideoRefusal) as refused:
-                decode_image(image)
-            self.assertEqual(refused.exception.code, "invalid_request")
-
-
 class LoadPathTests(unittest.TestCase):
     def test_load_request_accepts_a_video_package_alone(self):
         with tempfile.TemporaryDirectory() as package:
@@ -309,7 +282,7 @@ class LoadPathTests(unittest.TestCase):
 
     def test_route_is_private_and_capability_follows_diffusers(self):
         app = serve.create_app()
-        self.assertIn("/api/videos/generate", [route.path for route in app.routes])
+        self.assertIn("/api/videos/generate", [route.path for route in mounted_routes(app)])
         with patch.object(serve, "_installed", side_effect=lambda name: name == "diffusers"):
             self.assertIn("video_generation", serve.torch_capabilities())
         with patch.object(serve, "_installed", return_value=False):
@@ -339,6 +312,12 @@ class PreStartRefusalTests(unittest.TestCase):
                 (text, body(**ok), ENCODER, (400, "unsupported_model")),
                 (video, body(**ok, width=60), ENCODER, (400, "invalid_request")),
                 (video, body(**ok, frames=6), ENCODER, (400, "invalid_request")),
+                (
+                    video,
+                    body(**ok, image={"encoding": "png", "data_base64": "not base64!"}),
+                    ENCODER,
+                    (400, "invalid_request"),
+                ),
                 # The fake pipeline takes num_inference_steps but no guidance_scale.
                 (video, body(**ok, guidance=3.0), ENCODER, (400, "invalid_request")),
                 (

@@ -1,11 +1,13 @@
 //! Model search handlers.
 
 use crate::contract::{
-    GetRelatedModelsParams, HfCacheSettingsOutcome, RelatedModelsOutcome, SearchHfModelsParams,
+    CardMediaSettingsOutcome, GetRelatedModelsParams, HfCacheSettingsOutcome, HfModelSearchOutcome,
+    RelatedModelsOutcome, SearchHfModelsParams, SetCardMediaSettingsParams,
     SetHfCacheSettingsParams, DEFAULT_RELATED_MODELS_LIMIT,
 };
 use crate::handlers::parse_params;
 use crate::server::AppState;
+use pumas_library::model_library::{HfSearchOptions, HfSearchParams};
 use serde_json::Value;
 
 /// Results returned when a search names no `limit`.
@@ -27,21 +29,21 @@ pub async fn search_hf_models(state: &AppState, params: &Value) -> pumas_library
         ),
     )?;
     let limit = params.limit.unwrap_or(DEFAULT_HF_SEARCH_LIMIT);
-    let hydrate_limit = params.hydrate_limit.unwrap_or(limit);
-
-    let outcome = match state
-        .api
-        .search_hf_models_with_options(
-            &params.query,
-            params.kind.as_deref(),
-            limit,
-            hydrate_limit,
-            params.refresh.unwrap_or(false),
-        )
-        .await
-    {
-        Ok(models) => crate::contract::HfModelSearchOutcome::found(models),
-        Err(e) => crate::contract::HfModelSearchOutcome::failed(&e),
+    let search = HfSearchParams {
+        query: params.query,
+        kind: params.kind,
+        limit: Some(limit),
+        hydrate_limit: Some(params.hydrate_limit.unwrap_or(limit)),
+        refresh: params.refresh.unwrap_or(false),
+        ..Default::default()
+    };
+    let options = HfSearchOptions {
+        local: params.local.unwrap_or_default(),
+        session: params.session,
+    };
+    let outcome = match state.api.search_hf_models_answer(&search, &options).await {
+        Ok(answer) => HfModelSearchOutcome::answered(answer, params.local.is_some()),
+        Err(e) => HfModelSearchOutcome::failed(&e),
     };
     Ok(serde_json::to_value(outcome)?)
 }
@@ -63,6 +65,27 @@ pub async fn set_hf_cache_settings(
     let outcome = HfCacheSettingsOutcome::from_result(
         state.api.set_hf_cache_max_bytes(params.max_bytes).await,
     );
+    Ok(serde_json::to_value(outcome)?)
+}
+
+/// `get_card_media_settings`: how much card media each model may store.
+pub async fn get_card_media_settings(state: &AppState) -> pumas_library::Result<Value> {
+    let outcome = CardMediaSettingsOutcome::from_result(state.api.get_card_media_settings().await);
+    Ok(serde_json::to_value(outcome)?)
+}
+
+/// `set_card_media_settings`: save the limits. Stored media stays.
+pub async fn set_card_media_settings(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: SetCardMediaSettingsParams = parse_params("set_card_media_settings", params)?;
+    let limits = pumas_library::model_library::CardMediaLimits {
+        max_bytes: params.max_bytes,
+        max_files: params.max_files,
+    };
+    let outcome =
+        CardMediaSettingsOutcome::from_result(state.api.set_card_media_settings(limits).await);
     Ok(serde_json::to_value(outcome)?)
 }
 
@@ -107,7 +130,7 @@ pub async fn search_models_fts(
     offset: usize,
 ) -> pumas_library::Result<crate::contract::CatalogSearchOutcome> {
     let search = state.api.search_models(query, limit, offset).await?;
-    let root = state.api.launcher_root().join("shared-resources/models");
+    let root = state.api.library_root();
     state.catalog_projection.search(search, root).await
 }
 
@@ -154,6 +177,26 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn card_media_settings_are_saved_and_read_back() {
+        let root = tempfile::TempDir::new().unwrap();
+        let state = build_test_app_state(root.path()).await;
+        let read = get_card_media_settings(&state).await.unwrap();
+        let defaults = json!({
+            "max_bytes": 200_000_000, "max_files": 200,
+            "default_max_bytes": 200_000_000, "default_max_files": 200,
+        });
+        assert_eq!(read, json!({"success": true, "settings": defaults}));
+        let saved = set_card_media_settings(&state, &json!({"max_bytes": 0, "max_files": 5}))
+            .await
+            .unwrap();
+        assert_eq!(saved["settings"]["max_bytes"], 0);
+        assert_eq!(get_card_media_settings(&state).await.unwrap(), saved);
+        assert!(set_card_media_settings(&state, &json!({"max_bytes": 5}))
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -233,6 +276,44 @@ mod tests {
         assert_eq!(*searches.lock().unwrap(), 1);
         search(json!(true)).await;
         assert_eq!(*searches.lock().unwrap(), 2);
+
+        // Known models at once, without a request.
+        let ask = |params: Value| {
+            let state = &state;
+            async move { search_hf_models(state, &params).await.unwrap() }
+        };
+        let known = ask(json!({"query": "acme", "hydrate_limit": 0, "local": "only"})).await;
+        assert_eq!(known["success"], true);
+        assert_eq!(known["answered_from"], "catalog");
+        assert_eq!(known["models"][0]["repoId"], "acme/tiny");
+        assert_eq!(known["models"][0]["cached"], true);
+        assert!(known["models"][0]["observedAt"].is_string());
+        assert!(known.get("notice").is_none() && known.get("superseded").is_none());
+        assert_eq!(*searches.lock().unwrap(), 2);
+        // Then the search itself, listing none twice.
+        let live = ask(json!({"query": "acme", "hydrate_limit": 0, "local": "include"})).await;
+        assert_eq!(live["answered_from"], "huggingface");
+        assert_eq!(live["models"].as_array().unwrap().len(), 1);
+        assert_eq!(*searches.lock().unwrap(), 3);
+        let error = search_hf_models(&state, &json!({"query": "acme", "local": "maybe"}))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("maybe"), "{error}");
+
+        // Hugging Face gone: known matches answer, with a notice. Nothing
+        // known is a failure to a caller that asked for nothing local.
         server.abort();
+        let offline = ask(json!({"query": "tin", "hydrate_limit": 0})).await;
+        assert_eq!(offline["success"], true);
+        assert_eq!(offline["answered_from"], "catalog");
+        assert_eq!(offline["notice"]["code"], "offline");
+        assert_eq!(offline["models"].as_array().unwrap().len(), 1);
+        let nothing = ask(json!({"query": "zzz", "hydrate_limit": 0})).await;
+        assert_eq!(nothing["success"], false);
+        assert_eq!(nothing["error"], "Hugging Face could not be reached.");
+        assert_eq!(nothing["notice"]["code"], "offline");
+        let nothing = ask(json!({"query": "zzz", "hydrate_limit": 0, "local": "include"})).await;
+        assert_eq!(nothing["success"], true);
+        assert_eq!(nothing["notice"]["code"], "offline");
     }
 }

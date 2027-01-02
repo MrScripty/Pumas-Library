@@ -32,7 +32,7 @@ vi.mock('../api/adapter', () => ({
 
 describe('LinkHealthStatus', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     isApiAvailableMock.mockReturnValue(true);
   });
 
@@ -148,6 +148,18 @@ describe('LinkHealthStatus', () => {
     expect(screen.getByText(action === 'Clean Broken' ? 'Cleaned 1 broken link' : 'Removed 1 orphaned link')).toBeInTheDocument();
     expect(getLinkHealthMock.mock.calls).toEqual([['v1'], ['v1']]);
     if (action === 'Remove Orphans') expect(removeOrphansMock).toHaveBeenCalledWith('v1');
+  });
+
+  it('says which links a cleanup left in place, and why', async () => {
+    getLinkHealthMock.mockResolvedValue({ ...healthy, status: 'degraded', broken_links: ['/closed/m.gguf'] });
+    cleanBrokenLinksMock.mockResolvedValueOnce({
+      success: true, cleaned: 2, left: [{ path: '/closed/m.gguf', reason: 'Permission denied' }],
+    });
+    render(<LinkHealthStatus />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /Link Health Issues detected/ }));
+    await user.click(screen.getByRole('button', { name: 'Clean Broken' }));
+    expect(await screen.findByText('Cleaned 2 broken links. Could not remove /closed/m.gguf: Permission denied')).toBeInTheDocument();
   });
 
   it('presents an unavailable bridge and allows manual checks when auto refresh is disabled', async () => {

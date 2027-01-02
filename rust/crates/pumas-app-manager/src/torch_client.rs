@@ -110,8 +110,23 @@ const MAX_TRANSCRIPTION_RESPONSE_BYTES: usize = 256 * 1024;
 /// response bound.
 const MAX_SPEECH_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
-/// Upper bound for a sidecar image-generation response body (12 MiB gateway JSON).
-const MAX_IMAGE_RESPONSE_BYTES: usize = 12 * 1024 * 1024;
+/// The largest PNG a picture of this size can need: PNG falls back to storing
+/// pixels as they are, so four bytes a pixel, the container's framing and room
+/// for metadata cover every picture. The sidecar derives the same bound
+/// (`max_png_bytes` in `torch-server/image_api.py`).
+fn max_png_bytes(width: u32, height: u32) -> u64 {
+    let pixels = (u64::from(width) * u64::from(height)).saturating_mul(4);
+    pixels.saturating_add(pixels / 64).saturating_add(64 * 1024)
+}
+
+/// The largest sidecar answer to an image request of this size: the PNG as
+/// base64, and room for the other fields.
+fn max_image_response_bytes(width: u32, height: u32) -> u64 {
+    max_png_bytes(width, height)
+        .div_ceil(3)
+        .saturating_mul(4)
+        .saturating_add(64 * 1024)
+}
 
 /// Helper to create a network error.
 fn net_err(msg: String) -> PumasError {
@@ -171,6 +186,12 @@ fn sidecar_client_builder(base_url: &str, scope: TokenScope) -> reqwest::ClientB
     }
 }
 
+/// The code of a typed sidecar refusal.
+fn sidecar_code(body: &str) -> Option<String> {
+    let answer = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    Some(answer.pointer("/detail/code")?.as_str()?.to_owned())
+}
+
 /// Reason text for a failed sidecar response.
 ///
 /// Typed sidecar refusals carry `detail: {code, message}`; their message and
@@ -192,6 +213,24 @@ fn sidecar_reason(body: &str) -> String {
         }
         Some(serde_json::Value::String(message)) => message,
         _ => body.to_string(),
+    }
+}
+
+/// The sidecar's answer when it did not unload a slot.
+struct UnloadRefusal {
+    status: reqwest::StatusCode,
+    body: String,
+}
+
+impl UnloadRefusal {
+    fn error(self) -> PumasError {
+        PumasError::TorchInference {
+            message: format!(
+                "Unload returned {}: {}",
+                self.status,
+                sidecar_reason(&self.body)
+            ),
+        }
     }
 }
 
@@ -280,6 +319,34 @@ pub struct ModelSlot {
     /// Generation facts a video pipeline slot declares (ADR 0010).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<VideoGenerationFacts>,
+    /// What an image slot's requests may carry besides text; `None` from a
+    /// sidecar that does not report it, whose image requests are text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_generation: Option<ImageGenerationFacts>,
+}
+
+/// What the loaded image pipelines take, derived by the sidecar from their
+/// own calls and from the counterparts diffusers maps the package to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageGenerationFacts {
+    /// The package generates from a prompt alone. An edit package does not.
+    pub accepts_text: bool,
+    /// A request with a source image and no mask; `None` when nothing runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageEditFacts>,
+    /// A request with a source image and its mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<ImageEditFacts>,
+}
+
+/// What one kind of edit takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageEditFacts {
+    /// The request may set how far the source changes.
+    pub accepts_strength: bool,
+    /// The strength the pipeline uses when a request sets none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_strength: Option<f64>,
 }
 
 /// What a loaded video pipeline declares about the clips it can generate,
@@ -667,18 +734,71 @@ pub enum TorchImageError {
     BackendFailure,
     /// The sidecar response was not the typed image result.
     InvalidBackendResult,
-    /// The sidecar could not be reached or its body could not be read.
+    /// The model made a picture of another size than the request asked for.
+    WrongSize { width: u32, height: u32 },
+    /// The answer holds more bytes than a picture of the requested size can
+    /// take.
+    TooManyBytes { max_bytes: u64 },
+    /// No connection to the sidecar was made: it did not get the request.
+    Unreached,
+    /// The sidecar's answer was lost: it may have done the operation.
     Transport,
-    /// The loaded pipeline takes no such sampling option (`guidance`),
+    /// The loaded pipeline takes no such option (`guidance`, `strength`),
     /// refused before any generation.
     UnsupportedOption { option: Option<String> },
+    /// The loaded pipelines do not serve such a request: `text` alone, an
+    /// `image`, or an image with its `mask`.
+    UnsupportedInput { input: Option<String> },
+    /// The sidecar could not read the source image or its mask.
+    UnusableImage,
+    /// The mask marks nothing at the size the pipeline works in.
+    MaskTooSmall,
+    /// The strength leaves none of `steps` inference steps to run.
+    StrengthTooLow { steps: Option<u64> },
 }
 
-/// Sampling a model's saved settings choose for an image request. A `None`
-/// leaves the pipeline's own default.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// One image generation request to the private endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TorchImageRequest {
+    pub model_id: String,
+    pub prompt: String,
+    pub width: u32,
+    pub height: u32,
+    pub seed: Option<u32>,
+    #[serde(flatten)]
+    pub sampling: TorchImageSampling,
+    /// The picture to change; absent, the image is made from the prompt.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<TorchImageEdit>,
+}
+
+/// A source image to edit, where it may change, and how far.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TorchImageEdit {
+    pub image: TorchEncodedImage,
+    /// The size of `image`: white changes, black is kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<TorchEncodedImage>,
+    /// 0 to 1; absent, the pipeline's own default applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+}
+
+/// An image as the sidecar decodes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TorchEncodedImage {
+    /// `png` or `jpeg`.
+    pub encoding: &'static str,
+    pub data_base64: String,
+}
+
+/// Sampling an image request states, or the model's saved settings choose for
+/// it. A `None` leaves the pipeline's own default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct TorchImageSampling {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<f64>,
 }
 
@@ -690,6 +810,14 @@ impl TorchImageSampling {
 }
 
 impl TorchImageError {
+    fn not_answered(error: reqwest::Error) -> Self {
+        if error.is_connect() {
+            Self::Unreached
+        } else {
+            Self::Transport
+        }
+    }
+
     /// Stable provider error code for this failure.
     pub fn code(&self) -> &'static str {
         match self {
@@ -700,9 +828,15 @@ impl TorchImageError {
             Self::OutOfMemory => "out_of_memory",
             Self::Cancelled => "cancelled",
             Self::BackendFailure => "backend_failure",
-            Self::InvalidBackendResult => "invalid_backend_result",
-            Self::Transport => "transport",
+            Self::InvalidBackendResult | Self::WrongSize { .. } | Self::TooManyBytes { .. } => {
+                "invalid_backend_result"
+            }
+            Self::Unreached | Self::Transport => "transport",
             Self::UnsupportedOption { .. } => "unsupported_option",
+            Self::UnsupportedInput { .. } => "unsupported_input",
+            Self::UnusableImage => "unusable_image",
+            Self::MaskTooSmall => "mask_too_small",
+            Self::StrengthTooLow { .. } => "strength_too_low",
         }
     }
 }
@@ -745,7 +879,9 @@ pub enum TorchOperationError {
     BackendFailure,
     /// The sidecar response was not the operation's typed result.
     InvalidBackendResult,
-    /// The sidecar could not be reached or its body could not be read.
+    /// No connection to the sidecar was made: it did not get the request.
+    Unreached,
+    /// The sidecar's answer was lost: it may have done the operation.
     Transport,
     /// The sidecar lacks something the operation needs (a host encoder, its
     /// output root), with its reason.
@@ -753,6 +889,14 @@ pub enum TorchOperationError {
 }
 
 impl TorchOperationError {
+    fn not_answered(error: reqwest::Error) -> Self {
+        if error.is_connect() {
+            Self::Unreached
+        } else {
+            Self::Transport
+        }
+    }
+
     /// Stable provider error code for this failure.
     pub fn code(&self) -> &'static str {
         match self {
@@ -765,7 +909,7 @@ impl TorchOperationError {
             Self::ModelFailure(_) => "model_failure",
             Self::BackendFailure => "backend_failure",
             Self::InvalidBackendResult => "invalid_backend_result",
-            Self::Transport => "transport",
+            Self::Unreached | Self::Transport => "transport",
             Self::Unavailable(_) => "unavailable",
         }
     }
@@ -974,6 +1118,15 @@ fn decode_image_error(body: &[u8]) -> TorchImageError {
         .as_ref()
         .and_then(|detail| detail.get("code"))
         .and_then(serde_json::Value::as_str);
+    // Only known names cross, never the provider's text.
+    let named = |field: &str, known: &[&str]| {
+        detail
+            .as_ref()
+            .and_then(|detail| detail.get(field))
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| known.contains(name))
+            .map(str::to_string)
+    };
     match code {
         Some("runtime_busy") => TorchImageError::RuntimeBusy,
         Some("model_unavailable") => TorchImageError::ModelUnavailable,
@@ -989,24 +1142,35 @@ fn decode_image_error(body: &[u8]) -> TorchImageError {
         Some("out_of_memory") => TorchImageError::OutOfMemory,
         Some("cancelled") => TorchImageError::Cancelled,
         Some("invalid_backend_result") | Some("invalid_backend_response") => {
-            TorchImageError::InvalidBackendResult
+            let number = |field: &str| detail.as_ref()?.get(field)?.as_u64();
+            let side = |field: &str| u32::try_from(number(field)?).ok();
+            match (
+                side("made_width"),
+                side("made_height"),
+                number("max_png_bytes"),
+            ) {
+                (Some(width), Some(height), _) => TorchImageError::WrongSize { width, height },
+                (_, _, Some(max_bytes)) => TorchImageError::TooManyBytes { max_bytes },
+                _ => TorchImageError::InvalidBackendResult,
+            }
         }
-        // Only the typed option name crosses, never the provider's text.
         Some("unsupported_option") => TorchImageError::UnsupportedOption {
-            option: detail
+            option: named("option", &["steps", "guidance", "strength"]),
+        },
+        Some("unsupported_input") => TorchImageError::UnsupportedInput {
+            input: named("input", &["text", "image", "mask"]),
+        },
+        Some("unusable_image") => TorchImageError::UnusableImage,
+        Some("mask_too_small") => TorchImageError::MaskTooSmall,
+        Some("strength_too_low") => TorchImageError::StrengthTooLow {
+            steps: detail
                 .as_ref()
-                .and_then(|detail| detail.get("option"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|option| matches!(*option, "steps" | "guidance"))
-                .map(str::to_string),
+                .and_then(|detail| detail.get("steps"))
+                .and_then(serde_json::Value::as_u64),
         },
         _ => TorchImageError::BackendFailure,
     }
 }
-
-/// Decoded PNG payload limit: the sidecar must not return more than 8 MiB of
-/// PNG bytes for one image.
-const MAX_PNG_BYTES: usize = 8 * 1024 * 1024;
 
 /// Decode one base64 character into its 6-bit value. Rejects whitespace and
 /// non-alphabet characters so sidecar payloads are checked strictly.
@@ -1030,7 +1194,7 @@ fn decode_base64_strict(input: &str) -> Option<Vec<u8>> {
     }
     let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
     let total = bytes.len() / 4;
-    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let pad = chunk.iter().rev().take_while(|&&b| b == b'=').count();
         if pad > 2 {
             return None;
@@ -1124,12 +1288,14 @@ fn decode_image_result(
         return Err(TorchImageError::InvalidBackendResult);
     }
     let png = decode_base64_strict(&png_base64).ok_or(TorchImageError::InvalidBackendResult)?;
-    if png.len() > MAX_PNG_BYTES {
-        return Err(TorchImageError::InvalidBackendResult);
+    let max_bytes = max_png_bytes(expected_width, expected_height);
+    if png.len() as u64 > max_bytes {
+        return Err(TorchImageError::TooManyBytes { max_bytes });
     }
     match png_dimensions(&png) {
         Some((width, height)) if width == expected_width && height == expected_height => {}
-        _ => return Err(TorchImageError::InvalidBackendResult),
+        Some((width, height)) => return Err(TorchImageError::WrongSize { width, height }),
+        None => return Err(TorchImageError::InvalidBackendResult),
     }
     Ok(TorchImageResult {
         png_base64,
@@ -1399,8 +1565,8 @@ impl TorchClient {
 
     /// Generate one image through the sidecar's private image boundary.
     ///
-    /// Posts normalized values as private JSON (`model_id`, not the public
-    /// `model` contract) and returns the typed result. The transport is
+    /// Posts `request` as private JSON (`model_id`, not the public `model`
+    /// contract; an omitted option is absent) and returns the typed result. The transport is
     /// connection-bounded but duration-unbounded: an admitted request may
     /// remain connected and silent until its terminal result, and elapsed
     /// time alone never fails it. Awaiting inline keeps disconnect
@@ -1410,55 +1576,41 @@ impl TorchClient {
     /// never replayed here.
     pub async fn generate_image(
         &self,
-        model_id: &str,
-        prompt: &str,
-        width: u32,
-        height: u32,
-        seed: Option<u32>,
-        sampling: TorchImageSampling,
+        request: &TorchImageRequest,
     ) -> std::result::Result<TorchImageResult, TorchImageError> {
         let url = format!("{}/api/images/generate", self.base_url);
-        debug!("Torch image generation for model '{}' at {}", model_id, url);
-
-        let mut body = serde_json::json!({
-            "model_id": model_id,
-            "prompt": prompt,
-            "width": width,
-            "height": height,
-            "seed": seed,
-        });
-        // Omitted, the pipeline's own defaults apply.
-        if let Some(steps) = sampling.steps {
-            body["steps"] = serde_json::json!(steps);
-        }
-        if let Some(guidance) = sampling.guidance {
-            body["guidance"] = serde_json::json!(guidance);
-        }
+        debug!(
+            "Torch image generation for model '{}' at {}",
+            request.model_id, url
+        );
 
         let response = self
             .image_client
             .post(&url)
-            .json(&body)
+            .json(request)
             .send()
             .await
-            .map_err(|_| TorchImageError::Transport)?;
+            .map_err(TorchImageError::not_answered)?;
 
         let status = response.status();
-        // Bound the body while streaming, mirroring the gateway JSON limit,
+        // Bound the body while streaming by what the requested size can need,
         // instead of buffering an unbounded sidecar response.
+        let max_bytes = max_image_response_bytes(request.width, request.height);
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(chunk) = stream.next().await {
             let chunk = chunk.map_err(|_| TorchImageError::Transport)?;
-            if bytes.len().saturating_add(chunk.len()) > MAX_IMAGE_RESPONSE_BYTES {
-                return Err(TorchImageError::InvalidBackendResult);
+            if bytes.len().saturating_add(chunk.len()) as u64 > max_bytes {
+                return Err(TorchImageError::TooManyBytes {
+                    max_bytes: max_png_bytes(request.width, request.height),
+                });
             }
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
             return Err(decode_image_error(&bytes));
         }
-        decode_image_result(&bytes, width, height)
+        decode_image_result(&bytes, request.width, request.height)
     }
 
     /// Transcribe one recording through the sidecar's private audio operation.
@@ -1486,7 +1638,7 @@ impl TorchClient {
             .json(&body)
             .send()
             .await
-            .map_err(|_| TorchOperationError::Transport)?;
+            .map_err(TorchOperationError::not_answered)?;
         let status = response.status();
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
@@ -1524,7 +1676,7 @@ impl TorchClient {
             .json(&body)
             .send()
             .await
-            .map_err(|_| TorchOperationError::Transport)?;
+            .map_err(TorchOperationError::not_answered)?;
         let status = response.status();
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
@@ -1580,7 +1732,7 @@ impl TorchClient {
             .json(request)
             .send()
             .await
-            .map_err(|_| TorchOperationError::Transport)?;
+            .map_err(TorchOperationError::not_answered)?;
         let status = response.status();
         let mut stream = response.bytes_stream();
         let mut pending = Vec::new();
@@ -1662,7 +1814,7 @@ impl TorchClient {
             .json(body)
             .send()
             .await
-            .map_err(|_| TorchOperationError::Transport)?;
+            .map_err(TorchOperationError::not_answered)?;
         let status = response.status();
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
@@ -1857,25 +2009,64 @@ impl TorchClient {
 
     /// Unload a model from a slot.
     pub async fn unload_model(&self, slot_id: &str) -> Result<()> {
-        self.unload(slot_id, false).await.map(|_| ())
+        self.unload(slot_id).await?.map_err(UnloadRefusal::error)
+    }
+
+    /// Unload a model from a slot, unless its device is at work. Returns `false`
+    /// then: the sidecar still computes, also for a client that has left until
+    /// that work has stopped.
+    pub async fn unload_model_unless_busy(&self, slot_id: &str) -> Result<bool> {
+        self.unload_model_when_idle(slot_id, Duration::ZERO).await
+    }
+
+    /// Unload a model from a slot once its device is idle, which the sidecar
+    /// waits for this long. It takes nothing new for the slot meanwhile, and the
+    /// unload goes before later work for other slots of the device.
+    pub async fn unload_model_when_idle(&self, slot_id: &str, wait: Duration) -> Result<bool> {
+        match self.unload_waiting(slot_id, wait).await? {
+            Ok(()) => Ok(true),
+            Err(refusal) if sidecar_code(&refusal.body).as_deref() == Some("runtime_busy") => {
+                Ok(false)
+            }
+            Err(refusal) => Err(refusal.error()),
+        }
     }
 
     /// Unload a slot that may already be gone. Returns `false` when the
     /// sidecar answers that no such slot exists (another caller released
     /// it first), which leaves nothing held.
     pub async fn unload_slot_if_present(&self, slot_id: &str) -> Result<bool> {
-        self.unload(slot_id, true).await
+        match self.unload(slot_id).await? {
+            Ok(()) => Ok(true),
+            Err(refusal) if refusal.status == reqwest::StatusCode::NOT_FOUND => {
+                info!("Slot '{}' was already released", slot_id);
+                Ok(false)
+            }
+            Err(refusal) => Err(refusal.error()),
+        }
     }
 
-    async fn unload(&self, slot_id: &str, absent_is_released: bool) -> Result<bool> {
+    async fn unload(&self, slot_id: &str) -> Result<std::result::Result<(), UnloadRefusal>> {
+        self.unload_waiting(slot_id, Duration::ZERO).await
+    }
+
+    async fn unload_waiting(
+        &self,
+        slot_id: &str,
+        wait: Duration,
+    ) -> Result<std::result::Result<(), UnloadRefusal>> {
         let url = format!("{}/api/unload", self.base_url);
         info!("Unloading Torch model slot '{}'", slot_id);
 
-        let body = serde_json::json!({ "slot_id": slot_id });
+        let mut body = serde_json::json!({ "slot_id": slot_id });
+        if !wait.is_zero() {
+            body["wait_seconds"] = wait.as_secs_f64().into();
+        }
 
         let response = self
             .client
             .post(&url)
+            .timeout(API_TIMEOUT + wait)
             .json(&body)
             .send()
             .await
@@ -1886,20 +2077,14 @@ impl TorchClient {
                 ))
             })?;
 
-        if absent_is_released && response.status() == reqwest::StatusCode::NOT_FOUND {
-            info!("Slot '{}' was already released", slot_id);
-            return Ok(false);
-        }
         if !response.status().is_success() {
             let status = response.status();
-            let body: String = response.text().await.unwrap_or_default();
-            return Err(PumasError::TorchInference {
-                message: format!("Unload returned {}: {}", status, sidecar_reason(&body)),
-            });
+            let body = response.text().await.unwrap_or_default();
+            return Ok(Err(UnloadRefusal { status, body }));
         }
 
         info!("Slot '{}' unloaded", slot_id);
-        Ok(true)
+        Ok(Ok(()))
     }
 
     /// Get full server status including all slots and device info.
@@ -2033,18 +2218,98 @@ mod tests {
             socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
         });
         let result = TorchClient::for_owned_sidecar(&endpoint)
-            .generate_image(
-                "fixture",
-                "synthetic",
-                1,
-                1,
-                None,
-                TorchImageSampling::default(),
-            )
+            .generate_image(&image_request())
             .await;
         assert!(result.is_err());
         backend.await.unwrap();
         assert!(futures::poll!(Box::pin(redirect.accept())).is_pending());
+    }
+
+    fn image_request() -> TorchImageRequest {
+        TorchImageRequest {
+            model_id: "fixture".into(),
+            prompt: "synthetic".into(),
+            width: 1,
+            height: 1,
+            seed: None,
+            sampling: TorchImageSampling::default(),
+            edit: None,
+        }
+    }
+
+    #[test]
+    fn a_text_request_carries_what_it_did_before_edits() {
+        let mut request = image_request();
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({
+                "model_id": "fixture", "prompt": "synthetic", "width": 1, "height": 1, "seed": null
+            })
+        );
+        request.sampling = TorchImageSampling {
+            steps: Some(8),
+            guidance: Some(0.0),
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({
+                "model_id": "fixture", "prompt": "synthetic", "width": 1, "height": 1,
+                "seed": null, "steps": 8, "guidance": 0.0
+            })
+        );
+    }
+
+    #[test]
+    fn an_edit_adds_its_image_mask_and_strength_and_omits_what_it_does_not_set() {
+        let part = |data: &str| TorchEncodedImage {
+            encoding: "png",
+            data_base64: data.into(),
+        };
+        let mut request = image_request();
+        request.edit = Some(TorchImageEdit {
+            image: part("aW1n"),
+            mask: None,
+            strength: None,
+        });
+        let body = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            body["image"],
+            serde_json::json!({"encoding": "png", "data_base64": "aW1n"})
+        );
+        assert!(body.get("mask").is_none() && body.get("strength").is_none());
+        request.edit = Some(TorchImageEdit {
+            image: part("aW1n"),
+            mask: Some(part("bWFz")),
+            strength: Some(0.5),
+        });
+        let body = serde_json::to_value(&request).unwrap();
+        assert_eq!(body["mask"]["data_base64"], "bWFz");
+        assert_eq!(body["strength"], 0.5);
+    }
+
+    #[test]
+    fn an_image_slot_reports_its_inputs_and_an_older_one_reports_none() {
+        let mut slot = serde_json::json!({
+            "slot_id": "s", "model_name": "m", "model_path": "/m", "device": "cuda:0",
+            "state": "ready", "model_type": "diffusers-image"
+        });
+        let older: ModelSlot = serde_json::from_value(slot.clone()).unwrap();
+        assert_eq!(older.image_generation, None);
+        slot["image_generation"] = serde_json::json!({
+            "accepts_text": true, "mask": {"accepts_strength": true, "default_strength": 1.0}
+        });
+        let slot: ModelSlot = serde_json::from_value(slot).unwrap();
+        assert_eq!(
+            slot.image_generation,
+            Some(ImageGenerationFacts {
+                accepts_text: true,
+                image: None,
+                mask: Some(ImageEditFacts {
+                    accepts_strength: true,
+                    default_strength: Some(1.0),
+                }),
+            })
+        );
     }
 
     /// Accept one request, return its raw head, and answer with `response`.
@@ -2137,6 +2402,20 @@ mod tests {
         let request = backend.await.unwrap();
         assert!(request.starts_with("post /api/videos/generate "));
         assert!(request.contains("\"output_dir\":\"/staging/x\""));
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_told_apart_from_a_lost_answer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let client = TorchClient::new(Some(&endpoint));
+        let ask = || client.rerank_text("model", "query", &[]);
+        let (answer, ()) = tokio::join!(ask(), async {
+            drop(listener.accept().await.unwrap());
+        });
+        assert_eq!(answer, Err(TorchOperationError::Transport));
+        drop(listener);
+        assert_eq!(ask().await, Err(TorchOperationError::Unreached));
     }
 
     #[tokio::test]
@@ -2427,8 +2706,6 @@ mod tests {
         // Only connection establishment is bounded; there is no total, read,
         // idle, or elapsed generation deadline anywhere on this path.
         assert_eq!(GENERATION_CONNECT_TIMEOUT, Duration::from_secs(10));
-        assert_eq!(MAX_IMAGE_RESPONSE_BYTES, 12 * 1024 * 1024);
-        assert_eq!(MAX_PNG_BYTES, 8 * 1024 * 1024);
     }
 
     #[test]
@@ -2579,6 +2856,21 @@ mod tests {
                 TorchImageError::InvalidBackendResult,
             ),
             (
+                r#"{"detail":{"code":"invalid_backend_response","message":"/srv/x","made_width":640,"made_height":480}}"#,
+                TorchImageError::WrongSize {
+                    width: 640,
+                    height: 480,
+                },
+            ),
+            (
+                r#"{"detail":{"code":"invalid_backend_response","png_bytes":99,"max_png_bytes":80}}"#,
+                TorchImageError::TooManyBytes { max_bytes: 80 },
+            ),
+            (
+                r#"{"detail":{"code":"invalid_backend_response","made_width":"wide","made_height":-1}}"#,
+                TorchImageError::InvalidBackendResult,
+            ),
+            (
                 r#"{"detail":{"code":"dimensions_exceed_limit","message":"/srv/x","max_pixels":4194304}}"#,
                 TorchImageError::DimensionsExceedLimit {
                     max_pixels: Some(4_194_304),
@@ -2597,6 +2889,24 @@ mod tests {
             (
                 r#"{"detail":{"code":"unsupported_option","option":"/srv/x"}}"#,
                 TorchImageError::UnsupportedOption { option: None },
+            ),
+            (
+                r#"{"detail":{"code":"unsupported_input","message":"/srv/x","input":"mask"}}"#,
+                TorchImageError::UnsupportedInput {
+                    input: Some("mask".into()),
+                },
+            ),
+            (
+                r#"{"detail":{"code":"unusable_image","message":"/srv/x"}}"#,
+                TorchImageError::UnusableImage,
+            ),
+            (
+                r#"{"detail":{"code":"mask_too_small","message":"/srv/x"}}"#,
+                TorchImageError::MaskTooSmall,
+            ),
+            (
+                r#"{"detail":{"code":"strength_too_low","message":"/srv/x","steps":8}}"#,
+                TorchImageError::StrengthTooLow { steps: Some(8) },
             ),
         ] {
             assert_eq!(decode_image_error(body.as_bytes()), expected, "{body}");
@@ -2744,7 +3054,10 @@ mod tests {
         // Dimension mismatch, non-PNG bytes, and malformed base64 fail closed.
         assert_eq!(
             decode_image_result(&good, 512, 512),
-            Err(TorchImageError::InvalidBackendResult)
+            Err(TorchImageError::WrongSize {
+                width: 1280,
+                height: 720
+            })
         );
         let not_png = fixture_result_body(&fixture_base64(b"hello"));
         assert_eq!(
@@ -2777,17 +3090,68 @@ mod tests {
             decode_image_result(&blank_policy, 1280, 720),
             Err(TorchImageError::InvalidBackendResult)
         );
-        // A PNG beyond the 8 MiB decoded bound fails even with valid
+        // More bytes than a picture of the size can need fail even with valid
         // dimensions (the whole-payload bound is enforced separately on the
         // transport while streaming).
+        let max_bytes = max_png_bytes(64, 64);
         let mut oversized = fixture_png_bytes(64, 64);
-        oversized.extend(vec![0u8; MAX_PNG_BYTES]);
+        oversized.extend(vec![0u8; max_bytes as usize]);
         let oversized_body = fixture_result_body(&fixture_base64(&oversized));
-        assert!(oversized_body.len() < MAX_IMAGE_RESPONSE_BYTES);
         assert_eq!(
             decode_image_result(&oversized_body, 64, 64),
-            Err(TorchImageError::InvalidBackendResult)
+            Err(TorchImageError::TooManyBytes { max_bytes })
         );
+    }
+
+    /// The bound follows the size asked for: a picture that does not compress
+    /// is taken whole, whatever its size.
+    #[tokio::test]
+    async fn a_large_picture_that_does_not_compress_is_taken_whole() {
+        // Uncompressed 2048x2048 RGB, as PNG stores what it cannot compress.
+        let mut png = fixture_png_bytes(2048, 2048);
+        png.extend(vec![0x5a; 2048 * 2048 * 3]);
+        let png = fixture_base64(&png);
+        let answer = |body: Vec<u8>| async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                assert_ne!(socket.read(&mut [0; 4096]).await.unwrap(), 0);
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                // The client hangs up on an answer it refuses.
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+            let request = TorchImageRequest {
+                model_id: "fixture".into(),
+                prompt: "kingfisher".into(),
+                width: 2048,
+                height: 2048,
+                seed: None,
+                sampling: TorchImageSampling::default(),
+                edit: None,
+            };
+            TorchClient::new(Some(&url)).generate_image(&request).await
+        };
+        let result = answer(fixture_result_body(&png)).await.unwrap();
+        assert_eq!(result.png_base64.len(), png.len());
+        let max_bytes = max_png_bytes(2048, 2048);
+        assert_eq!(
+            answer(vec![
+                b' ';
+                max_image_response_bytes(2048, 2048) as usize + 1
+            ])
+            .await,
+            Err(TorchImageError::TooManyBytes { max_bytes })
+        );
+    }
+
+    #[test]
+    fn image_bounds_do_not_overflow_for_any_size() {
+        assert_eq!(max_png_bytes(1, 1), 4 + 64 * 1024);
+        assert_eq!(max_png_bytes(u32::MAX, u32::MAX), u64::MAX);
+        assert_eq!(max_image_response_bytes(u32::MAX, u32::MAX), u64::MAX);
     }
 
     #[test]

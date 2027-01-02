@@ -36,7 +36,7 @@ pub(crate) fn take_from_env() -> anyhow::Result<()> {
                 .map_err(|_| anyhow::anyhow!("{LAUNCH_NONCE_ENV} must be ASCII"))
         })
         .transpose()?;
-    // Runtime children (llama.cpp, Ollama, Torch) must not inherit it.
+    // Runtime children (llama.cpp, Torch) must not inherit it.
     std::env::remove_var(LAUNCH_NONCE_ENV);
     let nonce = parse_nonce(value)?;
     let _ = LAUNCH_NONCE.set(nonce);

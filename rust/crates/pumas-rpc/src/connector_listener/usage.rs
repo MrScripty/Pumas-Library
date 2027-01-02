@@ -1,123 +1,86 @@
-//! Per-session shared-call counts and token totals, and the response body
-//! that names the model by its shared alias and records the call's outcome.
+//! A shared call's record in the usage ledger, and the response body that
+//! names the model by its shared alias and ends the record.
 
 use super::ConnectorEndpoint;
+use crate::access::{capability_names, Caller};
+use crate::request_record::{AnswerEnd, Ending, RequestRecord};
 use axum::body::{Body, Bytes};
-use axum::http::{header, HeaderMap};
-use futures::StreamExt;
-use serde::Serialize;
+use axum::http::{header, HeaderMap, StatusCode};
+use futures::{Stream, StreamExt};
+use pumas_library::usage::{ConnectorScope, Outcome, RequestStart, UsageLedger};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use tokio::sync::watch;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
 
-/// How a shared call ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum CallOutcome {
-    /// The pipeline answered with success and the answer was delivered.
-    Completed,
-    /// The pipeline answered with an error, or the answer broke off.
-    Failed,
-    /// The caller left, the owner's generation could not run beside it, or
-    /// the listener shut down before the answer was delivered.
-    Cancelled,
-    /// Refused by the listener's policy (a model not shared or not served,
-    /// a refused field).
-    Refused,
-    /// Refused because the box was busy with the owner's work or closed.
-    Busy,
+/// Where a listener's calls are recorded: the usage ledger, as one enrolment
+/// and session of one connector.
+#[derive(Clone, Debug)]
+pub(crate) struct ListenerUsage {
+    pub(crate) ledger: UsageLedger,
+    pub(crate) scope: ConnectorScope,
 }
 
-/// One endpoint's shared calls with one outcome.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct EndpointCallCount {
-    pub(crate) endpoint: ConnectorEndpoint,
-    pub(crate) outcome: CallOutcome,
-    pub(crate) count: u64,
+/// The code of a call refused because the box was busy with the owner's work
+/// or closed.
+pub(crate) const BUSY_CODE: &str = "busy";
+
+/// The codes the listener itself refuses a call with, before the pipeline.
+pub(crate) const LISTENER_REFUSALS: [&str; 9] = [
+    "integrations_not_allowed",
+    "tools_not_allowed",
+    "model_required",
+    "model_unavailable",
+    "model_not_shared",
+    "access_denied",
+    "field_not_allowed",
+    "max_tokens_required",
+    BUSY_CODE,
+];
+
+/// One shared call's record. Every way out of a call ends it.
+#[derive(Clone)]
+pub(crate) struct CallUsage {
+    pub(crate) record: RequestRecord,
+    shared: Arc<super::Shared>,
 }
 
-#[derive(Default)]
-struct Totals {
-    calls: BTreeMap<(ConnectorEndpoint, CallOutcome), u64>,
-    tokens_in: u64,
-    tokens_out: u64,
-}
-
-/// This session's totals.
-pub(crate) struct UsageTotals {
-    totals: Mutex<Totals>,
-    /// How many calls are recorded: each record changes it, so a watcher
-    /// (the supervisor, which persists usage) wakes for every call.
-    recorded: watch::Sender<u64>,
-}
-
-impl Default for UsageTotals {
-    fn default() -> Self {
+impl CallUsage {
+    pub(crate) fn begin(
+        shared: &Arc<super::Shared>,
+        connector_id: &str,
+        endpoint: ConnectorEndpoint,
+    ) -> Self {
+        let caller = Caller::connector(connector_id);
+        let record = RequestRecord::begin(
+            &shared.usage.ledger,
+            RequestStart {
+                connector: Some(shared.usage.scope.clone()),
+                ..RequestStart::new("connector", caller.principal().clone())
+            },
+        );
+        record.set_operation(&capability_names(endpoint.capability()));
         Self {
-            totals: Mutex::default(),
-            recorded: watch::Sender::new(0),
+            record,
+            shared: shared.clone(),
         }
     }
-}
 
-impl UsageTotals {
-    pub(crate) fn record(&self, endpoint: ConnectorEndpoint, outcome: CallOutcome, tokens: Tokens) {
-        {
-            let mut totals = self
-                .totals
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *totals.calls.entry((endpoint, outcome)).or_default() += 1;
-            totals.tokens_in = totals.tokens_in.saturating_add(tokens.input.unwrap_or(0));
-            totals.tokens_out = totals.tokens_out.saturating_add(tokens.output.unwrap_or(0));
-        }
-        // After the totals hold the call, so a watcher reads it.
-        self.recorded.send_modify(|count| *count += 1);
+    pub(crate) fn finish(&self, outcome: Outcome, code: Option<&str>) {
+        self.record.finish(outcome, code);
+        self.tell();
     }
 
-    /// Changes each time a call is recorded.
-    pub(crate) fn watch(&self) -> watch::Receiver<u64> {
-        self.recorded.subscribe()
+    /// End the call with an error of the pipeline, as on any other route.
+    pub(crate) fn finish_with_error(&self, error: Option<&Value>, status: StatusCode, gone: bool) {
+        self.record.finish_with_error(error, status, gone);
+        self.tell();
     }
 
-    pub(crate) fn snapshot(&self) -> (Vec<EndpointCallCount>, u64, u64) {
-        let totals = self
-            .totals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let calls = totals
-            .calls
-            .iter()
-            .map(|(&(endpoint, outcome), &count)| EndpointCallCount {
-                endpoint,
-                outcome,
-                count,
-            })
-            .collect();
-        (calls, totals.tokens_in, totals.tokens_out)
-    }
-}
-
-/// Tokens the pipeline reported for one call.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Tokens {
-    pub(crate) input: Option<u64>,
-    pub(crate) output: Option<u64>,
-}
-
-impl Tokens {
-    /// The `usage` of a JSON answer: OpenAI's `prompt_tokens` and
-    /// `completion_tokens`, or `input_tokens` and `output_tokens`.
-    fn from_answer(answer: &Value) -> Option<Self> {
-        let usage = answer.get("usage")?.as_object()?;
-        let read = |names: [&str; 2]| names.iter().find_map(|name| usage.get(*name)?.as_u64());
-        let tokens = Self {
-            input: read(["prompt_tokens", "input_tokens"]),
-            output: read(["completion_tokens", "output_tokens"]),
-        };
-        (tokens.input.is_some() || tokens.output.is_some()).then_some(tokens)
+    /// After the ledger has the call, so a watcher finds it there.
+    fn tell(&self) {
+        self.shared.recorded.send_modify(|count| *count += 1);
     }
 }
 
@@ -131,15 +94,24 @@ enum Shape {
 
 /// What the response body needs to finish the call's record.
 pub(crate) struct CallRecord {
-    pub(crate) endpoint: ConnectorEndpoint,
+    pub(crate) usage: CallUsage,
     pub(crate) alias: String,
-    pub(crate) success: bool,
+    /// Writes a cloud model's answer anew.
+    pub(crate) retold: Option<super::cloud::Retold>,
     pub(crate) preempted: Arc<AtomicBool>,
-    pub(crate) shared: Arc<super::Shared>,
+    /// The caller leaving, or the owner.
+    pub(crate) ending: Ending,
     /// Stops the preemption watcher when the body ends or is dropped.
     pub(crate) watcher: tokio::task::AbortHandle,
-    /// Told when the owner's generation cannot run beside this call.
+    /// Told when the call has to give way to the owner.
     pub(crate) preempt: watch::Receiver<bool>,
+}
+
+impl CallRecord {
+    /// Whether the call was ended before its answer.
+    pub(crate) fn gone(&self) -> bool {
+        self.preempted.load(Ordering::SeqCst) || self.ending.has_come()
+    }
 }
 
 /// Counts the call in flight, overall and for its model, until it ends.
@@ -185,7 +157,7 @@ impl Drop for InFlight {
 
 /// What a shared caller is told when an answer breaks off. An engine's own
 /// words can hold a local path.
-fn failed() -> Value {
+pub(super) fn failed() -> Value {
     json!({"error": {"code": "call_failed", "message": "The model could not finish this answer."}})
 }
 
@@ -197,8 +169,8 @@ fn is_error(answer: &Value) -> bool {
         || answer["type"] == "error"
 }
 
-/// Whether an event of an engine is part of an answer. The caller does not get
-/// one that is not.
+/// Whether an event of a local engine is part of an answer. The caller does
+/// not get one that is not.
 fn is_answer(data: &[u8]) -> bool {
     data == b"[DONE]" || serde_json::from_slice(data).is_ok_and(|event| !is_error(&event))
 }
@@ -235,33 +207,53 @@ fn is_event_name(line: &[u8]) -> bool {
 
 struct Recorder {
     record: CallRecord,
-    tokens: Tokens,
     finished: bool,
     _in_flight: InFlight,
 }
 
 impl Recorder {
-    fn finish(&mut self, outcome: CallOutcome) {
+    fn finish(&mut self, outcome: Outcome) {
         if !self.finished {
             self.finished = true;
             self.record.watcher.abort();
-            self.record
-                .shared
-                .usage
-                .record(self.record.endpoint, outcome, self.tokens);
+            self.record.usage.finish(outcome, None);
+        }
+    }
+
+    /// The answer is, or ends with, an error.
+    fn fail(&mut self, error: Option<&Value>) {
+        self.finished = true;
+        self.record.watcher.abort();
+        // An answer came, so the engine had the request.
+        self.record.usage.record.sent();
+        let gone = self.record.gone();
+        let status = StatusCode::BAD_GATEWAY;
+        self.record.usage.finish_with_error(error, status, gone);
+    }
+
+    /// Event lines as the caller gets them.
+    fn told(&self, lines: Vec<u8>) -> Vec<u8> {
+        match &self.record.retold {
+            Some(retold) => retold.events(&lines),
+            None => local_events(&lines),
         }
     }
 
     fn scan_events(&mut self, lines: &[u8]) {
         for line in lines.split(|byte| *byte == b'\n') {
-            let Some(payload) = line.trim_ascii().strip_prefix(b"data:") else {
-                continue;
-            };
-            let payload = payload.trim_ascii();
-            self.record.success &= is_answer(payload);
-            if let Ok(answer) = serde_json::from_slice::<Value>(payload) {
-                if let Some(tokens) = Tokens::from_answer(&answer) {
-                    self.tokens = tokens;
+            if self.finished {
+                return;
+            }
+            match self.record.usage.record.event(line) {
+                Some(AnswerEnd::Completed) => self.finish(Outcome::Completed),
+                Some(AnswerEnd::Failed(error)) => self.fail(Some(&error)),
+                None => {
+                    let event = line.trim_ascii().strip_prefix(b"data:");
+                    if self.record.retold.is_none()
+                        && event.is_some_and(|data| !is_answer(data.trim_ascii()))
+                    {
+                        self.fail(None);
+                    }
                 }
             }
         }
@@ -271,7 +263,7 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         // Dropped before its end: the caller left or the call was cut off.
-        self.finish(CallOutcome::Cancelled);
+        self.finish(Outcome::Cancelled);
     }
 }
 
@@ -290,14 +282,15 @@ pub(crate) fn shared_answer(
         .to_ascii_lowercase();
     let shape = if content_type.starts_with("text/event-stream") {
         Shape::Events(crate::handlers::SseModelEcho::new(record.alias.clone()))
-    } else if content_type.starts_with("application/json") {
+    } else if content_type.starts_with("application/json") || record.retold.is_some() {
         Shape::Json(Vec::new())
     } else {
         Shape::Opaque
     };
+    let is_cloud = record.retold.is_some();
+    let taken_back = record.preempt.clone();
     let recorder = Recorder {
         record,
-        tokens: Tokens::default(),
         finished: false,
         _in_flight: in_flight,
     };
@@ -311,9 +304,9 @@ pub(crate) fn shared_answer(
                 let mut preempt = recorder.record.preempt.clone();
                 let chunk = tokio::select! {
                     biased;
-                    _ = preempt.wait_for(|preempted| *preempted) => {
-                        recorder.finish(CallOutcome::Cancelled);
-                        return Err(std::io::Error::other("the shared call was cancelled for the owner's work"));
+                    () = comes(&mut preempt) => {
+                        recorder.finish(Outcome::Cancelled);
+                        return Err(std::io::Error::other("the shared call was cancelled by its owner"));
                     }
                     chunk = stream.next() => chunk,
                 };
@@ -324,7 +317,7 @@ pub(crate) fn shared_answer(
                         Shape::Events(echo) => {
                             let out = echo.push(&chunk);
                             recorder.scan_events(&out);
-                            let out = local_events(&out);
+                            let out = recorder.told(out);
                             if !out.is_empty() {
                                 return Ok(Some((
                                     Bytes::from(out),
@@ -334,12 +327,8 @@ pub(crate) fn shared_answer(
                         }
                     },
                     Some(Err(error)) => {
-                        let outcome = if recorder.record.preempted.load(Ordering::SeqCst) {
-                            CallOutcome::Cancelled
-                        } else {
-                            CallOutcome::Failed
-                        };
-                        recorder.finish(outcome);
+                        let gone = recorder.record.gone();
+                        recorder.finish(recorder.record.usage.record.broken_off(gone));
                         return Err(std::io::Error::other(error.to_string()));
                     }
                     None => {
@@ -349,29 +338,28 @@ pub(crate) fn shared_answer(
                                 let buffer = std::mem::take(buffer);
                                 let answer: Value =
                                     serde_json::from_slice(&buffer).unwrap_or_default();
-                                if let Some(tokens) = Tokens::from_answer(&answer) {
-                                    recorder.tokens = tokens;
-                                }
-                                if is_error(&answer) {
-                                    recorder.record.success = false;
-                                    failed().to_string().into_bytes()
-                                } else {
-                                    crate::handlers::echo_in_json(&buffer, &recorder.record.alias)
-                                        .unwrap_or(buffer)
+                                recorder.record.usage.record.report_answer(&answer);
+                                match &recorder.record.retold {
+                                    Some(retold) => retold.whole(&buffer),
+                                    None if is_error(&answer) => {
+                                        let error = answer.get("error").cloned();
+                                        recorder.fail(error.as_ref());
+                                        failed().to_string().into_bytes()
+                                    }
+                                    None => crate::handlers::echo_in_json(
+                                        &buffer,
+                                        &recorder.record.alias,
+                                    )
+                                    .unwrap_or(buffer),
                                 }
                             }
                             Shape::Events(echo) => {
                                 let rest = echo.finish();
                                 recorder.scan_events(&rest);
-                                local_events(&rest)
+                                recorder.told(rest)
                             }
                         };
-                        let outcome = if recorder.record.success {
-                            CallOutcome::Completed
-                        } else {
-                            CallOutcome::Failed
-                        };
-                        recorder.finish(outcome);
+                        recorder.finish(Outcome::Completed);
                         if rest.is_empty() {
                             return Ok(None);
                         }
@@ -381,5 +369,133 @@ pub(crate) fn shared_answer(
             }
         },
     );
-    Body::from_stream(stream)
+    match is_cloud {
+        true => Body::from_stream(at_any_pace(stream, taken_back)),
+        false => Body::from_stream(stream),
+    }
+}
+
+/// Waits until the call has to end. Nobody says so once it has ended.
+async fn comes(preempt: &mut watch::Receiver<bool>) {
+    if preempt.wait_for(|preempted| *preempted).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// How long a caller may leave a part of its answer unread. One that takes
+/// longer has gone, and gives its place to another.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// `answer`, read by a task of its own, so that a call the owner takes back
+/// ends at once also when its caller has stopped reading.
+fn at_any_pace(
+    answer: impl Stream<Item = std::io::Result<Bytes>> + Send + 'static,
+    mut taken_back: watch::Receiver<bool>,
+) -> impl Stream<Item = std::io::Result<Bytes>> {
+    let (tell, told) = mpsc::channel(1);
+    tokio::spawn(async move {
+        let mut answer = Box::pin(answer);
+        loop {
+            // Being taken back also ends the answer, with an error.
+            let next = tokio::select! {
+                next = answer.next() => next,
+                () = tell.closed() => return,
+            };
+            let Some(part) = next else { return };
+            tokio::select! {
+                biased;
+                sent = tell.send(part) => if sent.is_err() { return },
+                () = async {
+                    tokio::select! {
+                        () = comes(&mut taken_back) => {}
+                        () = tokio::time::sleep(PATIENCE) => {}
+                    }
+                } => {
+                    // The provider is left before the caller is told.
+                    drop(answer);
+                    let error = std::io::Error::other("the shared call was ended before its answer");
+                    let _ = tell.send(Err(error)).await;
+                    return;
+                }
+            }
+        }
+    });
+    futures::stream::unfold(
+        told,
+        |mut told| async move { Some((told.recv().await?, told)) },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Left(Arc<AtomicBool>);
+
+    impl Drop for Left {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// An answer that never ends, and whether it was left.
+    fn endless() -> (
+        impl Stream<Item = std::io::Result<Bytes>> + Send,
+        Arc<AtomicBool>,
+    ) {
+        let left = Arc::new(AtomicBool::new(false));
+        let guard = Left(left.clone());
+        let answer = futures::stream::repeat_with(move || {
+            let _ = &guard;
+            Ok(Bytes::from_static(b"data"))
+        });
+        (answer, left)
+    }
+
+    async fn is_left(left: &AtomicBool) {
+        let wait = async {
+            while !left.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        };
+        let limit = std::time::Duration::from_secs(10);
+        tokio::time::timeout(limit, wait).await.expect("still read");
+    }
+
+    #[tokio::test]
+    async fn a_call_that_is_taken_back_ends_though_nobody_reads_it() {
+        let (answer, left) = endless();
+        let (take, taken) = watch::channel(false);
+        let mut told = Box::pin(at_any_pace(answer, taken));
+        assert!(told.next().await.unwrap().is_ok());
+        assert!(!left.load(Ordering::SeqCst));
+        take.send_replace(true);
+        is_left(&left).await;
+        // The caller learns that the answer is not whole.
+        let rest: Vec<_> = told.collect().await;
+        assert!(rest.last().unwrap().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_caller_that_stops_reading_gives_up_its_place() {
+        let (answer, left) = endless();
+        let (_take, taken) = watch::channel(false);
+        let mut told = Box::pin(at_any_pace(answer, taken));
+        // A slow one is no such caller.
+        for _ in 0..3 {
+            assert!(told.next().await.unwrap().is_ok());
+            tokio::time::sleep(PATIENCE / 2).await;
+        }
+        assert!(!left.load(Ordering::SeqCst));
+        tokio::time::sleep(PATIENCE).await;
+        assert!(left.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_caller_leaves_is_left() {
+        let (answer, left) = endless();
+        let (_take, taken) = watch::channel(false);
+        drop(Box::pin(at_any_pace(answer, taken)));
+        is_left(&left).await;
+    }
 }

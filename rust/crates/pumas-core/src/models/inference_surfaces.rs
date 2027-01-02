@@ -112,8 +112,8 @@ pub struct InferenceSurfaceFacts<'a> {
 pub enum InferenceSurface {
     /// A Basalt pack served by Basalt.
     Basalt,
-    /// A GGUF text or vision-language model chat-served by llama.cpp,
-    /// Ollama or Strata.
+    /// A GGUF text or vision-language model chat-served by llama.cpp
+    /// or Strata.
     GgufText { thinking: ChatTemplateThinking },
     /// A GGUF model served for embeddings, reranking or decisions: no
     /// generation settings apply.
@@ -159,11 +159,7 @@ impl InferenceSurface {
     fn providers(self) -> &'static [RuntimeProviderId] {
         match self {
             Self::Basalt => &[RuntimeProviderId::Basalt],
-            Self::GgufText { .. } => &[
-                RuntimeProviderId::LlamaCpp,
-                RuntimeProviderId::Ollama,
-                RuntimeProviderId::Strata,
-            ],
+            Self::GgufText { .. } => &[RuntimeProviderId::LlamaCpp, RuntimeProviderId::Strata],
             Self::GgufWithoutSampling => &[],
             Self::TransformersText { .. } => &[RuntimeProviderId::Vllm, RuntimeProviderId::Sglang],
             Self::TorchImage | Self::TorchVideo => &[RuntimeProviderId::Torch],
@@ -437,23 +433,6 @@ pub fn saved_f64(settings: &[InferenceParamSchema], key: &str) -> Option<f64> {
     saved_value(settings, key).and_then(Value::as_f64)
 }
 
-/// Whether Ollama would receive a saved thinking effort for this request: a
-/// saved Low, Medium or High the request does not state itself. Only then
-/// does Ollama's own view of the model's thinking matter.
-pub fn ollama_thinking_effort_pending(
-    settings: &[InferenceParamSchema],
-    body: &Map<String, Value>,
-) -> bool {
-    saved_value(settings, THINKING_KEY)
-        .and_then(Value::as_str)
-        .is_some_and(|level| !matches!(level, "none" | "on"))
-        && !is_explicit(
-            GenerationDialect::Ollama { thinks: true },
-            body,
-            THINKING_KEY,
-        )
-}
-
 fn saved_value<'a>(settings: &'a [InferenceParamSchema], key: &str) -> Option<&'a Value> {
     settings
         .iter()
@@ -467,12 +446,6 @@ fn saved_value<'a>(settings: &'a [InferenceParamSchema], key: &str) -> Option<&'
 pub enum GenerationDialect {
     Basalt,
     LlamaCpp,
-    /// `thinks`: Ollama reports the model can think. Ollama refuses a
-    /// thinking request for a model it does not report as thinking, so only
-    /// Off is sent then.
-    Ollama {
-        thinks: bool,
-    },
     Vllm,
     Sglang,
     /// Strata's OpenAI-compatible server, which reads the llama.cpp and
@@ -492,7 +465,6 @@ impl GenerationDialect {
         match self {
             Self::Basalt => RuntimeProviderId::Basalt,
             Self::LlamaCpp => RuntimeProviderId::LlamaCpp,
-            Self::Ollama { .. } => RuntimeProviderId::Ollama,
             Self::Vllm => RuntimeProviderId::Vllm,
             Self::Sglang => RuntimeProviderId::Sglang,
             Self::Strata => RuntimeProviderId::Strata,
@@ -502,7 +474,7 @@ impl GenerationDialect {
     fn surface(self) -> InferenceSurface {
         match self {
             Self::Basalt => InferenceSurface::Basalt,
-            Self::LlamaCpp | Self::Ollama { .. } | Self::Strata => InferenceSurface::GgufText {
+            Self::LlamaCpp | Self::Strata => InferenceSurface::GgufText {
                 thinking: ChatTemplateThinking::UNREAD,
             },
             Self::Vllm | Self::Sglang => InferenceSurface::TransformersText {
@@ -543,18 +515,6 @@ pub fn apply_saved_generation_settings(
             Projection::ChatTemplateKwargs if route == GenerationRoute::Chat => {
                 insert_template_thinking(body, &entry.default);
             }
-            Projection::OllamaReasoningEffort if route == GenerationRoute::Chat => {
-                let level = match entry.default.as_str() {
-                    Some("none") => json!("none"),
-                    // Ollama has no plain "on", and some versions refuse an
-                    // effort string for models without effort levels: the
-                    // model's own default applies.
-                    Some("on") => continue,
-                    _ if dialect == (GenerationDialect::Ollama { thinks: false }) => continue,
-                    _ => entry.default.clone(),
-                };
-                body.insert(THINKING_KEY.into(), level);
-            }
             _ => {}
         }
     }
@@ -568,15 +528,11 @@ enum Projection {
     /// The chat template variables `enable_thinking`/`reasoning_effort`,
     /// passed in `chat_template_kwargs` (llama.cpp, Strata, vLLM, SGLang).
     ChatTemplateKwargs,
-    /// Ollama's OpenAI-compatible `reasoning_effort`.
-    OllamaReasoningEffort,
     /// A top-level `top_k` for a runtime that takes -1, not 0, for every
     /// token.
     TopKAllAsMinusOne,
     /// A typed field of the runtime's own request.
     Typed,
-    /// The runtime's API has no field for it.
-    NotAccepted(&'static str),
     /// The surface does not have this setting.
     Absent,
 }
@@ -597,15 +553,6 @@ impl Projection {
             Self::TopKAllAsMinusOne => applied(Some(
                 "0 is sent as -1, this runtime's value for every token",
             )),
-            Self::OllamaReasoningEffort => applied(Some(
-                "Chat requests only, as reasoning_effort. On is not sent, since Ollama has no plain on value; the model's own default applies. Low, Medium and High are sent only when Ollama reports the model can think",
-            )),
-            Self::NotAccepted(reason) => InferenceSettingRuntime {
-                provider,
-                applied: false,
-                refusal: Some(InferenceSettingRefusal::NotAcceptedByRuntime),
-                note: Some(reason.into()),
-            },
             Self::Absent => InferenceSettingRuntime {
                 provider,
                 applied: false,
@@ -618,11 +565,8 @@ impl Projection {
 
 const OTHER_APPS_NOTE: &str = "Stored for other apps; Pumas does not send it";
 
-const OLLAMA_NO_FIELD: &str =
-    "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting";
-
 fn projection(surface: InferenceSurface, key: &str, provider: RuntimeProviderId) -> Projection {
-    use RuntimeProviderId::{Basalt, LlamaCpp, Ollama, Sglang, Strata, Torch, Vllm};
+    use RuntimeProviderId::{Basalt, LlamaCpp, Sglang, Strata, Torch, Vllm};
     if !surface.keys().contains(&key) {
         return Projection::Absent;
     }
@@ -631,13 +575,7 @@ fn projection(surface: InferenceSurface, key: &str, provider: RuntimeProviderId)
         (InferenceSurface::GgufText { .. }, LlamaCpp | Strata, THINKING_KEY) => {
             Projection::ChatTemplateKwargs
         }
-        (InferenceSurface::GgufText { .. }, Ollama, THINKING_KEY) => {
-            Projection::OllamaReasoningEffort
-        }
-        (InferenceSurface::GgufText { .. }, Ollama, "top_k" | "min_p" | "repeat_penalty") => {
-            Projection::NotAccepted(OLLAMA_NO_FIELD)
-        }
-        (InferenceSurface::GgufText { .. }, LlamaCpp | Ollama | Strata, _) => Projection::Field,
+        (InferenceSurface::GgufText { .. }, LlamaCpp | Strata, _) => Projection::Field,
         // Both pass `chat_template_kwargs` to the model's chat template.
         (InferenceSurface::TransformersText { .. }, Vllm | Sglang, THINKING_KEY) => {
             Projection::ChatTemplateKwargs
@@ -672,7 +610,7 @@ fn is_explicit(dialect: GenerationDialect, body: &Map<String, Value>, key: &str)
 
 /// Other request names a dialect's runtime reads for a setting.
 fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static str] {
-    use GenerationDialect::{Basalt, LlamaCpp, Ollama, Sglang, Strata, Vllm};
+    use GenerationDialect::{Basalt, LlamaCpp, Sglang, Strata, Vllm};
     match (dialect, key) {
         (Basalt, "max_tokens") => &["max_completion_tokens"],
         (Basalt, THINKING_KEY) => &[
@@ -694,7 +632,6 @@ fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static
             "chat_template_kwargs.reasoning_effort",
             "chat_template_kwargs.enable_thinking",
         ],
-        (Ollama { .. }, THINKING_KEY) => &["reasoning.effort"],
         (Vllm | Sglang, "max_tokens") => &["max_completion_tokens"],
         (Vllm, THINKING_KEY) => &[
             "thinking_token_budget",

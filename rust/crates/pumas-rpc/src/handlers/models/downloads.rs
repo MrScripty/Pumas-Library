@@ -11,22 +11,29 @@ use pumas_library::DownloadRequest;
 pub async fn download_model_from_hf(
     state: &AppState,
     request: DownloadRequest,
+    volume_id: Option<String>,
 ) -> pumas_library::Result<DownloadStartedOutcome> {
-    start_download(state, request).await
+    start_download(state, request, volume_id).await
 }
 
 pub async fn start_model_download_from_hf(
     state: &AppState,
     request: DownloadRequest,
+    volume_id: Option<String>,
 ) -> pumas_library::Result<DownloadStartedOutcome> {
-    start_download(state, request).await
+    start_download(state, request, volume_id).await
 }
 
 async fn start_download(
     state: &AppState,
     request: DownloadRequest,
+    volume_id: Option<String>,
 ) -> pumas_library::Result<DownloadStartedOutcome> {
-    match state.api.start_hf_download(&request).await {
+    match state
+        .api
+        .start_hf_download_to(&request, volume_id.as_deref())
+        .await
+    {
         Ok(download_id) => download_started(state, download_id).await,
         Err(error) => Ok(DownloadStartedOutcome::failed(&error)),
     }

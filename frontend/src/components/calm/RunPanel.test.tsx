@@ -5,17 +5,18 @@ import { TEST_RUNTIME_PROVIDERS } from '../../test/runtimeProviders';
 import { projectEngines } from './engines';
 import { formatTokenCount } from './format';
 
-const { getRunOptions, serveModel, setUpEngine, profileState, actionState, servingState } = vi.hoisted(() => ({
+const { getRunOptions, getParts, serveModel, setUpEngine, profileState, actionState, servingState } = vi.hoisted(() => ({
   getRunOptions: vi.fn(),
+  getParts: vi.fn(),
   setUpEngine: vi.fn(),
   serveModel: vi.fn(),
   profileState: { profiles: [] as RuntimeProfileConfig[], statuses: [] as Array<Record<string, unknown>> },
-  servingState: { rows: [] as Array<Record<string, unknown>> },
+  servingState: { rows: [] as Array<Record<string, unknown>>, loads: [] as Array<Record<string, unknown>>, unloads: [] as Array<Record<string, unknown>>, failedUnloads: [] as Array<Record<string, unknown>> },
   actionState: { phase: 'idle', message: null as string | null, messageSource: null as 'action' | 'loaded' | null, servedStatus: null as Record<string, unknown> | null },
 }));
 
 vi.mock('../../api/adapter', () => ({
-  getElectronAPI: () => ({ get_model_run_options: getRunOptions }),
+  getElectronAPI: () => ({ get_model_run_options: getRunOptions, get_model_parts: getParts }),
   isAPIAvailable: () => true,
   api: {
     get_model_capabilities: () => Promise.resolve({ error: { code: 'model_not_found', message: 'not served in this test' } }),
@@ -34,6 +35,7 @@ vi.mock('../../hooks/useRuntimeProfiles', () => ({
 }));
 vi.mock('../../hooks/useServingStatus', () => ({
   useServingStatus: () => ({
+    snapshot: { loads: servingState.loads, unloads: servingState.unloads, failed_unloads: servingState.failedUnloads },
     servedModels: [],
     routerProfiles: [],
     controlObservation: { kind: 'known', rows: servingState.rows },
@@ -90,19 +92,12 @@ function options(fitGpu: 'fits' | 'exceeds_gpu_memory', trained: number | null =
     estimate: { bytes: 5 * GIB, basis: 'package_size_without_context' },
     memory: { ram_free_bytes: 40 * GIB, ram_total_bytes: 64 * GIB, vram_free_bytes: 4 * GIB, vram_total_bytes: 24 * GIB },
     providers: [
-      { provider: 'ollama', runnable: true, refusal: null, placements: [], parallel_requests: null },
+      { provider: 'torch', runnable: true, refusal: null, placements: [], parallel_requests: null },
       { provider: 'llama_cpp', runnable: true, refusal: null, placements, parallel_requests: null },
       {
         provider: 'onnx_runtime',
         runnable: false,
         refusal: { code: 'invalid_format', severity: 'non_critical', message: 'selected provider does not support this model artifact format' },
-        placements: [],
-        parallel_requests: null,
-      },
-      {
-        provider: 'torch',
-        runnable: false,
-        refusal: { code: 'invalid_format', severity: 'non_critical', message: 'no safetensors' },
         placements: [],
         parallel_requests: null,
       },
@@ -116,7 +111,7 @@ function engines() {
     profiles: profileState.profiles,
     statuses: [],
     servedModels: [],
-    installedVersionsByAppId: { 'llama-cpp': ['b1'], ollama: [] },
+    installedVersionsByAppId: { 'llama-cpp': ['b1'], torch: [] },
     legacyIconStates: {},
     theme: 'dark',
   });
@@ -151,6 +146,10 @@ describe('RunPanel', () => {
   beforeEach(() => {
     profileState.profiles = [preset('gpu-preset', 'gpu'), preset('cpu-preset', 'cpu')];
     getRunOptions.mockReset().mockResolvedValue({ success: true, options: options('fits') });
+    getParts.mockReset().mockResolvedValue({
+      success: true,
+      parts: { model_id: 'llm/qwen', runtimes: [], files: [], reason: 'It is served from its own files.' },
+    });
     serveModel.mockReset().mockResolvedValue(undefined);
     setUpEngine.mockReset();
     actionState.phase = 'idle';
@@ -159,6 +158,40 @@ describe('RunPanel', () => {
     actionState.servedStatus = null;
     profileState.statuses = [];
     servingState.rows = [];
+    servingState.loads = [];
+    servingState.unloads = [];
+    servingState.failedUnloads = [];
+  });
+
+  it('connects the parts an engine still needs before it runs the model', async () => {
+    const parts = (state: string) => ({
+      success: true,
+      parts: {
+        model_id: 'llm/qwen',
+        reason: null,
+        files: [{ model_id: null, model_name: 'Qwen', file: 'qwen.gguf', bytes: 1 }],
+        runtimes: [{
+          runtime: 'many-files', provider: 'llama_cpp', label: 'llama.cpp', state,
+          reason: state === 'ready' ? 'It has every part.' : 'To connect: Weights.',
+          has_recipes: false, recipes: [], recipe: null, connected: null, replaces: null,
+          parts: [{
+            slot: 'weights', label: 'Weights', need: 'required', alternatives: [], note: null, connected: null,
+            candidates: [{ file: 0, fit: 'confirmed', reason: 'Its own weights.' }], proposed: 0, missing: null,
+          }],
+        }],
+      },
+    });
+    getParts.mockResolvedValue(parts('incomplete'));
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect parts' }));
+    expect(await screen.findByLabelText(/Weights/)).toHaveValue('\nqwen.gguf');
+    const back = screen.getByRole('button', { name: 'Back to running it' });
+    expect(back).toHaveFocus();
+    fireEvent.click(back);
+    expect(screen.getByRole('button', { name: 'Connect parts' })).toHaveFocus();
+    const run = await screen.findByRole('button', { name: 'Run on llama.cpp' });
+    expect(run).toBeDisabled();
+    expect(screen.getByText('Connect this model’s parts first.')).toBeInTheDocument();
   });
 
   it('names the preset and runtime version of a running model instead of its instance id', async () => {
@@ -182,6 +215,40 @@ describe('RunPanel', () => {
     expect(await screen.findByText('Unload request failed: the runtime did not answer')).toBeInTheDocument();
   });
 
+  it('says how long the model has been loading, and offers to stop it', async () => {
+    actionState.phase = 'starting';
+    servingState.loads = [
+      { model_id: 'llm/qwen', profile_id: 'gpu-preset', can_be_stopped: true, started_at: new Date(Date.now() - 400_000).toISOString() },
+    ];
+    mount();
+    expect(await screen.findByRole('button', { name: 'Stop loading Qwen' })).toBeInTheDocument();
+    expect(screen.getByText(/^6 min \d+ s$/)).toBeInTheDocument();
+  });
+
+  it('says what an unload waits for, and offers not to wait', async () => {
+    actionState.phase = 'uncertain';
+    servingState.unloads = [
+      { model_id: 'llm/qwen', profile_id: 'gpu-preset', waits_for: 1, forced: false, started_at: new Date().toISOString() },
+    ];
+    mount();
+    expect(await screen.findByRole('heading', { name: /Unloading from llama\.cpp/ })).toBeInTheDocument();
+    expect(screen.getByText('Unloading, waiting for 1 response. It takes no new requests.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Force stop Qwen' })).toBeEnabled();
+  });
+
+  it('says why a model stayed, also when it was stopped before the panel was opened', async () => {
+    const row = { model_id: 'llm/qwen', profile_id: 'gpu-preset', provider: 'llama_cpp', load_state: 'loaded' };
+    servingState.rows = [row];
+    actionState.servedStatus = row;
+    servingState.failedUnloads = [
+      { model_id: 'llm/qwen', profile_id: 'gpu-preset', failed_at: '', reason: 'the runtime does not react', force_also_stops: ['llm/b'] },
+    ];
+    mount();
+    expect(await screen.findByText('Could not stop Qwen: the runtime does not react')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Force stop Qwen' }));
+    expect(screen.getByText('llm/b runs in the same engine and can stop too.')).toBeInTheDocument();
+  });
+
   it('blocks another run while the last request is unconfirmed', async () => {
     actionState.phase = 'uncertain';
     mount();
@@ -194,9 +261,9 @@ describe('RunPanel', () => {
     expect(await screen.findByText('Selected provider does not support this model artifact format')).toBeInTheDocument();
     expect(getRunOptions).toHaveBeenCalledWith('llm/qwen');
     await waitFor(() => expect(screen.getByRole('radio', { name: /llama\.cpp/ })).toBeChecked());
-    // Ollama can run it but is not installed: it offers install on its page.
+    // Torch can run it but is not installed: it offers install on its page.
     fireEvent.click(screen.getByRole('button', { name: 'Install' }));
-    expect(setUpEngine).toHaveBeenCalledWith('ollama', 'install');
+    expect(setUpEngine).toHaveBeenCalledWith('torch', 'install');
     expect(onOpenEngine).not.toHaveBeenCalled();
   });
 

@@ -95,7 +95,7 @@ async fn capacity_of(
     // A dedicated llama.cpp run's set context is each request's own. Without
     // one its slots share a unified cache, and `/slots` lists that whole
     // cache as every slot's `n_ctx`, which no single request is promised;
-    // the router and Ollama size a model's context themselves.
+    // the router sizes a model's context itself.
     if runtime == SlotRuntime::LlamaCppDedicated {
         capacity.context_per_request = model.context_size;
     }
@@ -133,11 +133,12 @@ mod tests {
     }
 
     fn profile(provider: RuntimeProviderId, mode: RuntimeProviderMode) -> RuntimeProfileConfig {
-        let mut profile = RuntimeProfileConfig::default_ollama();
-        profile.provider = provider;
-        profile.provider_mode = mode;
-        profile.management_mode = RuntimeManagementMode::Managed;
-        profile
+        RuntimeProfileConfig::managed(
+            RuntimeProfileId::parse("p").unwrap(),
+            provider,
+            mode,
+            "Fixture",
+        )
     }
 
     /// Nothing listens here, so a live read fails and the launch is reported.
@@ -224,36 +225,21 @@ mod tests {
             (torch.slots, torch.source),
             (Some(1), RequestCapacitySource::RuntimeDesign)
         );
-        let mut external = profile(RuntimeProviderId::Ollama, RuntimeProviderMode::OllamaServe);
+        let mut external = profile(
+            RuntimeProviderId::LlamaCpp,
+            RuntimeProviderMode::LlamaCppRouter,
+        );
         external.management_mode = RuntimeManagementMode::External;
-        let ollama = capacity_of(
-            &served(RuntimeProviderId::Ollama, None),
+        let external = capacity_of(
+            &served(RuntimeProviderId::LlamaCpp, None),
             Some(&external),
-            Some(ProviderServingAdapterKind::OllamaProviderApi),
+            Some(ProviderServingAdapterKind::LlamaCppRuntime),
             None,
         )
         .await;
         assert_eq!(
-            (ollama.slots, ollama.source),
+            (external.slots, external.source),
             (None, RequestCapacitySource::Unknown)
-        );
-    }
-
-    #[tokio::test]
-    async fn managed_ollama_reports_the_slots_it_was_started_with() {
-        let ollama = capacity_of(
-            &served(RuntimeProviderId::Ollama, Some(4096)),
-            Some(&profile(
-                RuntimeProviderId::Ollama,
-                RuntimeProviderMode::OllamaServe,
-            )),
-            Some(ProviderServingAdapterKind::OllamaProviderApi),
-            Some((Some(2), closed_endpoint())),
-        )
-        .await;
-        assert_eq!(
-            (ollama.slots, ollama.source, ollama.context_per_request),
-            (Some(2), RequestCapacitySource::Launch, None)
         );
     }
 }

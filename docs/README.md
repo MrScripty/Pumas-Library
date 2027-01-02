@@ -16,8 +16,10 @@ available through Git history rather than in the working tree.
 | [Security](SECURITY.md) | Reporting, trust boundaries, and accepted advisory exceptions |
 | [Native bindings](native-bindings.md) | Binding status, generation, and packaging |
 | [Opening an older library](library-upgrade.md) | The one-time library metadata upgrade |
+| [Cloud models](cloud-models.md) | First checks with a real key, and what stays charged |
+| [Local Ollama was removed](runtimes/local-ollama.md) | What an install that used it keeps, and where to go next |
 | [Package-facts fingerprint](package-facts-fingerprint-canonicalization.md) | Canonical package-facts fingerprint |
-| [Changelog](../CHANGELOG.md) and [0.9.1 release notes](release-notes-0.9.1.md) | What changed, per release |
+| [Changelog](../CHANGELOG.md) and [0.10.0 release notes](release-notes-0.10.0.md) | What changed, per release |
 
 ## Contracts
 
@@ -29,7 +31,7 @@ Consumer-facing contracts:
 
 Internal boundaries:
 
-- [Artifact acquisition](contracts/artifact-acquisition.md), [Hugging Face model-detail cache](contracts/hf-model-detail-cache.md) and [retained download reconciliation](contracts/download-location-reconciliation.md)
+- [Artifact acquisition](contracts/artifact-acquisition.md), [Hugging Face cache](contracts/hf-model-detail-cache.md) and [retained download reconciliation](contracts/download-location-reconciliation.md)
 - [Restricted catalog/query owner custody](contracts/restricted-owner-custody.md)
 - [Torch provider protocol](contracts/torch-provider-protocol.md)
 - [Image-to-text native qualification](contracts/image-to-text-native-qualification.md)

@@ -127,9 +127,9 @@ test('validateApiCallPayload rejects unknown methods and non-record params', () 
     method: 'get_disk_space',
     params: {},
   });
-  assert.deepEqual(plain(validateApiCallPayload('get_installed_versions', { app_id: 'ollama' })), {
+  assert.deepEqual(plain(validateApiCallPayload('get_installed_versions', { app_id: 'llama-cpp' })), {
     method: 'get_installed_versions',
-    params: { app_id: 'ollama' },
+    params: { app_id: 'llama-cpp' },
   });
 
   assert.throws(
@@ -217,14 +217,14 @@ test('installation-start IPC uses the generated request contract', () => {
 });
 
 test('runtime process-control IPC uses the generated empty request contract', () => {
-  for (const method of ['launch_ollama', 'launch_torch', 'stop_ollama', 'stop_torch']) {
+  for (const method of ['launch_torch', 'stop_torch']) {
     for (const params of [undefined, {}]) {
       const decoded = validateApiCallPayload(method, params);
       assert.deepEqual(JSON.parse(JSON.stringify(decoded.params)), {});
       assert.ok(Object.isFrozen(decoded.params));
     }
     for (const params of [null, [], true, 42, 'runtime',
-      { extra: true }, { app_id: 'ollama' }]) {
+      { extra: true }, { app_id: 'llama-cpp' }]) {
       assert.throws(() => validateApiCallPayload(method, params), /Invalid API params/);
     }
   }
@@ -255,8 +255,8 @@ test('validateApiCallPayload enforces method request schemas', () => {
   const request = {
     model_id: 'models/example',
     config: {
-      provider: 'ollama',
-      profile_id: 'ollama-default',
+      provider: 'llama_cpp',
+      profile_id: 'llama-cpp-default',
       device_mode: 'auto',
     },
   };
@@ -280,7 +280,7 @@ test('validateApiCallPayload enforces method request schemas', () => {
   );
   assert.throws(
     () => validateApiCallPayload('get_installed_versions', {
-      app_id: 'ollama',
+      app_id: 'llama-cpp',
       extra: true,
     }),
     /Invalid API params for method: get_installed_versions/
@@ -353,9 +353,16 @@ test('mutating model and credential requests use the Rust-exported request contr
     ['register_library_volume', { path: ' ' }],
     ['register_library_volume', { path: '/a', extra: 1 }],
     ['unregister_library_volume', { volume_id: '' }],
+    ['check_library_volume', { path: '' }],
     ['move_model_to_volume', { model_id: 'llm/org/model' }],
     ['move_model_to_volume', { model_id: ' ', volume_id: 'v' }],
     ['cancel_model_move', {}],
+    ['forget_library_volume', { confirmation: 'c' }],
+    ['forget_library_volume', { volume_id: 'v', confirmation: ' ' }],
+    ['choose_library_volume_records', { volume_id: 'v', keep: 'newest' }],
+    ['find_library_volumes', { path: '/media' }],
+    ['open_found_library_volume', { found_id: ' ' }],
+    ['dismiss_found_library_volume', { dismissed: true }],
   ]) {
     assert.throws(() => validateApiCallPayload(method, params), new RegExp(`Invalid API params for method: ${method}`));
   }

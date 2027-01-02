@@ -1,13 +1,16 @@
 # Plugin Manifests
 
 Each `<id>.json` here is the manifest of one plugin Pumas ships. The
-inference backends are Ollama, llama.cpp, ONNX Runtime, Torch, trellis.cpp,
-Strata and Basalt; the one connector is Community Tokens. A manifest is the
+inference backends are llama.cpp, ONNX Runtime, Torch, trellis.cpp, Strata
+and Basalt; the one connector is Community Tokens; the remote
+providers are OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and
+Community Tokens' gateway. A manifest is the
 single authority for its plugin's identity, release sources, storage names,
 platforms and, by kind, its worker modes, serving adapter, model formats,
 placement and presentation
 ([ADR 0014](../../docs/adr/0014-inference-backend-plugin-system.md), section 1)
-or its connector section (ADR 0017, section 1).
+or its connector section (ADR 0017, section 1), or its remote section
+([ADR 0018](../../docs/adr/0018-remote-providers-access-policy.md), section 3).
 
 ## How they are used
 
@@ -24,13 +27,13 @@ or its connector section (ADR 0017, section 1).
 ## Schema
 
 - `manifestVersion` is required; this Pumas reads version `1`. `kind` is
-  `inference_backend` (the default) or `connector`. Each kind has its own
-  sections; a manifest that carries a section of the other kind is refused
-  with a reason that names it.
+  `inference_backend` (the default), `connector` or `remote_provider`. Each
+  kind has its own sections; a manifest that carries a section of another
+  kind is refused with a reason that names it.
 - Unknown fields are rejected at every level, and cross-field rules are
   checked: every endpoint belongs to a declared task, controls name declared
-  modes, `planned` and `out_of_scope` variants give a reason, `qualified`
-  variants name their evidence record, macOS variants are Apple Silicon only,
+  modes, `untested`, `planned` and `out_of_scope` variants give a reason,
+  `qualified` variants name their evidence record, macOS variants are Apple Silicon only,
   and ids, modes and aliases are unique across plugins.
 - Evidence records are committed in `evidence/<id>.json`. The variants
   qualified before manifests cite `legacy-platform-qualification`, the
@@ -113,6 +116,17 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   It may also say how to get the code `enroll` takes as `{invite_code}`: the
   page that issues it (`enrollUrl`, an https URL), what the network calls it
   (`enrollCodeLabel`) and a few short steps (`enrollSteps`, one line each).
+  `otherCodes` names, by their `prefix`, codes of the network that do not
+  belong in that field, each with a `reason` that says where it goes; one is
+  refused before anything is sent. `enrollCommands` declares the commands the
+  page shows with the code in them: the words `before` the code, and the
+  `serverVariable` or `serverFlag` that names a server. Pumas then accepts a
+  whole pasted command, reads its code and server, and never runs it.
+  `enrollHints` adds what to do to a refusal of the network.
+  `links` names pages of the network's site by `label` and `path`. The Sharing
+  view shows them after a link to `homepage`, on the server the box is
+  enrolled with, else on `defaultServer`. A path with `{box}` is about this
+  computer and shows once it is enrolled.
   Each is optional; the Sharing view shows generic wording without them.
 - `presentation.image` optionally names the connector's mark, an `.svg` or
   `.png` the frontend ships in `frontend/public/`. `presentation.imageDark`
@@ -146,7 +160,9 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   set; each Pumas event carries only its own fields. `reconnecting` may carry
   the connector's `reason` (why the connection ended, shown in the status)
   and `tokenRefused` (a boolean that is true when the network refused the
-  box token). `results` lists which error codes need the user and which may
+  box token). `notice` is something the network says to this box; `updateCodes`
+  lists the codes of those about an update, which the user makes in Pumas.
+  `results` lists which error codes need the user and which may
   be retried, and `tokenRefused` the terminal codes that mean the network
   refused the box token; for those the status tells the owner to remove the
   enrolment and enrol again. `stop` names the drain
@@ -172,10 +188,112 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   digest GitHub publishes for it and the checksum file's line for it. Every
   release is listed, prereleases included (`list_connector_versions`), and
   any of them installs (`install_connector` with a `version`).
+- A connector whose publisher offers ready-made programs on its own site
+  installs from a `direct_download` source, also with the `release_binary`
+  installer. `baseUrl` is the one https directory its files are in: no other
+  host, scheme or port is reached, not even through a redirect. `checksums`
+  names the site's checksum file; `versionHeader` optionally names the
+  response header that says which version the site offers, and `notices` the
+  license files kept beside the program. A variant names its `asset`, as for
+  a release. The checksum file comes from the same site as the program.
+  It catches a broken or half-replaced download. It does not protect
+  against a site that was taken over: whoever can change the program there
+  can change the checksum too. Prefer a `github_release` source where the
+  publisher has one.
+- `release.versionArgs` make the installed program print its version and
+  exit (`["version"]`). Every install then has to start and answer before
+  it replaces the one that runs, and its answer is the version Pumas shows.
+- An `untested` variant is offered and runs like a `qualified` one, and its
+  `reason`, what has not been tested on that platform, is shown before the
+  install. Only a connector may have one.
 - Several variants may target one host. Pumas uses the first `qualified`
-  one, in manifest order, else the first; a connector lists its release
-  variant before a source-build fallback, so the release takes over once
-  its evidence qualifies it.
+  one, in manifest order, else the first `untested` one, else the first. The
+  offered variants of other sources stay the user's choice
+  (`install_connector` with a `source`), so a connector lists its ready-made
+  program before the source build.
+
+## Remote providers
+
+A `remote_provider` (ADR 0018) is a cloud service whose models Pumas
+describes. Nothing is installed or launched for it, so it has no `license`,
+`release`, `variants` or `storage`, and it is never an inference backend. Its
+manifest says where the provider's model list and prices are and how to read
+them. It never holds a model name, a fact about a model or a price.
+
+- `id` is the prefix of every model id (`openrouter:<provider's id>`). It may
+  not be the name of a library folder such as `llm`.
+- `remote.baseUrl` is a bare `https` origin, the only place the credential
+  goes. `baseUrlOverride` lets the owner name another origin of the same
+  service. `terms`, `privacyPolicy`, `keysUrl` and the `notice` lines are
+  shown before the provider is turned on.
+- `remote.sharedNetwork` is for a provider whose models run on the computers
+  of a network's members: the `network.id` of the connector that shares models
+  with that network. A model of such a provider is never offered to a
+  connector, so a request cannot go round in a loop.
+- `remote.credential` names the `header` that carries the key, the `scheme`
+  before it, and an `env` variable that is read when no key is saved.
+  The variable may not be one that holds another secret or another
+  provider's key.
+  `remote.headers` are fixed request headers; one that carries a credential
+  or names the app or the user to the provider is refused.
+- `remote.catalog` gives the `path`, `query`, `pagination` and JSON pointers
+  (`fields`) of the model list, and whether it needs the key. A field with no
+  pointer stays absent. When the list needs no key, `availabilityProbe` names
+  an authenticated read that shows whether the key works.
+- `remote.pricing.source` is `catalog` (fields of the model list),
+  `price_list` (a published Markdown or HTML page) or `free` (the provider
+  charges nothing for any model, with `termsUrl`, the page where it says so).
+  `remote.currency` is the currency of prices. A price list is read by its
+  `rows` (which table, which column is which unit, how a row joins a model),
+  or by the family adapter when `adapter.custom.parts` has `price_list`. A
+  row with a qualifier the manifest does not declare is not read.
+  `rows.scaleText` is the page's own sentence that prices are per
+  `rows.perTokens` tokens, and a condition's `statedIn` is the page text that
+  states it; when the page no longer says so, those prices are not read.
+  `unclear` lists price fields whose unit the provider does not state
+  clearly; they are left unread with that reason, and input or output that
+  holds more than text has no upper bound with them. `reductions` lists fields
+  that can only make a request cheaper. A price field that is in none of these
+  lists leaves every request for the model without an upper bound.
+  `exceptions` names kinds of models (a `value` in one of the entry's lists)
+  whose prices, or some `fields` of them, are in another unit, such as speech
+  models priced per character; those are left unread too.
+  `unasked` finds the models that do paid work no request asks for or can turn
+  off, such as a web search before every answer, with the `reason` a caller is
+  told. In a catalog they are the entries that have a price in `field` and the
+  `value` in one of their lists; in a table of `rows`, those with the word
+  `value` in one of its `ignoreColumns`, and models without a row whose id is
+  that of such a row with `-` and more behind it. A price that is one of the
+  `dynamic` values means the same: the provider passes the request on. Such a
+  request has no upper bound, whatever price the owner enters.
+- `remote.dataControls` are the provider's request fields that limit how it
+  handles data, offered as owner settings.
+- `remote.priceCap` is the request `field` that makes the provider refuse to
+  charge more than a price, and the price `units` it takes, each `per` so many.
+  Pumas sets it to the prices a request was reserved at.
+- `adapter.tier` is `openai_compatible` or `custom`, with the API `family`.
+- `pipeline.errors` maps the provider's statuses (and, where one status has
+  several meanings, text in the body) to a state of the provider and a fixed
+  reason. `pipeline.requestErrors`
+  says, with a `code`, what a status means for one request to a model where
+  that is not about the provider: a refused prompt does not make the provider
+  unavailable. A status neither names is read as HTTP defines it. The
+  provider's own message is shown to the owner only, and only when it holds no
+  part of the key.
+- `pipeline.usage.cost` is where the `usage` of an answer says what the
+  request cost. `pipeline.usage.ownAccount` is for a provider that can use the
+  owner's own account with a model's host: where its `flag` is `true`, the
+  `cost` there is added, and without one the reservation stays charged.
+  `pipeline.requestId` is the response `header` or the
+  `pointer` in the answer that holds the provider's id of the request.
+- `pipeline.request` says, by endpoint, how requests differ from the family's:
+  `defaults` for fields the caller left out, such as one that turns off what
+  the owner's account adds to each request and is charged for (they must cost
+  nothing by themselves), fields to `rename`, and `fields`
+  the provider takes beyond the family's that cost nothing by themselves and
+  select no other model. A field that is in neither list can be sent by the
+  owner only, and makes the cost of the request unbounded, so it cannot be
+  paid from a budget.
 
 ## Changing a manifest
 

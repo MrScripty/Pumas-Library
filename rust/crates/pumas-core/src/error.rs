@@ -173,6 +173,14 @@ pub enum PumasError {
     )]
     LibraryRootHeld { refused: String, holder: String },
 
+    /// A library volume cannot take a model or a download, with the code its
+    /// reason has in the volume API.
+    #[error("{reason}")]
+    VolumeRefused {
+        code: crate::model_library::VolumeRefusalCode,
+        reason: String,
+    },
+
     /// Owned work drained, but one or more terminal observations failed.
     #[error("Download shutdown observed {failures} failure(s)")]
     DownloadShutdownFailed { failures: usize },
@@ -352,6 +360,7 @@ impl PumasError {
             | PumasError::ConversionCancelled => -32004,
 
             PumasError::Validation { .. }
+            | PumasError::VolumeRefused { .. }
             | PumasError::InvalidVersionTag { .. }
             | PumasError::InvalidAppId(_)
             | PumasError::InvalidFileType { .. }

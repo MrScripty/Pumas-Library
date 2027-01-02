@@ -20,6 +20,9 @@ use futures::FutureExt;
 use tokio::sync::{oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
+/// How long a job waits before it asks again whether one is free.
+const FREE_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);
+
 type FallibleBlockingReceiver<T, E> =
     oneshot::Receiver<std::result::Result<std::result::Result<T, E>, String>>;
 
@@ -2548,6 +2551,15 @@ impl TaskScope {
             .expect("acquisition blocking-failure observer lock poisoned") = observer;
     }
 
+    /// All blocking jobs of the finalizers, for an owner with the default
+    /// number of them.
+    #[cfg(test)]
+    pub(crate) async fn take_rescue_jobs(&self) -> tokio::sync::OwnedSemaphorePermit {
+        let all = u32::try_from(AcquisitionCapacity::default().rescue_blocking).unwrap();
+        let jobs = Arc::clone(&self.owner.rescue_blocking);
+        jobs.acquire_many_owned(all).await.unwrap()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_ambient_admission_observer(
         &self,
@@ -2816,25 +2828,64 @@ impl TaskContext {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let owner = self
-            .owner
-            .upgrade()
-            .ok_or(BlockingTaskError::StaleGeneration)?;
-        let receiver = owner.register_blocking_with_failure(
-            &self.download_id,
-            &self.generation,
-            operation,
-            function,
-            |_| false,
-            self.effect_lease.clone(),
-        )?;
-        receiver
-            .await
-            .map_err(|_| BlockingTaskError::ResultChannelClosed)?
-            .map_err(BlockingTaskError::Join)
+        self.run_fallible_blocking_named(operation, move || {
+            Ok::<_, std::convert::Infallible>(function())
+        })
+        .await
+        .map(|ran| ran.unwrap_or_else(|never| match never {}))
     }
 
     pub(crate) async fn run_fallible_blocking_named<T, E, F>(
+        &self,
+        operation: &'static str,
+        function: F,
+    ) -> std::result::Result<std::result::Result<T, E>, BlockingTaskError>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: FnOnce() -> std::result::Result<T, E> + Send + 'static,
+    {
+        // A cancel that fails half way holds up the whole library, so the end
+        // of a download waits for its turn.
+        if self.is_current_role(TaskRole::CancelFinalizer)
+            || self.is_current_role(TaskRole::TerminalProjection)
+        {
+            return self.run_when_free(operation, function).await;
+        }
+        self.run_unless_full(operation, function).await
+    }
+
+    /// The same, but wait while every blocking job is taken.
+    pub(crate) async fn run_when_free<T, E, F>(
+        &self,
+        operation: &'static str,
+        function: F,
+    ) -> std::result::Result<std::result::Result<T, E>, BlockingTaskError>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: FnOnce() -> std::result::Result<T, E> + Send + 'static,
+    {
+        let function = Arc::new(Mutex::new(Some(function)));
+        loop {
+            let again = function.clone();
+            let ran = self
+                .run_unless_full(operation, move || {
+                    let function = again
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take();
+                    function.expect("a refused job does not start")()
+                })
+                .await;
+            if !matches!(ran, Err(BlockingTaskError::CapacityExhausted { .. })) {
+                return ran;
+            }
+            tokio::time::sleep(FREE_AGAIN).await;
+        }
+    }
+
+    async fn run_unless_full<T, E, F>(
         &self,
         operation: &'static str,
         function: F,
@@ -3051,7 +3102,7 @@ async fn observe_entry(
     };
     let nested_failures = entry.nested_failures_archived
         + entry.predecessor_failures_archived
-        + observe_nested(entry.nested.drain(..).collect()).await;
+        + observe_nested(std::mem::take(&mut entry.nested)).await;
     // Drain owned effects before reading failure provenance, whose poisoned
     // bookkeeping must not cause an observer to detach unfinished work.
     let projection_failed = entry.projection.as_ref().is_some_and(|cell| cell.failed())
@@ -3358,6 +3409,50 @@ mod tests {
         assert_eq!(owner.blocking.available_permits(), 1);
         owner.request_shutdown().wait().await.unwrap();
         assert_eq!(owner.rescue_blocking.available_permits(), 1);
+    }
+
+    /// Every job for cancels is taken: one more waits, and ends when a job is
+    /// free, or when the owner closes.
+    #[tokio::test]
+    async fn a_cancel_waits_for_a_free_job() {
+        for closes in [false, true] {
+            let owner = bounded_owner(2, 1, 1);
+            let scope = owner.open_scope(|| async { Ok(()) }).unwrap();
+            let jobs = owner.rescue_blocking.clone().acquire_owned().await.unwrap();
+            let prepared = scope
+                .prepare("held".into(), TaskRole::Worker, |_| async {
+                    std::future::pending::<()>().await;
+                })
+                .unwrap();
+            scope.install_gated(prepared).unwrap().start();
+            let (done_tx, mut done) = oneshot::channel();
+            let CancelTransition::Started(cancel) = scope
+                .begin_cancel("held", move |context, _| async move {
+                    let ran = context.run_blocking_named("remove", || 7).await;
+                    done_tx.send(ran).unwrap();
+                })
+                .unwrap()
+            else {
+                panic!("worker requires cancellation");
+            };
+            cancel.start();
+            let waits = tokio::time::timeout(Duration::from_millis(400), &mut done).await;
+            assert!(waits.is_err(), "{waits:?}");
+            if closes {
+                // It does not hold up the end of Pumas.
+                let shutdown = owner.request_shutdown().wait();
+                let ended = tokio::time::timeout(Duration::from_secs(5), shutdown).await;
+                assert!(ended.is_ok());
+                assert!(!matches!(done.await, Ok(Ok(_))));
+                continue;
+            }
+            drop(jobs);
+            let ran = tokio::time::timeout(Duration::from_secs(5), done)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(ran, Ok(7)), "{ran:?}");
+        }
     }
 
     #[tokio::test]

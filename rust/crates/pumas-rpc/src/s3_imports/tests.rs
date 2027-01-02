@@ -420,6 +420,24 @@ fn source_progress_preserves_u64_and_job_admission_is_bounded() {
 }
 
 #[test]
+fn a_library_that_takes_no_imports_says_why() {
+    let (client, mut receiver) = S3Imports::channel();
+    client.refuse("Second drive is open by itself. Open your own library to do this".into());
+    let request: S3ImportParams = serde_json::from_value(params("https://source.invalid")).unwrap();
+    match client.admit(request).unwrap() {
+        S3ImportOutcome::Rejected { error } => {
+            assert!(
+                error.message.contains("open by itself"),
+                "{}",
+                error.message
+            );
+        }
+        _ => panic!("no import may start"),
+    }
+    assert!(receiver.try_recv().is_err());
+}
+
+#[test]
 fn retry_credentials_for_loopback_prefix_skip_https_only_constructor() {
     let loopback = "http://127.0.0.1:9000";
     let request: S3ImportParams = serde_json::from_value(params(loopback)).unwrap();
@@ -1295,6 +1313,10 @@ async fn source_bundle_rpc_https_complete_pins_totals_cancellation_and_redaction
 }
 
 #[cfg(all(target_os = "linux", not(feature = "inference-plugins")))]
+#[path = "../../../pumas-core/tests/integration/support/reopen.rs"]
+pub(super) mod reopen;
+
+#[cfg(all(target_os = "linux", not(feature = "inference-plugins")))]
 #[tokio::test]
 async fn persisted_s3_inspection_cold_read_only_and_live_coexistence() {
     const MARKER: &str = "PUMAS_S3_PERSISTED_INSPECTION_CHILD";
@@ -1342,13 +1364,17 @@ async fn persisted_s3_inspection_cold_read_only_and_live_coexistence() {
             .collect()
     }
     async fn reopen(root: &Path) -> pumas_library::PumasApi {
-        pumas_library::PumasApi::builder(root)
-            .auto_create_dirs(true)
-            .with_hf_client(false)
-            .with_process_manager(false)
-            .build()
-            .await
-            .unwrap()
+        reopen::after_fork_release(|| {
+            pumas_library::PumasApi::builder(root)
+                .auto_create_dirs(true)
+                .with_hf_client(false)
+                .with_process_manager(false)
+                // Its passes write the index between two snapshots.
+                .with_model_library_watcher(false)
+                .build()
+        })
+        .await
+        .unwrap()
     }
     let root = tempfile::tempdir().unwrap();
     let api = reopen(root.path()).await;

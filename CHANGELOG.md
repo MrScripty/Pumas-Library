@@ -7,6 +7,561 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-02
+
+### Added
+
+- Models can be loaded when a request asks for them
+  ([#471](https://github.com/MrScripty/Pumas-Library/issues/471)). It is off until
+  you turn it on, on the new Requests page. A request for a library model that is
+  not loaded then waits while Pumas loads it, with the settings it last ran with.
+  All requests for a model share one load, and a load that takes longer than a
+  request may wait goes on for the next one. When memory is short, or a model would
+  otherwise lie partly in RAM, Pumas unloads what it loaded for a request and nobody
+  uses, least recently used first. It never unloads a model you started yourself
+  (unless you allow that), one that is in use, or one you keep loaded with its pin.
+  A model that still does not fit, or whose drive is away, is refused with the
+  reason. A failed load is not repeated by itself, and no request is moved to
+  another model. You can have idle models unloaded after a time. An endpoint key may
+  cause loads only when you allow it. The page shows what loads, runs and waits, why
+  a model is kept, and what was unloaded for what; it can cancel a wait. Waiting
+  requests take turns between you, your keys and their apps, and a model that Pumas
+  may unload and others need takes at most eight more requests first, or as many as
+  you set.
+  An app can say that somebody is waiting for the answer, or that it can wait. A
+  request for a cloud model waits when its provider asked for a pause, when as many
+  requests run there as you allow, or while running requests hold the money of a
+  budget.
+- Community Tokens installs from the ready-made program on communitytokens.org,
+  on Linux, macOS and Windows, and no longer needs git or Go. Pumas checks it
+  against the SHA-256 in the site's checksum file, which guards against a broken
+  download but not against a compromised site, because both come from the same
+  server. The Sharing page shows the installed version and says when the site
+  offers another; it changes only when you ask. The program that runs stays until
+  the new one has started and answered, and **Go back** runs it again. A connector
+  that Pumas 0.9 built keeps working and can switch to the ready-made program
+  without enrolling again. Building from source stays possible on Linux. On macOS
+  and Windows the ready-made program has not been run with Pumas yet, and the page
+  says so. When the network says that an update is available or required, the page
+  shows it; nothing updates by itself.
+  ([#501](https://github.com/MrScripty/Pumas-Library/issues/501))
+- For API clients: `install_connector` takes a `source` from the descriptor's new
+  `install_options`, `restore_connector_install` goes back to the previous
+  install, `list_connector_versions` answers `offered` for a download site, and
+  the status names the install that stays (`installed`) and the one to go back to
+  (`previous_install`). Plugin manifests can declare `direct_download` sources,
+  `versionArgs` and `untested` variants.
+- The Community Tokens page links to the network's website and its live view, and
+  once this computer is enrolled, to its own page there. On another gateway they
+  lead to that gateway's pages. The addresses come from the plugin's manifest and
+  open in your browser.
+  ([#506](https://github.com/MrScripty/Pumas-Library/issues/506))
+- Cloud models can be shared through a connector such as Community Tokens. It is
+  off until you choose a model, one at a time, and each provider asks first: the
+  prompts of strangers go to it under your account, you pay and answer for them,
+  and its terms may forbid sharing. A model needs a budget in US dollars for the
+  connector itself and a known price for the longest request. It leaves the
+  network when the budget has no room for one more such request, and returns
+  when it resets. Callers can send text chats only. They see neither the
+  provider nor the cost, and calls that run end when you take back the model, the
+  provider, the budget or sharing. A model that comes from the network itself is
+  never shared again. Models whose longest request has no known cost cannot be
+  shared: those of OpenAI and Ollama's cloud, whose lists do not say how long a
+  request can be, and those of OpenRouter with a price for web searches.
+- Budgets and the cost of cloud models in the app. The Usage page shows what
+  requests cost and where each figure comes from, and says which requests have an
+  unknown or unsettled cost. Budgets are set there, on the Cloud models page for
+  a provider and on the Access page for a caller. A switch on the Cloud models
+  page lets the app and local apps without a key use a provider's models, and the
+  Access page grants a caller one of them, all of a provider or all there are,
+  with its budgets beside the form.
+- Requests to cloud models, through `/v1/chat/completions`, `/v1/completions`,
+  `/v1/embeddings`, `/v1/images/generations` and `/v1/model-operations`, whole
+  and streamed, for each provider as far as its API goes. A caller needs a grant
+  and, unless it is the owner, a budget. Pumas sends a request once and never
+  moves it to another model. It records the provider's id of the request, the
+  usage it reported, and the cost with its source. A request that does not fit a
+  budget is refused with `budget_exceeded` before anything is sent, and the
+  headers `X-Pumas-Max-Cost`, `X-Pumas-Group-Max-Cost` and
+  `X-Pumas-App-Max-Cost` let a caller limit its own spending.
+  **Only OpenRouter has been used with a real account, and only its free
+  models.** The rest was tested against servers that answer as the providers
+  document. Before you rely on it, use a key with a spending limit of its own
+  and a budget of $1, compare the price of a model, the cost of one short answer
+  and that of a stopped one with the provider's page, and see a budget refuse.
+  [Cloud models](docs/cloud-models.md) lists the checks. A request that a
+  provider refuses with 503 is not charged here but may still be on its bill, so
+  the record of a refusal that is not charged keeps the HTTP status.
+- A web search that a provider makes by itself cannot pass a budget unseen. A
+  budget in dollars or tokens refuses the models that search whatever they are
+  asked, such as OpenAI's search models and Perplexity's on OpenRouter, and
+  OpenRouter's routers, such as Auto and Fusion, with the reason; a price you
+  enter yourself does not change that. The web search that an
+  OpenRouter account can add to every request is turned off for your own requests
+  too, unless they send `plugins`. A search that took place is in the recorded
+  cost where the provider reports it, and otherwise the cost is shown as unknown
+  or unsettled. The same goes for a request with a field Pumas does not know.
+  See [Web searches](docs/cloud-models.md#web-searches).
+- Budgets for cloud models, in US dollars, tokens, images or requests, for a
+  day, a week, a month, a number of days or in total. A budget covers a
+  provider, a caller, a user label or everything. What a request can cost at
+  most is reserved on the disk before it is sent and settled after it, so
+  concurrent requests cannot pass a limit together, nor can a crash lose what
+  was spent. `get_budgets`, `set_budget` and `remove_budget` over JSON-RPC. Usage
+  reports now hold the cost of cloud requests with its source; a cost that is
+  not known is counted, and never shown as zero.
+- The usage ledger no longer grows with every request. Records of days more than
+  35 days ago become daily totals, with which every report, connector total and
+  budget stays the same, and the freed space goes back to the disk. After 400
+  days the totals no longer name the app and group a caller gave.
+- Cloud providers as a new kind of plugin, `remote_provider`, with manifests
+  for OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and Community
+  Tokens' gateway. A manifest says where a provider's model list and prices
+  are, and never holds a model name or a price. API keys get their own secret
+  kind, `pumas-library.provider-credential`.
+- **Parts**: connect the files of a model that is loaded from several, such as
+  FLUX.3 with its text encoder and VAE. A model's details, and the panel that
+  runs it, show the parts its engine needs, what is connected, and which
+  library files fit each part, with the reason. When exactly one file is
+  confirmed to fit a part, it is suggested; you still save the choice. A part
+  the library does not have is named by the kind of file that is missing. It
+  works for stable-diffusion.cpp and Strata. `get_model_parts` returns the
+  same answer.
+- Pumas can read the model lists and prices of cloud providers. Nothing is
+  contacted until the owner accepts a provider's notice and turns it on. Each
+  model keeps the facts the provider states, the time and place they were read,
+  and its price with its age, or why there is none. When a read fails, the last
+  list and prices stay, marked as old. The owner can enter a price of their
+  own. The API key goes only to the origin it was entered for.
+- A **Cloud models** page in the desktop app: turn a provider on after its
+  notice, enter its API key, see its state, and browse its models with their
+  prices and how old those are. Show only free models, or those that take or make
+  text, images, audio, video or embeddings, and sort them by input or output
+  price, age or context length. A model counts as free only when its provider
+  charges nothing for input and output and states no other charge;
+  `get_remote_catalog` says so in `free`. What a provider's
+  list does not say cannot be filtered: OpenAI and Gemini do not state what their
+  models take or make. Models that do not run on this machine carry a badge with
+  the name of who runs them.
+- Models of cloud providers in `/v1/models`, `/v1/served-models` and
+  `/v1/capabilities`, for callers the owner granted them, with the provider's
+  state, the price with its source and age, and when the facts were read. Every
+  entry now says where the work runs in `execution_location` (`local` or
+  `remote`); a model on an external server on another machine is `remote` too.
+  A served alias
+  that begins with a cloud provider's id and `:` is refused.
+- The desktop app can set up cloud providers: `get_remote_providers`,
+  `set_remote_provider`, `get_remote_catalog` and `refresh_remote_catalog` over
+  JSON-RPC, with state changes on `/events/remote-provider-updates`. No answer
+  or event holds an API key.
+- Masks for image editing with stable-diffusion.cpp models. An image part of
+  a `/v1/model-operations` prompt can have `"role": "mask"`: white changes,
+  black is kept. Models list the roles they take in `image_roles`, and a mask
+  that a model, a capability or the source image cannot use is refused with
+  the reason. The **Try it** panel lets you paint the mask over the image or
+  load one from a file.
+- A masked image edit keeps the original pixels outside the mask, exactly, with
+  stable-diffusion.cpp and Torch models. Before, the whole picture came back
+  slightly changed. The edit starts inside the marked area over three pixels, so
+  its edge shows no line. Transparency, 16 bits per channel and the colour
+  profile of the source are kept. The answer's new `kept_area` says `exact`, or
+  `scaled` or `not_kept` with the reason, for example when the output's size is
+  not the source's.
+- Image editing with Torch models, with or without a mask. Z-Image,
+  Qwen-Image, FLUX and other Diffusers packages that only made images from text
+  now also take a source image, and a mask where Diffusers has an inpainting
+  pipeline for them. Pumas finds this out from the loaded package. Edit-only
+  packages (such as Qwen-Image-Edit) can be used too; a request a model cannot
+  serve is refused with the reason.
+- `image_generation` takes `strength` (0 to 1), how far the source image may
+  change, on models that start from one.
+- Image-to-image models without reference images, such as FLUX.1 Fill and
+  SDXL inpainting, now accept an image to edit.
+- Model cards are shown formatted, with headings, lists, wide tables, code and
+  the images stored with the model. The facts at the top of a card (license,
+  base model, languages and so on) are listed by name. Markdown licenses and
+  your own notes use the same display. Nothing loads from the web when you
+  open a card; a file that is not stored shows a placeholder with the reason.
+- The images, video and audio a model card shows are saved with the model when
+  it is downloaded or imported. For models you already have, **Library
+  maintenance** and the card's own tab show how many files and bytes are
+  missing and fetch them when you ask. A setting limits the size (200 MB) and
+  number (200) of files per model. Files on private or local addresses are
+  never fetched, and each file that is not saved says why.
+- `get_card_media_settings` and `set_card_media_settings`; the companion
+  backfill reports `card_media` per model and in total.
+- `get_model_documents` also returns each document's `format`, `body`,
+  `front_matter` and `assets`. `content` is unchanged.
+- The library crate has one access policy (`pumas_library::access`): grants
+  say which models the owner, a plugin or an endpoint key may use, for local
+  models and for models of remote providers. Endpoint keys are kept in the OS
+  keychain.
+- `/v1` and model operations accept endpoint keys. A key sees and uses only
+  the models and operations it is granted; anything else is refused with
+  `access_denied` and the reason. A revoked key gets 401. Requests without a
+  key work as before, unless you turn on `require_endpoint_key`.
+- JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
+  `remove_access_grant`, `check_access`, `set_access_settings`,
+  `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
+- **Download to** another library drive (Find models). The files go straight to
+  that drive, with nothing on the main drive first. Pumas checks the space, the
+  drive and whether the library already has the model before it downloads. When
+  the drive is pulled out, the download waits, and goes on by itself when the
+  drive is back, also at another place. It also waits while another Pumas has the
+  drive open by itself, and that is not possible while the download runs.
+  `download_model_from_hf` and
+  `start_model_download_from_hf` take an optional `volume_id`. The progress of a
+  download has `volumeId`, and `waitingForVolume` with the reason. A start that a
+  volume refuses has the code in `volume_refusal`, as in the volume methods.
+- **Forget this drive** (Library maintenance → Library volumes) for a library
+  drive that is not coming back. It says first which models leave the library
+  and which stay with files they have elsewhere. It also settles moves that
+  waited for the drive and held their model, and keeps files that a move back had
+  already copied. The details of the models that go are saved in the library's
+  folder, and the app says where. Nothing on the drive is changed, and a
+  connected drive is refused. The new RPC method is `forget_library_volume`.
+- Pumas looks for library drives it does not use yet: at startup, on request and
+  when a drive is connected. It offers them and never adds one by itself; a
+  dismissed offer stays dismissed. A found library or v0.9.0 volume can be
+  opened to see its models, their files and sizes and which library owns it,
+  without changing anything on the drive. A drive that cannot be opened says
+  why. Network drives are not touched. The new RPC methods are
+  `find_library_volumes`, `open_found_library_volume` and
+  `dismiss_found_library_volume`; `list_library_volumes` also returns `found`,
+  `found_search` and `main_drive_marker`.
+- **Library volumes** (Library maintenance) lists found library drives, says
+  what each one is or why it cannot be opened, shows what is inside, and can
+  dismiss an offer or look again.
+- Pumas puts a small `.pumas-volume` marker at the top of the drive the library
+  is on, if it may write there, so another computer finds the library.
+- Find models shows matching models Pumas has already seen at once, and adds
+  Hugging Face's own results when they arrive. Saved results say when they were
+  last seen, and no model is listed twice.
+- `search_hf_models` takes `local` (`only` for the models Pumas has seen,
+  without a request; `include` to add them after the search's own results) and
+  `session` (one search box, whose typing sends only the last search). Its
+  answer says where it comes from (`answered_from`, `observed_at`) and why
+  Hugging Face did not answer (`notice`).
+- A usage ledger: Pumas records each request that runs a model, with who asked,
+  the model, how it ended and the tokens, images or audio seconds the answer
+  reported. It keeps no prompt or answer text. `get_usage_report` gives totals
+  by principal, user, app, group, provider, model, operation or day. Records
+  are kept until you set a retention (`set_usage_settings`) or clear them
+  (`clear_usage_records`). Requests may name their app and group in the
+  `X-Pumas-App` and `X-Pumas-Group` headers.
+- **Access** page: shows who may use the models Pumas serves, and lets you make,
+  replace and revoke endpoint keys, choose what each key may use, and refuse
+  apps that send no key.
+- **Network access** to the models, off by default: on the **Access** page, or
+  with `pumas-rpc --network-address`, choose one address and a port where
+  containers and other computers can use the models. Every app needs an endpoint
+  key and gets only what that key is granted; nothing else of Pumas can be
+  reached there. Pictures and recordings must be inside the request, and a
+  runtime gets only copies that Pumas wrote. Traffic is encrypted with a
+  certificate Pumas makes, whose fingerprint is shown, or with your own; plain
+  HTTP is only for a virtual network on the same computer, such as Docker's.
+  Pumas shows the base URL, examples and who can connect, and never changes your
+  firewall. JSON-RPC: `get_network_endpoint`, `set_network_endpoint`,
+  `create_network_certificate` and `use_network_certificate`.
+- **Usage** page: requests, tokens, images and audio by model, caller, user,
+  app, group, use, engine or day. It also sets how long records are kept and
+  clears them.
+- Each library volume holds everything about its models. Moving a model to
+  another drive moves its files, details, notes and history there, into a folder
+  with a database of its own, so the drive has all of it when it is connected to
+  another computer. The main volume keeps a copy to list and search. A
+  model's details are stored on its drive first.
+- `choose_library_volume_records` for a drive that comes back with other records
+  than this library knows, for example after an older copy of it was restored:
+  nothing on it changes until you choose which to keep. `list_library_volumes`
+  says in `changes_refused` why the models of a drive cannot be changed now.
+- Models that Pumas 0.9.0 moved to another drive are completed by themselves
+  the first time the drive is connected: in the background, one at a time,
+  without copying or changing a weight file. It continues after a stop, and
+  says why a model has to wait. Drives formatted with FAT or exFAT are left as
+  they are. See [Library drives of 0.9.0](docs/library-upgrade.md#library-drives-of-090).
+- **Library volumes** shows how far the models of a drive are completed, why
+  some wait, why a drive's models cannot be changed, and lets you choose
+  between two sets of records of a returned drive.
+- A library volume can be used without the library it belongs to:
+  `pumas-rpc --library-volume <folder>`, or
+  `PumasApi::builder(root).with_library_volume(folder)`. Its models can be run,
+  edited, added and deleted, and its own library shows that when the drive is
+  back. The drive is looked through first and refused with a reason when
+  something in it leads elsewhere or is no file; `check_library_volume` does only that. While
+  it is open, no other Pumas on the computer writes to it. Settings, runtimes,
+  secrets and downloads stay with this computer.
+- `register_library_volume` adds a volume of another library with the details of
+  its models, once a person confirms it when that library cannot be checked
+  (`take_over`). `is_volume` says which found drives can be added or opened by
+  themselves.
+- **Found drives** has **Add to this library** and **Open by itself** for a drive
+  of another library. The second restarts Pumas with only that drive; a line at
+  the top says so and has **Open my library**. When the drive cannot be opened,
+  your own library opens and the line says why.
+
+### Changed
+
+- Stopping a model waits for the responses that run on it. From that moment the
+  model takes no new requests, and once the last response is complete it is
+  unloaded, for every engine and also for shared calls. The model's row, its run
+  panel and the Requests page show how many responses it waits for, with **Force
+  stop** to end them and unload at once. If an engine that Pumas runs does not let
+  go of a model, Pumas ends the engine; when other models run in it, you are told
+  which and asked first. A server that Pumas does not run is never ended, and you
+  are told why the model stayed. Before, an unload could cut off a response, or be
+  refused because the model was busy.
+- A cloud model shared through Community Tokens also accepts a request that turns
+  thinking off through the chat template or the `reasoning` field, and the
+  `reasoning_effort` values `minimal` and `low`. Such requests used to be refused.
+  The model may still think when it was asked not to.
+- For API clients: `unserve_model` takes `force` and can answer `force_also_stops`,
+  the models that a forced unload ends too. It can now take as long as the running
+  responses do. The serving status lists the unloads in progress as `unloads`, each
+  with `waits_for`, `also_stops` and `forced`, and under `failed_unloads` why a
+  model stayed.
+- The details of a model cannot be changed while its drive is not connected or
+  is write-protected, and the model cannot be deleted. The refusal says why, in
+  the app and over the API. Such a model is still listed, and one on a
+  write-protected drive still runs.
+- Pumas 0.9.0 and older versions down to 0.8.0 refuse a library after a model
+  was moved with this version, without changing it. The database is saved before
+  as `shared-resources/models/.pumas-volumes/models-before-0.10.0.db`.
+- The usage totals of a connector are now read from the usage ledger. Counts
+  from earlier versions are taken over at the first start.
+- The models you share through a connector are now grants of the access policy,
+  so a model can be shared for some endpoints only. Your picked models, their
+  names and the allowed endpoints are taken over at the first start.
+- Everything Pumas keeps from Hugging Face (searches, models, file lists and
+  details) is now in one searchable database, under the one size limit. What
+  earlier versions saved is moved into it at the first start.
+- A search that cannot reach Hugging Face, or that Hugging Face refuses because
+  of too many requests, now answers with the matching models Pumas has seen and
+  says so. Before, it was an error.
+- Fewer Hugging Face requests: details of a model that any earlier search
+  listed need none, signed in or not; a search for fewer results than an
+  earlier one is answered by it; identical searches at the same time share one
+  request; and while Hugging Face asks for a pause, only **Refresh** still
+  sends a search, and no file sizes are requested for results.
+- The interface no longer includes React Aria and `loglevel`; small hooks and
+  a logger of its own replace them. Tooltips behave as before.
+- Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes
+  only; behaviour is unchanged. No minimum Rust version is declared.
+- Pumas builds with TypeScript 6.0 (was 5.8). The desktop app's compiled code
+  is identical.
+- Pumas builds from fewer Rust packages. Unused ones are gone, a small cache
+  of our own replaces `mini-moka`, and a headless build no longer compiles the
+  image and audio packages that only the inference plugins use.
+
+### Fixed
+
+- A model that was unloaded from a llama.cpp router no longer comes back by itself.
+  The router says that it unloads a model before the model's process has ended.
+  Pumas took it off the list at once, read there that it was still loaded, and put
+  it back. The next request then had the router load it again, next to whatever was
+  loaded in its place. An unload now ends when the router says that the model is
+  gone, and until then no request goes to it. If the router keeps the model for
+  more than 15 seconds, or does not answer, the model stays on the list and you are
+  told which of the two it was. That also holds when the program that asked for the
+  unload hangs up.
+- A model whose load failed in a llama.cpp router that Pumas runs, such as for lack
+  of memory, can be started again. It was refused with "model already has a loaded
+  or unresolved serving operation on this profile" until the profile was restarted.
+- A large model on llama.cpp may take as long to load as it needs. Pumas gave up
+  after 60 or 180 seconds although the server was still loading it, and left a
+  router's model with an unknown outcome until its profile was stopped. Now the
+  load is followed while the server says that it goes on, and given up after
+  60 seconds without a sign. You see how long a model has been loading, and can
+  stop the load. Unloading another model from the same router while it loads one
+  is refused with that reason instead of waiting. When a router that fell silent answers again, Pumas sees by
+  itself whether the model is loaded.
+- A registered drive that hangs no longer keeps models on other drives from being
+  loaded when a request asks for them. Pumas asks only the drives a model uses.
+- In a narrow window the page no longer gets wider than the window, which hid the
+  close button and the ends of lines.
+- Cancelling many downloads at the same time no longer fails when Pumas is busy.
+  Such a failure kept the library from changing anything else. The cancels wait
+  for their turn now, and one whose drive is pulled out meanwhile ends without
+  the drive.
+- The Sharing page asks for the models and request types to share before the
+  enrolment form, and says there what is still missing before a code is sent.
+  Enrolling with no request type allowed used to fail with "enrolment needs at
+  least one allowed endpoint (set_connector_policy)", which named no switch on
+  the page. Every request type still starts off.
+  Text that is the network's invite code, which belongs on the network's page, is
+  recognised before anything is sent. The whole command from that page can be
+  pasted: Pumas takes the code out of it, shows the server if it names another
+  one, and never runs it. An error on that page goes away when what it was about
+  succeeds: a refused code with the next attempt, a failed connection once the
+  connector is online. A code the network does not know says that it may belong
+  to another gateway. The steps match the page as it is now. API clients can
+  ask first with `read_connector_enrollment_code`.
+  ([#502](https://github.com/MrScripty/Pumas-Library/issues/502))
+- When a connector such as Community Tokens could not be ended, the page said that
+  it had stopped, and nothing tried again. It now stays at stopping, shows the
+  reason and tries again until the connector has ended. Quitting Pumas tries only
+  once. An enrolment keeps its token even if the program that made it has not
+  ended.
+  ([#504](https://github.com/MrScripty/Pumas-Library/issues/504))
+- On Windows, a Pumas that ended at the moment it started a runtime or connector
+  could leave that program behind, suspended before it ever ran. Windows now ends
+  it with Pumas.
+  ([#504](https://github.com/MrScripty/Pumas-Library/issues/504))
+- Building Community Tokens from source without Go, or with one that is too old,
+  now names the Go version the source needs and points to go.dev. It used to
+  suggest the system's package manager, whose Go can be too old.
+  ([#501](https://github.com/MrScripty/Pumas-Library/issues/501))
+- Several copies of Pumas that mark one drive at the same moment no longer
+  replace each other's marker: one at a time reads and writes it.
+- When moving a model back to the main drive stopped half way, background work
+  could write the library's older details over ones that another computer had
+  changed on the drive. Nothing changes them now until the move is finished.
+- **Library volumes** and `list_library_volumes` say in advance when a model
+  that is on the main drive again takes no changes, because its former copy is
+  not removed yet. Removing its volume no longer says to move that model to the
+  main drive, where it already is.
+- An additional library drive on Windows or macOS that comes back at another
+  drive letter or mount point is online without registering it again, and the
+  links to its models follow it. Before, only Linux knew a drive by itself. A
+  drive that 0.9.0 registered is known the first time Pumas sees it at its old
+  place, or when its folder is added again at the new one.
+- When two library drives changed places (mount points or drive letters), the
+  links to their models were mixed up. Each model now follows its own drive.
+- On Windows, a link that Pumas made for an app could be shown as a conflict,
+  because Windows can read the link's target back in another form.
+- After a model was moved back to the main drive, its copy on the volume is only
+  removed when it is still the file that was copied. A copy of that drive with
+  another version of the file keeps it.
+- New Torch installs bring torchaudio and mistral-common, which speech models
+  such as Granite Speech and Voxtral need. An install downloads about 18 MB
+  more. A Torch version you already have gets them only when you remove it and
+  install it again. Where a package does not exist for your Torch build or
+  Python, the rest is installed, and a model that needs it says so instead of
+  advising a reinstall. An install also no longer fails when the official index
+  has no torchvision for it; image support is left out with the reason.
+- A Torch speech model that fails while speaking a text is answered with a reason
+  written by Pumas. The answer could contain the library's own error text, which
+  is now only in the runtime log.
+- A Torch speech recognition model whose folder lacks the settings for preparing a
+  recording is refused with the names of the missing files. Before, the reason only
+  gave one as an example and pointed to the runtime log.
+- `/v1/images/generations` takes OpenAI's `size`, such as `512x512`, for local
+  models, also from a connector's callers. Apps that send only `size`, such as
+  Open WebUI, were refused. A `size` that contradicts `width` or `height` is
+  refused with the reason.
+- A connector's caller whose image request cannot work, for example without a
+  width and height, is told why. When a model cannot take a request, the answer
+  no longer advises to retry it.
+- An image request with a value of the wrong type is refused with the field's name
+  and what it must hold, such as "width must be a whole number from 1 to
+  4294967295".
+- A llama.cpp router you run yourself, used as an external preset, no longer
+  needs a llama.cpp version installed by Pumas.
+- llama.cpp and other language model engines refuse a GGUF whose header shows
+  another kind of model, such as a FLUX diffusion model, before anything
+  starts. The reason names the engine that can run it. Before, llama.cpp took
+  the file and failed to load it.
+- A model llama.cpp fails to load no longer leaves its router needing a
+  restart when the router confirms that the model is not loaded. The error now
+  includes the router's reason.
+- Text-to-image requests to stable-diffusion.cpp models accept `steps`,
+  `guidance`, `sampling_method` and `scheduler`, as their capabilities say.
+  Before, only requests with an image did.
+- The **Try it** panel no longer shows Width and Height twice for models that
+  take an image. `/v1/model-operations` now lists each option once.
+- Quitting while a request is running stops the request and exits normally
+  within about 20 seconds. Before, Pumas could wait without end, or exit with
+  an error and keep its claim on the library, which blocked the next start.
+- Cleaning up broken links says which ones could not be removed, and why. One
+  that cannot be read no longer stops the others.
+- When Torch takes too long to start on a busy computer, Pumas says so and asks
+  you to try again. It used to advise removing and reinstalling the runtime.
+  The check now follows the import and gives up only when it stops moving.
+- Typed Torch image requests accept `steps` and `guidance`; they win over the
+  model's saved values.
+- Moving the pointer off a hold-to-delete button now cancels the delete. It
+  used to carry on, and deleted the model or cancelled the download even
+  though the pointer had left the button.
+- `scripts/system-check.sh` reads the Rust version from `rust-toolchain.toml`
+  again. It reported every `rustc` version as correct.
+- Repairing a llama.cpp CUDA install stops with the reason when the system
+  cannot supply random numbers. Before, it carried on with a predictable
+  directory name.
+- Torch returns large finished pictures. A picture over 8 MiB, such as a detailed
+  2048x2048 one, was made and then refused. The limit now follows from the size
+  asked for, and a refusal says what is wrong with the picture.
+- When an engine stops by itself during a request, the caller is told so, and
+  that it ran out of GPU memory if the engine's output says it. Before, the
+  caller only learned that the connection was lost.
+- A model whose engine crashed can be loaded again without first stopping its
+  profile.
+- Closing Pumas after an engine crashed or could not start works again. It ended
+  with "instance shutdown incomplete" and left an instance entry that blocked
+  the next start. While an older engine process may still run, its profile
+  cannot be edited or deleted; the refusal says why.
+- When a scan could not move a model to another folder, for example because the
+  folder above it is read-only, Pumas could not close, and no later scan moved
+  the model. If nothing was moved, Pumas closes now, and the next full scan
+  tries again.
+- A model that v0.9.0 or v0.9.1 could not move to another folder is no longer
+  stuck. The next full scan moves it if the disk shows that nothing was moved.
+  Otherwise the model stays as it is, and the log and a refused change say why.
+  Such a model no longer stops the scan when the library has another copy of it.
+
+### Documentation
+
+- The designs of this release are recorded in ADR 0018 (cloud models, access and
+  budgets), ADR 0019 (library drives that each open as a complete library), ADR
+  0020 (network access) and ADR 0021 (loading on demand and the order of requests).
+
+### Removed
+
+- **Local Ollama.** Pumas no longer installs, starts, stops, imports into or
+  serves through a local Ollama. llama.cpp runs the GGUF models in your
+  library, and Ollama's own models are available through Ollama Cloud under
+  cloud models. An install that used Ollama is told once, and keeps
+  everything:
+  - each model with a saved Ollama route gets a llama.cpp preset proposed with
+    the same device, settings and name for clients. Nothing changes until you
+    accept it, and a model llama.cpp cannot run says why. Run any other model
+    you used on Ollama from the library, on an engine that can run it;
+  - old Ollama presets stay until you delete them, and refuse to start with
+    the reason;
+  - the Ollama versions Pumas installed are shown with their size and removed
+    only when you ask. Ollama's own models are never touched;
+  - an Ollama that Pumas itself had started is stopped at the first start. One
+    you started is left alone, and you can keep using it directly.
+- The methods for local Ollama (`launch_ollama`, `stop_ollama`,
+  `is_ollama_running` and `ollama_*`) answer with the reason, and
+  `ollama_running` is always `false`. New methods show and settle what is
+  left: `get_local_ollama_removal`, `accept_local_ollama_proposal`,
+  `acknowledge_local_ollama_removal` and `remove_local_ollama_versions`.
+- For Rust callers, `RuntimeProfileConfig::default_ollama`,
+  `ProviderBehavior::ollama`, `AppId::Ollama`, `OllamaClient` and
+  `VersionManager::launch_version` are gone. `RuntimeProfileConfig::managed`
+  makes a preset for any engine.
+
+### Security
+
+- The desktop packaging and lint tools no longer use `tar`, `minimatch` and
+  `semver` versions with known advisories. None of the three was part of an
+  installed Pumas.
+- On Linux, `zbus` and `zvariant`, through which Pumas reaches the system
+  keychain, are updated. They fix RUSTSEC-2026-0724, RUSTSEC-2026-0740 and
+  RUSTSEC-2026-0741. Another program in your session could cut that connection,
+  and Pumas could then not read saved keys until it restarts. An oversized
+  answer from the keychain service could use up memory. None of them gives
+  access to stored keys.
+  The update also has the fix for RUSTSEC-2026-0752, which affects only programs
+  that offer a D-Bus service. Pumas offers none.
+- The AWS SDK is updated, which brings in the `lru` release that fixes
+  RUSTSEC-2026-0253. The advisory check has no exceptions left. The other Rust
+  packages take their current compatible versions.
+- The Python lock that continuous integration tests with moves to FastAPI
+  0.168.4, Uvicorn 0.58.0 and Starlette 1.11.2, close to what a new Torch
+  install gets. It had stayed on Starlette 0.50.0, which has five known
+  advisories. What Pumas installs is unchanged.
+
 ## [0.9.1] - 2026-12-26
 
 ### Removed
@@ -257,7 +812,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   upstream's add-on zips (ROCm, MLX) are not offered. Pumas's install,
   launch, health and stop handling is verified in Windows CI against a stub;
   it has never been run on real Ollama or a GPU
-  ([evidence/ollama-windows.json](launcher-data/plugins/evidence/ollama-windows.json)).
+  ([evidence/ollama-windows.json](https://github.com/MrScripty/Pumas-Library/blob/v0.9.0/launcher-data/plugins/evidence/ollama-windows.json)).
   The CI runners are x64: arm64 is covered by the archive selection tests
   only.
 

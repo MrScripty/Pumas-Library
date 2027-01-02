@@ -43,6 +43,155 @@ These rules apply to every route in this contract.
 - **Requests stay closed.** Pumas rejects unknown request fields, so a typo is
   reported instead of silently ignored.
 
+## Models at cloud providers
+
+A model of a cloud provider the owner turned on
+([ADR 0018](../adr/0018-remote-providers-access-policy.md)) is listed like a
+served model, only to callers the owner granted it. A fresh install grants
+none, not even to the owner. A caller that is not the owner also needs a
+[budget](#cost-and-limits) that covers it.
+
+- Its id is `<provider id>:<the provider's model id>`, split at the first `:`.
+  A served alias cannot begin with a provider's id and `:`. Its `profile` is
+  the provider's id and is never required.
+- Every entry of `/v1/served-models` and `/v1/capabilities` has
+  `execution_location`: `local`, or `remote` when the work runs at a cloud
+  provider or at an external profile's server on another machine. Every entry
+  in the `data` of `/v1/models`, and each cloud model in its `unavailable`,
+  has it too, with `provider`; an ID whose profiles differ in one of them
+  omits it.
+- `load_state` is `remote`. `remote` holds the provider's name and `state`
+  (`reachable`, `missing_credential`, `rate_limited` with `retry_at`,
+  `provider_error`, `unknown`), the model's lifecycle, and when (`observed_at`)
+  and where (`source`) its facts were read.
+- `pricing` holds what the provider charges: exact decimal amounts per
+  `per` units, each with its condition, plus the source and `observed_at`.
+  `stale_reason`, or `old` on one price, marks a price that could not be read
+  again. Without a price, `pricing_reason` says why. `pricing.source` `free`
+  means that the provider charges nothing.
+- `capabilities` and `modalities` hold what the provider states of the model:
+  the work it names, or else what follows from its modalities. For a provider
+  that states nothing, `remote.capabilities_stated` is false and `capabilities`
+  are those of the provider's endpoints; it refuses what the model cannot do.
+  Work that Pumas has no adapter for is `unsupported_adapter`.
+- In `/v1/models` a model whose provider has no accepted API key or asked to
+  wait, or that is retired, is in `unavailable` with the code
+  `missing_credential`, `rate_limited` or `retired`. Its capabilities are
+  unavailable for the same reason. A provider that asked to wait without
+  saying how long does not count: the next request can find out.
+- Reasons for an endpoint key name the state only. How the owner's API key is
+  set up is told to the owner.
+
+A request goes to the provider's own API and comes back in the form of the
+route it was made on, also when it is streamed. `/v1/chat/completions` works
+for every provider. `/v1/completions`, `/v1/embeddings` and
+`/v1/images/generations` work where the provider has them, and take the
+provider's own fields. The typed operations are `chat_generation`,
+`image_to_text`, `text_embedding` and `image_generation`; an image result has no
+`seed`. Connectors cannot use cloud models.
+
+- Pumas sends a request once. It never sends it again, or to another model or
+  provider, because the first may have been charged. An error carries
+  `x-should-retry: false`, which the official OpenAI and Anthropic clients
+  follow, unless `Retry-After` says when to ask again.
+- A field that a provider has no place for is refused with its name, unless it
+  asks for nothing (`n: 1`). A field Pumas does not know can be sent only by the
+  owner, and leaves the cost without a bound. Fields that choose another model
+  (`models`, `route`, `preset`) are always refused.
+- `rate_limited` (429): the provider asked Pumas to wait. `Retry-After` says how
+  long. Until then Pumas sends the provider nothing.
+- A stream that breaks off ends with an `error` event and without `[DONE]`.
+- The provider's own message is shown to the owner only, without the API key.
+
+### Cost and limits
+
+The most a request can cost is known before it is sent: its size, and the
+output limit it states or the model has, times the number of answers it asks
+for, at the prices in `pricing`. When that does not fit a budget that covers
+the request, it is refused with 402 `budget_exceeded`. The message says which
+budget, what is left and when it resets; a caller other than the owner is not
+told what others spent. A request whose cost has no bound, because a price or a
+limit is not stated, does not fit a budget in dollars. One for which the
+provider can search the web or use other tools of its own fits no budget in
+dollars or tokens. Setting `max_tokens` lowers what a request needs.
+
+A caller can also cap its own spending. A cap only tightens: it admits nothing
+that a budget refuses. An invalid cap refuses the request (`invalid_request`).
+Local models cost nothing, so caps do not concern them.
+
+| Header | Limits |
+| --- | --- |
+| `X-Pumas-Max-Cost: 0.50` | this request, in US dollars |
+| `X-Pumas-Group-Max-Cost: 2.00` | everything recorded under the request's `X-Pumas-Group` |
+| `X-Pumas-App-Max-Cost: 5.00; period=day` | everything recorded under its `X-Pumas-App` in the `day`, `week` or `month` |
+
+## Models that are not loaded
+
+By default a request for a local model that is not loaded is refused. The owner
+of a Pumas can turn on loading on demand
+([ADR 0021](../adr/0021-request-scheduler.md)). A request for a library model then
+waits while Pumas loads it, on every route that names a model. `GET /v1/models`
+also lists the models that ran before, with `"loaded": false`.
+
+| Header | Meaning |
+| --- | --- |
+| `X-Pumas-Max-Wait: 90` | wait at most so many seconds, less than the owner allows |
+| `X-Pumas-Load: never` | do not wait: a model that is not loaded, is being unloaded or makes way for another one (see below) is refused at once |
+| `X-Pumas-Priority: interactive` | somebody waits for the answer. Also `normal`, the default, and `background`, which lets others go first. An endpoint key gets at most `normal` unless the owner allows it more; the response names the one that was used |
+
+A response to a request that waited has `X-Pumas-Waited-Ms`, and
+`X-Pumas-Loaded: true` when a load was what it waited for. Nothing is sent before
+the wait is over, also for a stream. A request whose model cannot be loaded for it,
+because it may not cause a load or the model's drive is away, waits only while the
+model is being unloaded, and runs if the model stays after all. When the drive is
+away and the model only makes way for another one (see below), the request waits its
+turn, and is refused with that reason once the model is gone.
+
+Waiting requests take turns: the highest priority first, then the caller that was
+served longest ago, then in the order they came. `X-Pumas-App` tells the apps of
+one caller apart. A request can also have to wait for a model that is loaded, when
+that one makes way for a model that others have waited for long enough, or that a
+higher priority asks for. An endpoint key that may not have models loaded is
+refused then (`access_denied`).
+
+| Code | Status | Meaning |
+| --- | --- | --- |
+| `queue_full` | 503 | too many requests wait, in all or from this caller; see `Retry-After` |
+| `wait_expired` | 503 | the longest wait is over; see `Retry-After`. A load that began goes on, and a later request uses it |
+| `model_does_not_fit` | 503 | there is too little free memory, or its runtime profile holds another model |
+| `load_failed` | 502 | the runtime could not load it; the message says why |
+| `load_outcome_unknown` | 502 | the runtime fell silent, or did not confirm that a stopped load ended, so nobody knows whether it was loaded. It can be asked for again when the runtime tells, or when the owner started it by hand or stopped its runtime profile |
+| `cancelled` | 503 | the owner or the caller cancelled the request, or Pumas quits |
+
+All but the first two carry `x-should-retry: false`. Pumas never repeats a load by
+itself and never moves a request to another model. A model whose files cannot be
+read, because its drive is away or it is being moved, is `capability_unavailable`
+with that reason. An endpoint key needs the owner's leave to have models loaded;
+without it the answer is `access_denied`. Calls from a connector never load
+anything.
+
+`GET /scheduler/status`, on the local address only, says what is loading, what
+runs and which requests wait. The owner sees all requests, an endpoint key its
+own. `DELETE /scheduler/requests/{id}` cancels one that waits.
+
+When the owner unloads a model (`unserve_model`), running requests finish first and
+new ones are treated as for a model that is not loaded. The owner can also force the
+unload, which ends the running requests. A stream of an OpenAI route then closes with
+an `error` event whose code is `cancelled`. Any other request fails with status 502,
+on `POST /v1/model-operations` with `transport_lost` and the outcome `unknown`. The
+message names this as a possible reason.
+
+When memory is needed, Pumas unloads a model that it loaded for a request and that
+nobody uses, least recently used first. The status says of each loaded model why it
+is kept (`kept`): it is `pinned`, `started_by_owner`, `in_use` or `leased`. A key
+sees the count of its own requests only, but `in_use` also when someone else uses
+the model. Two more local routes help an app to plan:
+
+| Route | Meaning |
+| --- | --- |
+| `POST /scheduler/preview` with `{"model", "profile"?}` | what a request for the model would take now: whether it is `loaded`, which models it `unloads`, which it `waits_for`, or its `refusal`; how long its load took the last time; and how many requests are `waiting`, of a key only its own. Nothing is held for the caller. A model the caller may not use is `null`. For a cloud model, `cloud` has `most_cost` in `currency` for the longest prompt and answer (`input_tokens`, `max_tokens`; absent: as long as the model allows), or why that has no bound in `cost_unknown`, and `closed_ms` while the provider wants to be left alone |
+| `POST /scheduler/leases` with `{"model", "profile"?, "seconds"?}` | keep a loaded model loaded, at most as long as the owner allows. Asking again renews the lease; `DELETE /scheduler/leases/{id}` ends it. A key needs the owner's leave to have models loaded |
+
 ## Request grammar
 
 `POST /v1/model-operations` has one request shape:
@@ -90,15 +239,130 @@ Every error response has the same shape:
 - `message` is a human-readable reason for the caller or operator. It names
   the field, limit, model, unavailable capability reason, or the provider's own
   reported reason. Credential-shaped text is redacted. Its wording may change;
-  do not parse it.
+  do not parse it. When the engine that ran the request stopped by itself, the
+  message says so, and that it ran out of GPU memory if its own output did. It
+  holds no local path and none of that output. The model must be loaded again
+  before the next request.
 - `request_id` is the caller's ID whenever the body was JSON with a valid
   `request_id`, including schema rejections; otherwise it is `null`.
 
 The HTTP status matches the code: `invalid_request`, `unsupported_contract` →
-400; `model_not_found` → 404; `ambiguous_model`, `ambiguous_operation` → 409;
-`request_limit` → 413; `unsupported_modality` → 422; `capability_unavailable`
+400; `unauthenticated` → 401; `budget_exceeded` → 402; `access_denied` → 403; `model_not_found` → 404;
+`ambiguous_model`, `ambiguous_operation` → 409; `request_limit` → 413; `unsupported_modality` → 422; `rate_limited` → 429; `capability_unavailable`
 → 503; `provider_failure`, `invalid_provider_result`, `response_limit`,
 `transport_lost` → 502.
+
+## Authentication and access
+
+A request without an endpoint key runs as the owner of this Pumas, who may use
+every local model. The owner can also make endpoint keys, each limited to the
+models and operations it is granted
+([ADR 0018](../adr/0018-remote-providers-access-policy.md), section 6). A
+caller sends its key as `Authorization: Bearer <key>` on any `/v1` route.
+
+- An endpoint key starts with `pumas_`. A bearer token without a word that
+  starts so, such as the placeholder many OpenAI clients send, is not one and is
+  ignored.
+- `unauthenticated`: the key is unknown, incomplete, not sent as
+  `Bearer <key>`, rotated or revoked, or the owner requires a key and the
+  request has none. Such a request never runs as the owner. The response carries `WWW-Authenticate: Bearer`.
+- `access_denied`: the caller may not use the model, or not for this
+  operation. The message says which. A caller that is not the owner gets the
+  same answer for a model that is not served, where the owner gets
+  `model_not_found`.
+  Retrying does not help; the owner of this Pumas decides it.
+- `capability_unavailable`: also when Pumas cannot check the key now, for
+  example because the OS keychain is locked.
+- Discovery (`/v1/served-models`, `/v1/models`, `/v1/capabilities`) lists only
+  the models and capabilities the caller may use. A request that names another
+  model is refused; Pumas never substitutes one.
+- A key lists, reads and deletes only the generated artifacts it made
+  (`principal` in the artifact's record). One artifact can still be read
+  without a key by its id, also when the owner requires keys: the id is a
+  random 128-bit value that only its maker and the owner are given.
+- The OpenAI-compatible routes use the same codes and statuses in their own
+  error shape: `{"error": {"message", "type": "pumas_error", "code"}}`.
+- An endpoint key is refused with 403 on `/rpc` and `/events/*`.
+
+### Over the network
+
+The owner can open these routes to containers and other computers
+([ADR 0020](../adr/0020-network-model-endpoint.md)). There:
+
+- Every request needs an endpoint key, also to read an artifact by its id.
+- `Host` must be the listener's address or one of its names, and a request with
+  an `Origin` header is refused (403).
+- A body may hold only the fields Pumas lists for the route; another one is
+  refused with its name (400). Media must be in the request, never a URL or a
+  path.
+- Pumas decodes each picture and recording itself and gives the runtime a PNG or
+  a WAV that it wrote. A picture of more than 4096 pixels a side or 4,194,304 in
+  all is scaled down, and its mask alike. It loses its colour profile, so one in a
+  wide colour space, as some phones take, looks slightly paler to the model. A file
+  it cannot read, or not within 60 seconds, is refused with the reason (400), and
+  so is video. So is a lossless WebP that needs more memory than there is for it.
+  Waiting as long for the files of other requests ends in 503 with `Retry-After`.
+  Requests for a cloud model follow the provider's rules instead.
+- The number of requests at once is lower, in total and for each key: 503 with
+  `Retry-After`.
+
+When a runtime refuses a chat, completion, embedding or rerank request, its own
+reason is the answer's message. For every caller but the owner, each path in it
+reads `[path]`.
+
+### Through a connector
+
+A connector such as Community Tokens brings requests of other people for chat,
+images, speech and transcriptions with the models the owner shares. Their clients
+add fields of their own, so for a local model:
+
+- Only the fields Pumas lists for the route reach the runtime. An unknown field is
+  left out, at the top level, in a message and in any other object, and the caller
+  is not told.
+- A field is refused with its name (400, `field_not_allowed`) when the answer
+  would be another one without it: media where the route takes none; `n` other
+  than 1; for a chat `format`, `json_schema`, `structured_outputs`, `guided_json`,
+  `guided_choice`, `guided_grammar` and `guided_regex` (send `response_format` or
+  `grammar`); for an image `negative_prompt`, `steps`, `num_inference_steps`,
+  `guidance`, `guidance_scale`, `cfg_scale`, `sampler`, `scheduler`, `strength`,
+  `quality` and `style`; for speech `instructions` and `language`. One that is
+  empty or `"auto"` is left out.
+- An image's `size`, such as `"512x768"`, is read as
+  [everywhere else](image-generation.md). It may have up to 32 characters.
+- An image request that the route would refuse, for example without a width and
+  height or with a `size` that contradicts them, is refused with that reason (400,
+  `field_not_allowed`).
+- Of any other failure the caller learns the status and `call_failed`, not the
+  reason, which can name something local. The message advises to retry only when
+  that can help: not for 400, 413, 415 and 422.
+- Of Ollama's `options`, those that shape the answer are kept. Those that say how
+  a model is loaded, such as `num_ctx`, are left out.
+- `repeat_last_n` and `dry_penalty_last_n` are lowered to the model's context, or
+  to 131,072 tokens when that is not known. -1 stands for the whole context: it
+  is passed on as the length of the context, or left out when that is not known,
+  and stays as it is in Ollama's `options`.
+  `top_logprobs` may be up to 20. `samplers` and `dry_sequence_breakers` may hold
+  up to 32 names.
+- The rules for media are those of the network, with places and memory of its own.
+
+## Usage records
+
+Pumas records each request that runs a model, on every `/v1` route and over
+JSON-RPC, in a ledger that only the owner reads
+([ADR 0018](../adr/0018-remote-providers-access-policy.md), section 7). A
+record holds who asked, the model, the operation, times, how it ended and the
+usage that the response reported. It holds no prompt, file or answer text.
+
+A caller may say which app and which group a request belongs to. These labels
+are for the owner's reports only; Pumas does not check them, and they change
+nothing about access.
+
+| Header | Value |
+| --- | --- |
+| `X-Pumas-App` | one line of UTF-8 text, up to 128 characters |
+| `X-Pumas-Group` | one line of UTF-8 text, up to 128 characters |
+
+A value that is not such a line is left out of the record; the request runs.
 
 ## Endpoints
 
@@ -143,7 +407,7 @@ each field omitted when unknown:
 
 | Field | Meaning |
 | --- | --- |
-| `engine` | `{"name", "version"}`: the runtime serving the model as its provider names it (`llama.cpp`, `Ollama`, `ONNX Runtime`, `Basalt`, `Torch`, `trellis.cpp`, `Strata`, `stable-diffusion.cpp`) and the installed runtime version the serving instance was launched from. Each is at most 64 bytes; a longer value is omitted, not cut. `version` is omitted when Pumas did not launch the instance or does not know it. |
+| `engine` | `{"name", "version"}`: the runtime serving the model as its provider names it (`llama.cpp`, `ONNX Runtime`, `Basalt`, `Torch`, `trellis.cpp`, `Strata`, `stable-diffusion.cpp`) and the installed runtime version the serving instance was launched from. Each is at most 64 bytes; a longer value is omitted, not cut. `version` is omitted when Pumas did not launch the instance or does not know it. |
 | `capabilities` | The OpenAI chat and media endpoints the model can be called through now, using only these names: `chat` (`/v1/chat/completions`), `images` (`/v1/images/generations`), `transcriptions` (`/v1/audio/transcriptions`) and `speech` (`/v1/audio/speech`). They are the capabilities this contract reports `available` for the model, whose endpoint this gateway serves for its provider. `videos` is reserved for an OpenAI video route, which this gateway does not have. `capabilities` also holds the work label of each available capability, from one closed vocabulary that is the same on every runtime: `image_generation`, `video_generation`, `audio_transcription`, `speech_generation`, `text_embedding`, `rerank` and `mesh_generation` (trellis.cpp), each the capability's name in this contract. A capability is available when the model declares the work (its modalities or task) and the serving runtime's provider manifest declares the serving task (`get_runtime_providers` `serving_tasks`: `image_generation`, `video_generation`, `speech_generation`, `speech_recognition`, `embedding`, `reranking`), so any runtime that serves a speech or video model reports the same label. A Torch model's entry keeps its slot's label first, as before; see [image generation](image-generation.md). |
 | `operations` | Every other capability available now, by its name in this contract, such as `text_generation`, `text_embedding`, `rerank`, `mesh_generation`, `video_generation` or `decision`. Each can be called through `POST /v1/model-operations`, and the text ones also through their OpenAI endpoint. A work label in `capabilities` is listed here too when the capability has no endpoint name, so `operations` reads the same on every runtime. Models are described at once; each runtime status probe is bounded by its own budget and then answered from the session's last answer, so the list waits at most as long as `/v1/capabilities` does for its slowest model. |
 | `context_length` | The context window in tokens, as an integer, that the model is served with: the context size its serving was launched with, which is what `context_tokens` reports here. Omitted when the serving does not set one (the runtime's own default applies). |
@@ -265,7 +529,7 @@ Capability inputs and outputs:
 | `text_generation` | `text` | `text` | `text_generation` |
 | `text_embedding` | `text` or `text_batch` | `embeddings_float32` | `embeddings` |
 | `multimodal_embedding` | `image` or `content_batch` (text, image and declared audio parts) | `embeddings_float32` | `embeddings` |
-| `image_generation` | `text`, or `prompt` with text and one reference image where declared (editing) | `png_base64` | `image_generation` |
+| `image_generation` | `text`, or `prompt` with text and one image where declared (editing), and its mask where declared | `png_base64` | `image_generation` |
 | `image_to_text` | `image`, `image_messages`, or `messages` with image (not audio) parts | `text` | `text_generation` |
 | `decision` | `decision` | `decisions` | `decision` (optional) |
 | `rerank` | `rerank` | `relevance_scores` | `rerank` (optional) |
@@ -278,8 +542,8 @@ Limits come from the serving runtime, not from Pumas. Each descriptor's
 `option_bounds` reports them: `max_tokens` is bounded by the served context
 window when the runtime reports one. Text options are optional positive
 `max_tokens`, `temperature` in [0, 2], and `top_p` in [0, 1]. Embedding options
-accept optional positive `dimensions`; when the provider ignores it (llama.cpp,
-Ollama), Pumas keeps the leading values and renormalizes (Matryoshka
+accept optional positive `dimensions`; when the provider ignores it (such as
+llama.cpp), Pumas keeps the leading values and renormalizes (Matryoshka
 truncation), and a request for more dimensions than the model produces fails.
 ONNX Runtime pools and normalizes embeddings as the model's recorded
 sentence-transformers declarations say (mean, CLS, last token or max; see
@@ -341,7 +605,8 @@ which is proxied unchanged.
 
 A finite success has `contract_version`, the original `request_id`, and a
 tagged `result`: `text` with `text` and `finish_reason`; `embeddings` with finite
-float32 `vectors`; `image` with `png_base64` and `seed`; `decisions` as above;
+float32 `vectors`; `image` with `png_base64`, `seed` and, for a masked edit,
+[`kept_area`](#masks); `decisions` as above;
 `relevance_scores` as above; or `audio`, the [audio primitive](#speech). Only recognized text
 finish reasons (`stop`, `length`, `content_filter`) are accepted. The projection
 checks a single text choice, embedding count/index/dimension coherence, and
@@ -367,39 +632,6 @@ comments, and multiline data are handled within a 256 KiB event bound and the
 32 MiB cumulative bound. Buffered projected events still observe cancellation
 on each downstream body poll. A silent or hung provider has no invented idle or
 drain deadline; disposing the body closes the retained transport.
-
-### Through a connector
-
-A connector such as Community Tokens brings requests of other people for chat,
-images, speech and transcriptions with the models the owner shares. Their clients
-add fields of their own, so for a local model:
-
-- Only the fields Pumas lists for the route reach the runtime. An unknown field is
-  left out, at the top level, in a message and in any other object, and the caller
-  is not told.
-- A field is refused with its name (400, `field_not_allowed`) when the answer
-  would be another one without it: media where the route takes none; `n` other
-  than 1; for a chat `format`, `json_schema`, `structured_outputs`, `guided_json`,
-  `guided_choice`, `guided_grammar` and `guided_regex` (send `response_format` or
-  `grammar`); for an image `negative_prompt`, `steps`, `num_inference_steps`,
-  `guidance`, `guidance_scale`, `cfg_scale`, `sampler`, `scheduler`, `strength`,
-  `size` (send `width` and `height`), `quality` and `style`; for speech
-  `instructions` and `language`. One that is empty or `"auto"` is left out.
-- Of Ollama's `options`, those that shape the answer are kept. Those that say how
-  a model is loaded, such as `num_ctx`, are left out.
-- `repeat_last_n` and `dry_penalty_last_n` are lowered to the model's context, or
-  to 131,072 tokens when that is not known. -1 stands for the whole context: it
-  is passed on as the length of the context, or left out when that is not known,
-  and stays as it is in Ollama's `options`.
-  `top_logprobs` may be up to 20. `samplers` and `dry_sequence_breakers` may hold
-  up to 32 names.
-- Media must be in the request, never a URL or a path. Pumas decodes each picture
-  and recording itself and gives the runtime a PNG or a WAV that it wrote. A
-  picture of more than 4096 pixels a side or 4,194,304 in all is scaled down, and
-  it loses its colour profile. A file it cannot read, or not within 60 seconds, is
-  refused with the reason (400), and so is video. So is a lossless WebP that needs
-  more memory than there is for it. Waiting as long for the files of other
-  requests ends in 503 with `Retry-After`.
 
 ## Modalities
 
@@ -438,15 +670,16 @@ Any audio input, part or clip may instead be an audio file:
 MP3, AAC, AC-3, FLAC, WavPack, Ogg, M4A or MP4, WebM or Matroska, AIFF, AU, CAF,
 W64, AMR or WMA file, known by its first bytes. A conversion may take 60 seconds.
 Playlists, manifests and anything else are refused: they can name other files and
-addresses. Once the model is found to take the request, Pumas decodes the file to
-`pcm_s16le` at its own sample rate, so every runtime receives PCM; more than two
-channels are averaged to one, and the decoded audio must meet the bounds above.
-16-bit or float WAV needs no FFmpeg. FFmpeg is host-owned, as for video (ADR
-0010): Pumas looks for `ffmpeg` on the `PATH` it passes to runtimes and never
-installs it. Without it, any other format is refused with `capability_unavailable`
-and a reason naming FFmpeg; a file FFmpeg cannot read is refused with
-`invalid_request` and FFmpeg's reason. A request holds at most 4 audio files.
-Transcription descriptors list `audio_file` among their input formats.
+addresses. Once the model is found to take the request and the caller may use it,
+Pumas decodes the file to `pcm_s16le` at its own sample rate, so every runtime
+receives PCM; more than two channels are averaged to one, and the decoded audio
+must meet the bounds above. 16-bit or float WAV needs no FFmpeg. FFmpeg is
+host-owned, as for video (ADR 0010): Pumas looks for `ffmpeg` on the `PATH` it
+passes to runtimes and never installs it. Without it, any other format is refused
+with `capability_unavailable` and a reason naming FFmpeg; a file FFmpeg cannot
+read is refused with `invalid_request` and FFmpeg's reason. A request holds at
+most 4 audio files. Transcription descriptors list `audio_file` among their input
+formats.
 
 Messages that contain an audio part resolve to `chat_generation`, and so do
 image messages when the request names `chat_generation`. Image-only
@@ -473,7 +706,8 @@ chat does not advertise it, and a video part is refused with
 does not install it.
 
 `prompt` input is `{"kind":"prompt","parts":[...]}`: one generation prompt of
-text and media parts, for example text and a conditioning image.
+text and media parts, for example text and a conditioning image. An image part
+may carry a `role`; see [Masks](#masks).
 `video_generation` and `mesh_generation` return their output as an artifact
 in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "width","height","frames","fps","seed"}` or `{"kind":"mesh","artifact":...,
@@ -482,8 +716,10 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "width","height","frames","fps"?,"seed"?,"steps"?,"guidance"?,
 "sampling_method"?,"scheduler"?}`, `image_generation` options are
 `{"kind":"image_generation","width","height","seed"?,"steps"?,"guidance"?,
-"sampling_method"?,"scheduler"?}` (the fields after `seed` are additive and
-refused, with the reason, by runtimes that do not offer them), and `mesh_generation` options are
+"sampling_method"?,"scheduler"?,"strength"?}` (the fields after `seed` are additive and
+refused, with the reason, by runtimes that do not offer them; Torch takes
+`steps` and `guidance`, over the model's saved ones, and refuses `guidance` for a
+pipeline that has none), and `mesh_generation` options are
 `{"kind":"mesh_generation","seed"?,"resolution"?,"background_removal"?,
 "uv_unwrap"?,"texture_format"?}`. An option bound may carry
 `multiple_of` when the adapter accepts only multiples of a step, and
@@ -645,7 +881,8 @@ architecture implements. The package's `config.json` `model_type` must be a
 speech-to-text or CTC architecture (recognition) or a text-to-waveform
 architecture (synthesis) in the installed Transformers; otherwise the load
 is refused with that reason, as it is when the runtime lacks a package the
-architecture needs (for example librosa), or when its processor needs
+architecture needs (for example librosa; the message says whether reinstalling
+the runtime brings it), or when its processor needs
 something for a recording that Pumas does not have. Models load from local files only,
 without repository code. Pumas holds no per-model code.
 
@@ -654,7 +891,7 @@ speech task, is a decision model, or its recorded task or runtime
 declaration rules the operation out; `runtime_unavailable` while the runtime,
 slot or session is not ready (llama.cpp: no audio projector loaded, or no
 voices listed); `unsupported_adapter` for providers without a speech adapter
-(Ollama, ONNX Runtime).
+(ONNX Runtime).
 
 **Transcription input** is `kind: "audio"`, `encoding` (`pcm_s16le` or
 `pcm_f32le`), `sample_rate_hz`, `channels`, `sample_count` (frames per
@@ -729,8 +966,8 @@ HTTP status.
 
 ### JSON-RPC
 
-The desktop reaches the same operations over JSON-RPC: `run_model_operation`
-(`{"request": <model operation request>}`), `get_served_models` and
+The desktop reaches the same operations over JSON-RPC, always as the owner:
+`run_model_operation` (`{"request": <model operation request>}`), `get_served_models` and
 `get_model_capabilities` (`{"model", "profile"?}`). Each returns the HTTP
 route's JSON body as its result, including the typed error envelope. A JSON-RPC
 reply is one value, so `stream: true` is refused there (`invalid_request`,
@@ -744,11 +981,228 @@ with the reason when it cannot (`invalid_request`, `artifact_not_found`,
 its main process, which streams `GET /v1/artifacts/{id}` to the renderer as
 `pumas-artifact://<id>` and saves one where the user chooses.
 
+The desktop manages access with these methods. Each answers `success`, and a
+refused change has its `reason`.
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `get_access_policy` | none | `principals`, `grants`, `keys` (without their values), `require_endpoint_key`, the `operations` a grant can name (each once; the name of an OpenAI endpoint works too), and `unavailable_reason` when the saved policy cannot be read |
+| `set_access_grant` | `principal`, `selector`, `operations`?, `alias`? | `grant`; it replaces the grant of the same principal and selector |
+| `remove_access_grant` | `grant_id` | the removed `grant` |
+| `check_access` | `principal`, `model_id`, `operation`? | `allowed`, with `grant_id`, or `code` and `reason` |
+| `set_access_settings` | `require_endpoint_key`? | `require_endpoint_key` |
+| `create_endpoint_key` | `label`, `user`? | `key` and its `value`, given only here |
+| `rotate_endpoint_key` | `key_id` | `key` and its new `value`, given only here |
+| `revoke_endpoint_key` | `key_id` | `key` |
+
+A principal is `owner`, `plugin:<plugin id>` or `endpoint_key:<key id>`. A
+selector is `{"kind": "model", "model": <id>}`, `{"kind": "provider",
+"provider": <id>}`, `{"kind": "all_local"}` or `{"kind": "all_remote"}`. An
+operation is a capability of this contract, or an OpenAI endpoint name such as
+`chat`. Without `operations`, a grant covers everything the models do. An
+OpenAI route asks for the main capability of its endpoint: `/v1/chat/completions`
+needs `chat_generation` or `chat`, also when a request has an image.
+
+A connector's callers get cloud models one by one only, for chat with text.
+`list_connector_cloud_models` (`connector_id`) returns the `providers` that are
+on, each with the `notice` to accept, the `budget_missing`, or why it is
+`refused` altogether; and their `models`, each `eligible` or with the `refusal`
+(`code` and `reason`) and the `most_per_request` in US dollars. The notice is
+accepted with `accept_sharing_notice` (`connector_id`, `version`) of
+`set_remote_provider`. `picked_cloud_models` of `set_connector_policy` replaces
+the shared cloud models and leaves the library's, as `picked_models` leaves
+these. The connector's status then has them in `policy.picked_cloud_models`,
+with whether each is `offered` now and, if not, the `refusal`: `unknown_model`,
+`leads_back`, `not_text_chat`, `cost_unknown`, `notice_not_accepted`,
+`no_budget`, `budget_too_small`, `budget_spent` or `unavailable`.
+
+The usage ledger has these methods:
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `get_usage_report` | `from`?, `to`? (RFC 3339), `group_by`?, `filter`? | `report` with `totals`, one row for each combination of the groupings, and `oldest`; the `settings`; `incomplete` with the reason when some requests could not be recorded |
+| `set_usage_settings` | `retention_days`; null keeps records until they are cleared | `settings`; older records are deleted at once |
+| `clear_usage_records` | none | `cleared`, the number of requests the deleted records stood for |
+| `get_budgets` | none | `budgets`, each with what is `spent`, `reserved` and `left`, and when it `resets_at` |
+| `set_budget` | `limit`, `period`, `id`?, `provider`?, and `principal`? or `user`? | `budgets` as they are now; an `id` changes that budget |
+| `remove_budget` | `id` | `budgets` as they are now |
+
+`group_by` takes `principal`, `user`, `app`, `group`, `provider`, `model`,
+`operation` and `day` (in the machine's time zone). `filter` takes the same
+names except `day`, and `outcome` and `execution_location`. Totals hold the
+number of `requests`, how many ended in each way (`outcomes`), refusals by
+code, and `usage` by unit: `input_tokens`, `output_tokens`,
+`cached_input_tokens`, `reasoning_tokens`, `images`, `audio_seconds` and
+`search_calls`. Usage is what the responses reported. It is never estimated:
+`without_usage` counts the requests that ran and reported none. A refusal's code
+is kept when Pumas gave it; any other error is `http_` and its status.
+
+For cloud requests the totals also hold what they cost: `cost`, one amount for
+each currency and `source` (`provider_reported`, `computed` with where the
+`prices` came from, or `free`); `known_cost`, their sum for each currency;
+`unknown_cost`, how many requests ran at a cost nothing states, which no amount
+includes; `unsettled`, those that ended without saying what they used, with what
+stays charged to budgets for them; `held`, those that are running; and
+`overruns`, those that cost more than was reserved, with both amounts. Amounts
+are exact decimal text.
+
+A budget limits cloud use, and only its owner sets it. Its `limit` is `{"unit":
+"usd", "amount": "12.50"}`, or `tokens`, `images` or `requests` with a whole
+number. Its `period` is a `kind` of `day`, `week` (from Monday), `month`,
+`rolling_days` with `days`, or `none`, which never resets; days are those of the
+machine's time zone. It covers one `provider`, one `principal` or one `user`
+label of endpoint keys, or everything when it names none. Before a request is
+sent, the most it can use is reserved in every budget that covers it, on the
+disk, so requests at the same time cannot pass a limit together. A chat with a
+model that can put images in its answer fits no budget in images, because
+nothing says how many will come; one that neither its provider nor its price
+says makes images is not held back, and its images count afterwards. A price
+that is not today's (`stale_reason`) neither fits a budget in money nor makes a
+cost known. After a request, what it did use stays charged. When Pumas is killed
+or the provider does not say what was used or what it cost in the budget's
+currency, the whole reservation stays charged. A request that the provider
+refused with a 4xx other than 408, or with 503 or 529, is not charged; its
+record in the ledger keeps the status as `refused_with`. A cloud request counts,
+in budgets and in reports, from the time it is sent. A budget that never resets
+counts from when it was made. Clearing records, or a retention that deletes
+them, does not clear what budgets count in their present periods. It does clear
+what the `X-Pumas-Group-Max-Cost` and `X-Pumas-App-Max-Cost` caps count, because
+the groups and apps are deleted with the records.
+
+The ledger does not grow with every request for ever. Records of days more than
+35 days ago become daily totals: one row for each combination of a day, the
+groupings above, the connector's enrolment and session, how the requests ended
+and where their cost came from. Reports, connector totals and budgets give the
+same answers from them. A total no longer has each request's route and the
+provider's request id, and a report whose `from` or `to` lies within such a day
+counts the whole day by the time of its first request. After 400 days the
+totals no longer name the `app` and the `group`, which callers choose freely; a
+group's spend cap then counts from there.
+The space this frees goes back to the disk.
+
+A request ends as `completed`, `failed`, `cancelled` (the caller left, or
+Pumas stopped it), `refused` (before a model ran, with its code) or `unknown`
+(the runtime had the request and its answer was lost or broke off, or Pumas was
+killed while it ran). A running request is not counted yet. A request that is refused
+before Pumas knows its caller, such as one with an unknown key, has no record.
+
+The totals of a connector (`get_connector_status`) are read from the same
+records, so deleting records also lowers them.
+
 ## Basalt generation defaults
 
 A loaded Basalt profile advertises chat generation and the modalities its owned session reports. Set per-model defaults through the model inference settings JSON-RPC methods. For a single operation, `options.kind` is `text_generation`. Alongside `temperature`, `top_p`, and `max_tokens`, the optional `sampling` object accepts `reasoning_effort`, `top_k`, `min_p`, `repetition_penalty`, `presence_penalty`, `frequency_penalty`, and `seed`. Pumas rejects sampling objects for providers that have not enabled these settings. Explicit values override saved settings. See [Managed Basalt](../runtimes/basalt.md).
 
-Saved settings also apply to typed operations served by llama.cpp, Ollama, Strata and Torch: `text_generation` requests receive the saved sampling and Thinking Level, and `image_generation` and `video_generation` options the request omits take the saved values. `options.sampling` stays Basalt-only. See [Saved inference settings](../runtimes/inference-settings.md).
+Saved settings also apply to typed operations served by llama.cpp, Strata and Torch: `text_generation` requests receive the saved sampling and Thinking Level, and `image_generation` and `video_generation` options the request omits take the saved values. `options.sampling` stays Basalt-only. See [Saved inference settings](../runtimes/inference-settings.md).
+
+## Masks
+
+An image part of a `prompt` may carry `"role": "mask"`. The mask belongs to the
+prompt's other image part, the source, and says where it may change. **White
+changes, black is kept.** An image part without a role means what it did before
+masks, and a request without a mask reaches the runtime unchanged.
+
+```json
+{
+  "contract_version": 1,
+  "request_id": "example:2",
+  "model": "served-alias",
+  "capability": "image_generation",
+  "input": {"kind": "prompt", "parts": [
+    {"kind": "text", "text": "a red front door"},
+    {"kind": "image", "encoding": "png", "data_base64": "..."},
+    {"kind": "image", "encoding": "png", "data_base64": "...", "role": "mask"}
+  ]},
+  "output": "png_base64",
+  "options": {"kind": "image_generation", "width": 1024, "height": 1024}
+}
+```
+
+The descriptor's `image_roles` lists the roles the served model takes
+(`["mask"]`) and is absent when it takes none. Pumas derives it from what the
+running runtime declares: stable-diffusion.cpp models have it when both the
+model's recipe and the loaded model offer image-to-image and masks, and Torch
+models when Diffusers has an inpainting pipeline for the loaded package
+([how it is found](torch-provider-protocol.md#image-edits)).
+
+A model may take only some of these requests. One whose `input_formats` leave
+out `text` edits images and makes none from text alone. One that takes only
+masked edits, or only unmasked ones, refuses the other kind with its reason
+(`invalid_request`).
+
+A mask is an image under the same bounds as any other and counts towards the
+request's totals. It must also satisfy these rules, each refused with its reason:
+
+| Request | Code |
+| --- | --- |
+| A role in messages, `image_messages` or `content_batch`, or for a capability or model that does not list it | `unsupported_modality` |
+| A mask without a source image, or more than one mask | `invalid_request` |
+| A source or mask that is not a complete, still PNG or JPEG | `invalid_request` |
+| A mask whose pixel size differs from the source's | `invalid_request` |
+| A mask with transparent pixels (runtimes read brightness and drop transparency) | `invalid_request` |
+| A mask that marks nothing to change, in the image or in the pixels the output keeps after cropping and scaling | `invalid_request` |
+
+A pixel is marked from 50% brightness (128 of 255). Soft masks are accepted,
+but every runtime cuts them at that level, so grey gives no gradual blend.
+stable-diffusion.cpp does so itself; for Torch, Pumas cuts the mask before it
+reaches the pipeline.
+
+**The kept area is the source's own pixels.** Runtimes decode the whole
+picture again, so what they return is slightly off everywhere. After any
+runtime, Pumas puts the source back: where the mask is below 50% brightness, the
+answer's pixel equals the source's, bit for bit. The change begins inside the
+marked area. Its first three pixels from the edge are mixed with the source (a
+quarter, a half and three quarters of the runtime's picture), so the edge shows
+no line; from the fourth on, the pixel is the runtime's. The result says what
+became of the kept area:
+
+```json
+{"kind": "image", "png_base64": "...", "seed": 7, "kept_area": {"state": "exact"}}
+```
+
+| `kept_area.state` | The area the mask keeps |
+| --- | --- |
+| `exact` | Equals the source, pixel for pixel. A mask that is white everywhere keeps nothing: this state, and the runtime's picture as it is. |
+| `scaled` | The source, scaled to the output because their sizes differ. It has the source's colours, but not its exact pixels. |
+| `not_kept` | The runtime's pixels, slightly off. The output has more pixels than Pumas decodes (the `image_pixels` bound, 4096 on a side), or the runtime returned another size than was asked for. |
+
+`scaled` and `not_kept` come with a `reason`. `kept_area` is absent from a result
+whose request had no mask, and from versions before 0.10.0.
+
+- **Transparency** of the source is kept, and the marked area is opaque.
+- **16-bit** sources give a 16-bit PNG. **Grey** sources give a colour PNG with
+  the same greys.
+- **Colour profile.** The PNG carries the source's profile (or gamma and the
+  like). Runtimes read and return the stored numbers without applying a
+  profile, so the marked area is in the source's colours too. A profile for
+  grey is left out, as it cannot describe a colour picture, and so is a broken
+  one.
+- **JPEG** pixels are those the file decodes to. **WebP** is not an accepted
+  encoding, so convert it first.
+- One request gives one image, so there is no batch to consider.
+
+**Output size.** `width` and `height` may differ from the source's. The runtime
+crops the centre of the source and of the mask to the output's shape and scales
+both alike, so they stay aligned; an output of another shape loses the edges.
+Ask for the source's own size to keep all of it exactly. An output that only
+crops the source, such as 1024x640 of a 1024x1024 picture, is `exact` too. An
+unmasked image that a model takes as a reference is not cropped: the model sees
+all of it.
+
+**Orientation.** Exif orientation tags are not applied to a source or a mask;
+both are read as their pixels are stored. The answer is stored the same way and
+carries no Exif, so a photo that relies on its tag comes back unrotated. Turn it
+before you send it.
+
+`strength` (0 to 1) sets how far the source may change where it may change at
+all: near 0 the masked area stays close to the source, at 1 it is redrawn from
+noise. When it is left out Pumas sends none and the runtime's own default
+applies; the descriptor's `strength` bound reports that default when the model's
+recipe declares one (FLUX.1 Fill: 1), or, for Torch, when the pipelines for
+masked and unmasked edits share one. A strength so low that no inference step is
+left to run fails with that reason. It is refused
+where the runtime would ignore it: without a source image, on a model that
+starts from none, or for an unmasked image that a model takes as a reference.
 
 ## stable-diffusion.cpp generation
 
@@ -759,13 +1213,20 @@ multiples of the recipe's size increment within the runtime's limits, with the
 recipe's defaults; video `frames` follow the recipe's alignment
 (`offset + k * multiple_of`, for LTX `1 + 8k`), and `fps` and `steps` report the
 recipe's defaults. `input_modalities` include `image` only when the runtime
-declares it: reference images for `image_generation` (an edit: send a `prompt`
-with text and one image part), a start frame for `video_generation`
-(image-to-video). A video's `output_modalities` include `audio` when the model
+declares it: reference images, or image-to-image with masks, for
+`image_generation` (an edit: send a `prompt` with text and one image part), a
+start frame for `video_generation` (image-to-video). A video's `output_modalities` include `audio` when the model
 declares an audio VAE, and its WebM artifact then has a sound track. Both
 capabilities stream `started`, `progress` (`phase` is the runtime's stage, such
 as `conditioning`, `sampling` or `vae_decode`) and a terminal event; a caller
 that disconnects cancels the runtime's job.
+
+An image reaches the runtime as the model takes it. A model that takes
+reference images gets an unmasked edit as `ref_images`. With a
+[mask](#masks) the image is the generation's source (`init_image`, with
+`mask_image`), and also a reference where the model takes them. A model with
+image-to-image and masks but no reference images, such as FLUX.1 Fill or
+SDXL inpainting, gets the image as the source, with or without a mask.
 
 Both capabilities report `steps` and `guidance` bounds with the recipe's
 defaults, and `option_choices` for `sampling_method` and `scheduler` with the

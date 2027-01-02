@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # them with a competing partial set under unittest discovery.
 from test_validation_and_app import (  # noqa: E402
     _install_optional_dependency_stubs as _install_dependency_stubs,
+    mounted_routes,
 )
 
 _install_dependency_stubs()
@@ -54,7 +55,7 @@ def _run_with_test_executor(coroutine):
 class ImageProviderBoundaryTests(unittest.TestCase):
     def test_image_operation_is_private_under_api(self):
         app = serve.create_app()
-        paths = [route.path for route in app.routes]
+        paths = [route.path for route in mounted_routes(app)]
 
         self.assertIn("/api/images/generate", paths)
         self.assertNotIn("/v1/images/generations", paths)
@@ -62,7 +63,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
 
     def test_v1_models_stays_mounted(self):
         app = serve.create_app()
-        paths = [route.path for route in app.routes]
+        paths = [route.path for route in mounted_routes(app)]
 
         self.assertIn("/v1/models", paths)
         self.assertIn("/v1/chat/completions", paths)
@@ -73,7 +74,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
         # image_generation (SUPPORTED_TORCH_PROTOCOL and
         # TORCH_IMAGE_GENERATION_CAPABILITY in torch_client.rs).
         app = serve.create_app()
-        endpoint = next(route.endpoint for route in app.routes if route.path == "/health")
+        endpoint = next(route.endpoint for route in mounted_routes(app) if route.path == "/health")
         health = asyncio.run(endpoint())
 
         self.assertEqual(health["status"], "ok")
@@ -90,6 +91,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
             return image
 
         adapter = SimpleNamespace(generate=generate, steps=8, guidance=0.0, memory_policy="fixture")
+        adapter.variant = lambda _edit: adapter
 
         from contextlib import asynccontextmanager
 
@@ -160,7 +162,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
 
         @asynccontextmanager
         async def available_lease(_model_name):
-            yield object()
+            yield SimpleNamespace(variant=lambda edit: None)
 
         async def connected():
             return False
@@ -187,7 +189,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
         with patch.object(torch.cuda, "OutOfMemoryError", out_of_memory_error, create=True):
             for error, expected_status, expected_code, log_level in cases:
 
-                async def fail_generation(*_args, failure=error):
+                async def fail_generation(*_args, failure=error, **_kwargs):
                     raise failure
 
                 with self.subTest(code=expected_code):
@@ -219,6 +221,9 @@ class ImageProviderBoundaryTests(unittest.TestCase):
             steps = 8
             guidance = 0.0
             memory_policy = "fixture"
+
+            def variant(self, _edit):
+                return self
 
             def __init__(self):
                 self.calls = 0
@@ -260,7 +265,9 @@ class ImageProviderBoundaryTests(unittest.TestCase):
                 _loaded=LoadedModel(object(), None, torch.device("cpu"), "safetensors"),
             )
             endpoint = next(
-                route.endpoint for route in app.routes if route.path == "/api/images/generate"
+                route.endpoint
+                for route in mounted_routes(app)
+                if route.path == "/api/images/generate"
             )
 
             async def is_disconnected():
@@ -333,6 +340,9 @@ class ImageProviderBoundaryTests(unittest.TestCase):
             guidance = 0.0
             memory_policy = "fixture"
 
+            def variant(self, _edit):
+                return self
+
             def generate(self, _prompt, width, height, _seed, _cancel):
                 started.set()
                 release.wait()
@@ -353,7 +363,9 @@ class ImageProviderBoundaryTests(unittest.TestCase):
                 _loaded=LoadedModel(Adapter(), None, torch.device("cpu"), DIFFUSERS_IMAGE),
             )
             endpoint = next(
-                route.endpoint for route in app.routes if route.path == "/api/images/generate"
+                route.endpoint
+                for route in mounted_routes(app)
+                if route.path == "/api/images/generate"
             )
 
             async def is_disconnected():
@@ -401,6 +413,9 @@ class ImageProviderBoundaryTests(unittest.TestCase):
             guidance = 0.0
             memory_policy = "fixture"
 
+            def variant(self, _edit):
+                return self
+
             def __init__(self):
                 self.calls = 0
 
@@ -428,7 +443,9 @@ class ImageProviderBoundaryTests(unittest.TestCase):
                 _loaded=LoadedModel(adapter, None, torch.device("cpu"), DIFFUSERS_IMAGE),
             )
             endpoint = next(
-                route.endpoint for route in app.routes if route.path == "/api/images/generate"
+                route.endpoint
+                for route in mounted_routes(app)
+                if route.path == "/api/images/generate"
             )
 
             async def is_disconnected():

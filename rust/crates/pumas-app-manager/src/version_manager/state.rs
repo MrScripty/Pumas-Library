@@ -279,8 +279,8 @@ impl VersionState {
             .await
             {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) => warn!(%error, "Torch cleanup recovery failed"),
-                Err(error) => warn!(%error, "Torch cleanup recovery task failed"),
+                Ok(Err(error)) => warn!(%error, "Runtime cleanup recovery failed"),
+                Err(error) => warn!(%error, "Runtime cleanup recovery task failed"),
             }
         }
         self.normalize_llama_cpp_legacy_sycl_variants(native_lock.as_ref())
@@ -1011,13 +1011,6 @@ impl VersionState {
 
         // Required files/directories for a complete installation
         let required = match self.app_id {
-            AppId::Ollama => {
-                // The launch binary: at the root (`ollama.exe` on Windows), or
-                // in bin/ for a version installed before the installer moved it.
-                vec![pumas_library::ollama_distribution::launch_binary(
-                    version_path,
-                )]
-            }
             AppId::LlamaCpp => {
                 let binary_name = if cfg!(windows) {
                     "llama-server.exe"

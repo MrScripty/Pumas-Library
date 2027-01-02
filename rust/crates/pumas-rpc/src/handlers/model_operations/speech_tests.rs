@@ -63,6 +63,7 @@ async fn capabilities(state: Arc<AppState>) -> Value {
     json_body(
         handle_capabilities(
             State(state),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "speech".into(),
                 profile: None,
@@ -117,8 +118,10 @@ async fn a_torch_speech_slot_speaks_and_does_not_transcribe() {
         .decode(result["data_base64"].as_str().unwrap())
         .unwrap();
     let samples: Vec<i16> = data
-        .chunks_exact(2)
-        .map(|s| i16::from_le_bytes([s[0], s[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|s| i16::from_le_bytes(*s))
         .collect();
     assert_eq!(samples, [16384, -32768, 8192]);
     let body = json_body(operation(state.clone(), speech_request("pcm_f32le")).await).await;
@@ -181,6 +184,7 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
     let (_root, state) = torch_audio_state(&endpoint, "audio").await;
     let response = super::super::openai_gateway_audio::handle_audio_speech(
         State(state.clone()),
+        crate::access::Caller::owner(),
         None,
         Ok(Json(
             serde_json::from_str(r#"{"model":"speech","input":"hi","response_format":"wav"}"#)
@@ -202,6 +206,7 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
         async move {
             super::super::openai_gateway_audio::handle_audio_speech(
                 State(state),
+                crate::access::Caller::owner(),
                 None,
                 Ok(Json(body.as_object().unwrap().clone())),
             )
@@ -247,6 +252,7 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
     ] {
         let response = super::super::openai_gateway_audio::handle_audio_speech(
             State(state.clone()),
+            crate::access::Caller::owner(),
             None,
             Ok(Json(serde_json::from_str(body).unwrap())),
         )
@@ -267,6 +273,10 @@ async fn post_form(state: Arc<AppState>, form: Vec<u8>) -> Response {
             "/v1/audio/transcriptions",
             axum::routing::post(super::super::openai_gateway_audio::handle_audio_transcriptions),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ))
         .with_state(state)
         .oneshot(
             axum::http::Request::post("/v1/audio/transcriptions")
@@ -634,11 +644,11 @@ fn llama_cpp_speech_availability_follows_the_runtime_declaration() {
         speech_reason(facts(false, Some("any-to-any"), &unloaded)),
         Some(AvailabilityReason::RuntimeUnavailable)
     );
-    // Ollama and ONNX have no speech adapter.
-    let mut ollama = facts(false, None, &audio_model);
-    ollama.provider = RuntimeProviderId::Ollama;
+    // ONNX has no speech adapter.
+    let mut onnx = facts(false, None, &audio_model);
+    onnx.provider = RuntimeProviderId::OnnxRuntime;
     assert_eq!(
-        speech_reason(ollama),
+        speech_reason(onnx),
         Some(AvailabilityReason::UnsupportedAdapter)
     );
 }
@@ -666,7 +676,6 @@ fn video_and_speech_follow_the_runtime_manifest() {
         (RuntimeProviderId::Torch, true),
         (RuntimeProviderId::LlamaCpp, true),
         (RuntimeProviderId::OnnxRuntime, false),
-        (RuntimeProviderId::Ollama, false),
         (RuntimeProviderId::Strata, false),
     ] {
         let behavior = registry.get(provider).unwrap();

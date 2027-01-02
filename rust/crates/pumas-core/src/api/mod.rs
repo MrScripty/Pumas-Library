@@ -4,6 +4,7 @@
 //! with domain-specific methods. The struct definitions remain in `lib.rs`.
 
 mod builder;
+pub(crate) mod card_media;
 pub(crate) mod catalog;
 mod companion_files;
 pub use catalog::{
@@ -22,6 +23,7 @@ mod source_lookup;
 pub(crate) use hf::tests::recovery_api_fixture as intent_acquisition_test_fixture;
 pub(crate) use hf::PreparedIntentDownload;
 mod links;
+mod local_ollama;
 mod migration;
 mod models;
 mod network;
@@ -39,6 +41,8 @@ mod s3_inspection;
 mod s3_models;
 #[cfg(feature = "s3")]
 mod s3_sources;
+#[cfg(test)]
+mod volume_download_tests;
 #[cfg(feature = "s3")]
 pub use s3_inspection::{
     S3PersistedImport, S3PersistedImports, S3PersistedPhase, S3RecordedModelBinding,
@@ -51,6 +55,7 @@ pub use s3_sources::{
 };
 mod serving;
 mod serving_capacity;
+mod serving_plans;
 mod serving_slots;
 #[cfg(feature = "s3")]
 pub use s3_models::{
@@ -68,13 +73,14 @@ mod status_telemetry;
 mod system;
 
 pub use builder::PumasApiBuilder;
+pub use card_media::CardMediaSettings;
 pub use declarations::DeclarationResolution;
 pub(crate) use reconciliation::{
     reconcile_on_demand, reconcile_required_model_index, start_index_upkeep,
     start_intent_reconciliation, start_model_library_watcher, ReconcileScope,
     ReconciliationCoordinator, WatcherWriteSuppressor, WATCHER_WRITE_SUPPRESSION_TTL,
 };
-pub(crate) use runtime_tasks::{RuntimeTaskContext, RuntimeTasks};
+pub(crate) use runtime_tasks::{panic_message, RuntimeTaskContext, RuntimeTasks};
 pub(crate) use state::PrimaryState;
 
 #[cfg(feature = "test-support")]

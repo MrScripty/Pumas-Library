@@ -96,6 +96,7 @@ def operation(base, alias, clip_base64, encoding="mp4"):
 def run(root, model_dir, versions, version, path_value, label):
     env = {**os.environ, "PATH": path_value, "XDG_CONFIG_HOME": str(root / "config"),
            "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db"), "APPDATA": str(root / "config")}
+    env["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
     # The backend reads saved tokens from the OS keychain at startup: never the
     # caller's Secret Service (ADR 0016).
     if sys.platform.startswith("linux"):

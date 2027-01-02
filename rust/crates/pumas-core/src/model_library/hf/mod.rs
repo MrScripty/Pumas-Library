@@ -21,16 +21,20 @@ pub(crate) mod cache_bound;
 mod companion_backfill;
 mod companions;
 mod download;
+pub(crate) use download::DownloadPlace;
 pub(crate) mod gguf_header;
+mod legacy_cache;
 mod lifecycle;
 mod metadata;
 mod package_selection;
 mod search;
 pub(crate) use search::{file_carries_quant, file_quant_token};
 mod st_package;
+mod store;
 mod transfer_rate;
 mod types;
 mod user_resume;
+mod volume_downloads;
 
 pub use auth::{HfAuthStatus, HfLegacyTokenFile};
 pub(crate) use companion_backfill::{
@@ -118,7 +122,8 @@ pub struct HuggingFaceClient {
     pub(super) client: Client,
     /// HTTP client for downloads (connect timeout only, no total timeout)
     pub(super) download_client: crate::acquisition::AcquisitionHttpClient,
-    /// Cache directory for LFS file info (legacy JSON cache)
+    /// Where earlier builds kept trees and details as files, and where a
+    /// client without an attached store keeps its own.
     pub(super) cache_dir: PathBuf,
     /// Active downloads
     pub(super) downloads: Arc<RwLock<HashMap<String, DownloadState>>>,
@@ -139,12 +144,19 @@ pub struct HuggingFaceClient {
     /// Per-destination transfer effects and deletion/admission exclusion.
     pub(super) dest_locks:
         Arc<RwLock<HashMap<super::download_recovery::DestinationIdentity, Arc<DestinationLocks>>>>,
-    /// SQLite search cache (optional)
+    /// The store the application attached (see `store`)
     pub(super) search_cache: Option<Arc<HfSearchCache>>,
+    ready_store: store::ReadyStore,
+    /// Searches under way, to share requests and settle typing.
+    searches: Arc<search::SearchCoordination>,
     /// Download persistence for crash recovery (optional)
     pub(super) persistence: Option<Arc<DownloadPersistence>>,
     /// Required metadata/index mutation for configured ordinary downloads.
     download_importer: Option<Arc<super::ModelImporter>>,
+    /// Held while a download is admitted: alone by one to a volume, shared by
+    /// those to the main drive.
+    volume_starts: Arc<tokio::sync::RwLock<()>>,
+    volume_waits: Arc<volume_downloads::VolumeWaits>,
     /// Optional callback invoked when a download completes successfully.
     pub(super) completion_callback: Option<DownloadCompletionCallback>,
     /// Optional callback invoked after auxiliary files download but before weight files.
@@ -377,7 +389,7 @@ impl HuggingFaceClient {
                     });
                     crate::models::PumasModelRef {
                         model_ref_contract_version: crate::models::PUMAS_MODEL_REF_CONTRACT_VERSION,
-                        model_id: destination.capability().library_model_id(),
+                        model_id: destination.library_model_id(),
                         revision: state.revision.as_persisted().map(str::to_owned),
                         selected_artifact_id,
                         selected_artifact_path: None,
@@ -437,8 +449,12 @@ impl HuggingFaceClient {
             destination_executions: self.destination_executions.clone(),
             dest_locks: self.dest_locks.clone(),
             search_cache: self.search_cache.clone(),
+            ready_store: self.ready_store.clone(),
+            searches: self.searches.clone(),
             persistence: self.persistence.clone(),
             download_importer: self.download_importer.clone(),
+            volume_starts: self.volume_starts.clone(),
+            volume_waits: self.volume_waits.clone(),
             completion_callback: self.completion_callback.clone(),
             aux_complete_callback: self.aux_complete_callback.clone(),
             auth_token: self.auth_token.clone(),
@@ -505,6 +521,25 @@ impl HuggingFaceClient {
         reader: Arc<dyn gguf_header::GgufHeaderReader>,
     ) {
         self.gguf_header_reader = reader;
+    }
+
+    /// What a cancel holds while it removes files on a volume.
+    #[cfg(test)]
+    pub(crate) async fn hold_removals(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.volume_waits.removes.lock().await
+    }
+
+    /// The jobs that a cancel needs to work at all.
+    #[cfg(test)]
+    pub(crate) async fn hold_cancel_jobs(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.download_tasks.take_rescue_jobs().await
+    }
+
+    /// Called with the step that the start of a download has come to.
+    #[cfg(test)]
+    pub(crate) fn at_download_starts(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+        self.download_tasks
+            .set_ambient_admission_observer(Some(Arc::new(move |step, _| hook(step))));
     }
 
     /// Point the client at a scripted fixture. Fixtures script every request,
@@ -724,8 +759,12 @@ impl HuggingFaceClient {
             destination_executions: Arc::new(DestinationExecutionOwner::new()),
             dest_locks: Arc::new(RwLock::new(HashMap::new())),
             search_cache: None,
+            ready_store: Default::default(),
+            searches: Default::default(),
             persistence: None,
             download_importer: None,
+            volume_starts: Arc::default(),
+            volume_waits: Arc::default(),
             completion_callback: None,
             aux_complete_callback: None,
             auth_token: Arc::new(RwLock::new(initial.token)),
@@ -747,20 +786,21 @@ impl HuggingFaceClient {
     ///
     /// # Arguments
     ///
-    /// * `cache_dir` - Directory for caching API responses (legacy JSON)
-    /// * `search_cache` - SQLite search cache for intelligent caching
+    /// * `cache_dir` - Directory whose earlier cache files are imported
+    /// * `search_cache` - The Hugging Face store
     pub fn with_cache(
         cache_dir: impl Into<PathBuf>,
         search_cache: Arc<HfSearchCache>,
     ) -> Result<Self> {
         let mut client = Self::new(cache_dir)?;
-        client.search_cache = Some(search_cache);
+        client.set_search_cache(search_cache);
         Ok(client)
     }
 
     /// Set the search cache after construction.
     pub fn set_search_cache(&mut self, cache: Arc<HfSearchCache>) {
         self.search_cache = Some(cache);
+        self.ready_store = Default::default();
     }
 
     /// Get a reference to the search cache if available.
@@ -981,22 +1021,20 @@ impl HuggingFaceClient {
         }
     }
 
+    /// Hugging Face's address and the user's access to it.
+    pub(crate) async fn hub_access(&self) -> crate::Result<crate::network::HubAccess> {
+        crate::network::HubAccess::new(
+            self.hub_base_url(),
+            self.auth_header_value().await.as_deref(),
+        )
+    }
+
     /// Get the current Bearer header value for authenticated requests.
     pub(super) async fn auth_header_value(&self) -> Option<String> {
         let guard = self.auth_token.read().await;
         guard
             .as_ref()
             .map(|token| format!("Bearer {}", token.expose()))
-    }
-
-    // ========================================
-    // Cache Helpers
-    // ========================================
-
-    pub(super) fn get_cache_path(&self, repo_id: &str, suffix: &str) -> PathBuf {
-        let safe_name = repo_id.replace('/', "_");
-        self.cache_dir
-            .join(format!("hf_{}_{}.json", safe_name, suffix))
     }
 }
 
@@ -1052,15 +1090,13 @@ impl CacheStrategy for HuggingFaceClient {
 #[async_trait]
 impl WebSource for HuggingFaceClient {
     fn has_cache(&self, key: &str) -> bool {
-        // Check if we have cached file tree for this repo
-        let cache_path = self.get_cache_path(key, "files");
-        cache_path.exists()
+        self.has_stored_tree(key)
     }
 
     fn is_cache_fresh(&self, key: &str) -> bool {
         // Cached trees do not expire by age; they are reused until the HF
         // cache size bound evicts them.
-        self.get_cache_path(key, "files").exists()
+        self.has_stored_tree(key)
     }
 
     async fn on_network_restored(&self) {
@@ -1545,18 +1581,6 @@ mod tests {
         // No match
         let confidence = HuggingFaceClient::compute_filename_confidence("gpt", "llama");
         assert!(confidence < 0.3);
-    }
-
-    #[test]
-    fn test_cache_path() {
-        let (_temp, client) = setup();
-
-        let path = client.get_cache_path("TheBloke/Llama-2-7B-GGUF", "files");
-        assert!(path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .contains("TheBloke_Llama-2-7B-GGUF"));
     }
 
     #[tokio::test]

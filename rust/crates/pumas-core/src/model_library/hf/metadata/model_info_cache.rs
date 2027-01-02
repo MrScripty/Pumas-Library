@@ -1,9 +1,8 @@
 //! Persistent, advisory model-detail observations. Never revision admission.
-//! Reuses the HF file-cache directory and existing atomic publication primitive.
+//! Kept in the one Hugging Face store (`model_library::hf_cache`).
 use super::{validate_hf_repo_id, HfModelInfoResponse, HuggingFaceClient};
-#[cfg(test)]
-use crate::metadata::atomic_write_json;
 use crate::model_library::hf::types::REPO_CACHE_TTL_SECS;
+use crate::model_library::hf_cache::{LearnedFrom, RepoFacts, RepoWrite};
 use crate::{model_library::types::HfSeenWith, models::HuggingFaceModel, PumasError, Result};
 use chrono::{DateTime, Utc};
 use reqwest::{header, StatusCode};
@@ -12,31 +11,27 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    io::Read,
-    path::PathBuf,
     sync::{Arc, Mutex, Weak},
 };
 
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
-const CACHE_LIMIT: u64 = BODY_LIMIT as u64 + 64 * 1024;
+pub(in crate::model_library::hf) const RECORD_LIMIT: usize = BODY_LIMIT + 64 * 1024;
 const DEFAULT_COOLDOWN: u64 = 300;
 // Bound untrusted reset times to a representable, useful admission deadline.
 const MAX_COOLDOWN: u64 = 24 * 60 * 60;
 const MAX_REFRESH_PARTICIPANTS: usize = 32;
 
-mod budget;
+mod admission;
 mod local_discovery;
 
-pub(in crate::model_library::hf) use budget::{
-    evictable as detail_file_evictable, owned_name as is_detail_file_name,
-};
+pub(in crate::model_library::hf) use admission::evictable as detail_record_evictable;
 
-// A narrow registry for anonymous observation refreshes. Weak entries cannot
-// retain a client, payload, credential or physical store lifetime. The bound
-// applies to distinct in-flight cache paths, not repositories stored on disk.
+// A narrow registry for observation refreshes. Weak entries cannot retain a
+// client, payload, credential or physical store lifetime. The bound applies to
+// distinct requests in flight, not to stored repositories.
 struct RefreshSlots {
     capacity: usize,
-    locks: Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>,
+    locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
 }
 impl RefreshSlots {
     fn new(capacity: usize) -> Self {
@@ -45,13 +40,13 @@ impl RefreshSlots {
             locks: Mutex::new(HashMap::new()),
         }
     }
-    fn acquire(&self, path: &std::path::Path) -> Result<Arc<tokio::sync::Mutex<()>>> {
+    fn acquire(&self, request: &str) -> Result<Arc<tokio::sync::Mutex<()>>> {
         let mut locks = self
             .locks
             .lock()
             .map_err(|_| invalid("HF metadata refresh registry unavailable"))?;
         locks.retain(|_, value| value.strong_count() > 0);
-        if let Some(lock) = locks.get(path).and_then(Weak::upgrade) {
+        if let Some(lock) = locks.get(request).and_then(Weak::upgrade) {
             // This temporary upgrade includes the prospective participant.
             if Arc::strong_count(&lock) > MAX_REFRESH_PARTICIPANTS {
                 return Err(PumasError::RateLimited {
@@ -68,16 +63,11 @@ impl RefreshSlots {
             });
         }
         let lock = Arc::new(tokio::sync::Mutex::new(()));
-        locks.insert(path.to_owned(), Arc::downgrade(&lock));
+        locks.insert(request.to_owned(), Arc::downgrade(&lock));
         Ok(lock)
     }
 }
 fn refresh_slots() -> &'static RefreshSlots {
-    static SLOTS: std::sync::OnceLock<RefreshSlots> = std::sync::OnceLock::new();
-    SLOTS.get_or_init(|| RefreshSlots::new(64))
-}
-
-fn budget_slots() -> &'static RefreshSlots {
     static SLOTS: std::sync::OnceLock<RefreshSlots> = std::sync::OnceLock::new();
     SLOTS.get_or_init(|| RefreshSlots::new(64))
 }
@@ -105,6 +95,95 @@ impl Observation {
     fn seen_with(&self) -> HfSeenWith {
         self.seen_with.unwrap_or(HfSeenWith::Anonymous)
     }
+
+    fn repo_id(&self) -> Option<&str> {
+        self.url.rsplit_once("/models/").map(|(_, repo)| repo)
+    }
+
+    /// The model the record describes and what else it says, for the local
+    /// catalog. `None` for a record that only holds a cooldown.
+    fn describe(&self) -> Option<(HuggingFaceModel, RepoFacts)> {
+        let body = self.body.as_ref()?;
+        let parsed = parse_body(body, self.repo_id()?).ok()?;
+        let facts = RepoFacts {
+            tags: parsed.model.tags.clone(),
+            visibility: serde_json::from_str::<Visibility>(body.get())
+                .map_or("unknown", |visibility| visibility.observed())
+                .to_owned(),
+            revision: parsed.sha,
+        };
+        Some((
+            HuggingFaceClient::convert_search_result(parsed.model),
+            facts,
+        ))
+    }
+}
+
+/// What a response said about access to the repository.
+#[derive(Deserialize)]
+pub(in crate::model_library::hf) struct Visibility {
+    private: Option<bool>,
+    gated: Option<Gated>,
+    disabled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Gated {
+    Flag(bool),
+    // The Hub reports gating mode as a string, e.g. "auto" or "manual".
+    Mode(String),
+}
+
+impl Visibility {
+    pub(in crate::model_library::hf) fn observed(&self) -> &'static str {
+        let gated = match &self.gated {
+            Some(Gated::Flag(flag)) => Some(*flag),
+            Some(Gated::Mode(mode)) => Some(!mode.is_empty() && mode != "false"),
+            None => None,
+        };
+        match (self.private, gated) {
+            _ if self.disabled == Some(true) => "disabled",
+            (Some(true), _) => "private",
+            (_, Some(true)) => "gated",
+            (Some(false), Some(false)) => "public-ungated",
+            _ => "unknown",
+        }
+    }
+}
+
+/// An earlier build's detail file, admitted under its key.
+pub(in crate::model_library::hf) struct AdmittedDetail {
+    /// The record as the store keeps it.
+    pub(in crate::model_library::hf) record: String,
+    pub(in crate::model_library::hf) seen_with: HfSeenWith,
+    pub(in crate::model_library::hf) validated_at: Option<DateTime<Utc>>,
+    pub(in crate::model_library::hf) model: Option<(HuggingFaceModel, RepoFacts)>,
+}
+
+pub(in crate::model_library::hf) fn admitted_detail(
+    key: &str,
+    text: &str,
+) -> Option<AdmittedDetail> {
+    let observation = admission::decode(key, text)?;
+    Some(AdmittedDetail {
+        record: admission::encode(key, &observation).ok()?,
+        seen_with: observation.seen_with(),
+        validated_at: observation.validated_at,
+        model: observation.describe(),
+    })
+}
+
+/// Whether `name` is an earlier build's detail file.
+pub(in crate::model_library::hf) fn is_detail_file_name(name: &str) -> bool {
+    name.strip_prefix("hf_")
+        .and_then(|name| name.strip_suffix("_metadata_v1.json"))
+        .is_some_and(|hash| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
 }
 
 fn invalid(message: &str) -> PumasError {
@@ -149,8 +228,10 @@ fn valid_observation(cached: &Observation, url: &str, repo: &str) -> bool {
             .is_none_or(|value| value.len() <= 1024 && DateTime::parse_from_rfc2822(value).is_ok())
 }
 
-// The file key separates token-learned records from anonymous ones, so an
-// authenticated lookup never replaces or reads the anonymous observation.
+// The key separates token-learned records from anonymous ones, so an
+// authenticated lookup never replaces the anonymous observation. It is the
+// exact endpoint and repository, so neither different repositories nor source
+// overrides alias.
 fn observation_key(url: &str, seen_with: HfSeenWith) -> String {
     let identity = match seen_with {
         HfSeenWith::Anonymous => std::borrow::Cow::Borrowed(url),
@@ -158,17 +239,37 @@ fn observation_key(url: &str, seen_with: HfSeenWith) -> String {
     };
     hex::encode(Sha256::digest(identity.as_bytes()))
 }
-fn observation_file_name(url: &str, seen_with: HfSeenWith) -> String {
-    format!("hf_{}_metadata_v1.json", observation_key(url, seen_with))
+
+/// A detail record this client reads or writes.
+#[derive(Clone)]
+struct RecordRef {
+    repo: String,
+    /// How the requests this record keeps are sent.
+    access: HfSeenWith,
+    key: String,
+    /// The key of the same details as seen with the other access.
+    other_key: String,
+    /// The key within this client's store, for in-process admission.
+    slot: String,
 }
-fn cache_path(client: &HuggingFaceClient, url: &str) -> PathBuf {
-    // Exact endpoint and repository identity; legacy slash-to-underscore names
-    // must not alias different repositories or source overrides.
-    client.get_cache_path(&observation_key(url, HfSeenWith::Anonymous), "metadata_v1")
+
+impl RecordRef {
+    fn new(client: &HuggingFaceClient, repo: &str, url: &str, seen_with: HfSeenWith) -> Self {
+        let key = observation_key(url, seen_with);
+        let other = match seen_with {
+            HfSeenWith::Anonymous => HfSeenWith::Token,
+            HfSeenWith::Token => HfSeenWith::Anonymous,
+        };
+        Self {
+            other_key: observation_key(url, other),
+            repo: repo.to_owned(),
+            access: seen_with,
+            slot: format!("{}|{key}", client.cache_dir.display()),
+            key,
+        }
+    }
 }
-fn token_cache_path(client: &HuggingFaceClient, url: &str) -> PathBuf {
-    client.get_cache_path(&observation_key(url, HfSeenWith::Token), "metadata_v1")
-}
+
 fn bounded_header(headers: &header::HeaderMap, key: header::HeaderName) -> Option<String> {
     let mut values = headers.get_all(key).iter();
     let first = values.next()?;
@@ -189,6 +290,11 @@ fn valid_etag(value: &str) -> bool {
         && value[1..value.len() - 1]
             .bytes()
             .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b'"')
+}
+
+/// A response's usable `ETag`.
+pub(in crate::model_library::hf) fn response_etag(headers: &header::HeaderMap) -> Option<String> {
+    bounded_header(headers, header::ETAG).filter(|value| valid_etag(value))
 }
 
 fn retry_seconds(headers: &header::HeaderMap, now: DateTime<Utc>) -> Option<u64> {
@@ -233,7 +339,22 @@ fn retry_seconds(headers: &header::HeaderMap, now: DateTime<Utc>) -> Option<u64>
         })
         .max()
 }
-fn remaining_seconds(until: DateTime<Utc>, now: DateTime<Utc>) -> u64 {
+/// Until when a response asks for no further requests, and for how long:
+/// `limited` for a 429, else when it says the quota is used up.
+pub(in crate::model_library::hf) fn requested_pause(
+    headers: &header::HeaderMap,
+    limited: bool,
+    now: DateTime<Utc>,
+) -> Option<(DateTime<Utc>, u64)> {
+    let asked = retry_seconds(headers, now).map(|seconds| seconds.min(MAX_COOLDOWN));
+    let seconds = asked.or(limited.then_some(DEFAULT_COOLDOWN))?;
+    let pause = chrono::TimeDelta::try_seconds(i64::try_from(seconds).ok()?)?;
+    Some((now.checked_add_signed(pause)?, seconds))
+}
+pub(in crate::model_library::hf) fn remaining_seconds(
+    until: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> u64 {
     let delta = until.signed_duration_since(now);
     let seconds = delta.num_seconds().max(0) as u64;
     seconds + u64::from(delta > chrono::TimeDelta::seconds(seconds as i64))
@@ -305,47 +426,26 @@ impl HuggingFaceClient {
     #[deprecated(note = "detail records share the HF cache size bound; see `cache_bound`")]
     pub const MODEL_DETAIL_CACHE_BYTE_LIMIT: u64 = 64 * 1024 * 1024;
 
-    /// The directory admission detail writes hold; the size bound holds it
-    /// too while it evicts.
-    pub(in crate::model_library::hf) async fn lock_model_detail_dir(
-        &self,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
-        Ok(budget_slots().acquire(&self.cache_dir)?.lock_owned().await)
-    }
-
-    /// Whether the search cache reports `repo` changed on Hugging Face after
+    /// Whether the local catalog says `repo` changed on Hugging Face after
     /// `at`. A record learned before that is not reused. `false` without a
-    /// search cache or a readable answer.
+    /// store or a readable answer.
     pub(in crate::model_library::hf) async fn changed_upstream_since(
         &self,
         repo: &str,
         at: DateTime<Utc>,
     ) -> bool {
-        let Some(cache) = self.search_cache.clone() else {
-            return false;
-        };
         let repo = repo.to_string();
-        tokio::task::spawn_blocking(move || cache.changed_upstream_since(&repo, at))
+        self.with_store(move |store| store.changed_upstream_since(&repo, at).unwrap_or(false))
             .await
-            .ok()
-            .and_then(|changed| changed.ok())
             .unwrap_or(false)
     }
 
-    /// Read the detail cache's `(record_count, logical_bytes)` without HTTP.
-    /// Counts exact detail filenames only, including corrupt/future regular files.
-    /// Nonregular entries return errors without cleanup.
+    /// The detail records' `(record_count, logical_bytes)`, without HTTP.
+    /// Zero without a store.
     pub async fn model_detail_cache_usage(&self) -> Result<(usize, u64)> {
-        let slot = budget_slots().acquire(&self.cache_dir)?;
-        let guard = slot.lock_owned().await;
-        let root = self.cache_dir.clone();
-        self.store_lifetime
-            .spawn_blocking(move || {
-                let _admission = guard;
-                budget::usage(&root)
-            })
+        self.with_store(|store| store.detail_usage())
             .await
-            .map_err(|_| invalid("HF metadata cache inventory effect failed"))?
+            .unwrap_or(Ok((0, 0)))
     }
 
     pub(super) async fn get_model_info_observation(
@@ -354,61 +454,108 @@ impl HuggingFaceClient {
         force_refresh: bool,
     ) -> Result<HuggingFaceModel> {
         validate_hf_repo_id(repo)?;
-        if self.auth_header_value().await.is_some() {
-            return self.get_model_info_live(repo).await;
-        }
         let url = format!("{}/models/{repo}", self.api_base_url());
-        let slot = refresh_slots().acquire(&cache_path(self, &url))?;
+        if self.auth_header_value().await.is_some() {
+            return self
+                .authenticated_model_info(repo, &url, force_refresh)
+                .await;
+        }
+        let record = RecordRef::new(self, repo, &url, HfSeenWith::Anonymous);
+        let slot = refresh_slots().acquire(&record.slot)?;
         let guard = slot.lock_owned().await;
-        // Recheck authentication and disk freshness after admission. Dropping a
-        // waiting/HTTP caller releases its slot; blocking mutations retain the
-        // owned guard through settlement, even after caller cancellation.
-        self.get_model_info_observation_unlocked(repo, force_refresh, guard)
+        // Recheck authentication and the stored record after admission.
+        // Dropping a waiting/HTTP caller releases its slot; blocking mutations
+        // retain the owned guard through settlement, even after caller
+        // cancellation.
+        self.get_model_info_observation_unlocked(repo, force_refresh, record, guard)
             .await
+    }
+
+    /// A lookup with a token set: what is already known, else Hugging Face.
+    async fn authenticated_model_info(
+        &self,
+        repo: &str,
+        url: &str,
+        force_refresh: bool,
+    ) -> Result<HuggingFaceModel> {
+        if !force_refresh {
+            if let Some(model) = self.retained_model_info(repo, url).await {
+                return Ok(model);
+            }
+        }
+        self.get_model_info_live(repo).await
+    }
+
+    /// What is already known about `repo`, for a lookup with a token: its own
+    /// earlier detail, an anonymous one, or what a search listed. `None` when
+    /// the repository changed since or nothing describes it.
+    async fn retained_model_info(&self, repo: &str, url: &str) -> Option<HuggingFaceModel> {
+        for seen_with in [HfSeenWith::Token, HfSeenWith::Anonymous] {
+            let key = observation_key(url, seen_with);
+            let Some(observation) = self.read_observation(key).await else {
+                continue;
+            };
+            let Some(at) = observation.validated_at else {
+                continue;
+            };
+            if !self.changed_upstream_since(repo, at).await {
+                if let Some((model, _)) = observation.describe() {
+                    return Some(model);
+                }
+            }
+        }
+        self.catalog_model_info(repo, HfSeenWith::Token).await
+    }
+
+    /// What a search's answer says about `repo` to a lookup with `access`,
+    /// when it carried the repository's card data and so describes it as a
+    /// lookup would. An anonymous lookup never answers with what the token
+    /// learned. What only a lookup taught is its own record's to answer or,
+    /// once that is evicted or withdrawn, to ask again.
+    async fn catalog_model_info(&self, repo: &str, access: HfSeenWith) -> Option<HuggingFaceModel> {
+        let repo = repo.to_owned();
+        self.with_store(move |store| store.repo_row(&repo).ok().flatten())
+            .await
+            .flatten()
+            .filter(|row| row.learned_from == Some(LearnedFrom::Search) && row.describes_model())
+            .filter(|row| {
+                access == HfSeenWith::Token || row.details.seen_with != Some(HfSeenWith::Token)
+            })
+            .map(|row| {
+                let mut model = row.into_model();
+                // As a lookup returns it: download choices come from the tree.
+                model.download_options.clear();
+                model.total_size_bytes = None;
+                model
+            })
+    }
+
+    async fn read_observation(&self, key: String) -> Option<Observation> {
+        self.with_store(move |store| {
+            let record = store.read_detail(&key).ok().flatten()?;
+            admission::decode(&key, &record)
+        })
+        .await
+        .flatten()
     }
 
     async fn get_model_info_observation_unlocked(
         &self,
         repo: &str,
         force_refresh: bool,
+        record: RecordRef,
         guard: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<HuggingFaceModel> {
-        // Never read/write anonymous observations using an authenticated request.
+        // Never write anonymous observations from an authenticated request.
         // Capture this decision once; the anonymous request below has no bearer.
+        let url = format!("{}/models/{repo}", self.api_base_url());
         if self.auth_header_value().await.is_some() {
             drop(guard);
-            return self.get_model_info_live(repo).await;
+            return self
+                .authenticated_model_info(repo, &url, force_refresh)
+                .await;
         }
-        let url = format!("{}/models/{repo}", self.api_base_url());
-        let path = cache_path(self, &url);
-        let read_path = path.clone();
-        let cached = self
-            .store_lifetime
-            .spawn_blocking(move || {
-                let mut options = std::fs::OpenOptions::new();
-                options.read(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-                }
-                let file = options.open(read_path).ok()?;
-                if !file.metadata().ok()?.is_file() {
-                    return None;
-                }
-                let mut bytes = Vec::new();
-                file.take(CACHE_LIMIT + 1).read_to_end(&mut bytes).ok()?;
-                if bytes.len() as u64 > CACHE_LIMIT {
-                    return None;
-                }
-                serde_json::from_slice::<Observation>(&bytes).ok()
-            })
-            .await
-            .ok()
-            .flatten()
-            .filter(|cached| {
-                cached.seen_with() == HfSeenWith::Anonymous && valid_observation(cached, &url, repo)
-            });
+        let cached = self.read_observation(record.key.clone()).await;
         let now = Utc::now();
         // Reused until evicted, whatever its age, unless the caller forces a
         // refresh or a later search saw the repository change.
@@ -422,6 +569,13 @@ impl HuggingFaceClient {
                     return Ok(Self::convert_search_result(parse_body(body, repo)?.model));
                 }
             }
+        }
+        if !force_refresh {
+            if let Some(model) = self.catalog_model_info(repo, HfSeenWith::Anonymous).await {
+                return Ok(model);
+            }
+        }
+        if let Some(cached) = &cached {
             if let Some(until) = cached.blocked_until.filter(|until| *until > now) {
                 return Err(PumasError::RateLimited {
                     service: "huggingface".into(),
@@ -467,7 +621,7 @@ impl HuggingFaceClient {
                 .and_then(chrono::TimeDelta::try_seconds)
                 .and_then(|duration| now.checked_add_signed(duration));
             if response.url().as_str() == url {
-                self.save_metadata_observation(path, observation, guard)
+                self.save_metadata_observation(record, observation, guard)
                     .await;
             }
             return Err(PumasError::RateLimited {
@@ -477,7 +631,7 @@ impl HuggingFaceClient {
         }
         if response.status() != StatusCode::OK && response.status() != StatusCode::NOT_MODIFIED {
             if matches!(response.status().as_u16(), 401 | 403 | 404) {
-                self.discard_metadata_observation(path, guard).await;
+                self.discard_metadata_observation(record, guard).await;
             }
             return Err(PumasError::Network {
                 message: format!("HuggingFace metadata API returned {}", response.status()),
@@ -486,8 +640,7 @@ impl HuggingFaceClient {
         }
         let (store, mut ttl) = cache_policy(response.headers(), false);
         let store = store && response.url().as_str() == url;
-        let etag =
-            bounded_header(response.headers(), header::ETAG).filter(|value| valid_etag(value));
+        let etag = response_etag(response.headers());
         let modified = bounded_header(response.headers(), header::LAST_MODIFIED)
             .filter(|value| DateTime::parse_from_rfc2822(value).is_ok());
         if response.status() == StatusCode::NOT_MODIFIED {
@@ -564,15 +717,15 @@ impl HuggingFaceClient {
         observation.ttl_seconds = ttl;
         observation.blocked_until = None;
         if store {
-            self.save_metadata_observation(path, observation, guard)
+            self.save_metadata_observation(record, observation, guard)
                 .await;
         } else {
-            self.discard_metadata_observation(path, guard).await;
+            self.discard_metadata_observation(record, guard).await;
         }
         Ok(Self::convert_search_result(model))
     }
 
-    // Authenticated lookups always ask Hugging Face. The credential is read
+    // Asks Hugging Face with the token. The credential is read
     // when the request is built: a sign-out since routing sends the request
     // anonymously and records nothing, so this path never touches anonymous
     // observations. A request that carried the token records a separate
@@ -580,20 +733,19 @@ impl HuggingFaceClient {
     async fn get_model_info_live(&self, repo: &str) -> Result<HuggingFaceModel> {
         let url = format!("{}/models/{repo}", self.api_base_url());
         #[cfg(test)]
-        metadata_fixture_live_gate(&cache_path(self, &url).with_extension("live-fixture")).await;
+        metadata_fixture_live_gate(&live_fixture_slot(self, repo)).await;
         let (response, authenticated) = self.send_model_info_request(&url).await?;
         if !response.status().is_success() {
             // The token no longer sees this repository, or it is gone: drop
             // its token-seen record rather than keep listing it offline.
             if authenticated && matches!(response.status().as_u16(), 401 | 403 | 404) {
-                self.discard_token_observation(&url).await;
+                self.discard_token_observation(repo, &url).await;
             }
             return Err(super::model_info_status_error(response.status(), repo));
         }
         let (store, ttl) = cache_policy(response.headers(), authenticated);
         let store = authenticated && store && response.url().as_str() == url;
-        let etag =
-            bounded_header(response.headers(), header::ETAG).filter(|value| valid_etag(value));
+        let etag = response_etag(response.headers());
         let modified = bounded_header(response.headers(), header::LAST_MODIFIED)
             .filter(|value| DateTime::parse_from_rfc2822(value).is_ok());
         let bytes = response
@@ -614,19 +766,19 @@ impl HuggingFaceClient {
             // As for anonymous records: a response that may not be stored
             // (`no-store`, `Vary: *`, a redirect) replaces nothing, so the
             // earlier token-seen record goes rather than outlive it.
-            self.discard_token_observation(&url).await;
+            self.discard_token_observation(repo, &url).await;
         }
         Ok(model)
     }
 
-    async fn discard_token_observation(&self, url: &str) {
-        let path = token_cache_path(self, url);
-        let Ok(slot) = refresh_slots().acquire(&path) else {
+    async fn discard_token_observation(&self, repo: &str, url: &str) {
+        let record = RecordRef::new(self, repo, url, HfSeenWith::Token);
+        let Ok(slot) = refresh_slots().acquire(&record.slot) else {
             tracing::warn!("HuggingFace metadata cache invalidation admission unavailable");
             return;
         };
         let guard = slot.lock_owned().await;
-        self.discard_metadata_observation(path, guard).await;
+        self.discard_metadata_observation(record, guard).await;
     }
 
     async fn save_token_observation(
@@ -658,15 +810,15 @@ impl HuggingFaceClient {
         if !valid_observation(&observation, &observation.url, repo) {
             return;
         }
-        let path = token_cache_path(self, &observation.url);
-        let Ok(slot) = refresh_slots().acquire(&path) else {
+        let record = RecordRef::new(self, repo, &observation.url, HfSeenWith::Token);
+        let Ok(slot) = refresh_slots().acquire(&record.slot) else {
             tracing::warn!(
                 "HuggingFace metadata cache admission unavailable; live metadata remains usable"
             );
             return;
         };
         let guard = slot.lock_owned().await;
-        self.save_metadata_observation(path, observation, guard)
+        self.save_metadata_observation(record, observation, guard)
             .await;
     }
 
@@ -674,10 +826,10 @@ impl HuggingFaceClient {
     pub(crate) fn hold_metadata_fixture_live(&self, repo: &str) -> Arc<MetadataEffectGate> {
         let gate = self.hold_metadata_fixture_effect(repo);
         let url = format!("{}/models/{repo}", self.api_base_url());
-        let path = cache_path(self, &url);
+        let slot = RecordRef::new(self, repo, &url, HfSeenWith::Anonymous).slot;
         let mut gates = metadata_effect_gates().lock().unwrap();
-        let weak = gates.remove(&path).unwrap();
-        gates.insert(path.with_extension("live-fixture"), weak);
+        let weak = gates.remove(&slot).unwrap();
+        gates.insert(live_fixture_slot(self, repo), weak);
         gate
     }
 
@@ -690,10 +842,10 @@ impl HuggingFaceClient {
             wake: std::sync::Condvar::new(),
             async_wake: tokio::sync::Notify::new(),
         });
-        metadata_effect_gates()
-            .lock()
-            .unwrap()
-            .insert(cache_path(self, &url), Arc::downgrade(&gate));
+        metadata_effect_gates().lock().unwrap().insert(
+            RecordRef::new(self, repo, &url, HfSeenWith::Anonymous).slot,
+            Arc::downgrade(&gate),
+        );
         gate
     }
 
@@ -704,7 +856,7 @@ impl HuggingFaceClient {
             .locks
             .lock()
             .unwrap()
-            .get(&cache_path(self, &url))
+            .get(&RecordRef::new(self, repo, &url, HfSeenWith::Anonymous).slot)
             .map(Weak::strong_count)
             .unwrap_or(0)
     }
@@ -716,74 +868,73 @@ impl HuggingFaceClient {
 
     async fn save_metadata_observation(
         &self,
-        path: PathBuf,
+        record: RecordRef,
         observation: Observation,
         guard: tokio::sync::OwnedMutexGuard<()>,
     ) {
-        let slot = match budget_slots().acquire(&self.cache_dir) {
-            Ok(slot) => slot,
-            Err(_) => {
-                tracing::warn!(
-                    "HuggingFace metadata cache budget unavailable; live metadata remains usable"
-                );
-                return;
-            }
-        };
-        let budget_guard = slot.lock_owned().await;
-        let result = self
-            .store_lifetime
-            .spawn_blocking(move || {
+        let saved = self
+            .with_store(move |store| {
                 let _admission = guard;
-                let _budget_admission = budget_guard;
                 #[cfg(test)]
-                metadata_fixture_effect_gate(&path);
-                // How much the files grew, as the bound measures them: a
-                // revalidation replaces the earlier record.
-                let len = |path: &std::path::Path| {
-                    std::fs::symlink_metadata(path)
-                        .ok()
-                        .filter(std::fs::Metadata::is_file)
-                        .map_or(0, |metadata| metadata.len())
-                };
-                let replaced = len(&path);
-                budget::publish(&path, &observation).map(|()| len(&path).saturating_sub(replaced))
+                metadata_fixture_effect_gate(&record.slot);
+                let text = admission::encode(&record.key, &observation)?;
+                let described = observation.describe();
+                // Only a record validated now teaches the catalog something:
+                // one that gained a cooldown did not observe the repository.
+                let repo = described
+                    .as_ref()
+                    .filter(|_| observation.blocked_until.is_none())
+                    .map(|(model, facts)| RepoWrite {
+                        model,
+                        download_options: None,
+                        seen_with: Some(observation.seen_with()),
+                        facts: Some(facts),
+                        learned_from: LearnedFrom::Detail,
+                        observed_at: observation.validated_at,
+                    });
+                store.store_detail(&record.key, &text, repo.as_ref(), |stored| {
+                    admission::may_replace(&record.key, stored)
+                })
             })
             .await;
-        if let Ok(Ok(written)) = result {
-            self.enforce_cache_bound(written).await;
-        } else {
-            tracing::warn!(
+        match saved {
+            Some(Ok(())) => self.enforce_cache_bound().await,
+            Some(Err(error)) => tracing::warn!(
+                %error,
                 "HuggingFace metadata cache write unavailable; live metadata remains usable"
-            );
+            ),
+            None => {}
         }
     }
+
     async fn discard_metadata_observation(
         &self,
-        path: PathBuf,
+        record: RecordRef,
         guard: tokio::sync::OwnedMutexGuard<()>,
     ) {
-        let slot = match budget_slots().acquire(&self.cache_dir) {
-            Ok(slot) => slot,
-            Err(_) => {
-                tracing::warn!("HuggingFace metadata cache invalidation budget unavailable");
-                return;
-            }
-        };
-        let budget_guard = slot.lock_owned().await;
-        let result = self
-            .store_lifetime
-            .spawn_blocking(move || {
+        let discarded = self
+            .with_store(move |store| {
                 let _admission = guard;
-                let _budget_admission = budget_guard;
                 #[cfg(test)]
-                metadata_fixture_effect_gate(&path);
-                budget::discard(&path)
+                metadata_fixture_effect_gate(&record.slot);
+                store.remove_detail(
+                    &record.key,
+                    &record.repo,
+                    record.access,
+                    &record.other_key,
+                    |stored| admission::may_discard(&record.key, stored),
+                )
             })
             .await;
-        if !matches!(result, Ok(Ok(()))) {
-            tracing::warn!("HuggingFace metadata cache invalidation unavailable");
+        if let Some(Err(error)) = discarded {
+            tracing::warn!(%error, "HuggingFace metadata cache invalidation unavailable");
         }
     }
+}
+
+#[cfg(test)]
+fn live_fixture_slot(client: &HuggingFaceClient, repo: &str) -> String {
+    format!("{}|{repo}|live", client.cache_dir.display())
 }
 
 #[cfg(test)]
@@ -807,13 +958,13 @@ impl MetadataEffectGate {
     }
 }
 #[cfg(test)]
-fn metadata_effect_gates() -> &'static Mutex<HashMap<PathBuf, Weak<MetadataEffectGate>>> {
-    static GATES: std::sync::OnceLock<Mutex<HashMap<PathBuf, Weak<MetadataEffectGate>>>> =
+fn metadata_effect_gates() -> &'static Mutex<HashMap<String, Weak<MetadataEffectGate>>> {
+    static GATES: std::sync::OnceLock<Mutex<HashMap<String, Weak<MetadataEffectGate>>>> =
         std::sync::OnceLock::new();
     GATES.get_or_init(Default::default)
 }
 #[cfg(test)]
-fn metadata_fixture_effect_gate(path: &std::path::Path) {
+fn metadata_fixture_effect_gate(path: &str) {
     let gate = metadata_effect_gates()
         .lock()
         .unwrap()
@@ -837,7 +988,7 @@ fn metadata_fixture_effect_gate(path: &std::path::Path) {
 }
 
 #[cfg(test)]
-async fn metadata_fixture_live_gate(path: &std::path::Path) {
+async fn metadata_fixture_live_gate(path: &str) {
     let gate = metadata_effect_gates()
         .lock()
         .unwrap()
@@ -855,13 +1006,13 @@ async fn metadata_fixture_live_gate(path: &std::path::Path) {
     }
 }
 
-/// Write an admitted anonymous detail record for `repo` into the client's
-/// cache, validated now, for tests outside this module.
+/// Store an admitted anonymous detail record for `repo`, validated now, for
+/// tests outside this module.
 #[cfg(test)]
-pub(in crate::model_library::hf) fn seed_test_detail_record(
+pub(in crate::model_library::hf) async fn seed_test_detail_record(
     client: &HuggingFaceClient,
     repo: &str,
-) -> PathBuf {
+) -> String {
     let url = format!("{}/models/{repo}", client.api_base_url());
     let body = format!(
         r#"{{"modelId":"{repo}","sha":"{}","downloads":1,"pipeline_tag":"text-generation","tags":["safetensors"]}}"#,
@@ -878,9 +1029,13 @@ pub(in crate::model_library::hf) fn seed_test_detail_record(
         blocked_until: None,
         seen_with: None,
     };
-    let path = cache_path(client, &url);
-    atomic_write_json(&path, &observation, false).unwrap();
-    path
+    let key = observation_key(&url, HfSeenWith::Anonymous);
+    client
+        .store()
+        .await
+        .unwrap()
+        .put_test_detail(&key, &serde_json::to_string(&observation).unwrap());
+    key
 }
 
 #[cfg(test)]
@@ -898,6 +1053,38 @@ mod tests {
         base: String,
         requests: Arc<Mutex<Vec<String>>>,
         task: tokio::task::JoinHandle<()>,
+    }
+    /// A detail record's place in a client's store.
+    #[derive(Debug, PartialEq)]
+    struct Stored {
+        db: std::path::PathBuf,
+        key: String,
+    }
+    impl Stored {
+        fn store(&self) -> crate::model_library::HfSearchCache {
+            crate::model_library::HfSearchCache::new(&self.db).unwrap()
+        }
+        fn get(&self) -> Option<String> {
+            self.store().read_detail(&self.key).unwrap()
+        }
+        fn read(&self) -> String {
+            self.get().unwrap()
+        }
+        fn exists(&self) -> bool {
+            self.get().is_some()
+        }
+        fn write(&self, record: &str) {
+            self.store().put_test_detail(&self.key, record);
+        }
+        fn put(&self, observation: &Observation) {
+            self.write(&serde_json::to_string(observation).unwrap());
+        }
+    }
+    fn stored(client: &HuggingFaceClient, url: &str, seen_with: HfSeenWith) -> Stored {
+        Stored {
+            db: client.cache_dir.join("search.sqlite"),
+            key: observation_key(url, seen_with),
+        }
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -957,19 +1144,19 @@ mod tests {
                 .unwrap();
             client
         }
-        fn path(&self, client: &HuggingFaceClient, repo: &str) -> PathBuf {
-            cache_path(client, &format!("{}/models/{repo}", self.base))
+        fn record(&self, client: &HuggingFaceClient, repo: &str) -> Stored {
+            let url = format!("{}/models/{repo}", self.base);
+            stored(client, &url, HfSeenWith::Anonymous)
         }
         fn observation(&self, client: &HuggingFaceClient) -> Observation {
-            serde_json::from_slice(&std::fs::read(self.path(client, "acme/model")).unwrap())
-                .unwrap()
+            serde_json::from_str(&self.record(client, "acme/model").read()).unwrap()
         }
         /// Age the record by two days. Age alone never expires it; the
         /// tests then refresh explicitly.
         fn expire(&self, client: &HuggingFaceClient) {
             let mut cached = self.observation(client);
             cached.validated_at = Some(Utc::now() - chrono::TimeDelta::days(2));
-            atomic_write_json(&self.path(client, "acme/model"), &cached, false).unwrap();
+            self.record(client, "acme/model").put(&cached);
         }
     }
     fn body(repo: &str, commit: char, downloads: u64) -> String {
@@ -1059,6 +1246,7 @@ mod tests {
             serving_task: None,
             observed_at: None,
             cached: false,
+            seen_with: None,
         }
     }
 
@@ -1196,8 +1384,14 @@ mod tests {
                 .downloads,
             Some(3)
         );
-        assert_ne!(first.path(&client, "a/b_c"), first.path(&client, "a_b/c"));
-        assert_ne!(first.path(&client, "a/b_c"), second.path(&other, "a/b_c"));
+        assert_ne!(
+            first.record(&client, "a/b_c"),
+            first.record(&client, "a_b/c")
+        );
+        assert_ne!(
+            first.record(&client, "a/b_c"),
+            second.record(&other, "a/b_c")
+        );
     }
 
     #[tokio::test]
@@ -1223,7 +1417,7 @@ mod tests {
                         < Utc::now() - chrono::TimeDelta::days(1)
                 );
             } else {
-                assert!(!fixture.path(&client, "acme/model").exists());
+                assert!(!fixture.record(&client, "acme/model").exists());
             }
         }
     }
@@ -1242,26 +1436,27 @@ mod tests {
         ));
         assert!(client.get_model_info_cached("acme/model").await.is_err());
         client.get_model_info_cached("other/model").await.unwrap();
-        let cooldown = fixture.path(&client, "acme/model");
-        let ordinary = fixture.path(&client, "other/model");
-        // A detail-named file this build cannot read (another version).
-        let unreadable = root
-            .path()
-            .join(format!("hf_{}_metadata_v1.json", "e".repeat(64)));
-        std::fs::write(&unreadable, br#"{"version":999}"#).unwrap();
+        let cooldown = fixture.record(&client, "acme/model");
+        let ordinary = fixture.record(&client, "other/model");
+        // A record this build cannot read (another version).
+        let unreadable = Stored {
+            db: root.path().join("search.sqlite"),
+            key: "e".repeat(64),
+        };
+        unreadable.write(r#"{"version":999}"#);
         assert!(cooldown.exists() && ordinary.exists());
 
         let bound = client.set_cache_max_bytes(1).await.unwrap();
-        // The cooldown keeps its backoff and the unknown file is untouched;
-        // both still count. The ordinary record goes.
+        // The cooldown keeps its backoff and the unknown record is untouched;
+        // both still count. The ordinary record goes, with its catalog row.
         assert!(cooldown.exists() && unreadable.exists());
         assert!(!ordinary.exists());
-        assert_eq!(bound.evicted_records, 1);
+        assert_eq!(bound.evicted_records, 2);
         assert_eq!(
-            bound.model_detail_bytes,
-            std::fs::metadata(&cooldown).unwrap().len()
-                + std::fs::metadata(&unreadable).unwrap().len()
+            bound.search_cache_bytes,
+            unreadable.store().schema_bytes().unwrap()
         );
+        assert_eq!(unreadable.store().detail_usage().unwrap().0, 2);
         assert!(matches!(
             client.get_model_info_cached("acme/model").await,
             Err(PumasError::RateLimited { .. })
@@ -1310,7 +1505,7 @@ mod tests {
         );
         let mut cached = fixture.observation(&reopened);
         cached.blocked_until = Some(Utc::now() - chrono::TimeDelta::seconds(1));
-        atomic_write_json(&fixture.path(&reopened, "acme/model"), &cached, false).unwrap();
+        fixture.record(&reopened, "acme/model").put(&cached);
         assert_eq!(
             reopened
                 .get_model_info_cached("acme/model")
@@ -1333,8 +1528,23 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let client = fixture.client(root.path()).await;
         client.get_model_info_cached("acme/model").await.unwrap();
-        let original = std::fs::read(fixture.path(&client, "acme/model")).unwrap();
+        let original = fixture.record(&client, "acme/model").read();
         *client.auth_token.write().await = Some("owned-fixture-token".into());
+        // Known already, though from before the sign-in: no request.
+        assert_eq!(
+            client
+                .get_model_info_cached("acme/model")
+                .await
+                .unwrap()
+                .downloads,
+            Some(1)
+        );
+        assert_eq!(fixture.count(), 1);
+        assert_eq!(
+            client.get_model_info("acme/model").await.unwrap().downloads,
+            Some(999)
+        );
+        // What the token saw answers from then on, also without a request.
         assert_eq!(
             client
                 .get_model_info_cached("acme/model")
@@ -1351,19 +1561,19 @@ mod tests {
                 .downloads,
             Some(888)
         );
-        assert_eq!(
-            std::fs::read(fixture.path(&client, "acme/model")).unwrap(),
-            original
-        );
-        assert!(!fixture.path(&client, "private/model").exists());
+        assert_eq!(fixture.record(&client, "acme/model").read(), original);
+        assert!(!fixture.record(&client, "private/model").exists());
         // Each authenticated lookup is recorded apart, tagged as token-seen.
         for repo in ["acme/model", "private/model"] {
-            let token_path = token_cache_path(&client, &format!("{}/models/{repo}", fixture.base));
-            let recorded: Observation =
-                serde_json::from_slice(&std::fs::read(token_path).unwrap()).unwrap();
+            let token_path = stored(
+                &client,
+                &format!("{}/models/{repo}", fixture.base),
+                HfSeenWith::Token,
+            );
+            let recorded: Observation = serde_json::from_str(&token_path.read()).unwrap();
             assert_eq!(recorded.seen_with, Some(HfSeenWith::Token));
         }
-        let anonymous: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        let anonymous: serde_json::Value = serde_json::from_str(&original).unwrap();
         assert!(anonymous.get("seen_with").is_none());
         assert!(fixture
             .request(1)
@@ -1403,19 +1613,19 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let client = fixture.client(root.path()).await;
             client.get_model_info_cached("acme/model").await.unwrap();
-            let anonymous = std::fs::read(fixture.path(&client, "acme/model")).unwrap();
+            let anonymous = fixture.record(&client, "acme/model").read();
             *client.auth_token.write().await = Some("owned-fixture-token".into());
-            client.get_model_info_cached("acme/model").await.unwrap();
-            let token_path =
-                token_cache_path(&client, &format!("{}/models/acme/model", fixture.base));
+            client.get_model_info("acme/model").await.unwrap();
+            let token_path = stored(
+                &client,
+                &format!("{}/models/acme/model", fixture.base),
+                HfSeenWith::Token,
+            );
             assert!(token_path.exists(), "{status} {headers}");
-            let _ = client.get_model_info_cached("acme/model").await;
+            let _ = client.get_model_info("acme/model").await;
             assert!(!token_path.exists(), "{status} {headers}");
             // The anonymous record is not touched.
-            assert_eq!(
-                std::fs::read(fixture.path(&client, "acme/model")).unwrap(),
-                anonymous
-            );
+            assert_eq!(fixture.record(&client, "acme/model").read(), anonymous);
         }
     }
 
@@ -1469,27 +1679,27 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let client = fixture.client(root.path()).await;
             client.get_model_info_cached("acme/model").await.unwrap();
-            let path = fixture.path(&client, "acme/model");
+            let path = fixture.record(&client, "acme/model");
             let mut cached = fixture.observation(&client);
             match fault {
                 "json" => {
-                    std::fs::write(&path, b"not json").unwrap();
+                    path.write("not json");
                 }
                 "version" => {
                     cached.version = 2;
-                    atomic_write_json(&path, &cached, false).unwrap();
+                    path.put(&cached);
                 }
                 "url" => {
                     cached.url = "https://other.invalid/models/acme/model".into();
-                    atomic_write_json(&path, &cached, false).unwrap();
+                    path.put(&cached);
                 }
                 "repo" => {
                     cached.body = Some(RawValue::from_string(body("other/model", 'a', 1)).unwrap());
-                    atomic_write_json(&path, &cached, false).unwrap();
+                    path.put(&cached);
                 }
                 "future" => {
                     cached.validated_at = Some(Utc::now() + chrono::TimeDelta::days(1));
-                    atomic_write_json(&path, &cached, false).unwrap();
+                    path.put(&cached);
                 }
                 _ => unreachable!(),
             }
@@ -1523,12 +1733,13 @@ mod tests {
             client.get_model_info_cached("acme/model").await.unwrap();
             client.get_model_info_cached("acme/model").await.unwrap();
             assert_eq!(fixture.count(), 2);
-            assert!(!fixture.path(&client, "acme/model").exists());
+            assert!(!fixture.record(&client, "acme/model").exists());
         }
         let fixture = Fixture::new(vec![("200 OK", "", body("acme/model", 'a', 1))]).await;
         let root = tempfile::tempdir().unwrap();
         let client = fixture.client(root.path()).await;
-        std::fs::create_dir(fixture.path(&client, "acme/model")).unwrap();
+        // The store's place is taken by a directory: nothing can be kept.
+        std::fs::create_dir(root.path().join("search.sqlite")).unwrap();
         assert_eq!(
             client
                 .get_model_info_cached("acme/model")
@@ -1537,7 +1748,8 @@ mod tests {
                 .downloads,
             Some(1)
         );
-        assert!(fixture.path(&client, "acme/model").is_dir());
+        assert!(root.path().join("search.sqlite").is_dir());
+        assert_eq!(client.model_detail_cache_usage().await.unwrap(), (0, 0));
     }
 
     #[tokio::test]
@@ -1546,7 +1758,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let client = fixture.client(root.path()).await;
         assert!(client.get_model_info_cached("acme/model").await.is_err());
-        assert!(!fixture.path(&client, "acme/model").exists());
+        assert!(!fixture.record(&client, "acme/model").exists());
         for first_headers in ["ETag: \"a\"\r\n", ""] {
             let fixture = Fixture::new(vec![
                 ("200 OK", first_headers, body("acme/model", 'a', 1)),
@@ -1557,12 +1769,9 @@ mod tests {
             let client = fixture.client(root.path()).await;
             client.get_model_info_cached("acme/model").await.unwrap();
             fixture.expire(&client);
-            let before = std::fs::read(fixture.path(&client, "acme/model")).unwrap();
+            let before = fixture.record(&client, "acme/model").read();
             assert!(client.get_model_info("acme/model").await.is_err());
-            assert_eq!(
-                before,
-                std::fs::read(fixture.path(&client, "acme/model")).unwrap()
-            );
+            assert_eq!(before, fixture.record(&client, "acme/model").read());
         }
     }
 
@@ -1577,7 +1786,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let client = fixture.client(root.path()).await;
             assert!(client.get_model_info_cached("acme/model").await.is_err());
-            assert!(!fixture.path(&client, "acme/model").exists());
+            assert!(!fixture.record(&client, "acme/model").exists());
         }
     }
 
@@ -1628,7 +1837,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let client = fixture.client(root.path()).await;
             client.get_model_info_cached("acme/model").await.unwrap();
-            assert!(!fixture.path(&client, "acme/model").exists());
+            assert!(!fixture.record(&client, "acme/model").exists());
             client.get_model_info_cached("acme/model").await.unwrap();
             assert_eq!(fixture.count(), 2);
         }
@@ -1675,13 +1884,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let client = fixture.client(root.path()).await;
         client.get_model_info_cached("acme/model").await.unwrap();
-        let before = std::fs::read(fixture.path(&client, "acme/model")).unwrap();
+        let before = fixture.record(&client, "acme/model").read();
         assert!(client.get_model_info("acme/model").await.is_err());
         assert!(fixture.request(1).contains("if-modified-since:"));
-        assert_eq!(
-            before,
-            std::fs::read(fixture.path(&client, "acme/model")).unwrap()
-        );
+        assert_eq!(before, fixture.record(&client, "acme/model").read());
     }
 
     #[tokio::test]
@@ -1721,62 +1927,33 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn fifo_cache_entry_does_not_block_live_lookup() {
-        let fixture = Fixture::new(vec![(
-            "200 OK",
-            "Cache-Control: no-store\r\n",
-            body("acme/model", 'a', 1),
-        )])
-        .await;
-        let root = tempfile::tempdir().unwrap();
-        let client = fixture.client(root.path()).await;
-        nix::unistd::mkfifo(
-            &fixture.path(&client, "acme/model"),
-            nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
-        )
-        .unwrap();
-        assert!(tokio::time::timeout(
-            Duration::from_secs(3),
-            client.get_model_info_cached("acme/model")
-        )
-        .await
-        .unwrap()
-        .is_ok());
-        assert_eq!(fixture.count(), 1);
-    }
-
     #[test]
     fn refresh_registry_is_bounded_and_reclaims_dropped_slots() {
         let slots = RefreshSlots::new(1);
-        let first = slots.acquire(std::path::Path::new("first")).unwrap();
-        assert!(Arc::ptr_eq(
-            &first,
-            &slots.acquire(std::path::Path::new("first")).unwrap()
-        ));
+        let first = slots.acquire("first").unwrap();
+        assert!(Arc::ptr_eq(&first, &slots.acquire("first").unwrap()));
         assert!(
-            matches!(slots.acquire(std::path::Path::new("second")), Err(PumasError::RateLimited { service, retry_after_secs: Some(1) }) if service == "hf-metadata-local-admission")
+            matches!(slots.acquire("second"), Err(PumasError::RateLimited { service, retry_after_secs: Some(1) }) if service == "hf-metadata-local-admission")
         );
         drop(first);
-        assert!(slots.acquire(std::path::Path::new("second")).is_ok());
+        assert!(slots.acquire("second").is_ok());
     }
 
     #[test]
     fn refresh_registry_bounds_same_path_participants() {
         let slots = RefreshSlots::new(1);
         let held: Vec<_> = (0..MAX_REFRESH_PARTICIPANTS)
-            .map(|_| slots.acquire(std::path::Path::new("first")).unwrap())
+            .map(|_| slots.acquire("first").unwrap())
             .collect();
         assert!(matches!(
-            slots.acquire(std::path::Path::new("first")),
+            slots.acquire("first"),
             Err(PumasError::RateLimited {
                 retry_after_secs: Some(1),
                 ..
             })
         ));
         drop(held);
-        assert!(slots.acquire(std::path::Path::new("first")).is_ok());
+        assert!(slots.acquire("first").is_ok());
     }
 
     #[test]

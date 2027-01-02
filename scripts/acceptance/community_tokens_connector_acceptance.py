@@ -5,13 +5,14 @@ Usage:
 
     community_tokens_connector_acceptance.py PUMAS_RPC ROOT [--evidence FILE]
         [--session-bus ADDRESS] [--host-credential-store]
+        [--ready-made COMMIT [--first-binary PUMAS_RPC]]
     community_tokens_connector_acceptance.py --add-source-fixture-variant
 
-The shipped manifest installs ct-agent from upstream's published releases
-on every platform, and from a source build of upstream `main` on Linux
-x86_64 until a release exists. To check Pumas's side on a host with no
-qualified variant (Windows today), CI first runs
-`--add-source-fixture-variant`, which adds a qualified source-build variant
+The shipped manifest installs the ready-made ct-agent from the network's own
+site, and offers a source build of upstream `main` on Linux x86_64. This
+script uses the source build unless told otherwise, so CI never downloads a
+real binary. To check Pumas's side on a host with no source variant
+(Windows), CI first runs `--add-source-fixture-variant`, which adds a qualified source-build variant
 for this host to the manifest in this checkout, citing the evidence record
 of Pumas's connector support there, and then builds pumas-rpc. That variant
 is a test fixture: it is never committed or shipped.
@@ -20,16 +21,19 @@ On a fresh scratch launcher root ROOT, a real `pumas-rpc` and the shipped
 connector manifest (launcher-data/plugins/community-tokens.json):
 
 1. installs ct-agent through Pumas's own connector install, which builds the
-   manifest's git source (upstream `main`) with the Go and git on PATH;
+   manifest's git source (upstream `main`) with the Go and git on PATH, or
+   with `--ready-made` downloads the network's program with neither on PATH;
 2. checks every flag the manifest's commands, secrets, controls and events
    use against the built ct-agent's `enroll`, `configure` and `run -h`;
 3. builds `ct-gateway` from the same upstream commit and runs it on
    loopback with a fresh database;
-4. serves a model on an external Ollama-shaped profile whose endpoint is a
+4. serves a model on an external llama.cpp router profile whose endpoint is a
    stub engine in this script (a GGUF header only: no model is downloaded),
    and shares it;
-5. enrols with an invite and the confirmation code Pumas shows, the steps
-   the network's page takes;
+5. sees an invite code named before it is sent, and what a refused code may
+   mean; then enrols with the gateway's whole command and the confirmation
+   code Pumas shows, the steps the network's page takes, and finds the pages
+   Pumas links to on that gateway;
 6. turns sharing on and checks ct-agent's command line and environment: its
    secrets arrive only on the inherited descriptors or handles that
    `--token-fd` and `--engine-key-fd` name, never in argv or the
@@ -44,6 +48,13 @@ connector manifest (launcher-data/plugins/community-tokens.json):
     ends, well inside the stop bound;
 11. removes the enrolment, which deletes the keychain entry, and finds no
     box token in any file under ROOT.
+
+`--ready-made COMMIT` (never under CI) installs from the real download site.
+COMMIT is the full upstream commit of the version offered there, for the
+gateway. ct-agent runs against the local gateway alone. With `--first-binary`, an earlier Pumas
+makes the install (from source) and the enrolment, this Pumas shares with
+them, and after its restart it switches to the ready-made program, back and forward again, and shares with
+each on the same enrolment.
 
 The box token is kept in the OS keychain only, never in a file (ADR 0016).
 On Linux pass `--session-bus` with a scratch D-Bus session that runs its own
@@ -155,7 +166,7 @@ def request_json(url, body=None, timeout=60):
 
 
 class StubEngine:
-    """An external Ollama stand-in: the Ollama calls Pumas makes to serve a
+    """An external llama.cpp router stand-in: the calls Pumas makes to serve a
     model, and `/v1/chat/completions` with a fixed answer. A streamed answer
     sends one chunk per `max_tokens`, CHUNK_DELAY apart, so a stop can land
     during it."""
@@ -164,6 +175,7 @@ class StubEngine:
 
     def __init__(self):
         self.requests = []
+        self.state = "unloaded"
         engine = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -196,35 +208,17 @@ class StubEngine:
 
             def do_GET(self):
                 engine.requests.append(f"GET {self.path}")
-                if self.path == "/api/tags":
-                    model = {
-                        "name": ALIAS,
-                        "size": 1,
-                        "digest": "sha256:00",
-                        "modified_at": "2026-01-01T00:00:00Z",
-                    }
-                    return self._json(200, {"models": [model]})
-                if self.path == "/api/ps":
-                    model = {
-                        "name": ALIAS,
-                        "size": 1,
-                        "digest": "sha256:00",
-                        "expires_at": "2099-01-01T00:00:00Z",
-                    }
-                    return self._json(200, {"models": [model]})
-                if self.path == "/api/version":
-                    return self._json(200, {"version": "0.0.0"})
+                if self.path == "/v1/models":
+                    model = {"id": EVIDENCE.get("model_id"), "status": {"value": engine.state}}
+                    return self._json(200, {"object": "list", "data": [model]})
                 return self._json(404, {"error": "not found"})
 
             def do_POST(self):
                 body = self._body()
                 engine.requests.append(f"POST {self.path} stream={body.get('stream')}")
-                if self.path.startswith("/api/blobs") or self.path == "/api/create":
-                    return self._json(200, {"status": "success"})
-                if self.path in ("/api/generate", "/api/embed"):
-                    return self._json(200, {"model": ALIAS, "done": True})
-                if self.path == "/api/show":
-                    return self._json(200, {"capabilities": ["completion"]})
+                if self.path in ("/models/load", "/models/unload"):
+                    engine.state = "loaded" if self.path == "/models/load" else "unloaded"
+                    return self._json(200, {"success": True})
                 if self.path != "/v1/chat/completions":
                     return self._json(404, {"error": "not found"})
                 if body.get("stream"):
@@ -297,9 +291,10 @@ def write_gguf(path):
 # ------------------------------------------------------------------ pumas
 
 
-def backend_environment(root, session_bus):
+def backend_environment(root, session_bus, tools=True):
     """The host's environment minus interpreter selectors and tokens, homed
-    in ROOT. Go and git stay on PATH for the connector's source build."""
+    in ROOT. Go and git stay on PATH for the connector's source build, unless
+    `tools` is false: PATH then names an empty directory."""
     blocked = ("PYTHON", "VIRTUAL_ENV", "CONDA", "LD_LIBRARY_PATH", "DYLD_")
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(blocked)}
     for name in list(env):
@@ -316,6 +311,7 @@ def backend_environment(root, session_bus):
         XDG_STATE_HOME=str(root / "home" / "state"),
         PUMAS_REGISTRY_DB_PATH=str(root / "registry.db"),
         PUMAS_LAUNCHER_ROOT=str(root),
+        PUMAS_VOLUME_ROOTS="",  # looks at, and marks, no real drive
         TMPDIR=str(root / "tmp"),
         TMP=str(root / "tmp"),
         TEMP=str(root / "tmp"),
@@ -324,14 +320,16 @@ def backend_environment(root, session_bus):
     )
     if sys.platform.startswith("linux"):
         env["DBUS_SESSION_BUS_ADDRESS"] = session_bus
-    for directory in ("home", "tmp"):
+    for directory in ("home", "tmp", "no-programs"):
         (root / directory).mkdir(parents=True, exist_ok=True)
+    if not tools:
+        env["PATH"] = str(root / "no-programs")
     return env
 
 
 class Backend:
-    def __init__(self, binary, root, label, session_bus):
-        self.env = backend_environment(root, session_bus)
+    def __init__(self, binary, root, label, session_bus, tools=True):
+        self.env = backend_environment(root, session_bus, tools)
         self.log_path = root / f"pumas-rpc-{label}.log"
         # On Windows the backend gets a console of its own with no window,
         # as it has under the desktop app; ct-agent inherits that console,
@@ -405,12 +403,13 @@ def state_of(status):
 
 
 def processes():
-    """Every process: pid, ppid, executable and command line."""
+    """Every process: pid, ppid, creation time, executable and command line."""
     found = []
     if WINDOWS:
         script = (
             "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{"
             "pid=$_.ProcessId; ppid=$_.ParentProcessId; exe=$_.ExecutablePath;"
+            "created=if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 };"
             "cmd=$_.CommandLine } } | ConvertTo-Json -Compress"
         )
         output = subprocess.run(
@@ -430,12 +429,21 @@ def processes():
             if stat.rsplit(")", 1)[1].split()[0] == "Z":
                 continue
             ppid = int(stat.rsplit(")", 1)[1].split()[1])
+            created = int(stat.rsplit(")", 1)[1].split()[19])
             argv = (entry / "cmdline").read_bytes().split(b"\0")
             exe = os.readlink(entry / "exe")
         except (OSError, IndexError, ValueError):
             continue
         command = " ".join(arg.decode(errors="replace") for arg in argv if arg)
-        found.append({"pid": int(entry.name), "ppid": ppid, "exe": exe, "cmd": command})
+        found.append(
+            {
+                "pid": int(entry.name),
+                "ppid": ppid,
+                "created": created,
+                "exe": exe,
+                "cmd": command,
+            }
+        )
     return found
 
 
@@ -453,22 +461,37 @@ def agents(root, command=None):
     return rows
 
 
-def tree(pid):
-    """PID and its descendants, from one process listing."""
-    rows = processes()
-    members, frontier = {pid}, [pid]
-    while frontier:
-        parent = frontier.pop()
-        for row in rows:
-            if row["ppid"] == parent and row["pid"] not in members:
-                members.add(row["pid"])
-                frontier.append(row["pid"])
-    return sorted(members)
+def tree(pid, rows=None):
+    """PID and its descendants, from one process listing.
+
+    Windows keeps the parent's PID of a process whose parent has ended, and
+    gives that PID to a new process. Such a process is older than its supposed
+    parent and does not belong to the tree."""
+    rows = processes() if rows is None else rows
+    members = [row for row in rows if row["pid"] == pid]
+    for parent in members:
+        members += [
+            row
+            for row in rows
+            if row["ppid"] == parent["pid"]
+            and row["created"] >= parent["created"]
+            and row not in members
+        ]
+    return members
 
 
-def alive(pids):
-    current = {row["pid"] for row in processes()}
-    return [pid for pid in pids if pid in current]
+def alive(members, rows=None):
+    """The MEMBERS that still run. A new process with the PID of one is not it."""
+    rows = processes() if rows is None else rows
+    running = {(row["pid"], row["created"]) for row in rows}
+    return [row for row in members if (row["pid"], row["created"]) in running]
+
+
+def wait_ended(what, members, seconds=30):
+    deadline = time.monotonic() + seconds
+    while left := alive(members):
+        require(time.monotonic() < deadline, f"timed out: {what}", left)
+        time.sleep(0.25)
 
 
 def process_environment(pid):
@@ -654,7 +677,9 @@ class Gateway:
         self.log_path = self.dir / "gateway.log"
         source = self.dir / "src"
         source.mkdir(parents=True, exist_ok=True)
-        git = ["git", "-c", "core.hooksPath=", "-C", str(source)]
+        # The gateway looks for "</title>\n" in its pages, so Git for Windows
+        # must not write them with CRLF.
+        git = ["git", "-c", "core.hooksPath=", "-c", "core.autocrlf=false", "-C", str(source)]
         for args in (
             ["init", "-q"],
             ["fetch", "-q", "--depth", "1", f"https://github.com/{repo}.git", commit],
@@ -813,6 +838,12 @@ class Gateway:
         status, reply, _ = self.request("POST", "/api/enroll/start", body)
         require(status == 200, "enrolment start", {"status": status, "keys": sorted(reply)})
         self.secrets["code"], self.secrets["browser"] = reply["code"], reply["browser_secret"]
+        # The command names the gateway's own host, which this run reaches by
+        # its address.
+        self.secrets["command"], named = re.subn(
+            r"https?://[^\s/]+", self.server, reply["command"]
+        )
+        require(named, "a server in the gateway's command")
         return self.secrets["code"]
 
     def enrolment_status(self):
@@ -1047,6 +1078,41 @@ def keychain_entries():
     return credential_entries(run_credential_marker()) if WINDOWS else None
 
 
+def refuse_other_codes(backend, gateway):
+    """An invite code is named before it is sent, and a code that the gateway
+    does not know leaves its words and what to do."""
+    enrol = {"connector_id": CONNECTOR, "server": gateway.server}
+    reply = backend.rpc(
+        "start_connector_enrollment", {**enrol, "invite_code": gateway.secrets["invite"]}
+    )
+    reason = reply.get("reason") or ""
+    require(
+        reply.get("success") is False and "invite code" in reason,
+        "the invite code is not taken for the enrolment code",
+    )
+    require(gateway.secrets["invite"] not in reason, "the reason does not repeat the code")
+    reply = backend.rpc("start_connector_enrollment", {**enrol, "invite_code": "EXAMPLE1"})
+    require(reply.get("success") is True, "an unknown code is sent", reply)
+    error = backend.wait_state("the refusal", lambda s: s.get("last_error"), 60)["last_error"]
+    require(
+        error.get("code") == "gateway_refused" and "another gateway" in error["message"],
+        "what the refusal may mean",
+        error,
+    )
+    emit("codes_refused", invite=reason, unknown=error["message"])
+
+
+def check_links(backend, gateway):
+    """The pages Pumas links to are there, on the gateway of the enrolment."""
+    links = {link["label"]: link["url"] for link in backend.status()["links"]}
+    require(sorted(links) == ["Live network", "This computer", "Website"], "the links", links)
+    for label, url in links.items():
+        require(url.startswith(gateway.server + "/"), "a page on this gateway", links)
+        with urllib.request.urlopen(url, timeout=30) as page:
+            require(page.status == 200, label, page.status)
+    emit("links", **{label.lower().replace(" ", "_"): url for label, url in links.items()})
+
+
 def release_enrolment(backend):
     """After a failure: remove this run's enrolment, and on Windows delete a
     Credential Manager entry for it that is left (say, the backend had
@@ -1077,7 +1143,7 @@ def serve(backend):
             "request": {
                 "model_id": EVIDENCE["model_id"],
                 "config": {
-                    "provider": "ollama",
+                    "provider": "llama_cpp",
                     "profile_id": PROFILE,
                     "device_mode": "auto",
                     "keep_loaded": True,
@@ -1115,8 +1181,71 @@ def stop_sharing(backend, abort):
     require(reply.get("success") is True, "sharing off", reply)
 
 
+def source_of_kind(manifest, kind):
+    return next(source for source in manifest["release"]["sources"] if source["kind"] == kind)
+
+
+def install(backend, method, params):
+    """Install or go back through RPC, and return the status that follows."""
+    started = time.monotonic()
+    reply = backend.rpc(method, {"connector_id": CONNECTOR, **params})
+    require(reply.get("success") is True, method, reply)
+    status = backend.wait_state(
+        "ct-agent installed",
+        lambda s: s["install"]["state"] in ("installed", "failed"),
+        seconds=1800,
+    )
+    require(status["install"]["state"] == "installed", method, status["install"])
+    emit(
+        "installed",
+        method=method,
+        params=params,
+        seconds=round(time.monotonic() - started, 1),
+        receipt=status["install"],
+        previous=status.get("previous_install"),
+    )
+    return status
+
+
+def switch_and_return(backend, gateway, manifest):
+    """From an earlier Pumas's build to the ready-made program, back, and
+    forward again, sharing with each on the enrolment that Pumas made."""
+    ready_made = {"source": source_of_kind(manifest, "direct_download")["id"]}
+    before = backend.status()
+    require(before["install"]["source"] == "development", "the earlier build", before["install"])
+    offered = backend.rpc("list_connector_versions", {"connector_id": CONNECTOR})
+    require(
+        offered.get("success") is True and offered["offered"]["installed"] is False,
+        "the site offers another program",
+        offered,
+    )
+    emit("offered", offered=offered["offered"])
+    steps = (
+        ("the ready-made program", "install_connector", ready_made, "download"),
+        ("the build gone back to", "restore_connector_install", {}, "development"),
+        ("the ready-made program again", "restore_connector_install", {}, "download"),
+    )
+    for label, method, params, source in steps:
+        status = install(backend, method, params)
+        require(status["install"]["source"] == source, label, status["install"])
+        require(status["enrolment"] == before["enrolment"], "the same enrolment", status)
+        share_on(backend, label)
+        code, reply, _, seconds = gateway.chat()
+        text = (reply.get("choices") or [{}])[0].get("message", {}).get("content")
+        require(code == 200 and text == StubEngine.TEXT, f"a chat call with {label}", reply)
+        emit("chat", program=label, status=code, seconds=seconds)
+        stop_sharing(backend, abort=False)
+        backend.wait_state("stopped", lambda s: state_of(s) in ("stopped", "failed"), 60)
+    offered = backend.rpc("list_connector_versions", {"connector_id": CONNECTOR})
+    require(offered["offered"]["installed"] is True, "the offered program runs", offered)
+
+
 def first_run(binary, root, args, manifest, engine):
-    backend = Backend(binary, root, "first", args.session_bus)
+    # An earlier Pumas builds from source; the ready-made program needs no
+    # program on PATH.
+    from_source = not args.ready_made or args.first_binary
+    first = args.first_binary or binary
+    backend = Backend(first, root, "first", args.session_bus, tools=from_source)
     EVIDENCE["backend_log_first"] = backend.log_path.name
     try:
         reply = backend.rpc(
@@ -1124,8 +1253,8 @@ def first_run(binary, root, args, manifest, engine):
             {
                 "profile": {
                     "profile_id": PROFILE,
-                    "provider": "ollama",
-                    "provider_mode": "ollama_serve",
+                    "provider": "llama_cpp",
+                    "provider_mode": "llama_cpp_router",
                     "management_mode": "external",
                     "name": "CT acceptance stub engine",
                     "enabled": True,
@@ -1148,24 +1277,27 @@ def first_run(binary, root, args, manifest, engine):
         )
         require(imported.get("success") is True and imported.get("model_id"), "import", imported)
         EVIDENCE["model_id"] = imported["model_id"]
-        serve(backend)
-        emit("served", model_id=imported["model_id"], engine_port=engine.port)
+        if not args.first_binary:
+            serve(backend)
+        emit("imported", model_id=imported["model_id"], engine_port=engine.port)
 
-        # Pumas's own connector install: the manifest's git source, built here.
-        started = time.monotonic()
-        backend.rpc("install_connector", {"connector_id": CONNECTOR})
-        status = backend.wait_state(
-            "ct-agent installed",
-            lambda s: s["install"]["state"] in ("installed", "failed"),
-            seconds=1800,
-        )
-        install = status["install"]
-        require(install["state"] == "installed", "install_connector", install)
-        EVIDENCE["receipt"] = install
-        emit("installed", seconds=round(time.monotonic() - started, 1), receipt=install)
+        # Pumas's own connector install.
+        git_source = source_of_kind(manifest, "git_source")
+        if args.first_binary:
+            params = {}
+        elif args.ready_made:
+            params = {"source": source_of_kind(manifest, "direct_download")["id"]}
+        else:
+            params = {"source": git_source["id"]}
+        status = install(backend, "install_connector", params)
+        receipt = status["install"]
+        EVIDENCE["receipt"] = receipt
         agent = next(root.glob(f"launcher-data/connectors/{CONNECTOR}/installs/*/ct-agent{EXE}"))
         EVIDENCE["flags"] = check_flags(agent, manifest)
-        gateway = Gateway(root, install["repo"], install["commit"])
+        if args.ready_made:
+            beside = sorted(path.name for path in agent.parent.iterdir())
+            emit("install_directory", files=beside)
+        gateway = Gateway(root, git_source["repo"], args.ready_made or receipt["commit"])
         notice = status["policy"]["notice_version"]
         backend.rpc("accept_connector_notice", {"connector_id": CONNECTOR, "version": notice})
         reply = backend.rpc(
@@ -1181,7 +1313,11 @@ def first_run(binary, root, args, manifest, engine):
         require(reply.get("success") is True, "the sharing policy", reply)
 
         # Enrolment: the page's steps, then the confirmation code Pumas shows.
+        if not args.first_binary:
+            refuse_other_codes(backend, gateway)
         code = gateway.start_enrolment()
+        if not args.first_binary:
+            code = gateway.secrets["command"]
         started = time.monotonic()
         reply = backend.rpc(
             "start_connector_enrollment",
@@ -1193,6 +1329,7 @@ def first_run(binary, root, args, manifest, engine):
             return s["state"].get("confirm_code") or s["enrolment"].get("confirm_code")
 
         status = backend.wait_state("a confirmation code", confirm_code, seconds=120)
+        require("last_error" not in status, "the refused code is over", status.get("last_error"))
         shown = gateway.enrolment_status()
         confirmed = gateway.confirm(confirm_code(status))
         status = backend.wait_state(
@@ -1215,9 +1352,24 @@ def first_run(binary, root, args, manifest, engine):
         if WINDOWS:
             require(keychain_entries(), "a Credential Manager entry for the box token")
 
+        if args.first_binary:
+            # This Pumas takes over the earlier one's build and enrolment.
+            backend.shutdown()
+            emit("backend_shut_down", label="earlier")
+            backend = Backend(binary, root, "taken-over", args.session_bus, tools=False)
+            taken_over = backend.status()
+            require(
+                taken_over["enrolment"] == enrolment
+                and taken_over["install"]["sha256"] == receipt["sha256"],
+                "the earlier Pumas's build and enrolment",
+                taken_over,
+            )
+            emit("taken_over", install=taken_over["install"], enrolment=enrolment["state"])
+            serve(backend)
         pid = share_on(backend, "first")
         check_secret_delivery(pid, root, manifest, backend.env)
 
+        check_links(backend, gateway)
         gateway.consumer_key()
         status_code, reply, headers, seconds = gateway.chat()
         text = (reply.get("choices") or [{}])[0].get("message", {}).get("content")
@@ -1249,6 +1401,8 @@ def first_run(binary, root, args, manifest, engine):
             "the drained stream's first chunk",
             draining,
         )
+        agent = tree(pid)
+        require(agent, "the ct-agent that drains", pid)
         started = time.monotonic()
         stop_sharing(backend, abort=False)
         status = backend.wait_state(
@@ -1267,7 +1421,7 @@ def first_run(binary, root, args, manifest, engine):
             draining,
         )
         require(stopped_after < STOP_BOUND_SECONDS, "drained inside the stop bound", stopped_after)
-        wait_until("ct-agent exited after the drain", lambda: not alive([pid]), 30)
+        wait_ended("ct-agent exited after the drain", agent)
         emit(
             "drained",
             signal="CTRL_BREAK_EVENT" if WINDOWS else "SIGTERM",
@@ -1288,8 +1442,8 @@ def first_run(binary, root, args, manifest, engine):
         raise
 
 
-def second_run(binary, root, args, gateway):
-    backend = Backend(binary, root, "second", args.session_bus)
+def second_run(binary, root, args, manifest, gateway):
+    backend = Backend(binary, root, "second", args.session_bus, tools=not args.ready_made)
     try:
         status = backend.status()
         picked = status["policy"]["picked_models"]
@@ -1311,6 +1465,8 @@ def second_run(binary, root, args, gateway):
             keychain=keychain_entries(),
         )
         serve(backend)
+        if args.first_binary:
+            switch_and_return(backend, gateway, manifest)
         pid = share_on(backend, "after restart, token from the keychain")
 
         # An abort during a stream: the whole tree ends at once.
@@ -1323,13 +1479,14 @@ def second_run(binary, root, args, gateway):
             aborted,
         )
         members = tree(pid)
+        require(members, "the ct-agent that is aborted", pid)
         started = time.monotonic()
         stop_sharing(backend, abort=True)
         status = backend.wait_state(
             "stopped after the abort", lambda s: state_of(s) in ("stopped", "failed"), 60
         )
         stopped_after = round(time.monotonic() - started, 2)
-        gone = wait_until("ct-agent's tree ended", lambda: not alive(members) and ["gone"], 30)
+        wait_ended("ct-agent's tree ended", members)
         ended_after = round(time.monotonic() - started, 2)
         caller.join(120)
         require(status["state"].get("reason") == "aborted", "an abort", status["state"])
@@ -1339,12 +1496,12 @@ def second_run(binary, root, args, gateway):
         require(1 <= aborted["chunks"] < 300 and not aborted["done"], "the stream was cut", aborted)
         emit(
             "aborted",
-            tree=members,
+            tree=[row["pid"] for row in members],
             stopped_after=stopped_after,
             tree_ended_after=ended_after,
             state=status["state"],
             stream=aborted,
-            left=gone == ["gone"] and [],
+            left=[],
         )
         require(not agents(root), "no ct-agent left after the abort", agents(root))
 
@@ -1401,6 +1558,16 @@ def main():
         "--session-bus", help="Linux: a scratch D-Bus session with a Secret Service"
     )
     parser.add_argument("--host-credential-store", action="store_true")
+    parser.add_argument(
+        "--ready-made",
+        metavar="COMMIT",
+        help="install the network's own download; COMMIT is the full commit of its version",
+    )
+    parser.add_argument(
+        "--first-binary",
+        type=Path,
+        help="with --ready-made: an earlier pumas-rpc that builds, enrols and is replaced",
+    )
     args = parser.parse_args()
     if sys.platform.startswith("linux"):
         require(
@@ -1413,6 +1580,11 @@ def main():
             "on Windows this writes a Credential Manager entry: run it under CI or pass "
             "--host-credential-store",
         )
+    require(not (args.ready_made and os.environ.get("CI")), "CI downloads no real ct-agent")
+    require(not args.first_binary or args.ready_made, "--first-binary needs --ready-made")
+    if args.first_binary:
+        args.first_binary = args.first_binary.resolve()
+        require(args.first_binary.is_file(), "the earlier pumas-rpc", str(args.first_binary))
     for tool in ("go", "git"):
         require(shutil.which(tool), f"{tool} on PATH")
     root = args.root.resolve()
@@ -1441,7 +1613,7 @@ def main():
     engine = StubEngine()
     try:
         gateway = first_run(binary, root, args, manifest, engine)
-        second_run(binary, root, args, gateway)
+        second_run(binary, root, args, manifest, gateway)
         scan_for_tokens(root)
         EVIDENCE["engine_requests"] = len(engine.requests)
         EVIDENCE["result"] = "passed"

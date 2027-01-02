@@ -124,7 +124,9 @@ function createMainHarness({ root, bridgeRuntime, upgradeRuntime, packaged = fal
       };
       if (specifier === 'electron-log') return logger;
       if (Object.hasOwn(modules, specifier)) return modules[specifier];
-      if (specifier === './python-bridge' && bridgeRuntime) return bridgeRuntime.module;
+      if (specifier === './python-bridge' && bridgeRuntime) {
+        return { startupLimitMs: () => 30_000, ...bridgeRuntime.module };
+      }
       if (specifier === './library-upgrade' && upgradeRuntime) return upgradeRuntime;
       if (specifier === './launcher-root' && root) {
         const exports = {};
@@ -311,6 +313,7 @@ for (const closeDuringUpgrade of [false, true]) {
     let running = false;
     class FixtureBridge {
       isRunning() { return running; }
+      getLibraryVolume() { return '/media/travel'; }
       async start() {
         if (++starts === 1) throw new BackendStartupError('migration-required');
         running = true;
@@ -325,12 +328,14 @@ for (const closeDuringUpgrade of [false, true]) {
       startServingStatusUpdateStream() {}
       startStatusTelemetryUpdateStream() {}
       startConnectorUpdateStream() {}
+    startRemoteProviderUpdateStream() {}
       stopModelLibraryUpdateStream() {}
       stopModelDownloadUpdateStream() {}
       stopRuntimeProfileUpdateStream() {}
       stopServingStatusUpdateStream() {}
       stopStatusTelemetryUpdateStream() {}
       stopConnectorUpdateStream() {}
+    stopRemoteProviderUpdateStream() {}
     }
     const harness = createMainHarness({ root,
       bridgeRuntime: { module: { PythonBridge: FixtureBridge } },
@@ -363,7 +368,9 @@ for (const closeDuringUpgrade of [false, true]) {
       const result = await attempt;
       assert.equal(result.status, closeDuringUpgrade ? 'upgraded' : 'ready');
       if (!closeDuringUpgrade) {
-        assert.equal(harness.handlers.get('launcher:getRootState')(sender).status, 'ready');
+        const opened = harness.handlers.get('launcher:getRootState')(sender);
+        assert.equal(opened.status, 'ready');
+        assert.equal(opened.libraryVolume, '/media/travel');
         assert.equal(starts, 2);
         assert.equal((await invoke(sender, confirmation)).status, 'ready');
         assert.equal(targets.length, 1);
@@ -448,6 +455,7 @@ test('main IPC refuses senders other than the application document in the main f
   const calls = [];
   class FixtureBridge {
     isRunning() { return true; }
+    getLibraryVolume() { return null; }
     async start() {}
     async stop() {}
     startModelLibraryUpdateStream() {}
@@ -456,12 +464,14 @@ test('main IPC refuses senders other than the application document in the main f
     startServingStatusUpdateStream() {}
     startStatusTelemetryUpdateStream() {}
     startConnectorUpdateStream() {}
+    startRemoteProviderUpdateStream() {}
     stopModelLibraryUpdateStream() {}
     stopModelDownloadUpdateStream() {}
     stopRuntimeProfileUpdateStream() {}
     stopServingStatusUpdateStream() {}
     stopStatusTelemetryUpdateStream() {}
     stopConnectorUpdateStream() {}
+    stopRemoteProviderUpdateStream() {}
     async call(method) { calls.push(method); return { success: true }; }
   }
   const harness = createMainHarness({ root, bridgeRuntime: { module: { PythonBridge: FixtureBridge } } });
@@ -479,17 +489,17 @@ test('main IPC refuses senders other than the application document in the main f
       // These two report refusal in their own result contracts (covered above).
       if (channel === 'launcher:upgradeLibrary' || channel === 'launcher-root:presentation-committed') continue;
       for (const event of refused) {
-        await assert.rejects(async () => handler(event, 'get_installed_versions', { app_id: 'ollama' }),
+        await assert.rejects(async () => handler(event, 'get_installed_versions', { app_id: 'llama-cpp' }),
           /sender is not the application window/, `${channel} must refuse a foreign sender`);
       }
     }
     // The main frame itself, once it shows a remote document, is refused too.
     contents.mainFrame.url = 'https://example.test/';
-    await assert.rejects(async () => harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'ollama' }),
+    await assert.rejects(async () => harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'llama-cpp' }),
       /sender is not the application window/);
     contents.mainFrame.url = harness.appEntryUrl;
     assert.deepEqual(calls, [], 'refused IPC never reaches the backend');
-    assert.deepEqual(await harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'ollama' }), { success: true });
+    assert.deepEqual(await harness.handlers.get('api:call')(harness.appSender(), 'get_installed_versions', { app_id: 'llama-cpp' }), { success: true });
     assert.deepEqual(calls, ['get_installed_versions']);
   } finally {
     for (const window of harness.windows) if (!window.destroyed) window.destroy();
@@ -552,6 +562,7 @@ const UPDATE_STREAM_METHODS = {
   'serving-status': 'ServingStatus',
   'status-telemetry': 'StatusTelemetry',
   connector: 'Connector',
+  'remote-provider': 'RemoteProvider',
 };
 const UPDATE_STREAM_NAMES = Object.keys(UPDATE_STREAM_METHODS);
 
@@ -574,6 +585,7 @@ async function startStreamDesktop() {
       backend.bridge = this;
     }
     isRunning() { return this.alive; }
+    getLibraryVolume() { return null; }
     async start() {
       this.alive = true;
       this.options.onReady?.();

@@ -560,7 +560,7 @@ mod tests {
         let params = serde_json::json!({
             "force_refresh": "yes", "forceRefresh": true, "limit": -5, "offset": 3,
             "kind": 7, "requirements": ["torch", 1], "tags": ["a"], "dry_run": null,
-            "app_id": "ollama",
+            "app_id": "llama-cpp",
         });
         let kept = ignoring_malformed_optionals(
             "fixture_method",
@@ -579,17 +579,17 @@ mod tests {
         assert_eq!(
             kept,
             serde_json::json!({
-                "forceRefresh": true, "offset": 3, "tags": ["a"], "app_id": "ollama",
+                "forceRefresh": true, "offset": 3, "tags": ["a"], "app_id": "llama-cpp",
             })
         );
         // Both spellings of one field: the v1 handlers read the snake_case key.
         assert_eq!(
             super::preferring_snake_case(&serde_json::json!({
-                "app_id": "ollama", "appId": "torch", "force_refresh": true,
+                "app_id": "llama-cpp", "appId": "torch", "force_refresh": true,
                 "forceRefresh": false, "tag": "v1", "modelId": "kept",
             })),
             serde_json::json!({
-                "app_id": "ollama", "force_refresh": true, "tag": "v1", "modelId": "kept",
+                "app_id": "llama-cpp", "force_refresh": true, "tag": "v1", "modelId": "kept",
             })
         );
         // Not an object: left for the typed decoder to refuse with its reason.

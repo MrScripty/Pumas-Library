@@ -47,6 +47,8 @@ pub(crate) fn isolate_secrets_std(command: &mut std::process::Command, scratch: 
             "DBUS_SESSION_BUS_ADDRESS",
             "unix:path=/nonexistent/pumas-integration-test-bus",
         )
+        // No drives: a test looks at none of this computer's, nor marks one.
+        .env("PUMAS_VOLUME_ROOTS", "")
         .env_remove("HF_TOKEN")
         .env_remove("PUMAS_GITHUB_TOKEN");
 }

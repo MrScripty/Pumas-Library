@@ -107,6 +107,16 @@ pub(crate) struct SearchHfModelsParams {
     /// user refresh). Cached results never expire by age.
     #[serde(default)]
     pub refresh: Option<bool>,
+    /// Models Pumas has seen that match: `only` answers with them at once and
+    /// sends no request; `include` adds those the search does not list after
+    /// its own results. By default (`none`) they answer only when Hugging
+    /// Face does not.
+    #[serde(default)]
+    pub local: Option<pumas_library::model_library::HfLocalMatches>,
+    /// Names one search box. While its searches keep coming only the last is
+    /// sent to Hugging Face; the others return `superseded`.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 /// `set_hf_cache_settings` request: the size bound over the Hugging Face
@@ -116,6 +126,18 @@ pub(crate) struct SearchHfModelsParams {
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct SetHfCacheSettingsParams {
     pub max_bytes: u64,
+}
+
+/// `set_card_media_settings` request: how much of the media its card embeds
+/// each model may store.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct SetCardMediaSettingsParams {
+    /// Bytes per model. 0 turns saving card media off.
+    pub max_bytes: u64,
+    /// Files per model.
+    pub max_files: u32,
 }
 
 /// `import_batch` result: one result per requested import.
@@ -913,12 +935,25 @@ fn request_probes() -> Vec<Value> {
             "search_hf_models",
             json!({"query": "llama", "limit": 5, "refresh": true}),
         ),
+        legacy::<SearchHfModelsParams>(
+            "search_hf_models",
+            json!({"query": "llama", "local": "include", "session": "find-models"}),
+        ),
+        legacy::<SearchHfModelsParams>(
+            "search_hf_models",
+            json!({"query": "llama", "local": "sometimes"}),
+        ),
         legacy::<SetHfCacheSettingsParams>(
             "set_hf_cache_settings",
             json!({"max_bytes": 2_000_000_000_u64}),
         ),
         legacy::<SetHfCacheSettingsParams>("set_hf_cache_settings", json!({"max_bytes": -1})),
         legacy::<SetHfCacheSettingsParams>("set_hf_cache_settings", json!({})),
+        legacy::<SetCardMediaSettingsParams>(
+            "set_card_media_settings",
+            json!({"max_bytes": 200_000_000, "max_files": 200}),
+        ),
+        legacy::<SetCardMediaSettingsParams>("set_card_media_settings", json!({"max_bytes": 1})),
         command(
             "start_model_download_from_hf",
             json!({"repo_id": "example/model", "family": "llama", "official_name": "Example",

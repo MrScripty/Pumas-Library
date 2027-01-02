@@ -8,6 +8,8 @@
 #![cfg_attr(not(feature = "inference-plugins"), allow(dead_code, unused_imports))]
 
 #[cfg(feature = "inference-plugins")]
+mod access;
+#[cfg(feature = "inference-plugins")]
 mod artifacts;
 mod catalog_projection;
 #[cfg(feature = "inference-plugins")]
@@ -25,6 +27,8 @@ mod http_transport;
 mod launch;
 mod local_enumeration;
 #[cfg(feature = "inference-plugins")]
+mod network_listener;
+#[cfg(feature = "inference-plugins")]
 mod onnx_host;
 mod owner_retention;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
@@ -33,11 +37,17 @@ mod plugins;
 mod provider_clients;
 mod public_text;
 #[cfg(feature = "inference-plugins")]
+mod request_record;
+#[cfg(feature = "inference-plugins")]
 mod request_rules;
+#[cfg(feature = "inference-plugins")]
+mod request_scheduler;
 #[cfg(feature = "s3")]
 mod s3_imports;
 #[cfg(feature = "s3")]
 mod s3_sources;
+#[cfg(feature = "inference-plugins")]
+mod saved_file;
 #[cfg(feature = "inference-plugins")]
 mod sd_cpp_runtime;
 mod server;
@@ -59,9 +69,10 @@ use tracing_subscriber::{EnvFilter, FmtSubscriber};
 
 const RPC_WORKER_THREADS: usize = 4;
 const RPC_MAX_BLOCKING_THREADS: usize = 16;
+/// How long exit waits for blocking work after everything owned has ended.
+const BLOCKING_WORK_EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(feature = "inference-plugins")]
 const VERSION_MANAGED_APPS: &[AppId] = &[
-    AppId::Ollama,
     AppId::Torch,
     AppId::LlamaCpp,
     AppId::OnnxRuntime,
@@ -171,6 +182,10 @@ struct Args {
     #[arg(long)]
     exit_on_stdin_eof: bool,
 
+    #[cfg(feature = "inference-plugins")]
+    #[command(flatten)]
+    network: network_listener::NetworkFlags,
+
     /// Enable debug logging for the Pumas crates (RUST_LOG, when set, takes precedence)
     #[arg(short, long)]
     debug: bool,
@@ -178,6 +193,13 @@ struct Args {
     /// Launcher root directory (defaults to current directory's parent)
     #[arg(long)]
     launcher_root: Option<PathBuf>,
+
+    /// Open the library volume in this folder, the one that holds
+    /// `.pumas-volume`, without the library it belongs to. Settings, runtimes
+    /// and secrets stay those of the launcher root, whose own library is not
+    /// opened.
+    #[arg(long, requires = "launcher_root", conflicts_with_all = ["build_info", "discover_local", "describe_local_http", "attach_or_start_local_http", "retain_local_http_owner", "migrate_download_store_offline", "release_stale_instance"])]
+    library_volume: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -281,7 +303,11 @@ fn main() -> Result<()> {
         .thread_name("pumas-rpc")
         .build()?;
 
-    runtime.block_on(run(args, host, http_policy))
+    let result = runtime.block_on(run(args, host, http_policy));
+    // The receipt above covers everything that must finish. What may still run
+    // is blocking work nobody waits for, such as hashing a large file.
+    runtime.shutdown_timeout(BLOCKING_WORK_EXIT_GRACE);
+    result
 }
 
 /// Release exactly the confirmed stale entry, re-checking it first.
@@ -587,7 +613,6 @@ mod tests {
         assert_eq!(
             VERSION_MANAGED_APPS,
             &[
-                AppId::Ollama,
                 AppId::Torch,
                 AppId::LlamaCpp,
                 AppId::OnnxRuntime,

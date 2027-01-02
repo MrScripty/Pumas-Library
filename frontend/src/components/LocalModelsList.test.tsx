@@ -12,7 +12,6 @@ vi.mock('./ModelMetadataModal', () => ({
   }: {
     modelId: string;
     modelName: string;
-    onClose: () => void;
   }) => (
     <div data-testid="metadata-modal">
       {modelId}:{modelName}
@@ -58,7 +57,7 @@ describe('LocalModelsList', () => {
       }));
       render(<LocalModelsList
         modelGroups={groups}
-        starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+        starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
         totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
         onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
         onOpenRelatedUrl={vi.fn()} onPauseDownload={onPauseDownload}
@@ -98,7 +97,7 @@ describe('LocalModelsList', () => {
     }));
     render(<LocalModelsList
       modelGroups={groups}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()} onResumeDownload={vi.fn()}
@@ -116,7 +115,7 @@ describe('LocalModelsList', () => {
         id: 'llm/llama/gone', name: 'Gone', category: 'llm', provenance: 'catalog',
         primaryFormat: 'gguf', filesMissing: 'Its folder is not there.',
       }] }]}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()} onServeModel={vi.fn()} onConvertModel={vi.fn()}
@@ -142,7 +141,7 @@ describe('LocalModelsList', () => {
     }));
     render(<LocalModelsList
       modelGroups={groups}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()}
@@ -170,7 +169,7 @@ describe('LocalModelsList', () => {
       }));
       render(<LocalModelsList
         modelGroups={groups}
-        starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+        starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
         totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
         onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
         onOpenRelatedUrl={vi.fn()}
@@ -226,7 +225,7 @@ describe('LocalModelsList', () => {
     }));
     render(<LocalModelsList
       modelGroups={groups}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()}
@@ -255,7 +254,7 @@ describe('LocalModelsList', () => {
     };
     render(<LocalModelsList
       modelGroups={[{ category: 'llm', models: [model] }]}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()} onResumeDownload={vi.fn()}
@@ -286,7 +285,7 @@ describe('LocalModelsList', () => {
     };
     const renderPartial = (model: ModelInfo) => render(<LocalModelsList
       modelGroups={[{ category: 'llm', models: [model] }]}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()} onRecoverPartialDownload={vi.fn()} onDeleteModel={vi.fn()}
@@ -380,7 +379,7 @@ describe('LocalModelsList', () => {
     };
     render(<LocalModelsList
       modelGroups={[{ category: 'llm', models: [model] }]}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()} onResumeDownload={vi.fn()} onRecoverPartialDownload={vi.fn()}
@@ -399,7 +398,7 @@ describe('LocalModelsList', () => {
     const onServeModel = vi.fn();
     render(<LocalModelsList
       modelGroups={modelGroups}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
       onOpenRelatedUrl={vi.fn()} onServeModel={onServeModel}
@@ -420,7 +419,7 @@ describe('LocalModelsList', () => {
         id: 'cached', name: 'Test Model', category: 'llm', format: 'gguf',
         provenance: 'cached', relatedAvailable: true,
       }] }]}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="llama-cpp"
       totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
       onToggleStar={callback} onToggleLink={callback} onToggleRelated={callback}
       onOpenRelatedUrl={callback} onServeModel={callback} onDeleteModel={callback}
@@ -443,7 +442,7 @@ describe('LocalModelsList', () => {
         excludedModels={new Set()}
         onToggleStar={vi.fn()}
         onToggleLink={vi.fn()}
-        selectedAppId="ollama"
+        selectedAppId="llama-cpp"
         totalModels={1}
         hasFilters={false}
         relatedModelsById={{}}
@@ -604,6 +603,34 @@ describe('LocalModelsList', () => {
     expect(onServeModel).toHaveBeenCalledExactlyOnceWith(firstModel);
   });
 
+  it('keeps the stop control, and not the removal, while a model is being unloaded', () => {
+    render(
+      <LocalModelsList
+        modelGroups={modelGroups}
+        starredModels={new Set()}
+        excludedModels={new Set()}
+        onToggleStar={vi.fn()}
+        onToggleLink={vi.fn()}
+        selectedAppId="llama-cpp"
+        servedModels={[{
+          model_id: 'llm/llama/test-model', provider: 'llama_cpp', profile_id: 'default',
+          load_state: 'unloading', device_mode: 'cpu', keep_loaded: true,
+        }]}
+        totalModels={1}
+        hasFilters={false}
+        relatedModelsById={{}}
+        expandedRelated={new Set()}
+        onToggleRelated={vi.fn()}
+        onOpenRelatedUrl={vi.fn()}
+        onServeModel={vi.fn()}
+        onDeleteModel={vi.fn()}
+        renderStopControl={(_model, served) => <span>{served.load_state}</span>}
+      />
+    );
+    expect(screen.getByText('unloading')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^(Run|Try|Delete)/ })).not.toBeInTheDocument();
+  });
+
   it.each(['loaded-first', 'loading-first'] as const)(
     'keeps Loaded actionable and also shows Loading with concurrent instances (%s)',
     (order) => {
@@ -672,7 +699,7 @@ describe('LocalModelsList', () => {
         excludedModels={new Set()}
         onToggleStar={vi.fn()}
         onToggleLink={vi.fn()}
-        selectedAppId="ollama"
+        selectedAppId="llama-cpp"
         totalModels={1}
         hasFilters={false}
         relatedModelsById={{}}
@@ -694,7 +721,7 @@ describe('LocalModelsList', () => {
         excludedModels={new Set()}
         onToggleStar={vi.fn()}
         onToggleLink={vi.fn()}
-        selectedAppId="ollama"
+        selectedAppId="llama-cpp"
         totalModels={1}
         hasFilters={false}
         relatedModelsById={{}}
@@ -751,7 +778,7 @@ describe('LocalModelsList', () => {
         excludedModels={new Set()}
         onToggleStar={vi.fn()}
         onToggleLink={vi.fn()}
-        selectedAppId="ollama"
+        selectedAppId="llama-cpp"
         totalModels={1}
         hasFilters={false}
         relatedModelsById={relatedModelsById}
@@ -781,7 +808,7 @@ describe('LocalModelsList', () => {
         excludedModels={new Set()}
         onToggleStar={vi.fn()}
         onToggleLink={vi.fn()}
-        selectedAppId="ollama"
+        selectedAppId="llama-cpp"
         totalModels={0}
         hasFilters={false}
         relatedModelsById={{}}

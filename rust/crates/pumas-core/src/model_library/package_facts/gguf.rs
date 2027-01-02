@@ -182,7 +182,7 @@ pub(crate) fn gguf_package_has_ranking_head(primary: &Path) -> Option<bool> {
 }
 
 /// Every shard path of a split GGUF named `<stem>-NNNNN-of-MMMMM.gguf`.
-fn gguf_split_shards(primary: &Path) -> Option<Vec<std::path::PathBuf>> {
+pub(crate) fn gguf_split_shards(primary: &Path) -> Option<Vec<std::path::PathBuf>> {
     let name = primary.file_name()?.to_str()?;
     let stem = name.strip_suffix(".gguf")?;
     let (head, total) = stem.rsplit_once("-of-")?;
@@ -779,6 +779,10 @@ mod placement;
 #[cfg(test)]
 pub(crate) use placement::LayerBytes;
 pub(crate) use placement::{gguf_tensor_placement, GgufTensorPlacement};
+
+#[path = "gguf_layout.rs"]
+mod layout;
+pub(crate) use layout::{gguf_layout, GgufLayout};
 
 #[cfg(test)]
 mod tests {

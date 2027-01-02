@@ -15,14 +15,16 @@ use pumas_library::model_library::{
 };
 use pumas_library::models::{
     AssetValidationError, AssetValidationState, BackendHintFacts, BackendHintLabel, BaseResponse,
-    CleanBrokenLinksResponse, CompanionBackfillFile, CompanionBackfillModelReport,
-    CompanionBackfillOutcome, CompanionBackfillReason, CompanionBackfillReport,
-    CompanionMetadataChange, CompanionMetadataChangeKind, CompanionRevisionBinding,
-    CustomCodeFacts, DeleteModelResponse, DiffusersComponentFacts, DiffusersComponentRole,
-    DiffusersPackageEvidence, DownloadOption, FileGroup, GenerationDefaultFacts,
-    GgufPackageEvidence, HuggingFaceModel, ImageGenerationFamilyEvidence,
+    CardMediaFile, CardMediaReport, CardMediaSkip, CleanBrokenLinksResponse, CompanionBackfillFile,
+    CompanionBackfillModelReport, CompanionBackfillOutcome, CompanionBackfillReason,
+    CompanionBackfillReport, CompanionMetadataChange, CompanionMetadataChangeKind,
+    CompanionRevisionBinding, CustomCodeFacts, DeleteModelResponse, DiffusersComponentFacts,
+    DiffusersComponentRole, DiffusersPackageEvidence, DownloadOption, FileGroup,
+    GenerationDefaultFacts, GgufPackageEvidence, HuggingFaceModel, ImageGenerationFamilyEvidence,
     ImageGenerationFamilyEvidenceSource, ImageGenerationFamilyLabel, LinkExclusionsResponse,
-    ModelCodeFile, ModelDocument, ModelDocumentsResponse, ModelFactFamily, ModelHashes,
+    LinkLeftInPlace, ModelCardAsset, ModelCardAssetKind, ModelCardAssetMissing,
+    ModelCardAssetMissingCode, ModelCardAssetUse, ModelCodeFile, ModelDocument,
+    ModelDocumentFormat, ModelDocumentsResponse, ModelFactFamily, ModelHashes,
     ModelLibraryChangeKind, ModelLibraryRefreshScope, ModelLibraryUpdateEvent,
     ModelLibraryUpdateFeed, ModelMetadata, ModelPackageDiagnostic, ModelPackageFactsSummaryResult,
     ModelPackageFactsSummarySnapshot, ModelPackageFactsSummarySnapshotItem,
@@ -101,10 +103,20 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
             non_blank_identifier(&mut properties["path"]);
             properties["label"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
         }
-        "LibraryVolumeIdParams" => non_blank_identifier(&mut properties["volume_id"]),
+        "CheckLibraryVolumeParams" => non_blank_identifier(&mut properties["path"]),
+        "LibraryVolumeIdParams" | "ChooseLibraryVolumeRecordsParams" => {
+            non_blank_identifier(&mut properties["volume_id"])
+        }
+        "ForgetLibraryVolumeParams" => {
+            non_blank_identifier(&mut properties["volume_id"]);
+            non_blank_identifier(&mut properties["confirmation"]);
+        }
         "MoveModelToVolumeParams" => {
             non_blank_identifier(&mut properties["model_id"]);
             non_blank_identifier(&mut properties["volume_id"]);
+        }
+        "OpenFoundLibraryVolumeParams" | "DismissFoundLibraryVolumeParams" => {
+            non_blank_identifier(&mut properties["found_id"]);
         }
         "CancelModelMoveParams" => non_blank_identifier(&mut properties["model_id"]),
         "PruneModelMigrationReportsParams" => {
@@ -261,7 +273,44 @@ pub(super) fn fixtures(
                 source_url: Some(
                     "https://huggingface.co/example/model/resolve/abc/README.md".into(),
                 ),
-                content: "# Example λ\n".into(),
+                content: "---\nlicense: mit\n---\n# Example λ\n".into(),
+                format: ModelDocumentFormat::Markdown,
+                body: Some("# Example λ\n".into()),
+                front_matter: Some(serde_json::Map::from_iter([(
+                    "license".into(),
+                    serde_json::json!("mit"),
+                )])),
+                front_matter_error: None,
+                assets: vec![
+                    ModelCardAsset {
+                        id: "0123456789abcdef0123456789abcdef".into(),
+                        reference: "assets/logo.png".into(),
+                        used_as: ModelCardAssetUse::Image,
+                        kind: ModelCardAssetKind::Stored,
+                        path: Some("assets/logo.png".into()),
+                        url: Some(
+                            "https://huggingface.co/example/model/resolve/abc/assets/logo.png"
+                                .into(),
+                        ),
+                        size_bytes: Some(2048),
+                        media_type: Some("image/png".into()),
+                        missing: None,
+                    },
+                    ModelCardAsset {
+                        id: "fedcba9876543210fedcba9876543210".into(),
+                        reference: "https://example.com/demo.mp4".into(),
+                        used_as: ModelCardAssetUse::Video,
+                        kind: ModelCardAssetKind::Remote,
+                        path: None,
+                        url: Some("https://example.com/demo.mp4".into()),
+                        size_bytes: None,
+                        media_type: None,
+                        missing: Some(ModelCardAssetMissing {
+                            code: ModelCardAssetMissingCode::NotStored,
+                            message: "This file is not saved with the model".into(),
+                        }),
+                    },
+                ],
             }),
             licenses: vec![ModelDocument {
                 path: "LICENSE".into(),
@@ -269,6 +318,11 @@ pub(super) fn fixtures(
                 sha256: None,
                 source_url: None,
                 content: "Apache-2.0".into(),
+                format: ModelDocumentFormat::Text,
+                body: None,
+                front_matter: None,
+                front_matter_error: Some("not valid YAML".into()),
+                assets: Vec::new(),
             }],
             code_files: vec![ModelCodeFile {
                 path: "modeling_example.py".into(),
@@ -277,6 +331,7 @@ pub(super) fn fixtures(
             requires_custom_code: true,
             custom_code_sources: vec!["modeling_example.py".into()],
             backfill_available: true,
+            card_media_missing: true,
         })?,
     );
     put(
@@ -289,6 +344,7 @@ pub(super) fn fixtures(
             requires_custom_code: false,
             custom_code_sources: Vec::new(),
             backfill_available: false,
+            card_media_missing: false,
         })?,
     );
 
@@ -385,6 +441,24 @@ pub(super) fn fixtures(
                     after: Some(serde_json::json!({"spdx":"apache-2.0","list":[1,null]})),
                 }],
                 root_wait_ms: Some(15),
+                card_media: Some(CardMediaReport {
+                    files: vec![CardMediaFile {
+                        reference: "https://example.com/logo.png".into(),
+                        url: "https://example.com/logo.png".into(),
+                        size_bytes: None,
+                        media_type: "image/png".into(),
+                    }],
+                    total_bytes: 0,
+                    unknown_size_files: 1,
+                    stored_files: 2,
+                    skipped: vec![CardMediaSkip {
+                        reference: "http://localhost/x.png".into(),
+                        url: Some("http://localhost/x.png".into()),
+                        code: ModelCardAssetMissingCode::BlockedAddress,
+                        message: "The address is not on the public internet".into(),
+                    }],
+                    message: Some("Saving stopped".into()),
+                }),
             },
             CompanionBackfillModelReport {
                 model_id: "llm/example/offline".into(),
@@ -398,6 +472,7 @@ pub(super) fn fixtures(
                 moved_to: None,
                 metadata_changes: Vec::new(),
                 root_wait_ms: None,
+                card_media: None,
             },
         ],
     );
@@ -462,11 +537,15 @@ pub(super) fn fixtures(
         serde_json::to_value(CleanBrokenLinksResponse {
             success: true,
             cleaned: 2,
+            left: vec![LinkLeftInPlace {
+                path: "/fixture/apps/models/closed.gguf".into(),
+                reason: "Permission denied".into(),
+            }],
         })?,
     );
     put(
         "remove_orphaned_links",
-        serde_json::to_value(RemoveOrphanedLinksOutcome::new(2))?,
+        serde_json::to_value(RemoveOrphanedLinksOutcome::new(2, Vec::new()))?,
     );
     put(
         "set_model_link_exclusion",
@@ -572,11 +651,11 @@ fn request_probes(existing_file: &Path) -> Value {
         ),
         typed(
             "set_model_link_exclusion",
-            serde_json::json!({"model_id":"llm/example/model","app_id":"ollama","excluded":true}),
+            serde_json::json!({"model_id":"llm/example/model","app_id":"llama-cpp","excluded":true}),
         ),
         typed(
             "set_model_link_exclusion",
-            serde_json::json!({"model_id":"llm/example/model","app_id":"ollama"}),
+            serde_json::json!({"model_id":"llm/example/model","app_id":"llama-cpp"}),
         ),
         typed(
             "set_model_link_exclusion",
@@ -584,7 +663,7 @@ fn request_probes(existing_file: &Path) -> Value {
         ),
         typed(
             "get_link_exclusions",
-            serde_json::json!({"app_id":"ollama"}),
+            serde_json::json!({"app_id":"llama-cpp"}),
         ),
         typed(
             "get_link_exclusions",
@@ -687,6 +766,20 @@ fn request_probes(existing_file: &Path) -> Value {
             serde_json::json!({"volume_id":""}),
         ),
         typed(
+            "check_library_volume",
+            serde_json::json!({"path":"/media/second-drive"}),
+        ),
+        typed("check_library_volume", serde_json::json!({"path":" "})),
+        typed(
+            "forget_library_volume",
+            serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f"}),
+        ),
+        typed(
+            "forget_library_volume",
+            serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f","confirmation":"9f2b"}),
+        ),
+        typed("forget_library_volume", serde_json::json!({"volume_id":" "})),
+        typed(
             "move_model_to_volume",
             serde_json::json!({"model_id":"llm/example/model","volume_id":"primary"}),
         ),
@@ -703,6 +796,34 @@ fn request_probes(existing_file: &Path) -> Value {
             serde_json::json!({"model_id":"llm/example/model"}),
         ),
         typed("cancel_model_move", serde_json::json!({"model_id":" "})),
+        typed(
+            "choose_library_volume_records",
+            serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f","keep":"volume"}),
+        ),
+        typed(
+            "choose_library_volume_records",
+            serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f"}),
+        ),
+        typed(
+            "open_found_library_volume",
+            serde_json::json!({"found_id":"5f1d7c2e9b8a4d3c"}),
+        ),
+        typed(
+            "open_found_library_volume",
+            serde_json::json!({"found_id":" "}),
+        ),
+        typed(
+            "dismiss_found_library_volume",
+            serde_json::json!({"found_id":"5f1d7c2e9b8a4d3c"}),
+        ),
+        typed(
+            "dismiss_found_library_volume",
+            serde_json::json!({"found_id":"5f1d7c2e9b8a4d3c","dismissed":false}),
+        ),
+        typed(
+            "dismiss_found_library_volume",
+            serde_json::json!({"dismissed":true}),
+        ),
     ]);
     Value::Array(probes)
 }
@@ -749,6 +870,7 @@ fn hugging_face_model() -> HuggingFaceModel {
         serving_task: None,
         observed_at: Some("2026-12-01T00:00:00Z".into()),
         cached: false,
+        seen_with: None,
     }
 }
 

@@ -1,46 +1,18 @@
 //! Explicit offline browse/search of every Hugging Face record Pumas has kept:
-//! detail observations (anonymous and token-seen) and search-cache rows.
-use super::{budget, budget_slots, invalid, parse_body, Observation};
+//! detail observations (anonymous and token-seen) and the local catalog.
+use super::{admission, invalid, parse_body, Observation, Visibility};
 use crate::{
-    model_library::{types::HfSeenWith, CachedRepoDetails, HfSearchParams},
+    model_library::{
+        hf_cache::{LearnedFrom, RepoRow},
+        types::HfSeenWith,
+        HfSearchParams,
+    },
     models::HuggingFaceModel,
     Result,
 };
 use std::collections::BTreeMap;
 
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum Gated {
-    Flag(bool),
-    // The Hub reports gating mode as a string, e.g. "auto" or "manual".
-    Mode(String),
-}
-
-#[derive(serde::Deserialize)]
-struct Visibility {
-    private: Option<bool>,
-    gated: Option<Gated>,
-    disabled: Option<bool>,
-}
-
-impl Visibility {
-    /// What the record said about access when it was observed.
-    fn observed(&self) -> &'static str {
-        let gated = match &self.gated {
-            Some(Gated::Flag(flag)) => Some(*flag),
-            Some(Gated::Mode(mode)) => Some(!mode.is_empty() && mode != "false"),
-            None => None,
-        };
-        match (self.private, gated) {
-            (Some(true), _) => "private",
-            (_, Some(true)) => "gated",
-            (Some(false), Some(false)) => "public-ungated",
-            _ => "unknown",
-        }
-    }
-}
-
-/// Offline query terms shared by both stores.
+/// Offline query terms.
 struct Filter {
     tokens: Vec<String>,
     kind: Option<String>,
@@ -128,62 +100,54 @@ impl super::HuggingFaceClient {
         }
         let filter = Filter::new(params);
         let source_prefix = format!("{}/models/", self.api_base_url());
-        let root = self.cache_dir.clone();
-        let search_cache = self.search_cache.clone();
-        let guard = budget_slots().acquire(&root)?.lock_owned().await;
-        self.store_lifetime
-            .spawn_blocking(move || {
-                // Pick each repository's record first (anonymous detail, then
-                // token detail, then search row) and only then apply the
-                // listing rules, so a record that is left out never falls
-                // back to a lesser record of the same repository.
-                // Each record is projected while it is read, so only the
-                // listing entry (not the response body) is held per
-                // repository. A record's own error surfaces only if it is
-                // the one chosen.
-                type Projected = Result<Option<HuggingFaceModel>>;
-                let mut details: BTreeMap<String, (HfSeenWith, Projected)> = BTreeMap::new();
-                budget::visit_observations(&root, |observation| {
-                    let Some(repo) = observation.url.strip_prefix(&source_prefix) else {
-                        return Ok(());
-                    };
-                    if observation.body.is_none() || observation.validated_at.is_none() {
-                        return Ok(());
-                    }
-                    let seen_with = observation.seen_with();
-                    if details
-                        .get(repo)
-                        .is_none_or(|(kept, _)| *kept != HfSeenWith::Anonymous)
-                    {
-                        let projected = detail_model(repo, &observation, &filter);
-                        details.insert(repo.to_string(), (seen_with, projected));
-                    }
-                    Ok(())
-                })?;
-                // The directory admission covers only the detail files.
-                drop(guard);
-                let mut found: BTreeMap<String, HuggingFaceModel> = BTreeMap::new();
-                let mut chosen = std::collections::BTreeSet::new();
-                for (repo, (_, projected)) in details {
-                    if let Some(model) = projected? {
-                        found.insert(model.repo_id.clone(), model);
-                    }
-                    chosen.insert(repo);
+        self.with_store(move |store| {
+            // Pick each repository's record first (anonymous detail, then
+            // token detail, then its catalog row) and only then apply the
+            // listing rules, so a record that is left out never falls back to
+            // a lesser record of the same repository. Each record is projected
+            // while it is read, so only the listing entry (not the response
+            // body) is held per repository. A record's own error surfaces only
+            // if it is the one chosen.
+            type Projected = Result<Option<HuggingFaceModel>>;
+            let mut details: BTreeMap<String, (HfSeenWith, Projected)> = BTreeMap::new();
+            store.visit_details(|key, record| {
+                let Some(observation) = admission::decode(key, record) else {
+                    return;
+                };
+                let Some(repo) = observation.url.strip_prefix(&source_prefix) else {
+                    return;
+                };
+                if observation.body.is_none() || observation.validated_at.is_none() {
+                    return;
                 }
-                if let Some(cache) = search_cache {
-                    for row in cache.list_repo_summaries()? {
-                        if chosen.contains(&row.repo_id) || found.contains_key(&row.repo_id) {
-                            continue;
-                        }
-                        if let Some(model) = search_row_model(row, &source_prefix, &filter) {
-                            found.insert(model.repo_id.clone(), model);
-                        }
-                    }
+                if details
+                    .get(repo)
+                    .is_none_or(|(kept, _)| *kept != HfSeenWith::Anonymous)
+                {
+                    let projected = detail_model(repo, &observation, &filter);
+                    details.insert(repo.to_string(), (observation.seen_with(), projected));
                 }
-                Ok(found.into_values().skip(offset).take(limit).collect())
-            })
-            .await
-            .map_err(|_| invalid("HF detail discovery effect failed"))?
+            })?;
+            let mut found: BTreeMap<String, HuggingFaceModel> = BTreeMap::new();
+            let mut chosen = std::collections::BTreeSet::new();
+            for (repo, (_, projected)) in details {
+                if let Some(model) = projected? {
+                    found.insert(model.repo_id.clone(), model);
+                }
+                chosen.insert(repo);
+            }
+            for row in store.repo_rows()? {
+                if chosen.contains(&row.details.repo_id) {
+                    continue;
+                }
+                if let Some(model) = catalog_row_model(row, &source_prefix, &filter) {
+                    found.insert(model.repo_id.clone(), model);
+                }
+            }
+            Ok(found.into_values().skip(offset).take(limit).collect())
+        })
+        .await
+        .unwrap_or_else(|| Ok(Vec::new()))
     }
 }
 
@@ -238,18 +202,29 @@ fn detail_model(
     Ok(Some(model))
 }
 
-/// Project a search-cache row into the offline view. Search rows record no
-/// visibility or revision, so those are reported as unknown/absent.
-fn search_row_model(
-    row: CachedRepoDetails,
+/// Project a catalog row into the offline view. What a row does not record
+/// (its visibility or revision, on rows from earlier builds or known only by
+/// their files) is reported as unknown or absent.
+fn catalog_row_model(
+    row: RepoRow,
     source_prefix: &str,
     filter: &Filter,
 ) -> Option<HuggingFaceModel> {
-    super::validate_hf_repo_id(&row.repo_id).ok()?;
-    let observed_at = row.cached_at;
-    let seen_with = row.seen_with;
-    let mut model = HuggingFaceModel::from(row);
-    if !filter.matches(&model, "") {
+    super::validate_hf_repo_id(&row.details.repo_id).ok()?;
+    let observed_at = row.details.cached_at;
+    let seen_with = row.details.seen_with;
+    let source = match row.learned_from {
+        Some(LearnedFrom::Tree) => "hf-file-tree-cache",
+        _ => "hf-search-cache",
+    };
+    let visibility = row.visibility.clone().unwrap_or_else(|| "unknown".into());
+    if visibility == "disabled" {
+        return None;
+    }
+    let revision = row.revision.clone();
+    let tags = row.tags.join(" ");
+    let mut model = row.into_model();
+    if !filter.matches(&model, &tags) {
         return None;
     }
     model.download_options.clear();
@@ -260,15 +235,15 @@ fn search_row_model(
         .insert(
             "pumas_discovery".into(),
             serde_json::json!({
-                "source": "hf-search-cache",
+                "source": source,
                 "source_url": format!("{source_prefix}{}", model.repo_id),
                 "seen_with": seen_with_value(seen_with),
                 "observed_at": observed_at,
                 "freshness": FRESHNESS,
                 "fresh_until": null,
-                "revision_observed": null,
+                "revision_observed": revision,
                 "discovery_only": true,
-                "visibility_observed": "unknown",
+                "visibility_observed": visibility,
             }),
         );
     Some(model)

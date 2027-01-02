@@ -13,7 +13,7 @@ use crate::handlers::{
 };
 use crate::http_admission::{enforce_local_request, is_allowed_origin};
 #[cfg(feature = "inference-plugins")]
-use crate::provider_clients::{LlamaCppRouterClient, OllamaClientFactory, ProviderHttp};
+use crate::provider_clients::{LlamaCppRouterClient, ProviderHttp};
 use axum::{
     extract::DefaultBodyLimit,
     http::{header, Method},
@@ -49,6 +49,9 @@ use tracing::info;
 
 pub(crate) const MAX_IN_FLIGHT_RPC_REQUESTS: usize = 64;
 pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// Requests that each `/scheduler` route answers at once.
+#[cfg(feature = "inference-plugins")]
+const SCHEDULER_REQUESTS: usize = 4;
 #[cfg(feature = "inference-plugins")]
 const GATEWAY_PROXY_TIMEOUT: Duration = Duration::from_secs(120);
 #[cfg(feature = "inference-plugins")]
@@ -150,9 +153,6 @@ pub struct AppState {
     /// Shared llama.cpp router client for provider serving operations.
     #[cfg(feature = "inference-plugins")]
     pub llama_cpp_router_client: LlamaCppRouterClient,
-    /// Shared Ollama client factory for provider serving and app operations.
-    #[cfg(feature = "inference-plugins")]
-    pub ollama_client_factory: OllamaClientFactory,
     /// Shared ONNX Runtime session manager for in-process embedding serving.
     #[cfg(feature = "inference-plugins")]
     pub onnx_session_manager: OnnxSessionManager<OnnxEmbeddingBackendKind>,
@@ -173,6 +173,17 @@ pub struct AppState {
     /// The connector supervisor (ADR 0017), set once the state exists.
     #[cfg(feature = "inference-plugins")]
     pub(crate) connectors: crate::connector_supervisor::ConnectorSlot,
+    /// The cloud providers and their catalogs (ADR 0018), never in the library.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) remote_providers: pumas_library::remote_providers::RemoteProviders,
+    /// Network access to the model endpoint (ADR 0020), set once the state
+    /// exists.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) network: crate::network_listener::NetworkSlot,
+    /// Loads models that requests wait for, when the owner turned it on
+    /// (ADR 0021).
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) request_scheduler: crate::request_scheduler::RequestScheduler,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -180,6 +191,10 @@ pub struct ServerHandle {
     addr: SocketAddr,
     completion: Shared<BoxFuture<'static, Result<(), Arc<anyhow::Error>>>>,
     shutdown_signal: watch::Sender<bool>,
+    #[cfg(feature = "inference-plugins")]
+    network: crate::network_listener::NetworkSlot,
+    #[cfg(all(test, feature = "inference-plugins"))]
+    pub(crate) request_scheduler: Option<crate::request_scheduler::RequestScheduler>,
     #[cfg(test)]
     catalog_projection: Option<CatalogProjection>,
     #[cfg(test)]
@@ -206,6 +221,10 @@ impl ServerHandle {
             addr,
             completion,
             shutdown_signal,
+            #[cfg(feature = "inference-plugins")]
+            network: Default::default(),
+            #[cfg(all(test, feature = "inference-plugins"))]
+            request_scheduler: None,
             #[cfg(test)]
             catalog_projection: None,
             #[cfg(test)]
@@ -218,6 +237,22 @@ impl ServerHandle {
     /// Address the server actually bound to.
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Open network access to the model endpoint as `flags` say, or else as it
+    /// was saved. Only flags that cannot be met are an error.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) async fn start_network_access(
+        &self,
+        flags: crate::network_listener::NetworkFlags,
+    ) -> anyhow::Result<()> {
+        match self.network.get() {
+            Some(network) => network
+                .start(flags)
+                .await
+                .map_err(|reason| anyhow::anyhow!("network access: {reason}")),
+            None => Ok(()),
+        }
     }
 
     /// Stop serving and observe both owned drains. Cancelling a waiter does not
@@ -375,8 +410,6 @@ pub(crate) async fn start_server_with_startup(
     #[cfg(feature = "inference-plugins")]
     let gateway_base_url = RuntimeEndpointUrl::parse(format!("http://{actual_addr}/v1"))
         .map_err(|message| anyhow::anyhow!("invalid gateway base URL: {message}"))?;
-    #[cfg(feature = "inference-plugins")]
-    let ollama_client_factory = build_ollama_client_factory()?;
     // ONNX sessions live in per-profile ONNX hosts: this executable run with
     // `--onnx-host`. Register it so ONNX Runtime profiles can launch.
     #[cfg(feature = "inference-plugins")]
@@ -400,6 +433,12 @@ pub(crate) async fn start_server_with_startup(
     #[cfg(feature = "inference-plugins")]
     let provider_registry =
         pumas_library::plugins::ProviderProjection::from_registry(&plugin_registry).providers;
+    #[cfg(feature = "inference-plugins")]
+    let remote_providers = pumas_library::remote_providers::RemoteProviders::new(
+        &plugin_registry,
+        &api.launcher_data_dir(),
+        api.secret_store(),
+    );
     // Prepared registration is invisible; its custody receipt keeps the core
     // generation until this supervisor observes all HTTP-owned effects.
     let mut advertisement = api.prepare_http_service(
@@ -408,11 +447,17 @@ pub(crate) async fn start_server_with_startup(
     )?;
     let route_identity =
         crate::discovery::HttpRouteIdentity::try_from(advertisement.description())?;
+    #[cfg(feature = "inference-plugins")]
+    let request_scheduler = crate::request_scheduler::RequestScheduler::open(&api.metadata_dir());
     let (catalog_projection, catalog_worker) = CatalogProjection::start(MAX_IN_FLIGHT_RPC_REQUESTS);
     let shutdown_request = stop;
     let shutdown_signal = shutdown_request.signal.clone();
     #[cfg(feature = "s3")]
     let (s3_imports, s3_jobs) = crate::s3_imports::S3Imports::channel();
+    #[cfg(feature = "s3")]
+    if let Some(reason) = api.model_library().open_alone_reason() {
+        s3_imports.refuse(reason);
+    }
     let state = Arc::new(AppState {
         #[cfg(feature = "s3")]
         s3_imports,
@@ -441,8 +486,6 @@ pub(crate) async fn start_server_with_startup(
         #[cfg(feature = "inference-plugins")]
         llama_cpp_router_client: LlamaCppRouterClient::new(provider_http_client),
         #[cfg(feature = "inference-plugins")]
-        ollama_client_factory,
-        #[cfg(feature = "inference-plugins")]
         onnx_session_manager,
         #[cfg(feature = "inference-plugins")]
         runtime_probes: Default::default(),
@@ -450,7 +493,21 @@ pub(crate) async fn start_server_with_startup(
         owner_activity: Default::default(),
         #[cfg(feature = "inference-plugins")]
         connectors: Default::default(),
+        #[cfg(feature = "inference-plugins")]
+        remote_providers,
+        #[cfg(feature = "inference-plugins")]
+        network: Default::default(),
+        #[cfg(feature = "inference-plugins")]
+        request_scheduler,
     });
+    // Closed until `ServerHandle::start_network_access`.
+    #[cfg(feature = "inference-plugins")]
+    state
+        .network
+        .set(crate::network_listener::NetworkEndpoint::new(
+            &state,
+            http_policy,
+        )?);
 
     #[cfg(feature = "s3")]
     let s3_worker = crate::s3_imports::S3ImportWorker::start(state.clone(), s3_jobs);
@@ -473,6 +530,8 @@ pub(crate) async fn start_server_with_startup(
                 connectors_dir: state.api.launcher_data_dir().join("connectors"),
                 registry: state.plugin_registry.clone(),
                 secrets: state.api.secret_store(),
+                access: state.api.access_policy()?,
+                usage: state.api.usage_ledger()?,
                 tools: pumas_app_manager::source_build::HostTools::detect(),
                 // The cache every version manager's GitHub client shares.
                 github: pumas_library::network::GitHubClient::new(
@@ -483,9 +542,23 @@ pub(crate) async fn start_server_with_startup(
                     tracing::warn!("connector releases cannot be listed: {error}");
                 })
                 .ok(),
+                #[cfg(test)]
+                download_site: None,
             },
             std::sync::Arc::new(crate::connector_supervisor::AppConnectorHost::new(&state)),
         ));
+
+    // Reads the enabled cloud providers' catalogs when they are due. A
+    // provider that is off is never contacted.
+    #[cfg(feature = "inference-plugins")]
+    let remote_providers_worker = {
+        let providers = state.remote_providers.clone();
+        let shutdown = shutdown_request.clone();
+        tokio::spawn(async move { providers.run(shutdown.requested()).await })
+    };
+    // Loads the models requests wait for, one at a time.
+    #[cfg(feature = "inference-plugins")]
+    let request_scheduler_worker = tokio::spawn(crate::request_scheduler::drive(state.clone()));
 
     // Configure CORS for local development and packaged renderer diagnostics.
     let cors = CorsLayer::new()
@@ -495,13 +568,30 @@ pub(crate) async fn start_server_with_startup(
         .allow_methods([Method::GET, Method::POST])
         .allow_headers([
             header::CONTENT_TYPE,
+            // An endpoint key.
+            header::AUTHORIZATION,
             axum::http::HeaderName::from_static(
                 pumas_library::discovery::HTTP_INSTANCE_GENERATION_HEADER,
             ),
             axum::http::HeaderName::from_static(
                 pumas_library::discovery::HTTP_SERVICE_GENERATION_HEADER,
             ),
+            axum::http::HeaderName::from_static(pumas_library::usage::APP_HEADER),
+            axum::http::HeaderName::from_static(pumas_library::usage::GROUP_HEADER),
+            #[cfg(feature = "inference-plugins")]
+            axum::http::HeaderName::from_static(crate::request_scheduler::MAX_WAIT_HEADER),
+            #[cfg(feature = "inference-plugins")]
+            axum::http::HeaderName::from_static(crate::request_scheduler::LOAD_HEADER),
+            #[cfg(feature = "inference-plugins")]
+            axum::http::HeaderName::from_static(crate::request_scheduler::PRIORITY_HEADER),
         ]);
+    #[cfg(feature = "inference-plugins")]
+    let cors = cors.expose_headers([
+        header::RETRY_AFTER,
+        axum::http::HeaderName::from_static(crate::request_scheduler::WAITED_HEADER),
+        axum::http::HeaderName::from_static(crate::request_scheduler::LOADED_HEADER),
+        axum::http::HeaderName::from_static(crate::request_scheduler::PRIORITY_HEADER),
+    ]);
 
     // Build the router
     let app = Router::new()
@@ -530,6 +620,10 @@ pub(crate) async fn start_server_with_startup(
             "/events/status-telemetry-updates",
             get(handle_status_telemetry_update_events),
         )
+        .route(
+            crate::handlers::model_card_assets::MODEL_CARD_ASSETS_PATH,
+            get(crate::handlers::model_card_assets::handle_model_card_asset),
+        )
         .route("/rpc", post(handle_rpc_route));
 
     #[cfg(feature = "inference-plugins")]
@@ -545,6 +639,10 @@ pub(crate) async fn start_server_with_startup(
         .route(
             "/events/connector-updates",
             get(crate::handlers::connectors::handle_connector_update_events),
+        )
+        .route(
+            "/events/remote-provider-updates",
+            get(crate::handlers::remote_providers::handle_remote_provider_update_events),
         );
 
     // The desktop's routes keep their own per-route in-flight bound; the
@@ -552,6 +650,8 @@ pub(crate) async fn start_server_with_startup(
     // inference and one for artifact transfers, so no one kind of in-flight
     // work can take another's share of the listener.
     let app = app.layer(ConcurrencyLimitLayer::new(MAX_IN_FLIGHT_RPC_REQUESTS));
+    #[cfg(feature = "inference-plugins")]
+    let app = app.route_layer(middleware::from_fn(crate::access::refuse_endpoint_keys));
 
     #[cfg(feature = "inference-plugins")]
     let inference = Router::new()
@@ -569,11 +669,19 @@ pub(crate) async fn start_server_with_startup(
             post(handle_audio_transcriptions),
         )
         .route("/v1/audio/speech", post(handle_audio_speech))
-        // Every `/v1` generation is the owner's; connector listeners pause
-        // while one is in flight. Their own calls never pass this layer.
+        // A `/v1` generation without a key is the owner's; connector listeners
+        // pause while one is in flight. Their own calls never pass this layer.
         .route_layer(middleware::from_fn_with_state(
             state.owner_activity.clone(),
             crate::connector_listener::track_owner_generation,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::request_record::record_request,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
         ));
     #[cfg(feature = "inference-plugins")]
     let artifacts = Router::new()
@@ -582,11 +690,46 @@ pub(crate) async fn start_server_with_startup(
             "/v1/artifacts/{id}",
             get(crate::handlers::handle_get_artifact)
                 .delete(crate::handlers::handle_delete_artifact),
-        );
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ));
     #[cfg(feature = "inference-plugins")]
     let gateway = crate::gateway_admission::admitted(inference, artifacts);
     #[cfg(feature = "inference-plugins")]
     let app = app.merge(gateway);
+    // Outside the gateway's admission, so the queue can be read, and a wait
+    // ended, while the gateway is full.
+    #[cfg(feature = "inference-plugins")]
+    let app = app.merge(
+        Router::new()
+            .route(
+                "/scheduler/status",
+                get(crate::request_scheduler::handle_status),
+            )
+            .route(
+                "/scheduler/requests/{id}",
+                axum::routing::delete(crate::request_scheduler::handle_cancel),
+            )
+            .route(
+                "/scheduler/preview",
+                post(crate::request_scheduler::handle_preview),
+            )
+            .route(
+                "/scheduler/leases",
+                post(crate::request_scheduler::handle_lease),
+            )
+            .route(
+                "/scheduler/leases/{id}",
+                axum::routing::delete(crate::request_scheduler::handle_release),
+            )
+            .layer(ConcurrencyLimitLayer::new(SCHEDULER_REQUESTS))
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                crate::access::authenticate,
+            )),
+    );
 
     // After every route: unknown paths and methods are refused with a reason.
     let app = app
@@ -613,6 +756,8 @@ pub(crate) async fn start_server_with_startup(
     // Spawn the server in the background and retain ownership of the task.
     #[cfg(test)]
     let catalog_for_test = state.catalog_projection.clone();
+    #[cfg(all(test, feature = "inference-plugins"))]
+    let scheduler_for_test = state.request_scheduler.clone();
     #[cfg(test)]
     let catalog_drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(test)]
@@ -621,6 +766,8 @@ pub(crate) async fn start_server_with_startup(
     let downloads_drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(test)]
     let downloads_drain_observed = downloads_drained.clone();
+    #[cfg(feature = "inference-plugins")]
+    let network = state.network.clone();
     let (startup_tx, startup_rx) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(async move {
         let mut serving = Box::pin(crate::http_transport::serve(
@@ -681,9 +828,18 @@ pub(crate) async fn start_server_with_startup(
         let installation_cleanup = async {
             #[cfg(feature = "inference-plugins")]
             {
+                if let Some(network) = state.network.get() {
+                    network.shutdown().await;
+                }
                 // Quitting drains shared calls before connectors stop.
                 if let Some(connectors) = state.connectors.get() {
                     connectors.shutdown().await;
+                }
+                if let Err(error) = request_scheduler_worker.await {
+                    tracing::warn!(%error, "the request scheduler did not stop cleanly");
+                }
+                if let Err(error) = remote_providers_worker.await {
+                    tracing::warn!(%error, "the cloud provider worker did not stop cleanly");
                 }
                 let managers = state.version_managers.read().await;
                 let mut errors = Vec::new();
@@ -757,6 +913,11 @@ pub(crate) async fn start_server_with_startup(
             ),
             installation_cleanup,
         );
+        // The last requests have ended; their records are written before the
+        // process does.
+        if let Ok(ledger) = state.api.usage_ledger() {
+            ledger.flush().await;
+        }
         // Consumer owners must finish draining before the shared supervisor
         // closes admission. Always observe its settlement, including failures.
         let acquisition_cleanup = state.api.shutdown_acquisition().await;
@@ -825,10 +986,20 @@ pub(crate) async fn start_server_with_startup(
     });
 
     let handle = ServerHandle::new(actual_addr, task, shutdown_signal);
+    #[cfg(feature = "inference-plugins")]
+    let handle = {
+        let mut handle = handle;
+        handle.network = network;
+        handle
+    };
     #[cfg(test)]
     let handle = {
         let mut handle = handle;
         handle.catalog_projection = Some(catalog_for_test);
+        #[cfg(feature = "inference-plugins")]
+        {
+            handle.request_scheduler = Some(scheduler_for_test);
+        }
         handle.catalog_drained = Some(catalog_drained);
         handle.downloads_drained = Some(downloads_drained);
         handle
@@ -876,15 +1047,8 @@ fn build_provider_http_client() -> anyhow::Result<ProviderHttp> {
     })?)
 }
 
-#[cfg(feature = "inference-plugins")]
-fn build_ollama_client_factory() -> anyhow::Result<OllamaClientFactory> {
-    let http_clients = pumas_app_manager::OllamaHttpClients::new()
-        .map_err(|err| anyhow::anyhow!("failed to build Ollama HTTP clients: {err}"))?;
-    Ok(OllamaClientFactory::new(http_clients))
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[tokio::test]
     async fn shutdown_request_is_idempotent_and_visible_to_late_subscribers() {
         let request = super::ShutdownRequest::default();
@@ -1167,7 +1331,7 @@ mod tests {
         })
     }
 
-    pub(super) async fn start_test_server(
+    pub(crate) async fn start_test_server(
         api: PumasApi,
         launcher_root: &std::path::Path,
     ) -> anyhow::Result<ServerHandle> {
@@ -1176,8 +1340,8 @@ mod tests {
         #[cfg(feature = "inference-plugins")]
         let mut version_managers = HashMap::new();
         #[cfg(feature = "inference-plugins")]
-        if let Ok(vm) = VersionManager::new(&launcher_root, AppId::Ollama).await {
-            version_managers.insert("ollama".to_string(), vm);
+        if let Ok(vm) = VersionManager::new(&launcher_root, AppId::LlamaCpp).await {
+            version_managers.insert("llama-cpp".to_string(), vm);
         }
 
         #[cfg(feature = "inference-plugins")]

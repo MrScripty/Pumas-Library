@@ -75,6 +75,8 @@ export interface UnserveModelRequest {
   provider?: RuntimeProviderId | null;
   profile_id?: string | null;
   model_alias?: string | null;
+  /** End the responses that run on the model instead of waiting for them. */
+  force?: boolean;
 }
 
 export type ModelServeValidationResponse = DesktopModelServeValidationResponse;
@@ -128,6 +130,42 @@ export interface ServingStatusSnapshot {
   served_models: ServedModelStatus[];
   last_errors: ModelServeError[];
   router_profiles?: RouterProfileSyncStatus[];
+  /** The starts Pumas is busy with now. */
+  loads?: LoadInProgress[];
+  /** The unloads Pumas is busy with now. */
+  unloads?: UnloadInProgress[];
+  /** Loaded models that the owner wanted to unload, and that stayed. */
+  failed_unloads?: FailedUnload[];
+}
+
+/** A model start that is under way. It can take as long as its engine says that it goes on. */
+export interface LoadInProgress {
+  model_id: string;
+  profile_id: string;
+  started_at: string;
+  /** `unserve_model` ends it. */
+  can_be_stopped: boolean;
+}
+
+/** The owner's last unload of a model that is still loaded. */
+export interface FailedUnload {
+  model_id: string;
+  profile_id: string;
+  failed_at: string;
+  reason: string;
+  /** A forced unload ends the engine, and these models with it. */
+  force_also_stops?: string[];
+}
+
+/** An unload that waits for the responses that run on the model. */
+export interface UnloadInProgress {
+  model_id: string;
+  profile_id: string;
+  started_at: string;
+  waits_for: number;
+  /** The other models in the same engine process, which a forced unload can end too. */
+  also_stops?: string[];
+  forced: boolean;
 }
 
 /** How many requests one served model's runtime takes at once, and from where that is known. */
@@ -166,5 +204,7 @@ export interface ServeModelResponse extends BaseResponse {
 
 export interface UnserveModelResponse extends BaseResponse {
   unloaded: boolean;
+  /** The engine kept the model; with `force` it ends, and these models with it. */
+  force_also_stops?: string[];
   snapshot?: ServingStatusSnapshot | null;
 }

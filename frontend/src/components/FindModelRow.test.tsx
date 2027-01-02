@@ -20,7 +20,7 @@ function createModel(overrides: Partial<RemoteModelInfo> = {}): RemoteModelInfo 
     releaseDate: '2026-01-01T00:00:00Z',
     downloads: 1234,
     totalSizeBytes: null,
-    compatibleEngines: ['llama.cpp', 'ollama'],
+    compatibleEngines: ['llama.cpp', 'strata'],
     servingTask: {
       state: 'known',
       tasks: ['chat', 'completion'],
@@ -29,7 +29,7 @@ function createModel(overrides: Partial<RemoteModelInfo> = {}): RemoteModelInfo 
       reason: 'llm models (text-generation) need an engine that serves chat or completion',
     },
     runtimeProviders: [
-      { provider: 'ollama', display_name: 'Ollama', runnable: true, refusal: null },
+      { provider: 'strata', display_name: 'Strata', runnable: true, refusal: null },
       { provider: 'llama_cpp', display_name: 'llama.cpp', runnable: true, refusal: null },
       {
         provider: 'trellis_cpp',
@@ -132,13 +132,13 @@ describe('FindModelRow', () => {
   it('names the engines the backend says run the result, not the deprecated format table', () => {
     render(<Row props={callbacks()} engineInfo={(provider) => ({ name: provider, iconSrc: `/${provider}.svg` })} />);
     const row = screen.getByRole('listitem');
-    expect(within(row).getByText('Runs on Ollama, llama.cpp')).toBeInTheDocument();
+    expect(within(row).getByText('Runs on Strata, llama.cpp')).toBeInTheDocument();
     expect(within(row).getByText('llama.cpp').closest('.engines-meta')).toHaveAttribute(
       'title',
       'llm models (text-generation) need an engine that serves chat or completion',
     );
     expect(within(row).queryByText('trellis.cpp')).not.toBeInTheDocument();
-    expect(within(row).queryByText('llama.cpp, ollama')).not.toBeInTheDocument();
+    expect(within(row).queryByText('llama.cpp, strata')).not.toBeInTheDocument();
   });
 
   it('labels engines matched on format only when the backend could not read the task', () => {
@@ -152,7 +152,7 @@ describe('FindModelRow', () => {
         })}
       />,
     );
-    expect(screen.getByText('Loads its format, task unknown: Ollama, llama.cpp')).toBeInTheDocument();
+    expect(screen.getByText('Loads its format, task unknown: Strata, llama.cpp')).toBeInTheDocument();
     expect(screen.getByText('Loads its format:').closest('.engines-meta')).toHaveAttribute('title', reason);
     expect(screen.queryByText(/^Runs on/)).not.toBeInTheDocument();
   });
@@ -326,6 +326,18 @@ describe('FindModelRow', () => {
     expect(props.onResumeDownload).toHaveBeenCalledTimes(2);
   });
 
+  it('says why a download waits for its drive', () => {
+    render(
+      <Row
+        props={callbacks()}
+        downloadStatus={status({ status: 'paused', waitingForVolume: 'Second drive is not connected' })}
+      />,
+    );
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Waiting for its drive: Second drive is not connected',
+    );
+  });
+
   it('names the artifacts downloading, the retry and the backend refusal with its way out', () => {
     const props = callbacks();
     render(
@@ -381,6 +393,18 @@ describe('FindModelRow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pause existing download' }));
     expect(props.onPauseDownload).toHaveBeenCalledWith('org/test-model');
     expect(screen.getByRole('button', { name: 'Hold to cancel the existing download' })).toBeInTheDocument();
+  });
+
+  it('marks a result Pumas saved earlier with when it was last seen, and only that one', () => {
+    const observed = { observedAt: '2026-11-01T12:00:00Z' };
+    const { rerender } = render(<Row props={callbacks()} model={createModel({ ...observed, cached: true })} />);
+    expect(screen.getByText(/^Saved, last seen/).querySelector('time')).toHaveAttribute('datetime', observed.observedAt);
+    expect(screen.queryByText('Seen with your Hugging Face token')).not.toBeInTheDocument();
+    rerender(<Row props={callbacks()} model={createModel({ ...observed, cached: true, seenWith: 'token' })} />);
+    expect(screen.getByText('Seen with your Hugging Face token')).toBeInTheDocument();
+    rerender(<Row props={callbacks()} model={createModel({ ...observed, cached: false, seenWith: 'token' })} />);
+    expect(screen.queryByText('Seen with your Hugging Face token')).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Saved, last seen/)).not.toBeInTheDocument();
   });
 
   it('reaches every control by keyboard, the reveal-on-hover one included', () => {

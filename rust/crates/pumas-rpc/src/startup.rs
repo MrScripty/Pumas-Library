@@ -84,6 +84,23 @@ fn with_plugin_providers(
     builder
 }
 
+/// Where to look for library drives: this computer's own drives, or only the
+/// folders listed in `PUMAS_VOLUME_ROOTS` (separated as in `PATH`), each
+/// standing for a drive. Empty, no drive is looked at or marked.
+fn volume_search_source() -> pumas_library::model_library::MountSource {
+    use pumas_library::model_library::MountSource;
+    match std::env::var_os("PUMAS_VOLUME_ROOTS") {
+        Some(roots) => MountSource::Folders(
+            std::env::split_paths(&roots)
+                .filter(|root| !root.as_os_str().is_empty())
+                .collect(),
+        ),
+        // Unit tests start servers in this process, on scratch libraries.
+        None if cfg!(test) => MountSource::Folders(Vec::new()),
+        None => MountSource::System,
+    }
+}
+
 async fn start_authority(
     authority: pumas_library::discovery::LocalStartAuthority,
 ) -> pumas_library::Result<pumas_library::discovery::LocalAccess> {
@@ -115,6 +132,11 @@ pub(crate) async fn start(
         let registry = pumas_library::registry::LibraryRegistry::open()?;
         match prepare_local_access(registry, &root, &CompatibilityRequirements::default()).await? {
             PreparedLocalAccess::Borrowed(_) => {
+                #[cfg(feature = "inference-plugins")]
+                anyhow::ensure!(
+                    !args.network.asked(),
+                    "network access: a Pumas that is already running has this library; turn network access on there"
+                );
                 return Ok(Started::Borrowed(Box::new(
                     discovery::describe_local_http(&root).await?,
                 )));
@@ -134,12 +156,17 @@ pub(crate) async fn start(
             }
         }
     } else {
-        let api = with_plugin_providers(PumasApi::builder(&root).auto_create_dirs(true))
-            .build()
-            .await?;
+        let mut builder = PumasApi::builder(&root).auto_create_dirs(true);
+        if let Some(volume) = &args.library_volume {
+            builder = builder.with_library_volume(volume);
+        }
+        let api = with_plugin_providers(builder).build().await?;
         root = api.instance_description()?.library_root;
         api
     };
+    if let Err(error) = api.start_library_volume_search(volume_search_source()) {
+        tracing::warn!(%error, "Library drives are not searched for");
+    }
     // PumasApi is owning and its Drop initiates shutdown. Only Arc shares are
     // passive; the actual server state retains the one API through its drain.
     let api = Arc::new(api);
@@ -228,7 +255,18 @@ pub(crate) async fn start(
         .await
     };
     match result {
-        Ok(server) => Ok(Started::Owned { server, root }),
+        Ok(server) => {
+            #[cfg(feature = "inference-plugins")]
+            if let Err(error) = server.start_network_access(args.network).await {
+                // It was asked for in so many words, so running without it
+                // would be the wrong surprise.
+                return Err(match server.shutdown().await {
+                    Ok(()) => error,
+                    Err(stopping) => anyhow::anyhow!("{error:#}; {stopping:#}"),
+                });
+            }
+            Ok(Started::Owned { server, root })
+        }
         Err(error) => Err(failed_initialization(
             &api,
             #[cfg(feature = "inference-plugins")]
@@ -334,6 +372,46 @@ mod tests {
             reply.json::<serde_json::Value>().await.unwrap()["result"]["models"],
             serde_json::json!({})
         );
+        // A second start borrows this owner. It cannot open what flags ask
+        // for, so it says so.
+        #[cfg(feature = "inference-plugins")]
+        for (flags, refused) in [
+            (&[][..], false),
+            (
+                &["--network-address", "127.0.0.1", "--network-port", "9400"][..],
+                true,
+            ),
+        ] {
+            let args = Args::try_parse_from(
+                [
+                    &[
+                        "pumas-rpc",
+                        "--attach-or-start-local-http",
+                        "--launcher-root",
+                        root.to_str().unwrap(),
+                    ],
+                    flags,
+                ]
+                .concat(),
+            )
+            .unwrap();
+            let second = start(
+                args,
+                root.clone(),
+                server::LoopbackHost::parse("127.0.0.1").unwrap(),
+                HttpShutdownPolicy::default(),
+                server::ShutdownRequest::default(),
+            )
+            .await;
+            match second {
+                Ok(Started::Borrowed(_)) => assert!(!refused),
+                Err(error) => {
+                    assert!(refused, "{error:#}");
+                    assert!(error.to_string().contains("already running"), "{error:#}");
+                }
+                Ok(_) => panic!("expected to borrow"),
+            }
+        }
         server.shutdown().await.unwrap();
         server.shutdown().await.unwrap();
         assert!(discovery::describe_local_http(&root).await.is_err());

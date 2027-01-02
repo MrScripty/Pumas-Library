@@ -449,8 +449,11 @@ above; those remain unchanged.
   use the maintained `aws-config` providers over Pumas' own reqwest transport
   (no proxy, no redirects, bounded bodies; the `aws-config` default HTTPS
   client is excluded), are resolved once before any object request, and are
-  refreshed by the SDK's lazy identity cache for the reader's lifetime. A mode
-  that yields no credentials fails with `CredentialsUnavailable`. Pumas never
+  refreshed by the SDK's default identity cache for the reader's lifetime. When
+  a refresh of instance-role credentials fails, the last ones stay in use. A
+  mode that yields no credentials fails with `CredentialsUnavailable`. In
+  `DefaultChain`, an `AWS_PROFILE` that names no existing profile is skipped and
+  the later sources are tried; `Profile(name)` never falls back. Pumas never
   writes credentials; a saved source refers to a profile, not a secret.
   Signed plaintext is admitted only to a literal loopback origin (`127.0.0.0/8`,
   `::1`, `localhost`) with `allow_http`; remote plaintext signing stays refused.

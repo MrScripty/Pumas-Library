@@ -661,7 +661,7 @@ fn record_failure(inner: &Arc<Mutex<OwnerState>>, failures: Failures, message: S
     }
 }
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+pub(crate) fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
     payload
         .downcast_ref::<&str>()
         .map(|value| (*value).to_string())

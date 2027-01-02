@@ -1,0 +1,61 @@
+{
+  "id": "community-tokens-linux-x86_64-download",
+  "description": "The Community Tokens connector's linux-x86_64-download variant (ADR 0017, issue 501): the ready-made ct-agent from communitytokens.org/dl, installed by Pumas's own direct download with neither git nor Go on PATH, run against a local gateway. macOS and Windows downloads were not run.",
+  "plugin": "community-tokens",
+  "variant": "linux-x86_64-download",
+  "source": {
+    "kind": "direct_download",
+    "url": "https://communitytokens.org/dl/ct-agent-linux-amd64",
+    "version": "ct-agent 0.1.30 (b786887)",
+    "commit": "b7868876b0d6efde3199539153fd3247c565c183",
+    "notes": "The commit is the one the version names; the program was not built from it here to compare."
+  },
+  "tested": {
+    "dates": [
+      "2026-12-28"
+    ],
+    "procedure": "scripts/acceptance/community_tokens_connector_acceptance.py --ready-made, twice, on Ubuntu 24.04 with a scratch HOME, launcher root, D-Bus session and gnome-keyring. The gateway was built from the version's commit and ran on loopback; the engine was a stub (a GGUF header only). The program was never enrolled with or run against the real network. The second run started from the installed pumas-rpc 0.9.1, which built upstream main at 218122b88820ed2431500a5536dacf01536f99fa with go1.27.5 and enrolled; this Pumas took both over.",
+    "result": "First run: installed in 2.4 s with LICENSE and THIRD_PARTY_NOTICES beside it, enrolled in 2.24 s with the box token in the scratch keychain, online in 0.21 s with the secrets on descriptors 3 and 4 only, a chat and a streamed call answered, sharing off during a stream let it finish and stopped as drained, sharing came back after a Pumas restart, an abort ended the process in 0.23 s, and no token was in any file. Second run: the 0.9.1 build ran under this Pumas; the site's program was offered, replaced it in 2.8 s, was gone back from in 0.6 s and returned to in 0.8 s, and answered a chat call after each change on the same enrolment."
+  },
+  "flagsChecked": {
+    "against": "the downloaded ct-agent's enroll, configure and run -h",
+    "enroll": [
+      "--allow-endpoints",
+      "--config",
+      "--engine",
+      "--engine-key-fd",
+      "--json",
+      "--model",
+      "--no-save-token",
+      "--server"
+    ],
+    "configure": [
+      "--allow-endpoints",
+      "--config",
+      "--engine",
+      "--engine-key-fd",
+      "--json",
+      "--model"
+    ],
+    "run": [
+      "--allow-endpoints",
+      "--allow-tools",
+      "--config",
+      "--engine-key-fd",
+      "--events",
+      "--slots",
+      "--token-fd",
+      "--vouched-only"
+    ],
+    "signals": {
+      "SIGTERM": "drain"
+    }
+  },
+  "receipt": {
+    "source": "download",
+    "url": "https://communitytokens.org/dl/ct-agent-linux-amd64",
+    "version": "ct-agent 0.1.30 (b786887)",
+    "sha256": "77e35b11aa1864fd340082c23c1ca507be731cece80b0b669c886eb0e86d1c00",
+    "built_at": "2026-12-29T06:42:12.391417531+00:00"
+  }
+}

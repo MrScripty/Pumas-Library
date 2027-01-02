@@ -1,19 +1,18 @@
-import type { BaseResponse } from './api-common';
 import type {
   DeleteGeneratedArtifactReply,
   GeneratedArtifactsReply,
+  LocalOllamaRemovalOutcome,
+  LocalOllamaVersionsRemovedOutcome,
   ModelCapabilitiesReply,
   ModelOperationReply,
   RuntimeProfileStopOutcome,
+  SuccessOutcome,
 } from '@pumas/desktop-contract';
 import type { TorchRuntimeOptions, TorchRuntimePreviewOutcome, TorchRuntimePreviewRequest, TorchRuntimeProbeReport, TorchStartupTrialOutcome } from './torch-install';
 import type {
   LaunchResponse,
   RuntimeLaunchResponse,
   RuntimeStopResponse,
-  OllamaCreateModelResponse,
-  OllamaListModelsResponse,
-  OllamaListRunningResponse,
 } from './api-processes';
 import type {
   DiskSpaceResponse,
@@ -26,6 +25,11 @@ import type {
   RuntimeProviderId,
   RuntimeProfilesSnapshotResponse,
   RuntimeProvidersResponse,
+  ClearModelComponentsResponse,
+  ModelComponents,
+  ModelComponentsResponse,
+  ModelPartsQuestion,
+  ModelPartsResponse,
   ModelRunOptionsDraft,
   ModelRunOptionsResponse,
 } from './api-runtime-profiles';
@@ -108,11 +112,20 @@ export interface DesktopBridgeRuntimeAPI {
   // ========================================
   // Process Management
   // ========================================
-  launch_ollama(): Promise<RuntimeLaunchResponse>;
-  stop_ollama(): Promise<RuntimeStopResponse>;
+  // The local Ollama Pumas ran until v0.9.0: what an upgraded install still has.
+  get_local_ollama_removal(): Promise<LocalOllamaRemovalOutcome>;
+  /** Moves the model to the llama.cpp preset proposed for it. */
+  accept_local_ollama_proposal(modelId: string): Promise<RuntimeProfileMutationResponse>;
+  acknowledge_local_ollama_removal(): Promise<SuccessOutcome>;
+  /** Deletes the Ollama versions Pumas installed. Ask the person first. */
+  remove_local_ollama_versions(): Promise<LocalOllamaVersionsRemovedOutcome>;
 
   // Local Runtime Profiles
   get_runtime_providers(): Promise<RuntimeProvidersResponse>;
+  /** The files a model's runtimes load it from. */
+  get_model_parts(modelId: string, question?: ModelPartsQuestion): Promise<ModelPartsResponse>;
+  set_model_components(modelId: string, components: ModelComponents): Promise<ModelComponentsResponse>;
+  clear_model_components(modelId: string): Promise<ClearModelComponentsResponse>;
   /** With a draft, the draft's provider also answers for its context and parallel requests. */
   get_model_run_options(modelId: string, draft?: ModelRunOptionsDraft): Promise<ModelRunOptionsResponse>;
 
@@ -147,29 +160,6 @@ export interface DesktopBridgeRuntimeAPI {
   ): Promise<ModelServeValidationResponse>;
   serve_model(request: ServeModelRequest): Promise<ServeModelResponse>;
   unserve_model(request: UnserveModelRequest): Promise<UnserveModelResponse>;
-
-  // Ollama Model Management
-  ollama_list_models(connectionUrl?: string): Promise<OllamaListModelsResponse>;
-  ollama_create_model(
-    modelId: string,
-    modelName?: string,
-    connectionUrl?: string
-  ): Promise<OllamaCreateModelResponse>;
-  ollama_delete_model(
-    modelName: string,
-    connectionUrl?: string
-  ): Promise<BaseResponse>;
-  ollama_load_model(
-    modelName: string,
-    connectionUrl?: string
-  ): Promise<BaseResponse>;
-  ollama_unload_model(
-    modelName: string,
-    connectionUrl?: string
-  ): Promise<BaseResponse>;
-  ollama_list_running(
-    connectionUrl?: string
-  ): Promise<OllamaListRunningResponse>;
 
   // Torch Inference Server
   launch_torch(): Promise<RuntimeLaunchResponse>;

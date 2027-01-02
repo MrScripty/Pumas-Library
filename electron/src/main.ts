@@ -22,7 +22,14 @@ import {
 } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
-import { readLibraryDisplayScope } from './library-display-scope';
+import { readDisplayScopeOf, readLibraryDisplayScope } from './library-display-scope';
+import {
+  argumentsForLibraryVolume,
+  libraryOfVolume,
+  libraryVolumeFolder,
+  requestedLibraryVolume,
+  startWithLibraryVolume,
+} from './library-volume';
 import { chooseModelImportPaths } from './model-import-picker';
 import {
   persistLauncherRootOverride,
@@ -39,7 +46,7 @@ import {
   validateExternalUrl,
 } from './ipc-validation';
 import { isIgnoredPackagedOverride, resolveBackendBinaryPath } from './backend-path';
-import { BACKEND_READINESS_TIMEOUT_MS, PythonBridge } from './python-bridge';
+import { PythonBridge, startupLimitMs } from './python-bridge';
 import { LibraryUpgradeCoordinator, runLibraryMetadataUpgrade } from './library-upgrade';
 import { StaleInstanceReleaseCoordinator, runStaleInstanceRelease } from './stale-instance-release';
 import { isS3ImportMethod, receiveS3ImportRpc } from './s3-import-rpc';
@@ -51,6 +58,7 @@ import {
   saveArtifact,
   suggestedArtifactName,
 } from './generated-artifacts';
+import { CARD_ASSET_SCHEME, createCardAssetHandler } from './card-assets';
 import {
   LauncherRootRecoveryRequiredError,
   BackendInitializationRecoveryRequiredError,
@@ -99,7 +107,7 @@ const DEV_SERVER_URL = 'http://127.0.0.1:3000';
 // typed startup failure, not as a reasonless bridge-unavailable screen.
 const PRESENTATION_COMMIT_GRACE_MS = 15_000;
 const WINDOW_PRESENTATION_DEADLINE_MS =
-  BACKEND_READINESS_TIMEOUT_MS + PRESENTATION_COMMIT_GRACE_MS;
+  startupLimitMs(requestedLibraryVolume(process.argv)) + PRESENTATION_COMMIT_GRACE_MS;
 const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;
 
 // Python sidecar bridge
@@ -108,11 +116,12 @@ let mainWindow: BrowserWindow | null = null;
 let windowPresentationOwner: WindowPresentationOwner | null = null;
 let backendInitializationPromise: Promise<void> | null = null;
 let launcherRootStartupState: LauncherRootStartupState = { status: 'initializing' };
-let libraryStartupSession: {
+interface LibraryStartupSession {
   resolution: Extract<ReturnType<typeof resolveLauncherRoot>, { status: 'resolved' }>;
   bridge: PythonBridge;
   rustBinaryPath: string;
-} | null = null;
+}
+let libraryStartupSession: LibraryStartupSession | null = null;
 const libraryUpgrade = new LibraryUpgradeCoordinator({
   getTarget: () => {
     if (backendInitializationPromise || !libraryStartupSession ||
@@ -130,19 +139,33 @@ const libraryUpgrade = new LibraryUpgradeCoordinator({
   reportFailure: (stage, error) => logBackendInitializationFailure(`Library metadata upgrade ${stage} failed`, error),
 });
 
+/** Start the backend, and say what is open then. */
+async function startLibrary(
+  resolution: LibraryStartupSession['resolution'],
+  bridge: PythonBridge
+): Promise<LauncherRootStartupState> {
+  const volume = await startWithLibraryVolume(bridge, () => applicationCleanupStarted);
+  if (volume.libraryVolumeRefused) {
+    log.warn('A library volume could not be opened by itself; the selected library is open.');
+  }
+  const scope = volume.libraryVolume
+    ? readDisplayScopeOf(libraryOfVolume(volume.libraryVolume))
+    : readLibraryDisplayScope(resolution.launcherRoot);
+  return projectLauncherRootStartupState(resolution, scope, volume);
+}
+
 /** Start the selected library's backend after a recovery step changed its state. */
 async function openSelectedLibrary(launcherRoot: string, during: string) {
   const session = libraryStartupSession;
   if (!session || session.resolution.launcherRoot !== launcherRoot ||
       session.bridge !== pythonBridge) throw new Error(`Selected library changed during ${during}.`);
   launcherRootStartupState = { status: 'initializing' };
-  try { await session.bridge.start(); }
+  let state: LauncherRootStartupState;
+  try { state = await startLibrary(session.resolution, session.bridge); }
   catch (cause) {
     launcherRootStartupState = new BackendInitializationRecoveryRequiredError(session.resolution, cause).recoveryState;
     throw cause;
   }
-  const state = projectLauncherRootStartupState(session.resolution,
-    readLibraryDisplayScope(launcherRoot));
   if (state.status !== 'ready') throw new Error('Library readiness unavailable.');
   launcherRootStartupState = state;
   return state;
@@ -188,13 +211,16 @@ const selectLauncherRoot = createLauncherRootSelectionHandler({
   persistLauncherRoot: (selectedPath) => {
     persistLauncherRootOverride(app.getPath('userData'), selectedPath);
   },
-  requestRestart: () => {
-    app.relaunch();
-    setTimeout(() => {
-      app.quit();
-    }, 100);
-  },
+  // Another library, so not the volume that is open now.
+  requestRestart: () => restartWithLibraryVolume(null),
 });
+
+function restartWithLibraryVolume(folder: string | null): void {
+  app.relaunch({ args: argumentsForLibraryVolume(process.argv.slice(1), folder) });
+  setTimeout(() => {
+    app.quit();
+  }, 100);
+}
 const bridgeStreamControls: Record<UpdateStream, {
   start: (bridge: PythonBridge, onUpdate: (payload: unknown) => void, onLoss: (message: string) => void) => void;
   stop: (bridge: PythonBridge) => void;
@@ -222,6 +248,10 @@ const bridgeStreamControls: Record<UpdateStream, {
   connector: {
     start: (bridge, onUpdate, onLoss) => bridge.startConnectorUpdateStream(onUpdate, onLoss),
     stop: (bridge) => bridge.stopConnectorUpdateStream(),
+  },
+  'remote-provider': {
+    start: (bridge, onUpdate, onLoss) => bridge.startRemoteProviderUpdateStream(onUpdate, onLoss),
+    stop: (bridge) => bridge.stopRemoteProviderUpdateStream(),
   },
 };
 
@@ -756,6 +786,16 @@ function registerIPCHandlers(): void {
     return result;
   });
 
+  // Open a library volume by itself, or with null the selected library again.
+  ipcMain.handle('launcher:openLibraryVolume', (event, folder: unknown) => {
+    requireApplicationSender('launcher:openLibraryVolume', event);
+    const requested = folder === null ? null : libraryVolumeFolder(folder);
+    if ((folder !== null && requested === null) || libraryUpgrade.active ||
+        staleInstanceRelease.active || applicationCleanupStarted) return { status: 'unavailable' };
+    restartWithLibraryVolume(requested);
+    return { status: 'restarting' };
+  });
+
   // Save a generated artifact where the user chooses.
   ipcMain.handle('artifact:save', async (event, id: unknown, name: unknown) => {
     requireApplicationSender('artifact:save', event);
@@ -833,11 +873,13 @@ async function initializeBackend(): Promise<void> {
     const launcherRoot = launcherRootResolution.launcherRoot;
     log.info(`Resolved launcher root from ${launcherRootResolution.source}`);
 
+    const requestedVolume = requestedLibraryVolume(process.argv);
     const bridge: PythonBridge = new PythonBridge({
       port: 0,
       debug: isDebugLaunch(),
       rustBinaryPath,
       launcherRoot,
+      ...(requestedVolume ? { libraryVolume: requestedVolume } : {}),
       // Stream forwarders follow the live backend: stopped on its exit and
       // restarted for current subscribers once it (or a restart) is ready.
       onReady: () => {
@@ -851,16 +893,12 @@ async function initializeBackend(): Promise<void> {
 
     libraryStartupSession = { resolution: launcherRootResolution, bridge: pythonBridge, rustBinaryPath };
     try {
-      await pythonBridge.start();
+      launcherRootStartupState = await startLibrary(launcherRootResolution, bridge);
     } catch (cause) {
       const error = new BackendInitializationRecoveryRequiredError(launcherRootResolution, cause);
       launcherRootStartupState = error.recoveryState;
       throw error;
     }
-    launcherRootStartupState = projectLauncherRootStartupState(
-      launcherRootResolution,
-      readLibraryDisplayScope(launcherRoot)
-    );
     log.info('Backend bridge initialized');
   })();
 
@@ -904,10 +942,12 @@ async function cleanup(): Promise<void> {
 // Configure Linux display before app is ready
 configureLinuxDisplay();
 
-// Generated videos and meshes stream from the backend through this scheme;
-// it must be registered before the app is ready.
+// Generated videos and meshes, and the images and media of stored model cards,
+// stream from the backend through these schemes; they must be registered
+// before the app is ready.
 protocol.registerSchemesAsPrivileged([
   { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+  { scheme: CARD_ASSET_SCHEME, privileges: { standard: true, secure: true, stream: true } },
 ]);
 
 // Every renderer, including any future window, gets the same boundary.
@@ -938,6 +978,7 @@ if (!hasSingleInstanceLock) {
     try {
       configureApplicationMenu();
       protocol.handle(ARTIFACT_SCHEME, createArtifactHandler(() => pythonBridge?.getPort() || null));
+      protocol.handle(CARD_ASSET_SCHEME, createCardAssetHandler(() => pythonBridge?.getPort() || null));
       // Register IPC handlers
       registerIPCHandlers();
 

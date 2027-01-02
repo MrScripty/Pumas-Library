@@ -1,6 +1,6 @@
 {
   "name": "pumas-library-electron",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Electron wrapper for Pumas Library",
   "main": "dist/main.js",
   "author": "Pumas Library Team",
@@ -48,9 +48,9 @@
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "eslint": "^10.17.0",
-    "playwright-core": "1.66.0",
-    "typescript": "~5.8.3",
-    "typescript-eslint": "8.75.0"
+    "playwright-core": "1.66.1",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "8.77.0"
   },
   "build": {
     "appId": "com.pumas.library",

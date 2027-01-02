@@ -19,11 +19,7 @@ pumas-library = { workspace = true }
 rustler = { workspace = true }
 
 # Serialization for complex types
-serde = { workspace = true }
 serde_json = { workspace = true }
-
-# Error handling
-thiserror = { workspace = true }
 
 [lints]
 workspace = true

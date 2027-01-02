@@ -1,0 +1,154 @@
+{
+  "connector_id": "community-tokens",
+  "enrolment": {
+    "box_name": "testbox",
+    "enrolled_at": "2026-12-25T13:24:52.778618057+00:00",
+    "server": "http://127.0.0.1:9",
+    "state": "enrolled",
+    "token": "keychain"
+  },
+  "in_flight": 0,
+  "install": {
+    "built_at": "2026-12-17T00:00:00Z",
+    "commit": "e7ce08f94bc1b3be1e319a2e05c90dae972a8365",
+    "git_ref": "main",
+    "go_version": "go1.27.5",
+    "repo": "economyofwisdom/communitytokens.org",
+    "sha256": "46f0180146a28a8f35fc807bd55ec99c26f8882332fc82eb9e29330465dc51d7",
+    "source": "development",
+    "state": "installed"
+  },
+  "malformed_lines": 0,
+  "policy": {
+    "allow_tools": true,
+    "allowed_endpoints": [
+      "chat",
+      "images"
+    ],
+    "endpoints": [
+      {
+        "eligible": true,
+        "endpoint": "chat"
+      },
+      {
+        "eligible": true,
+        "endpoint": "images"
+      },
+      {
+        "eligible": true,
+        "endpoint": "speech"
+      },
+      {
+        "eligible": true,
+        "endpoint": "transcriptions"
+      },
+      {
+        "eligible": false,
+        "endpoint": "videos",
+        "reason": "videos is never shared: Pumas has no /v1/videos route, and video results are stored artifacts, which a shared call may not leave behind"
+      }
+    ],
+    "models": [
+      {
+        "eligible": false,
+        "model_id": "audio/kokoro/kokoro",
+        "reason": "it can offer speech, and none is an allowed endpoint (chat, images)"
+      },
+      {
+        "eligible": true,
+        "model_id": "diffusion/flux/flux-2"
+      },
+      {
+        "eligible": true,
+        "model_id": "llm/meta/llama-3"
+      },
+      {
+        "eligible": true,
+        "model_id": "llm/qwen/qwen3-8b"
+      },
+      {
+        "eligible": false,
+        "model_id": "video/ltx/ltx-2",
+        "reason": "its record declares no task or modalities that map to an endpoint a connector shares"
+      }
+    ],
+    "notice_accepted": {
+      "accepted_at": "2026-12-25T13:24:52.707081001+00:00",
+      "version": "1-7b4d4e3a358d"
+    },
+    "notice_current": true,
+    "notice_version": "1-7b4d4e3a358d",
+    "picked_models": [
+      {
+        "alias": "my-qwen",
+        "model_id": "llm/qwen/qwen3-8b",
+        "served": true
+      },
+      {
+        "alias": "flux-2",
+        "model_id": "diffusion/flux/flux-2",
+        "served": false
+      },
+      {
+        "alias": "llama-3",
+        "model_id": "llm/meta/llama-3",
+        "served": true
+      }
+    ],
+    "served_models": [
+      {
+        "endpoints": [
+          "chat"
+        ],
+        "model_id": "llm/qwen/qwen3-8b",
+        "shared_as": "my-qwen",
+        "slots": 4
+      },
+      {
+        "endpoints": [
+          "chat"
+        ],
+        "model_id": "llm/meta/llama-3",
+        "shared_as": "llama-3",
+        "slots": 4
+      }
+    ],
+    "sharing": false,
+    "slots": 2,
+    "vouched_only": true
+  },
+  "session": {
+    "calls": [],
+    "refused_by_connector": [],
+    "tokens_in": 0,
+    "tokens_out": 0
+  },
+  "state": {
+    "missing": [
+      {
+        "code": "sharing_off",
+        "reason": "sharing is off"
+      }
+    ],
+    "state": "off"
+  },
+  "totals": {
+    "calls": [
+      {
+        "count": 1,
+        "endpoint": "chat",
+        "outcome": "completed"
+      }
+    ],
+    "refused_by_connector": [
+      {
+        "count": 1,
+        "endpoint": "chat",
+        "outcome": "refused"
+      }
+    ],
+    "tokens_in": 0,
+    "tokens_out": 0
+  },
+  "unknown_events": 0
+}

@@ -19,6 +19,7 @@ import type {
   SetModelCategoryResponse,
   UpdateInferenceSettingsResponse,
 } from '../types/api';
+import type { ModelComponents } from '../types/api-runtime-profiles';
 
 class ModelsAPI {
   async inspectRetainedDownload(downloadId:string) {
@@ -52,6 +53,15 @@ class ModelsAPI {
   async resumePartialDownload(modelId: string, recoveryToken: string) {
     const api = this.getAPI();
     return await api.resume_partial_download(modelId, recoveryToken);
+  }
+
+  /** Record which library file fills each part of a model. */
+  async setModelComponents(modelId: string, components: ModelComponents) {
+    return await this.getAPI().set_model_components(modelId, components);
+  }
+
+  async clearModelComponents(modelId: string) {
+    return await this.getAPI().clear_model_components(modelId);
   }
 
   async deleteModel(modelId: string) {
@@ -170,6 +180,10 @@ class ModelsAPI {
     return await this.getAPI().register_library_volume(path, label, takeOver);
   }
 
+  async checkLibraryVolume(path: string) {
+    return await this.getAPI().check_library_volume(path);
+  }
+
   async unregisterLibraryVolume(volumeId: string) {
     return await this.getAPI().unregister_library_volume(volumeId);
   }
@@ -181,6 +195,28 @@ class ModelsAPI {
 
   async cancelModelMove(modelId: string) {
     return await this.getAPI().cancel_model_move(modelId);
+  }
+
+  /** Asks first: only the `confirmation` of its reply makes it forget. */
+  async forgetLibraryVolume(volumeId: string, confirmation?: string) {
+    return await this.getAPI().forget_library_volume(volumeId, confirmation);
+  }
+
+  /** Settle whose records stay when a volume and the library went different ways. */
+  async chooseLibraryVolumeRecords(volumeId: string, keep: 'volume' | 'library') {
+    return await this.getAPI().choose_library_volume_records(volumeId, keep);
+  }
+
+  async findLibraryVolumes() {
+    return await this.getAPI().find_library_volumes();
+  }
+
+  async openFoundLibraryVolume(foundId: string) {
+    return await this.getAPI().open_found_library_volume(foundId);
+  }
+
+  async dismissFoundLibraryVolume(foundId: string, dismissed: boolean) {
+    return await this.getAPI().dismiss_found_library_volume(foundId, dismissed);
   }
 }
 

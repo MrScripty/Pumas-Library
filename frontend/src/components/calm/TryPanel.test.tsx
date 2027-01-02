@@ -55,6 +55,38 @@ describe('TryPanel', () => {
       output: 'pcm_s16le', options: { kind: 'speech', voice: 'bob' }, input: { kind: 'text', text: 'Hello there' } });
   });
 
+  it('shows a cloud model’s answer, that it stopped early, and an image without a seed', async () => {
+    getCapabilities.mockResolvedValue({ ...capabilities(
+      descriptor('chat_generation', { input_formats: ['messages'] }),
+      descriptor('image_generation', { output_formats: ['png_base64'], option_bounds: [
+        { option: 'width', minimum: 1, maximum: 4096, default: 64 }, { option: 'height', minimum: 1, maximum: 4096, default: 64 }] }),
+    ), execution_location: 'remote' });
+    runOperation.mockResolvedValueOnce({ contract_version: 1, request_id: 'x', result: { kind: 'text', text: 'Hi.', finish_reason: 'length' } });
+    render(<TryPanel model="openai:small" profile="openai" />);
+    fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(await screen.findByLabelText('Answer')).toHaveTextContent('Hi.');
+    expect(screen.getByText('The answer stopped at the output limit.')).toBeInTheDocument();
+
+    runOperation.mockResolvedValueOnce({ contract_version: 1, request_id: 'y', result: { kind: 'image', png_base64: 'iVBORw0KGgoA' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Image' }));
+    fireEvent.change(await screen.findByLabelText('Prompt'), { target: { value: 'a red door' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(await screen.findByAltText('Generated from the prompt')).toBeInTheDocument();
+    expect(screen.queryByText(/seed/)).toBeNull();
+  });
+
+  it('says when the model runs somewhere else', async () => {
+    getCapabilities.mockResolvedValue({ ...capabilities(descriptor('chat_generation')), execution_location: 'remote' });
+    const { container, unmount } = render(<TryPanel model="served" profile="elsewhere" />);
+    await waitFor(() => expect(container.querySelector('.remote-badge')).toHaveTextContent('another machine'));
+    unmount();
+    getCapabilities.mockResolvedValue({ ...capabilities(descriptor('chat_generation')), execution_location: 'local' });
+    const local = render(<TryPanel model="served" profile="here" />);
+    await waitFor(() => expect(local.container.querySelector('[role="status"]')).toBeNull());
+    expect(local.container.querySelector('.remote-badge')).toBeNull();
+  });
+
   it('shows the backend refusal with its reason and code', async () => {
     getCapabilities.mockResolvedValue(capabilities(descriptor('rerank', { input_formats: ['rerank'], output_formats: ['relevance_scores'] })));
     runOperation.mockResolvedValue({ contract_version: 1, request_id: 'x',
@@ -113,6 +145,45 @@ describe('TryPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save GLB' }));
     expect(await screen.findByText('Saved to /home/me/mesh.glb')).toBeInTheDocument();
     expect(saveArtifact).toHaveBeenCalledWith('c'.repeat(32), null);
+  });
+
+  it('offers a mask only where the model declares one, for the chosen image', async () => {
+    const edit = { input_formats: ['text', 'prompt'], output_formats: ['png_base64'], input_modalities: ['text', 'image'] };
+    const choose = async () => {
+      const file = new File([new Uint8Array([137, 80, 78, 71])], 'cat.png', { type: 'image/png' });
+      fireEvent.change(await screen.findByLabelText(/^Image to edit/), { target: { files: [file] } });
+      await waitFor(() => expect(screen.getByText(/cat\.png/)).toBeInTheDocument());
+    };
+    getCapabilities.mockResolvedValue(capabilities(descriptor('image_generation', edit)));
+    const { unmount } = render(<TryPanel model="served" profile="p" />);
+    await choose();
+    expect(screen.queryByRole('group', { name: 'Mask' })).not.toBeInTheDocument();
+    unmount();
+
+    const option_bounds = ['width', 'height'].map((option) => ({ option, minimum: 64, maximum: 4096, default: 64 }));
+    getCapabilities.mockResolvedValue(capabilities(descriptor('image_generation', { ...edit, option_bounds, image_roles: ['mask'] })));
+    render(<TryPanel model="served" profile="p" />);
+    expect(await screen.findByLabelText(/^Image to edit/)).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Mask' })).not.toBeInTheDocument();
+    await choose();
+    expect(screen.getByRole('group', { name: 'Mask' })).toBeInTheDocument();
+
+    // A mask belongs to its image: another image starts without one.
+    const mask = new File([new Uint8Array([1])], 'door.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText(/^Mask file/), { target: { files: [mask] } });
+    expect(await screen.findByText(/door\.png is the mask/)).toBeInTheDocument();
+    const next = new File([new Uint8Array([137, 80])], 'dog.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText(/^Image to edit/), { target: { files: [next] } });
+    expect(await screen.findByText(/No mask yet/)).toBeInTheDocument();
+    const kept_area = { state: 'scaled', reason: 'the output has another size' };
+    runOperation.mockResolvedValue({ result: { kind: 'image', png_base64: 'iVBORw0KGgoA', seed: 1, kept_area } });
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'a red door' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    await waitFor(() => expect(runOperation).toHaveBeenCalled());
+    const sent = JSON.stringify(runOperation.mock.calls.at(-1));
+    expect(sent).toContain(btoa('\u0089P'));
+    expect(sent).not.toContain('"role":"mask"');
+    expect(await screen.findByText(/^Outside the mask: the output has another size$/)).toBeInTheDocument();
   });
 
   it('does not show a result under a form chosen after the run started', async () => {

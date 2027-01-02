@@ -17,7 +17,10 @@
 //! the default when `kind` is omitted. `connector` (ADR 0017) is a supervised
 //! outbound process that exposes models Pumas serves to an outside network;
 //! its `connector` section ([`super::connector`]) replaces `worker` and
-//! `adapter`. Each kind has its own decoder, so adding one never changes how
+//! `adapter`. `remote_provider` (ADR 0018) is a cloud service whose models
+//! Pumas describes and calls; its `remote` section
+//! ([`super::remote_provider`]) says how to read the service, and nothing is
+//! installed or launched for it. Each kind has its own decoder, so adding one never changes how
 //! another decodes. A manifest that carries a section of the other kind is
 //! refused with a reason that names it.
 //!
@@ -35,8 +38,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Deserialize;
 
-use super::connector::ConnectorManifest;
+use super::connector::{is_one_line_text, ConnectorManifest, ConnectorPresentation};
 use super::ids::{PluginId, PluginModeId};
+use super::remote_provider::RemoteProviderManifest;
 use super::schema::{
     ApiEndpoint, AppCapabilities, ConnectionConfig, InstallationType, ModelCompatibility,
     PanelSection, PluginConfig, PythonConfig, VersionFilter,
@@ -61,16 +65,21 @@ pub enum PluginKind {
     /// A supervised outbound process that exposes models Pumas serves to an
     /// outside network (ADR 0017). Never an inference backend.
     Connector,
+    /// A cloud service whose models Pumas describes and calls (ADR 0018).
+    /// Never an inference backend.
+    RemoteProvider,
 }
 
 impl PluginKind {
     /// Kinds this Pumas reads, by their manifest names.
-    pub const SUPPORTED: &'static [&'static str] = &["inference_backend", "connector"];
+    pub const SUPPORTED: &'static [&'static str] =
+        &["inference_backend", "connector", "remote_provider"];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InferenceBackend => "inference_backend",
             Self::Connector => "connector",
+            Self::RemoteProvider => "remote_provider",
         }
     }
 }
@@ -78,7 +87,7 @@ impl PluginKind {
 /// Why a manifest was not accepted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestError {
-    /// The manifest's source name, such as `ollama.json`.
+    /// The manifest's source name, such as `llama-cpp.json`.
     pub source: String,
     /// The plugin id, when the manifest got far enough to name one.
     pub plugin_id: Option<String>,
@@ -119,6 +128,7 @@ impl std::error::Error for ManifestError {}
 pub enum PluginManifest {
     InferenceBackend(Box<InferenceBackendManifest>),
     Connector(Box<ConnectorManifest>),
+    RemoteProvider(Box<RemoteProviderManifest>),
 }
 
 impl PluginManifest {
@@ -187,6 +197,17 @@ impl PluginManifest {
                 }
                 Ok(Self::Connector(Box::new(manifest)))
             }
+            PluginKind::RemoteProvider => {
+                let manifest: RemoteProviderManifest = serde_json::from_value(value.clone())
+                    .map_err(|error| {
+                        ManifestError::new(source, plugin_id, vec![error.to_string()])
+                    })?;
+                let reasons = manifest.rule_violations();
+                if !reasons.is_empty() {
+                    return Err(ManifestError::new(source, Some(&manifest.id), reasons));
+                }
+                Ok(Self::RemoteProvider(Box::new(manifest)))
+            }
             PluginKind::InferenceBackend => {
                 let manifest: InferenceBackendManifest = serde_json::from_value(value.clone())
                     .map_err(|error| {
@@ -208,6 +229,7 @@ impl PluginManifest {
         match self {
             Self::InferenceBackend(_) => PluginKind::InferenceBackend,
             Self::Connector(_) => PluginKind::Connector,
+            Self::RemoteProvider(_) => PluginKind::RemoteProvider,
         }
     }
 
@@ -216,16 +238,19 @@ impl PluginManifest {
         match self {
             Self::InferenceBackend(manifest) => &manifest.id,
             Self::Connector(manifest) => &manifest.id,
+            Self::RemoteProvider(manifest) => &manifest.id,
         }
     }
 
     /// The plugin's persisted provider id, such as `llama_cpp`. A connector
-    /// serves nothing, but its derived id is still reserved so that no
-    /// inference backend can take a provider id that names it.
+    /// serves nothing, and a remote provider is named by its app id, but their
+    /// derived ids are still reserved so that no inference backend can take a
+    /// provider id that names one.
     pub fn provider_id(&self) -> PluginId {
         match self {
             Self::InferenceBackend(manifest) => manifest.provider_id(),
             Self::Connector(manifest) => derived_provider_id(&manifest.id),
+            Self::RemoteProvider(manifest) => derived_provider_id(&manifest.id),
         }
     }
 
@@ -233,6 +258,7 @@ impl PluginManifest {
         match self {
             Self::InferenceBackend(manifest) => &manifest.display_name,
             Self::Connector(manifest) => &manifest.display_name,
+            Self::RemoteProvider(manifest) => &manifest.display_name,
         }
     }
 
@@ -240,6 +266,7 @@ impl PluginManifest {
         match self {
             Self::InferenceBackend(manifest) => &manifest.description,
             Self::Connector(manifest) => &manifest.description,
+            Self::RemoteProvider(manifest) => &manifest.description,
         }
     }
 
@@ -248,22 +275,24 @@ impl PluginManifest {
         match self {
             Self::InferenceBackend(manifest) => manifest.icon.as_deref(),
             Self::Connector(manifest) => manifest.icon.as_deref(),
+            Self::RemoteProvider(manifest) => manifest.icon.as_deref(),
         }
     }
 
-    /// The engine presentation. A connector is no engine: it sorts last and
-    /// is never enabled as one.
+    /// The engine presentation. A connector or remote provider is no engine:
+    /// it sorts last and is never enabled as one.
     pub fn presentation(&self) -> Presentation {
         match self {
             Self::InferenceBackend(manifest) => manifest.presentation(),
-            Self::Connector(_) => Presentation::absent(),
+            Self::Connector(_) | Self::RemoteProvider(_) => Presentation::absent(),
         }
     }
 
-    /// Modes the plugin declares, in manifest order. A connector has none.
+    /// Modes the plugin declares, in manifest order. Only an inference
+    /// backend has any.
     pub fn mode_ids(&self) -> Vec<PluginModeId> {
         match self {
-            Self::Connector(_) => Vec::new(),
+            Self::Connector(_) | Self::RemoteProvider(_) => Vec::new(),
             Self::InferenceBackend(manifest) => manifest
                 .worker
                 .modes
@@ -282,35 +311,56 @@ impl PluginManifest {
                 .as_ref()
                 .map(|storage| storage.app_id_aliases.clone())
                 .unwrap_or_default(),
+            Self::RemoteProvider(_) => Vec::new(),
         }
     }
 
     pub fn as_inference_backend(&self) -> Option<&InferenceBackendManifest> {
         match self {
             Self::InferenceBackend(manifest) => Some(manifest),
-            Self::Connector(_) => None,
+            Self::Connector(_) | Self::RemoteProvider(_) => None,
         }
     }
 
-    /// The platforms the plugin's builds target.
+    /// The platforms the plugin's builds target. A remote provider has no
+    /// builds.
     pub fn variants(&self) -> &[Variant] {
         match self {
             Self::InferenceBackend(manifest) => &manifest.variants,
             Self::Connector(manifest) => &manifest.variants,
+            Self::RemoteProvider(_) => &[],
         }
     }
 
+    /// Where the plugin's program comes from. A remote provider has none, so
+    /// its release names no source.
     pub fn release(&self) -> &Release {
+        static NO_RELEASE: Release = Release {
+            sources: Vec::new(),
+            acquisition_consumer: None,
+            build_tools: Vec::new(),
+            entry: BTreeMap::new(),
+            version_args: Vec::new(),
+            builds: Vec::new(),
+        };
         match self {
             Self::InferenceBackend(manifest) => &manifest.release,
             Self::Connector(manifest) => &manifest.release,
+            Self::RemoteProvider(_) => &NO_RELEASE,
         }
     }
 
     pub fn as_connector(&self) -> Option<&ConnectorManifest> {
         match self {
             Self::Connector(manifest) => Some(manifest),
-            Self::InferenceBackend(_) => None,
+            Self::InferenceBackend(_) | Self::RemoteProvider(_) => None,
+        }
+    }
+
+    pub fn as_remote_provider(&self) -> Option<&RemoteProviderManifest> {
+        match self {
+            Self::RemoteProvider(manifest) => Some(manifest),
+            Self::InferenceBackend(_) | Self::Connector(_) => None,
         }
     }
 
@@ -318,11 +368,11 @@ impl PluginManifest {
     /// return: identity and presentation from the manifest, everything else
     /// from `legacy` (ADR 0014 section 12). Without `legacy`, the other
     /// fields take their schema defaults and `installationType` follows the
-    /// release sources. A connector is not an engine and has none.
+    /// release sources. Only an engine has one.
     pub fn plugin_config(&self) -> Option<PluginConfig> {
         match self {
             Self::InferenceBackend(manifest) => Some(manifest.plugin_config()),
-            Self::Connector(_) => None,
+            Self::Connector(_) | Self::RemoteProvider(_) => None,
         }
     }
 }
@@ -408,6 +458,11 @@ pub struct Release {
     /// The executable's file name in an install, per operating system.
     #[serde(default)]
     pub entry: BTreeMap<VariantOs, String>,
+    /// The arguments that make the installed executable print its version
+    /// and exit. An install that declares them replaces the one before it
+    /// only once the new executable has started and answered.
+    #[serde(default)]
+    pub version_args: Vec<String>,
     /// The builds of a Tier 1 Python server an install chooses between,
     /// each from one `python_index` venv source (`worker.launch`).
     #[serde(default)]
@@ -575,10 +630,23 @@ pub struct ReleaseSource {
     /// upstream install allows.
     #[serde(default)]
     pub allow_prerelease_dependencies: bool,
-    /// The release asset of a `release_binary` source that lists the
-    /// SHA-256 of every other asset (`SHA256SUMS`).
+    /// The file of a `release_binary` source that lists the SHA-256 of
+    /// every other file (`SHA256SUMS`): a release asset, or a file under
+    /// `baseUrl`.
     #[serde(default)]
     pub checksums: Option<String>,
+    /// The https directory a `direct_download` source's files are in, ending
+    /// in `/`.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// The response header in which a `direct_download` site names the
+    /// version it offers.
+    #[serde(default)]
+    pub version_header: Option<String>,
+    /// License and notice files a `direct_download` site offers, kept beside
+    /// the installed executable.
+    #[serde(default)]
+    pub notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -591,6 +659,9 @@ pub enum ReleaseSourceKind {
     /// source on the user's machine (a development source, ADR 0017
     /// section 7).
     GitSource,
+    /// Ready-made executables on the publisher's own site, always its newest
+    /// version, with a checksum file beside them.
+    DirectDownload,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -604,9 +675,10 @@ pub enum InstallerStrategy {
     PythonIndex,
     /// Build a `git_source` with its declared host build tool.
     SourceBuild,
-    /// One executable asset of a `github_release`, chosen by the host's
-    /// variant, checked against the SHA-256 GitHub publishes for it and
-    /// against the release's checksum file, and installed as it is.
+    /// One executable chosen by the host's variant and installed as it is:
+    /// an asset of a `github_release`, checked against the SHA-256 GitHub
+    /// publishes for it and against the release's checksum file, or a file of
+    /// a `direct_download` site, checked against that site's checksum file.
     ReleaseBinary,
 }
 
@@ -647,7 +719,8 @@ pub struct Variant {
     #[serde(default)]
     pub arch: Option<VariantArch>,
     pub qualification: Qualification,
-    /// Why a `planned` or `out_of_scope` variant is not offered.
+    /// Why a `planned` or `out_of_scope` variant is not offered, or what has
+    /// not been tested of an `untested` one.
     #[serde(default)]
     pub reason: Option<String>,
     /// The id of the evidence record a `qualified` variant rests on.
@@ -670,23 +743,42 @@ impl Variant {
 }
 
 /// The variant for the host Pumas runs on, if any: the first qualified one
-/// that targets it, else the first that targets it. A plugin lists the
+/// that targets it, else the first untested one, else the first that targets
+/// it. A plugin lists the
 /// variants for one host in the order it prefers them (a release before a
 /// source build).
 pub fn host_variant(variants: &[Variant]) -> Option<&Variant> {
     variant_for(variants, std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// The variants the host Pumas runs on can install, in the plugin's order,
+/// one for each release source. [`host_variant`] is the default; the others
+/// are the user's choice.
+pub fn host_choices(variants: &[Variant]) -> Vec<&Variant> {
+    let mut choices: Vec<&Variant> = Vec::new();
+    for variant in variants {
+        if variant.targets(std::env::consts::OS, std::env::consts::ARCH)
+            && variant.qualification.is_offered()
+            && !choices.iter().any(|chosen| chosen.source == variant.source)
+        {
+            choices.push(variant);
+        }
+    }
+    choices
+}
+
 /// [`host_variant`] for `os` and `arch` (`std::env::consts` values).
 pub fn variant_for<'a>(variants: &'a [Variant], os: &str, arch: &str) -> Option<&'a Variant> {
-    let mut targeting = variants
-        .iter()
-        .filter(|variant| variant.targets(os, arch))
-        .peekable();
-    let first = targeting.peek().copied();
-    targeting
-        .find(|variant| variant.qualification == Qualification::Qualified)
-        .or(first)
+    let targeting = || {
+        variants
+            .iter()
+            .filter(move |variant| variant.targets(os, arch))
+    };
+    let rated =
+        |qualification| targeting().find(move |variant| variant.qualification == qualification);
+    rated(Qualification::Qualified)
+        .or_else(|| rated(Qualification::Untested))
+        .or_else(|| targeting().next())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
@@ -743,10 +835,20 @@ impl VariantArch {
 pub enum Qualification {
     /// Supported: offered for install and launch.
     Qualified,
+    /// Offered for install and launch with its reason: what has not been
+    /// tested on this platform.
+    Untested,
     /// Listed with its reason and never chosen; support is planned.
     Planned,
     /// Listed with its reason; not planned.
     OutOfScope,
+}
+
+impl Qualification {
+    /// Whether Pumas installs and runs the variant.
+    pub fn is_offered(self) -> bool {
+        matches!(self, Self::Qualified | Self::Untested)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -998,6 +1100,20 @@ pub enum GatewayEndpointKey {
 }
 
 impl GatewayEndpointKey {
+    /// The key of a gateway endpoint that takes requests for models.
+    pub fn of(endpoint: OpenAiGatewayEndpoint) -> Option<Self> {
+        [
+            Self::Chat,
+            Self::Completion,
+            Self::Embedding,
+            Self::ImageGeneration,
+            Self::Systemone,
+            Self::Rerank,
+        ]
+        .into_iter()
+        .find(|key| key.gateway_endpoint() == endpoint)
+    }
+
     pub fn gateway_endpoint(self) -> OpenAiGatewayEndpoint {
         match self {
             Self::Chat => OpenAiGatewayEndpoint::ChatCompletions,
@@ -1384,13 +1500,21 @@ impl InferenceBackendManifest {
                 display_name: &self.display_name,
                 description: &self.description,
                 icon: self.icon.as_deref(),
-                license: &self.license,
+                license: Some(&self.license),
             },
             &mut fail,
         );
         release_violations(&self.release, &mut fail);
         self.storage_violations(&mut fail);
         variant_violations(&self.variants, &self.release, &mut fail);
+        for variant in &self.variants {
+            if variant.qualification == Qualification::Untested {
+                fail(format!(
+                    "variant {:?} is untested, which only a connector's variant may be",
+                    variant.id
+                ));
+            }
+        }
         self.worker_violations(&mut fail);
         self.adapter_violations(&mut fail);
         self.placement_violations(&mut fail);
@@ -1482,16 +1606,7 @@ impl InferenceBackendManifest {
 
     fn adapter_violations(&self, fail: &mut impl FnMut(String)) {
         let adapter = &self.adapter;
-        if adapter.tasks.is_empty() {
-            fail("adapter.tasks must declare at least one task".to_string());
-        }
-        let mut tasks = Vec::new();
-        for task in &adapter.tasks {
-            if tasks.contains(task) {
-                fail(format!("adapter task {task:?} is listed twice"));
-            }
-            tasks.push(*task);
-        }
+        adapter_endpoint_violations(&adapter.tasks, &adapter.endpoints, fail);
         match (&adapter.tier, &adapter.custom) {
             (AdapterTier::Custom, None) => {
                 fail("a custom adapter tier must name its custom adapter".to_string())
@@ -1511,19 +1626,6 @@ impl InferenceBackendManifest {
                 }
             }
             _ => {}
-        }
-        for (key, path) in &adapter.endpoints {
-            if !adapter.tasks.contains(&key.task()) {
-                fail(format!(
-                    "endpoint {key:?} belongs to task {:?}, which adapter.tasks does not declare",
-                    key.task()
-                ));
-            }
-            if !path.starts_with('/') || path.chars().any(char::is_whitespace) {
-                fail(format!(
-                    "endpoint {key:?} path {path:?} must be an absolute URL path"
-                ));
-            }
         }
     }
 
@@ -1945,7 +2047,8 @@ pub(super) struct Identity<'a> {
     pub display_name: &'a str,
     pub description: &'a str,
     pub icon: Option<&'a str>,
-    pub license: &'a License,
+    /// A remote provider ships no program, so it has none.
+    pub license: Option<&'a License>,
 }
 
 pub(super) fn identity_violations(identity: Identity<'_>, fail: &mut impl FnMut(String)) {
@@ -1961,7 +2064,12 @@ pub(super) fn identity_violations(identity: Identity<'_>, fail: &mut impl FnMut(
     for (field, value) in [
         ("displayName", identity.display_name),
         ("description", identity.description),
-        ("license.spdx", identity.license.spdx.as_str()),
+        (
+            "license.spdx",
+            identity
+                .license
+                .map_or("not applicable", |license| license.spdx.as_str()),
+        ),
     ] {
         if value.trim().is_empty() {
             fail(format!("{field} must not be empty"));
@@ -1974,8 +2082,75 @@ pub(super) fn identity_violations(identity: Identity<'_>, fail: &mut impl FnMut(
             ));
         }
     }
-    if !identity.license.source.starts_with("https://") {
+    if identity
+        .license
+        .is_some_and(|license| !license.source.starts_with("https://"))
+    {
         fail("license.source must be an https URL".to_string());
+    }
+}
+
+/// The rules every kind's adapter shares: tasks are declared once, and each
+/// endpoint belongs to one of them.
+pub(super) fn adapter_endpoint_violations(
+    declared: &[ServingTask],
+    endpoints: &BTreeMap<GatewayEndpointKey, String>,
+    fail: &mut impl FnMut(String),
+) {
+    if declared.is_empty() {
+        fail("adapter.tasks must declare at least one task".to_string());
+    }
+    let mut tasks = Vec::new();
+    for task in declared {
+        if tasks.contains(task) {
+            fail(format!("adapter task {task:?} is listed twice"));
+        }
+        tasks.push(*task);
+    }
+    for (key, path) in endpoints {
+        if !declared.contains(&key.task()) {
+            fail(format!(
+                "endpoint {key:?} belongs to task {:?}, which adapter.tasks does not declare",
+                key.task()
+            ));
+        }
+        if !path.starts_with('/') || path.chars().any(char::is_whitespace) {
+            fail(format!(
+                "endpoint {key:?} path {path:?} must be an absolute URL path"
+            ));
+        }
+    }
+}
+
+/// The rules of a plugin's mark: shipped image files, with a one-line credit.
+pub(super) fn presentation_mark_violations(
+    presentation: &ConnectorPresentation,
+    fail: &mut impl FnMut(String),
+) {
+    for (field, image) in [
+        ("image", &presentation.image),
+        ("imageDark", &presentation.image_dark),
+    ] {
+        if let Some(image) = image {
+            if !is_shipped_image(image) {
+                fail(format!(
+                    "presentation.{field} {image:?} must be a shipped file name such as \
+                     \"community-tokens-icon.png\""
+                ));
+            }
+        }
+    }
+    if presentation.image.is_none()
+        && (presentation.image_dark.is_some() || presentation.credit.is_some())
+    {
+        fail("presentation.imageDark and presentation.credit need an image".to_string());
+    }
+    if let Some(credit) = &presentation.credit {
+        if !is_one_line_text(credit) {
+            fail(format!(
+                "presentation.credit {credit:?} must be one line of text"
+            ));
+        }
     }
 }
 
@@ -2117,6 +2292,58 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
                 }
                 git_only(fail, "python_index");
             }
+            ReleaseSourceKind::DirectDownload => {
+                // The site's files are named after this one directory, so no
+                // other host or path can be reached.
+                let directory = source.base_url.as_deref().is_some_and(|base| {
+                    is_single_https_url(base)
+                        && base.ends_with('/')
+                        && url::Url::parse(base).is_ok_and(|parsed| {
+                            parsed.as_str() == base
+                                && parsed.username().is_empty()
+                                && parsed.password().is_none()
+                        })
+                });
+                if !directory {
+                    fail(format!(
+                        "direct_download source {id:?} needs a baseUrl: one normalized https \
+                         URL ending in /"
+                    ));
+                }
+                if source.installer != InstallerStrategy::ReleaseBinary {
+                    fail(format!(
+                        "direct_download source {id:?} must use the release_binary installer"
+                    ));
+                }
+                if !source.checksums.as_deref().is_some_and(is_path_component) {
+                    fail(format!(
+                        "direct_download source {id:?} needs the file name of its checksum \
+                         file (checksums)"
+                    ));
+                }
+                if source.version_header.as_deref().is_some_and(|header| {
+                    header.is_empty()
+                        || !header
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                }) {
+                    fail(format!(
+                        "direct_download source {id:?} versionHeader must be a header name"
+                    ));
+                }
+                if let Some(notice) = source.notices.iter().find(|name| !is_path_component(name)) {
+                    fail(format!(
+                        "direct_download source {id:?} notice {notice:?} must be one plain file \
+                         name"
+                    ));
+                }
+                if source.repo.is_some() || source.project.is_some() {
+                    fail(format!(
+                        "direct_download source {id:?} takes no repo or project"
+                    ));
+                }
+                git_only(fail, "direct_download");
+            }
             ReleaseSourceKind::GitSource => {
                 if !source.repo.as_deref().is_some_and(is_github_repo) {
                     fail(format!(
@@ -2166,11 +2393,24 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
             }
         }
         if source.installer == InstallerStrategy::ReleaseBinary
-            && source.kind != ReleaseSourceKind::GithubRelease
+            && !matches!(
+                source.kind,
+                ReleaseSourceKind::GithubRelease | ReleaseSourceKind::DirectDownload
+            )
         {
             fail(format!(
                 "source {id:?} uses the release_binary installer, which only installs a \
-                 github_release asset"
+                 github_release asset or a direct_download file"
+            ));
+        }
+        if source.kind != ReleaseSourceKind::DirectDownload
+            && (source.base_url.is_some()
+                || source.version_header.is_some()
+                || !source.notices.is_empty())
+        {
+            fail(format!(
+                "source {id:?} declares baseUrl, versionHeader or notices, which only a \
+                 direct_download source has"
             ));
         }
         if source.checksums.is_some() && source.installer != InstallerStrategy::ReleaseBinary {
@@ -2260,6 +2500,13 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
             tool.as_str()
         ));
     }
+    if release
+        .version_args
+        .iter()
+        .any(|arg| arg.is_empty() || arg.chars().any(char::is_control))
+    {
+        fail("release.versionArgs must be plain arguments".to_string());
+    }
     for (os, entry) in &release.entry {
         if !is_path_component(entry) {
             fail(format!(
@@ -2337,10 +2584,10 @@ pub(super) fn variant_violations(
                     ));
                 }
             }
-            Qualification::Planned | Qualification::OutOfScope => {
+            Qualification::Untested | Qualification::Planned | Qualification::OutOfScope => {
                 if blank(&variant.reason) {
                     fail(format!(
-                        "planned or out_of_scope variant {:?} must give its reason",
+                        "untested, planned or out_of_scope variant {:?} must give its reason",
                         variant.id
                     ));
                 }
@@ -2355,45 +2602,63 @@ fn misplaced_sections(
     kind: PluginKind,
     object: &serde_json::Map<String, serde_json::Value>,
 ) -> Vec<String> {
-    const BACKEND_ONLY: &[&str] = &[
-        "worker",
-        "access",
-        "adapter",
-        "models",
-        "placement",
-        "pipeline",
-    ];
+    const RUNS_A_PROGRAM: &[&str] = &["license", "release", "variants", "storage"];
+    const BACKEND_ONLY: &[&str] = &["worker", "access", "models", "placement"];
+    let article = match kind {
+        PluginKind::InferenceBackend => "an",
+        PluginKind::Connector | PluginKind::RemoteProvider => "a",
+    };
+    let refused = |sections: &[&str], reason: &str| -> Vec<String> {
+        sections
+            .iter()
+            .filter(|section| object.contains_key(**section))
+            .map(|section| {
+                format!(
+                    "{article} {} manifest takes no `{section}` section; {reason}",
+                    kind.as_str()
+                )
+            })
+            .collect()
+    };
+    let missing = |section: &str, holds: &str| -> Option<String> {
+        (!object.contains_key(section)).then(|| {
+            format!(
+                "{article} {} manifest needs a `{section}` section ({holds})",
+                kind.as_str()
+            )
+        })
+    };
     match kind {
         PluginKind::Connector => {
-            let mut reasons: Vec<String> = BACKEND_ONLY
-                .iter()
-                .filter(|section| object.contains_key(**section))
-                .map(|section| {
-                    format!(
-                        "a connector manifest takes no `{section}` section; it belongs to \
-                         inference backends"
-                    )
-                })
-                .collect();
-            if !object.contains_key("connector") {
-                reasons.push(
-                    "a connector manifest needs a `connector` section (its commands, secrets and \
-                     events)"
-                        .to_string(),
-                );
-            }
+            let mut reasons = refused(BACKEND_ONLY, "it belongs to inference backends");
+            reasons.extend(refused(
+                &["adapter", "pipeline"],
+                "it belongs to inference backends",
+            ));
+            reasons.extend(refused(&["remote"], "it belongs to remote providers"));
+            reasons.extend(missing("connector", "its commands, secrets and events"));
+            reasons
+        }
+        PluginKind::RemoteProvider => {
+            let mut reasons = refused(RUNS_A_PROGRAM, "nothing is installed for it");
+            reasons.extend(refused(
+                BACKEND_ONLY,
+                "Pumas launches nothing and holds no files for it",
+            ));
+            reasons.extend(refused(&["connector"], "it belongs to connectors"));
+            reasons.extend(missing("remote", "its origin, model list and prices"));
             reasons
         }
         PluginKind::InferenceBackend => {
-            if object.contains_key("connector") {
-                vec![
-                    "an inference_backend manifest takes no `connector` section; set \
-                     \"kind\": \"connector\" for a connector"
-                        .to_string(),
-                ]
-            } else {
-                Vec::new()
-            }
+            let mut reasons = refused(
+                &["connector"],
+                "set \"kind\": \"connector\" for a connector",
+            );
+            reasons.extend(refused(
+                &["remote"],
+                "set \"kind\": \"remote_provider\" for a remote provider",
+            ));
+            reasons
         }
     }
 }
@@ -2417,7 +2682,7 @@ pub(super) fn is_app_id(value: &str) -> bool {
 
 /// A request path for the worker's origin: `/` first, no whitespace or
 /// control characters.
-fn is_request_path(value: &str) -> bool {
+pub(super) fn is_request_path(value: &str) -> bool {
     value.starts_with('/')
         && !value
             .chars()

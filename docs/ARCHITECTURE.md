@@ -26,6 +26,7 @@ React renderer
 | `electron` | Desktop privileges, sidecar lifecycle, IPC validation, windows and dialogs | Model-library domain rules |
 | `pumas-rpc` | HTTP transport, JSON-RPC dispatch, SSE, `/v1` gateway | Durable model storage |
 | `pumas-core` | Library state, SQLite index, downloads, imports, reconciliation, runtime profiles, serving state | Desktop presentation |
+| `pumas-scheduler` | The rules by which requests wait for a model: a queue without I/O or a clock | Loading, measuring memory |
 | `pumas-app-manager` | External runtime versions, installers, processes, service clients | Model catalog authority |
 | `torch-server` | Torch model slots and Torch HTTP inference | General Pumas library state |
 
@@ -97,6 +98,8 @@ Important launcher-root paths are:
 | `shared-resources/models/models.db` | SQLite model index and durable update feed |
 | `shared-resources/models/.pumas-volumes/` | Library volume registrations, move journals and placed-payload manifests |
 | `<volume>/.pumas-volume/` | A registered volume's marker, placed payloads and copies in progress |
+| `launcher-data/library-volumes/<volume id>/` | App links made while that volume was open by itself |
+| `<top of the library's drive>/.pumas-volume/volume.json` | Where the library is on that drive, so another computer finds it |
 | `shared-resources/cache/search.sqlite` | Hugging Face search cache |
 | `launcher-data/cache/` | Download and runtime cache state |
 | `launcher-data/metadata/` | Launcher metadata |
@@ -116,9 +119,19 @@ the records along, removes it (`index/model_index/model_records.rs`).
 Shutdown waits for a scan that still works. A scan that failed, or that ends
 early because Pumas closes, is only logged, since the next start scans again.
 This includes a model that cannot be registered because its files cannot be read
-or its record cannot be written. A change that failed half-way, such as the move
-of a model, still fails shutdown and keeps the instance entry, also when a scan
-started it.
+or its record cannot be written, and a move that moved nothing: it was not
+begun, or the disk shows the model still in its old folder and nothing at the
+new place. Such a move gives back its claims on both model IDs, so that the next
+full scan can do it. A change that may be half done still fails shutdown and
+keeps the instance entry, also when a scan started it.
+
+v0.9 kept the claims of such a move. A scan that tries the same move again takes
+them over by the same rule: both IDs are claimed, the model is in its old folder
+without the new ID in its record, and nothing is at the new place. It holds the
+library root, so no move that still runs can own them. All other claims without a
+running change stay. A full scan names them in the log, and a move, deletion,
+import or download that meets one is refused with the reason
+(`model_library/mutation_authority.rs`).
 
 The index grows only with its contents. `index/model_index/content_change.rs`
 decides whether something meaningful changed; without that, no history or feed
@@ -136,23 +149,55 @@ states; earlier disagreements are reported and, on request, repaired by the
 [library consistency check](contracts/library-consistency-v1.md). See the
 [core guide](../rust/crates/pumas-core/README.md#model-categories).
 
-Library volumes let the library keep model files on more than one drive.
-The primary volume holds `shared-resources/models/`: every model's directory
-and records, and the database. Moving a model to a registered additional
-volume moves its weight files only, each replaced by a symbolic link to its
-verified copy, so its ID, links and runtime routes do not change. Moves are
-journaled and recovered at startup, and a volume that is away leaves its
-models listed as offline, never removed. See
-[ADR 0013](adr/0013-library-volumes.md).
+Library volumes let the library keep models on more than one drive.
+The primary volume holds `shared-resources/models/`: a directory for every
+model, and the database that lists them all. Each model has one home. Moving it
+to a registered additional volume moves its files and its records there, into a
+folder that has the shape of a library, with a database of its own. The primary
+volume keeps copies of the small files and the records, and a symbolic link for
+each weight file, so the model's ID, links and runtime routes do not change.
+A change is stored in the home first, and refused with the reason while the
+home is away; the model stays listed. `ModelIndex::commit_records` is the one
+place that writes records. Moves are journaled and recovered at startup.
+A download can go straight to a volume: the download pipeline writes into a
+folder there, and the finished model gets its home by a rename.
+A drive that is gone for good is forgotten on request: its models leave the list
+and their details are saved on the primary volume.
+v0.9.0 kept only the weights on a volume; Pumas completes those models by
+itself, in the background. See [ADR 0013](adr/0013-library-volumes.md) and
+[ADR 0019](adr/0019-self-contained-library-volumes.md).
+
+Pumas also looks for library drives it does not use: at the top of each local
+drive and one folder down, at startup, on request and when a drive is
+connected. It offers what it finds and never adds it. A found drive is
+untrusted: it is only read, within limits, and nothing on it changes. Network
+filesystems and automount points are not touched. See
+[ADR 0019](adr/0019-self-contained-library-volumes.md).
 
 The download store is schema 7. Older supported stores need the explicit,
 one-way offline upgrade in [Opening an older library](library-upgrade.md);
 ordinary startup never converts them.
 
 Secrets are not library state: the Hugging Face token, a saved GitHub API
-token and S3 source credentials live only in the OS keychain, through the one
-store in `pumas-core` (`secret_store`). Nothing falls back to a plain-text
-file. See [ADR 0016](adr/0016-one-secret-store.md).
+token, S3 source credentials, connector tokens, endpoint keys and the private key
+of the network certificate live only in the OS keychain, through the one store in `pumas-core` (`secret_store`).
+Nothing falls back to a plain-text file. See [ADR 0016](adr/0016-one-secret-store.md).
+
+## Network Access
+
+`pumas-rpc` listens on loopback only. The owner can also open the model endpoint
+to containers and other computers, with endpoint keys, through a second listener
+with its own router: `rust/crates/pumas-rpc/src/network_listener/`. It is a
+projection of the same handlers, limited to an allow list of routes and request
+fields. See [ADR 0020](adr/0020-network-model-endpoint.md).
+
+## Loading On Demand
+
+When the owner turns it on, a gateway request for a model that is not loaded
+waits for it. The rules are in `pumas-scheduler`, which has no I/O. One task in
+`rust/crates/pumas-rpc/src/request_scheduler/` tells it what is loaded and how
+much memory is free, and loads and unloads what it decides, through the same
+serving operations as the owner does by hand. See [ADR 0021](adr/0021-request-scheduler.md).
 
 ## Desktop Boundary
 
@@ -172,6 +217,29 @@ Generated artifacts reach the renderer through one read-only scheme,
 the backend's `GET /v1/artifacts/{id}` for a well-formed id and nothing else,
 and the renderer's CSP admits it only as media.
 
+Model cards are rendered by the frontend from what the backend parsed:
+`get_model_documents` returns each document's body, front matter and the files
+it refers to (`model_library/model_card.rs`, `model_library/card_assets.rs`),
+and `frontend/src/components/markdown/` draws cards, Markdown licenses and
+notes. A card's own files are read through a second scheme,
+`pumas-card-asset://asset/<model id>/<asset id>`
+(`electron/src/card-assets.ts`), which main streams from the backend's
+`GET /model-card-assets`. The backend looks the id up among the files that
+model's card refers to and refuses anything else with a code and a reason.
+Viewing a card makes no web request.
+
+Images, video and audio that a card embeds from elsewhere are fetched once,
+after a download or an import, by one background task
+(`api/card_media.rs`), and by the companion backfill when a person runs it;
+models already in the library are never fetched for on their own. They are
+stored in `.pumas-card/` in the model's folder under content-hash names, with
+`assets.json` recording each reference's source, revision and file, or why it
+has none. All of it is relative to the model's folder, so it moves with the
+model, and it is not counted as model payload. A file the repository itself
+stores is used where it is. `launcher-data/metadata/card-media-settings.json`
+holds the per-model size and file limits (`get_card_media_settings`,
+`set_card_media_settings`).
+
 The RPC server accepts loopback binding only. There is no supported
 `--allow-lan` mode; standalone deployment does not broaden exposure.
 
@@ -188,6 +256,13 @@ reaches a terminal state, including an exit or crash nobody requested
 (`Failed`, with the exit as `last_error`). Consumers learn of a runtime's exit
 from that push and reload the profile snapshot; they do not poll status.
 
+How a process ended and whether it is gone are separate facts. Once its process
+tree is proven gone, a crashed session counts as stopped: its profile can be
+launched again and closing Pumas releases the instance entry. The entry stays
+only when something may still run, such as a process that did not end or one that
+an existing PID file names. Until that is settled, the profile cannot be edited or
+deleted, because the change could lose sight of the process.
+
 The frontend may display a decoded startup snapshot while the backend loads,
 but freshness, provenance, and degraded refresh outcomes must be explicit.
 
@@ -202,7 +277,7 @@ Optional inference support distinguishes:
 - serving adapters and backend-owned served instances; and
 - gateway endpoint capabilities.
 
-Ollama and llama.cpp use external processes, ONNX Runtime runs in an ONNX host
+llama.cpp uses external processes, ONNX Runtime runs in an ONNX host
 process per profile (`pumas-rpc --onnx-host`, see
 [ADR 0009](adr/0009-onnx-runtime-downloaded-runtime.md)), and Torch uses the
 Python sidecar. The sidecar code ships inside Pumas and runs against the
@@ -217,17 +292,20 @@ Pumas and installed by Strata's own Control, which checks their signatures
 Pumas owns each managed runtime's process tree and keeps it from outliving a
 crashed Pumas. On Linux, the leader of the tree's process group dies with its
 supervising thread (`PR_SET_PDEATHSIG`). On Windows, the tree runs in a
-kill-on-close Job. On macOS, a watcher joins the tree's process group and kills
-the group when Pumas's end of its pipe closes, or, should another process
-have inherited that end, once the watcher is reparented to launchd. Which
-runtimes are launched
-as managed processes is qualified per platform:
+kill-on-close Job. Pumas is in such a Job itself and has the tree's first process
+created in it, so that process ends with Pumas even before it is in its own Job.
+Other programs Pumas starts stay out of that Job, unless they start in the same
+instant as a managed process. On macOS, a watcher joins the
+tree's process group and kills the group when Pumas's end of its pipe closes, or,
+should another process have inherited that end, once the watcher is reparented to
+launchd. Which runtimes are launched as managed processes is qualified per
+platform:
 
 - Linux launches all of them.
 - Windows launches Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt,
-  Ollama, stable-diffusion.cpp and Strata.
-- macOS launches Torch, ONNX Runtime, llama.cpp, Ollama, stable-diffusion.cpp
-  and Strata.
+  stable-diffusion.cpp and Strata.
+- macOS launches Torch, ONNX Runtime, llama.cpp, stable-diffusion.cpp and
+  Strata.
 
 Any other launch is refused with a reason that lists the qualified runtimes
 and says whether the refused one is planned for that platform or out of scope
@@ -252,10 +330,9 @@ one shared generation lifetime: connection-bounded but duration-unbounded
 transport with no total, read, idle, or elapsed deadline, as defined in
 [generation lifetime](contracts/generation-lifetime.md).
 
-The legacy `ProcessManager` (`stop_ollama`/`stop_torch`) stops only processes
+The legacy `ProcessManager` (`stop_torch`) stops only processes
 whose custody it can prove; it never searches the process table by command
-line, so a user's own `ollama serve` or another project's `serve.py` is never
-signalled. Custody is either the actual `Child` this manager still holds or a
+line, so another project's `serve.py` is never signalled. Custody is either the actual `Child` this manager still holds or a
 PID record whose identity matches the live process. Each launch writes its PID
 file plus a `<pid file>.identity` sidecar with the boot id, start time and
 executable (Linux reads `/proc`; macOS and Windows use seconds-resolution start
@@ -264,19 +341,24 @@ by an identity check, and a process group is signalled only while the verified
 process still leads it. A PID file without an identity (for example one written
 by an older Pumas), a reused PID, or a record from before the current boot is
 never signalled: the stop reports it as skipped with a reason
-(`stop_ollama_report`/`stop_torch_report`) and discards the stale file. The
-`stop_ollama`/`stop_torch` RPC outcomes carry the same skips as an optional
+(`stop_torch_report`) and discards the stale file. The
+`stop_torch` RPC outcome carries the same skips as an optional
 `skipped: [{pid?, reason}]` list (the PID file path stays server-side), and the
-desktop shows the reasons when a stop fails. The app-manager
-`VersionLauncher::stop_version`/`is_version_running` and the Torch removal guard
-read the same identity records.
+desktop shows the reasons when a stop fails. The Torch removal
+guard reads the same identity records.
 Runtime-profile processes belong to the runtime-profile owner and are never
 touched by the legacy stop.
+
+Pumas ran a local Ollama until v0.9.0. The provider id `ollama` is retired: an
+old preset, route or RPC call that names it is kept or refused with one reason,
+and `core::local_ollama` reports what the upgraded install still has. The first
+start stops an Ollama whose identity record proves Pumas launched it, and no
+other. See [local Ollama was removed](runtimes/local-ollama.md).
 
 Both the legacy launcher and the runtime-profile owner start their children
 from an empty environment plus an allowlist (`platform::child_environment`):
 process basics, locale and temporary directories, GPU selection and driver
-discovery, proxy/TLS trust, and `OLLAMA_*` settings. Loader and interpreter
+discovery, and proxy/TLS trust. Loader and interpreter
 injection (`LD_PRELOAD`, `DYLD_*`, the inherited `LD_LIBRARY_PATH`,
 `PYTHON*`) and credentials such as `HF_TOKEN` are not inherited; a launch that
 needs one of them sets it explicitly in its launch configuration.

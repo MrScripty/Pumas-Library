@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_validation_and_app import (  # noqa: E402
     _install_optional_dependency_stubs as _install_dependency_stubs,
+    mounted_routes,
 )
 
 _install_dependency_stubs()
@@ -69,7 +70,7 @@ async def ready_lease(_model_id, task):
 class AudioRouteTests(unittest.TestCase):
     def test_route_is_private_and_advertised(self):
         app = serve.create_app()
-        paths = [route.path for route in app.routes]
+        paths = [route.path for route in mounted_routes(app)]
         self.assertIn("/api/audio/transcriptions", paths)
         self.assertIn("/api/audio/speech", paths)
         self.assertIn("audio_transcription", serve.TORCH_CAPABILITIES)
@@ -189,6 +190,21 @@ class SpeechRouteTests(unittest.TestCase):
             result = asyncio.run(synthesize_speech(payload, request(ready_lease)))
         self.assertEqual(result, {**audio, "model": "speech-model", "text": "hello there"})
         self.assertEqual(LEASED, ["speech-synthesis"])
+
+    def test_a_model_that_fails_on_the_text_is_answered_with_the_reason(self):
+        from loaders.speech_loader import SpeechModelFailed
+
+        payload = SpeechRequest(model_id="tts", text="hello there")
+        with (
+            patch("loaders.speech_loader.synthesize", side_effect=SpeechModelFailed("the reason")),
+            patch.object(audio_api.torch.cuda, "OutOfMemoryError", MemoryError, create=True),
+            self.assertRaises(HTTPException) as failed,
+        ):
+            asyncio.run(synthesize_speech(payload, request(ready_lease)))
+        self.assertEqual(failed.exception.status_code, 502)
+        self.assertEqual(
+            failed.exception.detail, {"code": "model_failure", "message": "the reason"}
+        )
 
     def test_blank_text_and_voices_are_refused_with_reasons(self):
         for payload in (

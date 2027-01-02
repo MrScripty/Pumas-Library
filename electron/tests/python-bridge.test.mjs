@@ -18,11 +18,19 @@ import {
 
 test('managed-Python Torch requests have finite bridge deadlines', () => {
   assert.equal(rpcRequestTimeoutMs('preview_torch_runtime'), 900_000);
-  assert.equal(rpcRequestTimeoutMs('trial_torch_runtime'), 90_000);
+  for (const method of ['trial_torch_runtime', 'switch_version', 'set_default_version',
+    'remove_version', 'launch_runtime_profile']) {
+    assert.equal(rpcRequestTimeoutMs(method), 900_000, `${method} may wait for a slow Torch import`);
+  }
+  assert.equal(rpcRequestTimeoutMs('get_model_parts'), 900_000);
   assert.equal(rpcRequestTimeoutMs('install_version'), 60_000);
   assert.equal(rpcRequestTimeoutMs('run_model_operation'), 900_000);
   assert.equal(rpcRequestTimeoutMs('get_available_versions'), 900_000);
+  assert.equal(rpcRequestTimeoutMs('backfill_library_companion_files'), 21_600_000);
+  assert.equal(rpcRequestTimeoutMs('backfill_model_companion_files'), 21_600_000);
   assert.equal(rpcRequestTimeoutMs('get_torch_runtime_options'), 900_000);
+  assert.equal(rpcRequestTimeoutMs('serve_model'), null, 'a load takes as long as it needs');
+  assert.equal(rpcRequestTimeoutMs('unserve_model'), null, 'it can wait for a load to end');
 });
 
 test('bridge applies method-specific socket deadlines to Torch requests', async () => {
@@ -64,8 +72,9 @@ test('bridge applies method-specific socket deadlines to Torch requests', async 
 
   await bridge.call('preview_torch_runtime', { tag: 'v2.10.0' });
   await bridge.call('trial_torch_runtime', { tag: 'v2.10.0', profileId: 'torch-profile' });
-  await bridge.call('get_torch_runtime_options', {});
-  assert.deepEqual(seen.map((request) => request.timeout), [900_000, 90_000, 900_000]);
+  await bridge.call('install_version', { tag: 'v2.10.0' });
+  await bridge.call('serve_model', { request: {} });
+  assert.deepEqual(seen.map((request) => request.timeout), [900_000, 900_000, 60_000, undefined]);
   assert.equal(timers.pendingCount(), 0);
 });
 
@@ -942,6 +951,36 @@ test('a backend that never announces readiness fails startup with a typed reason
   children[0].exit();
 });
 
+test('a drive that hangs gets longer, and does not keep the own library from starting', async () => {
+  const { bridge, children, timers } = stopFixture({
+    options: { port: 0, libraryVolume: '/media/drive' }, announce: false,
+  });
+  bridge.process = null;
+  const settle = async (delay) => {
+    for (let turn = 0; turn < 50 && !timers.hasDelay(delay); turn += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    await timers.runDelay(delay);
+  };
+  const refused = assert.rejects(bridge.start(), /The drive did not answer within 120 seconds/);
+  await settle(120_000);
+  await refused;
+  // Not even a forced end reaches a process that waits for its drive.
+  const stopped = assert.rejects(bridge.stop(), /unconfirmed/);
+  await settle(30_000);
+  await settle(5_000);
+  await stopped;
+  await assert.rejects(bridge.start(), /stopping/);
+  bridge.openOwnLibrary();
+  const own = assert.rejects(bridge.start(), /did not finish starting within 30 seconds/);
+  await settle(30_000);
+  await own;
+  assert.equal(children.length, 2);
+  children[0].exit();
+  assert.equal(bridge.process, children[1], 'the late end is not the new backend\'s');
+  children[1].exit();
+});
+
 test('a health check that hangs past the readiness deadline fails startup with the same reason', async () => {
   const { bridge, children, timers } = stopFixture({ options: { port: 0 } });
   bridge.process = null;
@@ -1461,12 +1500,13 @@ test('all named observation streams use separate nonpooled connections', async (
   });
   bridge.process = {};
   for (const method of ['startModelLibraryUpdateStream', 'startModelDownloadUpdateStream',
-    'startRuntimeProfileUpdateStream', 'startServingStatusUpdateStream', 'startStatusTelemetryUpdateStream', 'startConnectorUpdateStream']) {
+    'startRuntimeProfileUpdateStream', 'startServingStatusUpdateStream', 'startStatusTelemetryUpdateStream', 'startConnectorUpdateStream',
+    'startRemoteProviderUpdateStream']) {
     bridge[method](() => {});
   }
-  assert.equal(seen.length, 6);
+  assert.equal(seen.length, 7);
   assert.ok(seen.every((options) => options.agent === false));
-  assert.equal(new Set(seen.map((options) => options.path)).size, 6);
+  assert.equal(new Set(seen.map((options) => options.path)).size, 7);
   bridge.process = null;
   await bridge.stop();
 });

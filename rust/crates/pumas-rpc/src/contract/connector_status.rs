@@ -70,6 +70,9 @@ pub(crate) enum ConnectorPauseReason {
 pub(crate) struct ConnectorBlocker {
     code: ConnectorBlockerCode,
     reason: String,
+    /// Enrolling is refused too while this is missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    blocks_enrolment: bool,
 }
 
 impl ConnectorBlocker {
@@ -77,7 +80,13 @@ impl ConnectorBlocker {
         Self {
             code,
             reason: reason.into(),
+            blocks_enrolment: false,
         }
+    }
+
+    pub(crate) fn blocking_enrolment(mut self) -> Self {
+        self.blocks_enrolment = true;
+        self
     }
 }
 
@@ -96,6 +105,28 @@ pub(crate) enum ConnectorBlockerCode {
     Held,
 }
 
+/// A page of the connector's network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorLink {
+    pub(crate) label: String,
+    /// An http or https address.
+    pub(crate) url: String,
+}
+
+/// One install of the connector's program.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorBuild {
+    /// `development`, `release` or `download`.
+    pub(crate) source: String,
+    /// What to call it: the version it answered, or for a program that was
+    /// never asked, its commit and ref.
+    pub(crate) label: String,
+    pub(crate) sha256: String,
+    pub(crate) built_at: String,
+}
+
 /// The connector's install.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -108,15 +139,24 @@ pub(crate) enum ConnectorInstall {
         step: u32,
         /// How many stages the build has.
         steps: u32,
+        /// The kind of source it installs from: `development`, `release` or
+        /// `download`.
+        source: String,
         /// The commit of the build that keeps running meanwhile, when one
-        /// is installed.
+        /// is installed and it has a commit.
         #[serde(skip_serializing_if = "Option::is_none")]
         installed_commit: Option<String>,
+        /// The install that stays until the new one works, when there is
+        /// one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installed: Option<ConnectorBuild>,
     },
     Installed {
         /// `development` for a build from a repository ref, `release` for a
         /// published release (`git_ref` is then its tag and `go_version`
-        /// empty).
+        /// empty), `download` for a ready-made program from the publisher's
+        /// site (`url`; `repo`, `git_ref`, `commit` and `go_version` are
+        /// then empty).
         source: String,
         repo: String,
         git_ref: String,
@@ -124,13 +164,30 @@ pub(crate) enum ConnectorInstall {
         go_version: String,
         sha256: String,
         built_at: String,
+        /// What to call it (see [`ConnectorBuild`]).
+        label: String,
+        /// The version the program answered; absent when Pumas never asked
+        /// it (an install of Pumas 0.9).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+        /// Where a download came from.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
     },
     Failed {
         stage: String,
         reason: String,
-        /// The commit of the build that still runs, when one is installed.
+        /// The kind of source that failed; absent when the install on disk
+        /// could not be read.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        /// The commit of the build that still runs, when one is installed
+        /// and it has a commit.
         #[serde(skip_serializing_if = "Option::is_none")]
         installed_commit: Option<String>,
+        /// The install that still runs, when there is one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installed: Option<ConnectorBuild>,
     },
 }
 
@@ -184,6 +241,10 @@ pub(crate) struct ConnectorPolicy {
     notice_current: bool,
     sharing: bool,
     picked_models: Vec<ConnectorPickedModel>,
+    /// The cloud models the owner shares, with whether each is offered now.
+    /// Absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    picked_cloud_models: Vec<ConnectorPickedCloudModel>,
     allowed_endpoints: Vec<String>,
     /// Every endpoint with whether the owner can allow it, and why not.
     endpoints: Vec<ConnectorEndpointEligibility>,
@@ -216,6 +277,55 @@ pub(crate) struct ConnectorPickedModel {
     alias: String,
     /// Whether a profile serves it now.
     served: bool,
+}
+
+/// Why a cloud model is not offered to a connector's network, for the owner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CloudSharingRefusal {
+    pub(crate) code: CloudSharingCode,
+    pub(crate) reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CloudSharingCode {
+    /// No provider that is on lists it, or it is not shared for chat.
+    UnknownModel,
+    /// A request could come back to this machine or its own network.
+    LeadsBack,
+    NotTextChat,
+    /// The price is not known, or a request has no largest size.
+    CostUnknown,
+    /// The owner has not accepted the provider's notice for this connector.
+    NoticeNotAccepted,
+    /// No budget in US dollars is for the connector itself.
+    NoBudget,
+    /// One request can cost more than a whole budget.
+    BudgetTooSmall,
+    /// It is offered again when the budget resets.
+    BudgetSpent,
+    /// The provider or the model cannot be used for now.
+    Unavailable,
+}
+
+/// A cloud model the owner shares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorPickedCloudModel {
+    /// `<provider id>:<the provider's model id>`.
+    pub(crate) model_id: String,
+    /// The name the network sees.
+    pub(crate) alias: String,
+    /// Whether the network can use it now, while the connector runs.
+    pub(crate) offered: bool,
+    /// Why it is not offered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) refusal: Option<CloudSharingRefusal>,
+    /// The most that one request can cost, in US dollars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) most_per_request: Option<String>,
 }
 
 /// Whether the owner can pick a library model, and why not.
@@ -281,6 +391,21 @@ pub(crate) struct ConnectorLastError {
     time: String,
 }
 
+/// Something the network said to this box.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorNetworkNotice {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) code: Option<String>,
+    /// The network's words, redacted. They may name a command that updates
+    /// an install Pumas does not manage.
+    pub(crate) message: String,
+    /// Whether it is about an update. `install_connector` does that; nothing
+    /// updates by itself.
+    pub(crate) about_update: bool,
+    pub(crate) time: String,
+}
+
 /// The engine the connector reported detecting (its listener) and the
 /// capabilities it saw there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -302,6 +427,10 @@ pub(crate) struct ConnectorStatus {
     /// The state and its fields, tagged by `state`.
     state: ConnectorState,
     install: ConnectorInstall,
+    /// The install the current one replaced; `restore_connector_install`
+    /// goes back to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_install: Option<ConnectorBuild>,
     enrolment: ConnectorEnrolment,
     policy: ConnectorPolicy,
     /// The listener URL while running (loopback only).
@@ -318,6 +447,9 @@ pub(crate) struct ConnectorStatus {
     totals: ConnectorUsage,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<ConnectorLastError>,
+    /// What the network said to this box since the connector last started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network_notice: Option<ConnectorNetworkNotice>,
     /// Lines from the connector that did not decode.
     malformed_lines: u64,
     /// Event lines of a type the connector manifest does not map (a newer
@@ -327,9 +459,15 @@ pub(crate) struct ConnectorStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     reconciled: Option<String>,
     /// Why a running connector shares no model now (it starts with none and
-    /// picks models up as they load).
+    /// picks models up as they load), or before enrolment, what follows from
+    /// having picked none.
     #[serde(skip_serializing_if = "Option::is_none")]
     shared_models_reason: Option<String>,
+    /// Pages of the network to open in the browser: its website first, then
+    /// those its plugin names. They are on the server this box is enrolled
+    /// with, else on the default one. One about this box is there only once
+    /// it is enrolled.
+    links: Vec<ConnectorLink>,
 }
 
 /// The fields of a [`ConnectorStatus`], built by the supervisor.
@@ -337,6 +475,7 @@ pub(crate) struct ConnectorStatusParts {
     pub(crate) connector_id: String,
     pub(crate) state: ConnectorState,
     pub(crate) install: ConnectorInstall,
+    pub(crate) previous_install: Option<ConnectorBuild>,
     pub(crate) enrolment: ConnectorEnrolment,
     pub(crate) policy: ConnectorPolicyParts,
     pub(crate) listener: Option<String>,
@@ -345,10 +484,12 @@ pub(crate) struct ConnectorStatusParts {
     pub(crate) session: ConnectorUsageParts,
     pub(crate) totals: ConnectorUsageParts,
     pub(crate) last_error: Option<(Option<String>, String, String)>,
+    pub(crate) network_notice: Option<ConnectorNetworkNotice>,
     pub(crate) malformed_lines: u64,
     pub(crate) unknown_events: u64,
     pub(crate) reconciled: Option<String>,
     pub(crate) models_note: Option<String>,
+    pub(crate) links: Vec<ConnectorLink>,
 }
 
 pub(crate) struct ConnectorPolicyParts {
@@ -357,6 +498,7 @@ pub(crate) struct ConnectorPolicyParts {
     pub(crate) sharing: bool,
     /// `(model_id, alias, served)`.
     pub(crate) picked_models: Vec<(String, String, bool)>,
+    pub(crate) picked_cloud_models: Vec<ConnectorPickedCloudModel>,
     pub(crate) allowed_endpoints: Vec<String>,
     /// `(endpoint, why not)`.
     pub(crate) endpoints: Vec<(String, Option<String>)>,
@@ -408,12 +550,25 @@ impl From<ConnectorUsageParts> for ConnectorUsage {
 }
 
 impl ConnectorStatus {
+    /// The SHA-256 of the program that runs now, if one is installed.
+    pub(crate) fn installed_sha256(&self) -> Option<&str> {
+        match &self.install {
+            ConnectorInstall::NotInstalled => None,
+            ConnectorInstall::Installed { sha256, .. } => Some(sha256),
+            ConnectorInstall::Installing { installed, .. }
+            | ConnectorInstall::Failed { installed, .. } => {
+                installed.as_ref().map(|build| build.sha256.as_str())
+            }
+        }
+    }
+
     pub(crate) fn new(parts: ConnectorStatusParts) -> Self {
         let policy = parts.policy;
         Self {
             connector_id: parts.connector_id,
             state: parts.state,
             install: parts.install,
+            previous_install: parts.previous_install,
             enrolment: parts.enrolment,
             policy: ConnectorPolicy {
                 notice_current: policy
@@ -437,6 +592,7 @@ impl ConnectorStatus {
                         served,
                     })
                     .collect(),
+                picked_cloud_models: policy.picked_cloud_models,
                 allowed_endpoints: policy.allowed_endpoints,
                 models: policy
                     .models
@@ -484,10 +640,12 @@ impl ConnectorStatus {
                     message,
                     time,
                 }),
+            network_notice: parts.network_notice,
             malformed_lines: parts.malformed_lines,
             unknown_events: parts.unknown_events,
             reconciled: parts.reconciled,
             shared_models_reason: parts.models_note,
+            links: parts.links,
         }
     }
 }
@@ -547,9 +705,11 @@ pub(crate) struct ConnectorIdParams {
     pub(crate) connector_id: String,
 }
 
-/// `install_connector`: install the host variant's build. A variant that
-/// installs from releases takes the release `version` (a tag); without one
-/// it installs the newest full release, else the newest prerelease.
+/// `install_connector`: install from `source`, one of the descriptor's
+/// `install_options`, or from the default one. The install that runs stays
+/// until the new one has started and answered, and can be gone back to. A
+/// source with releases takes the release `version` (a tag); without one it
+/// installs the newest full release, else the newest prerelease.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -557,15 +717,19 @@ pub(crate) struct InstallConnectorParams {
     pub(crate) connector_id: String,
     #[serde(default)]
     pub(crate) version: Option<String>,
+    #[serde(default)]
+    pub(crate) source: Option<String>,
 }
 
-/// `list_connector_versions`: the releases the host variant can install.
+/// `list_connector_versions`: what this host's default source offers now.
+/// Only this call asks the source; Pumas never does by itself.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConnectorVersionsParams {
     pub(crate) connector_id: String,
-    /// Ask GitHub again rather than answer from the cached listing.
+    /// Ask GitHub again rather than answer from the cached listing. A
+    /// download site is always asked.
     #[serde(default)]
     pub(crate) force_refresh: bool,
 }
@@ -588,9 +752,27 @@ pub(crate) struct ConnectorVersionsListing {
     pub(crate) success: bool,
     pub(crate) versions: Vec<pumas_library::models::VersionReleaseInfo>,
     /// Why the host variant is not offered (it is `planned`), or why it has
-    /// no versions to choose (it builds from source); null when its
-    /// releases install here.
+    /// no versions to choose (it builds from source, or its site offers only
+    /// the newest); null when its releases install here.
     pub(crate) reason: Option<String>,
+    /// What a download site offers now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) offered: Option<ConnectorOffer>,
+}
+
+/// The program a download site offers now.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorOffer {
+    /// The source to pass to `install_connector`.
+    pub(crate) source: String,
+    /// The version the site names it, if it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) version: Option<String>,
+    pub(crate) sha256: String,
+    pub(crate) url: String,
+    /// Whether it is the program that is installed now, by SHA-256.
+    pub(crate) installed: bool,
 }
 
 /// `get_connector_status`: one connector, or all when absent.
@@ -602,18 +784,50 @@ pub(crate) struct ConnectorStatusParams {
     pub(crate) connector_id: Option<String>,
 }
 
-/// `start_connector_enrollment`.
-#[derive(Debug, Clone, Deserialize)]
+/// `start_connector_enrollment`. Without `Debug`: it carries a code.
+#[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StartConnectorEnrollmentParams {
     pub(crate) connector_id: String,
     /// The one-time code the connector's network issues, from the page its
-    /// descriptor names as `network.enroll_url`. The name is historical; it
-    /// fills the manifest's `{invite_code}` template variable.
+    /// descriptor names as `network.enroll_url`, or the whole command that
+    /// page shows, which is read and never run. The name is historical; the
+    /// code fills the manifest's `{invite_code}` template variable.
     pub(crate) invite_code: String,
     /// Another gateway, where the network allows it; the default otherwise.
+    /// A command that names another one is refused until it is given here
+    /// too, so that its server is seen before it is used.
     #[serde(default)]
+    pub(crate) server: Option<String>,
+}
+
+/// `read_connector_enrollment_code`: what
+/// `start_connector_enrollment` would make of the same text. Nothing is sent
+/// to the network and nothing is kept.
+#[derive(Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReadConnectorEnrollmentCodeParams {
+    pub(crate) connector_id: String,
+    pub(crate) invite_code: String,
+    #[serde(default)]
+    pub(crate) server: Option<String>,
+}
+
+/// The answer of `read_connector_enrollment_code`. It never repeats the code.
+#[derive(Debug, Clone, Default, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorEnrollmentCodeOutcome {
+    pub(crate) success: bool,
+    /// Why it cannot enrol, such as another code of the network's.
+    pub(crate) reason: Option<String>,
+    /// The reason is about the `server` that was passed, not the code.
+    pub(crate) server_refused: bool,
+    /// It is a whole command, of which only the code and server are used.
+    pub(crate) command: bool,
+    /// The server the command names, when it is not the default one. Pass it
+    /// as `server` to use it.
     pub(crate) server: Option<String>,
 }
 
@@ -648,6 +862,52 @@ pub(crate) struct ConnectorModelPick {
     pub(crate) alias: Option<String>,
 }
 
+/// `list_connector_cloud_models`: the cloud models the owner can share
+/// through a connector, and what each provider needs first.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorCloudModelsOutcome {
+    pub(crate) success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+    /// Every provider that is on.
+    pub(crate) providers: Vec<ConnectorCloudProvider>,
+    /// The models of the providers that are not refused.
+    pub(crate) models: Vec<ConnectorCloudModel>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorCloudProvider {
+    pub(crate) provider_id: String,
+    pub(crate) name: String,
+    /// What the owner accepts before a model of the provider is shared
+    /// (`accept_sharing_notice` of `set_remote_provider`).
+    pub(crate) notice: pumas_library::remote_providers::NoticeView,
+    /// Why no model of the provider can be shared, whatever the owner sets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) refused: Option<String>,
+    /// Which budget the owner still has to set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) budget_missing: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorCloudModel {
+    pub(crate) model_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+    pub(crate) provider_id: String,
+    /// Whether it can be shared once its provider has all it needs.
+    pub(crate) eligible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) refusal: Option<CloudSharingRefusal>,
+    /// The most that one request can cost, in US dollars.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) most_per_request: Option<String>,
+}
+
 /// `set_connector_policy`: each field present replaces that part.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -656,6 +916,9 @@ pub(crate) struct SetConnectorPolicyParams {
     pub(crate) connector_id: String,
     #[serde(default)]
     pub(crate) picked_models: Option<Vec<ConnectorModelPick>>,
+    /// The cloud models, by their ids; `picked_models` holds library models.
+    #[serde(default)]
+    pub(crate) picked_cloud_models: Option<Vec<ConnectorModelPick>>,
     #[serde(default)]
     pub(crate) allowed_endpoints: Option<Vec<String>>,
     #[serde(default)]

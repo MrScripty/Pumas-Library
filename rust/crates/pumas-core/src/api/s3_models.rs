@@ -1,5 +1,9 @@
 //! Explicit native S3-to-model composition. Source access is ephemeral; the
 //! acquisition consumer and model importer retain custody and publication authority.
+#![allow(
+    clippy::result_large_err,
+    reason = "`S3ModelImportError` is public: boxing `Drain::published_result` would break callers, and each import returns it at most once"
+)]
 use crate::{
     acquisition::{
         AcquisitionDemand, AcquisitionHost, AcquisitionRetryPolicy, AcquisitionS3ManifestRequest,

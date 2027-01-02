@@ -177,15 +177,33 @@ impl ModelIndex {
             });
         }
         let event = Self::delete_row_in_tx(&tx, id)?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         self.publish_events(&conn, event)?;
         Ok(event.is_some())
     }
 
     /// A person deletes the model: its row goes with every record of it.
     pub fn delete_with_records(&self, id: &str) -> Result<bool> {
+        self.delete_leaving_volume(id, None)
+    }
+
+    /// As [`Self::delete_with_records`], for a model whose home may be on
+    /// `volume_id`, which a person forgets: the records there stay as they are.
+    pub(crate) fn delete_with_forgotten_home(&self, id: &str, volume_id: &str) -> Result<bool> {
+        self.delete_leaving_volume(id, Some(volume_id))
+    }
+
+    fn delete_leaving_volume(&self, id: &str, forgotten: Option<&str>) -> Result<bool> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(volume_id) = forgotten {
+            if Self::homes_schema_on(&tx)? {
+                tx.execute(
+                    "DELETE FROM model_homes WHERE model_id = ?1 AND volume_id = ?2",
+                    params![id, volume_id],
+                )?;
+            }
+        }
         tx.execute(
             "INSERT OR IGNORE INTO person_deletes (model_id) VALUES (?1)",
             params![id],
@@ -196,7 +214,7 @@ impl ModelIndex {
             params![id],
         )?;
         tx.execute("DELETE FROM person_deletes", [])?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         self.publish_events(&conn, event)?;
         Ok(event.is_some())
     }
@@ -218,7 +236,7 @@ impl ModelIndex {
         }
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let current = Self::projection_row(&tx, &expected.id)?;
+        let current = Self::projection_row(&tx, &expected.id)?.map(|row| self.locate(row));
         if serde_json::to_value(&current)? != serde_json::to_value(Some(expected))? {
             return Ok(false);
         }
@@ -246,7 +264,7 @@ impl ModelIndex {
             }]);
             self.upsert_with_conn(&tx, &marked)?.1
         };
-        tx.commit()?;
+        self.commit_records(tx)?;
         self.publish_events(&conn, event)?;
         Ok(event.is_some())
     }
@@ -342,8 +360,14 @@ impl ModelIndex {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let removable = {
             let mut statement = tx.prepare(&format!(
-                "SELECT id FROM models WHERE NOT {} ORDER BY id ASC",
-                person_records_sql("models.id")
+                "SELECT id FROM models WHERE NOT {}{} ORDER BY id ASC",
+                person_records_sql("models.id"),
+                // The files of these are elsewhere, and so are their records.
+                if Self::homes_schema_on(&tx)? {
+                    " AND id NOT IN (SELECT model_id FROM model_homes)"
+                } else {
+                    ""
+                }
             ))?;
             let ids = statement
                 .query_map([], |row| row.get::<_, String>(0))?
@@ -354,7 +378,7 @@ impl ModelIndex {
         for id in removable {
             events.extend(Self::delete_row_in_tx(&tx, &id)?);
         }
-        tx.commit()?;
+        self.commit_records(tx)?;
         self.publish_events(&conn, events)?;
         debug!("Cleared model index");
         Ok(())

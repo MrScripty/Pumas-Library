@@ -28,7 +28,10 @@ mod publication_observation;
 mod retained_publication;
 pub use retained_publication::RetainedImportOutcome;
 mod volume_moves;
-pub(crate) use volume_moves::VolumeService;
+pub(crate) use volume_moves::{
+    change_refusal, is_volume_refusal, DownloadedHome, ExpectedFile, FreshDownload,
+    PendingVolumeDownload, VolumeDownloadStage, VolumeService,
+};
 #[cfg(test)]
 mod record_durability_tests;
 #[cfg(test)]
@@ -44,6 +47,7 @@ use crate::metadata::{atomic_read_json, atomic_write_json};
 use crate::model_library::artifact_load_target::{
     library_unavailable_response, resolve_artifact_load_target_from_index,
 };
+use crate::model_library::card_media::is_model_content;
 use crate::model_library::download_store::{
     canonical_json_sha256, HfCompletionOutputProof, HfPackageFactsProof,
 };
@@ -55,8 +59,8 @@ use crate::model_library::hashing::{verify_blake3, verify_sha256};
 use crate::model_library::identifier::{identify_model_type, ModelTypeInfo};
 use crate::model_library::importer::detect_dllm_from_config_json;
 use crate::model_library::mutation_authority::{
-    authority_unavailable, owned_mutation_outcome, CustodyRefusal, LibraryImportGuard,
-    LibraryMutationAuthority, MutationTargets, ANOTHER_MODELS_FOLDER,
+    authority_unavailable, left_claim_reason, owned_mutation_outcome, CustodyRefusal,
+    LibraryImportGuard, LibraryMutationAuthority, MutationTargets, ANOTHER_MODELS_FOLDER,
 };
 use crate::model_library::naming::normalize_name;
 use crate::model_library::package_facts::{
@@ -71,6 +75,7 @@ use crate::model_library::types::{
     HuggingFaceEvidence, ModelMetadata, ModelOverrides, ModelReviewFilter, ModelReviewItem,
     ModelType, SubmitModelReviewResult,
 };
+use crate::model_library::volumes::look::recorded_file;
 use crate::model_library::{
     normalize_architecture_family, normalize_artifact_path_slug, normalize_recommended_backend,
     normalize_review_reasons, normalize_task_signature, push_review_reason,
@@ -201,8 +206,12 @@ type MetadataWriteNotifier = Arc<dyn Fn(PathBuf) + Send + Sync>;
 /// owners of records that name it (completed downloads) follow it.
 pub type ModelRelocationNotifier =
     Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+/// Told the id of each model that an import or a download just added.
+pub(crate) type ModelImportedNotifier = Arc<dyn Fn(&str) + Send + Sync>;
 #[cfg(feature = "test-support")]
 type BlockingEffectObserver = Arc<dyn Fn(&'static str) + Send + Sync>;
+#[cfg(test)]
+type ImportReadHook = Arc<dyn Fn(&'static str) + Send + Sync>;
 #[cfg(test)]
 type HfCompletionValidationHook = Arc<dyn Fn() + Send + Sync>;
 
@@ -282,6 +291,7 @@ pub struct ModelLibrary {
     metadata_write_notifier: Arc<StdMutex<Option<MetadataWriteNotifier>>>,
     /// Optional callback the composition owner installs to follow relocations.
     relocation_notifier: Arc<StdMutex<Option<ModelRelocationNotifier>>>,
+    imported_notifier: Arc<StdMutex<Option<ModelImportedNotifier>>>,
     /// Installed once by the composition owner. Standalone libraries remain
     /// read-only for destructive operations until trusted authority is supplied.
     mutation_authority: Arc<OnceLock<LibraryMutationAuthority>>,
@@ -293,6 +303,9 @@ pub struct ModelLibrary {
     blocking_effect_observer: Arc<StdMutex<Option<BlockingEffectObserver>>>,
     #[cfg(test)]
     hf_completion_validation_hook: Arc<StdMutex<Option<HfCompletionValidationHook>>>,
+    /// Called with the name of each step of an import that only reads.
+    #[cfg(test)]
+    pub(crate) import_read_hook: Arc<StdMutex<Option<ImportReadHook>>>,
 }
 
 impl ModelLibrary {
@@ -311,17 +324,62 @@ impl ModelLibrary {
         library_root: impl Into<PathBuf>,
         store_lifetime: crate::platform::store_lifetime::StoreLifetime,
     ) -> Result<Self> {
-        let library_root = library_root.into();
+        Self::open(library_root.into(), None, store_lifetime).await
+    }
+
+    /// Open the library on `volume` without the library it belongs to (ADR
+    /// 0019 §4). What belongs to this computer goes to `on_this_computer`.
+    pub(crate) async fn open_volume_alone(
+        volume: super::volumes::alone::AloneVolume,
+        on_this_computer: PathBuf,
+        store_lifetime: crate::platform::store_lifetime::StoreLifetime,
+    ) -> Result<Self> {
+        Self::open(
+            volume.library(),
+            Some((volume, on_this_computer)),
+            store_lifetime,
+        )
+        .await
+    }
+
+    async fn open(
+        library_root: PathBuf,
+        alone: Option<(super::volumes::alone::AloneVolume, PathBuf)>,
+        store_lifetime: crate::platform::store_lifetime::StoreLifetime,
+    ) -> Result<Self> {
         let effect_lifetime = store_lifetime.clone();
+        let link_folder = alone.as_ref().map(|(_, folder)| folder.clone());
         let (library_root, library_display_root, index, link_registry) = store_lifetime
             .spawn_blocking(move || {
-                std::fs::create_dir_all(&library_root)?;
+                match &link_folder {
+                    Some(folder) => std::fs::create_dir_all(folder)?,
+                    None => std::fs::create_dir_all(&library_root)?,
+                }
                 let library_root = library_root.canonicalize()?;
+                if link_folder.is_none()
+                    && crate::index::is_volume_index(&library_root.join(DB_FILENAME))
+                {
+                    return Err(PumasError::Validation {
+                        field: "library_volumes".into(),
+                        message: format!(
+                            "{} is one volume of a library. Pumas opens it by itself only after \
+                             checking the drive",
+                            library_root.display()
+                        ),
+                    });
+                }
                 let library_display_root =
                     PathBuf::from(crate::platform::platform_display_path(&library_root));
                 let db_path = library_root.join(DB_FILENAME);
-                let registry_path = library_root.join("link_registry.json");
+                // Links into apps are this computer's.
+                let registry_path = link_folder
+                    .as_deref()
+                    .unwrap_or(&library_root)
+                    .join("link_registry.json");
                 let index = ModelIndex::new_with_store_lifetime(&db_path, effect_lifetime.clone())?;
+                if link_folder.is_some() {
+                    index.forget_what_is_not_a_volumes()?;
+                }
                 let link_registry =
                     LinkRegistry::new_with_store_lifetime(registry_path, effect_lifetime);
                 Ok::<_, PumasError>((library_root, library_display_root, index, link_registry))
@@ -336,7 +394,11 @@ impl ModelLibrary {
 
         link_registry.load().await?;
 
-        let volumes = Arc::new(VolumeService::new(&library_root));
+        let volumes = Arc::new(match alone {
+            None => VolumeService::new(&library_root),
+            Some((volume, folder)) => VolumeService::for_alone(volume, &folder),
+        });
+        index.install_home_volumes(volumes.clone());
         let library = Self {
             store_lifetime,
             library_root,
@@ -347,6 +409,7 @@ impl ModelLibrary {
             package_facts_locks: Arc::new(Mutex::new(HashMap::new())),
             metadata_write_notifier: Arc::new(StdMutex::new(None)),
             relocation_notifier: Arc::new(StdMutex::new(None)),
+            imported_notifier: Arc::default(),
             mutation_authority: Arc::new(OnceLock::new()),
             import_guard: None,
             volumes,
@@ -354,6 +417,8 @@ impl ModelLibrary {
             blocking_effect_observer: Arc::new(StdMutex::new(None)),
             #[cfg(test)]
             hf_completion_validation_hook: Arc::new(StdMutex::new(None)),
+            #[cfg(test)]
+            import_read_hook: Arc::new(StdMutex::new(None)),
         };
 
         // Rebuild index from existing metadata files on disk
@@ -387,6 +452,26 @@ impl ModelLibrary {
             Err(poisoned) => poisoned.into_inner(),
         };
         *slot = notifier;
+    }
+
+    pub(crate) fn set_model_imported_notifier(&self, notifier: ModelImportedNotifier) {
+        *self
+            .imported_notifier
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(notifier);
+    }
+
+    /// Tell the installed owner that a person's import or download added
+    /// `model_id`. Models found in the library by a scan are not reported.
+    pub(crate) fn notify_model_imported(&self, model_id: &str) {
+        let notifier = self
+            .imported_notifier
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(notifier) = notifier {
+            notifier(model_id);
+        }
     }
 
     /// Tell the installed owner that `old_model_id` now lives at `new_model_id`.
@@ -600,6 +685,35 @@ impl ModelLibrary {
         tokio::task::spawn_blocking(work)
             .await
             .map_err(|error| PumasError::Other(format!("Library blocking effect failed: {error}")))
+    }
+
+    /// Like [`Self::run_import_blocking`], for work that only reads. Files can
+    /// be anything, and a panic over them changed nothing: it fails the read,
+    /// and the import decides whether something is half done.
+    pub(crate) async fn run_import_read<T: Send + 'static>(
+        &self,
+        operation: &'static str,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
+        #[cfg(test)]
+        let work = {
+            let hook = self.import_read_hook.lock().unwrap().clone();
+            move || {
+                if let Some(hook) = hook {
+                    hook(operation);
+                }
+                work()
+            }
+        };
+        let work = move || {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).map_err(|panic| {
+                PumasError::Other(format!(
+                    "Import step `{operation}` panicked: {}",
+                    crate::api::panic_message(panic)
+                ))
+            })
+        };
+        self.run_import_blocking(operation, work).await?
     }
 
     async fn validate_import_effect_async(&self, model_dir: &Path) -> Result<()> {
@@ -868,11 +982,15 @@ impl ModelLibrary {
             .min_depth(1)
             .into_iter()
             .filter_entry(|entry| {
+                // What the library keeps about its volumes holds details of
+                // models that are not in it.
                 !entry.file_type().is_dir()
-                    || !entry
+                    || !(entry
                         .file_name()
                         .to_string_lossy()
                         .starts_with(super::importer::TEMP_IMPORT_PREFIX)
+                        || entry.depth() == 1
+                            && entry.file_name() == super::volumes::LIBRARY_STATE_DIR)
             })
             .filter_map(|e| e.ok())
             .filter(|e| {
@@ -944,6 +1062,18 @@ impl ModelLibrary {
         };
         if claimed && metadata.is_none() {
             metadata = Some(ModelMetadata::default());
+        }
+        if let (Some(metadata), Some(_), Some(id)) = (
+            &mut metadata,
+            self.volumes.alone(),
+            self.get_model_id(model_dir),
+        ) {
+            // The file may come from another computer, or from anyone.
+            for path in [&mut metadata.source_path, &mut metadata.entry_path] {
+                *path = path
+                    .take()
+                    .and_then(|path| crate::index::located_path(&id, &path, &self.library_root));
+            }
         }
         if let Some(metadata) = &mut metadata {
             self.observe_import_readiness(model_dir, metadata)?;
@@ -1207,7 +1337,11 @@ impl ModelLibrary {
     ///
     /// * `model_dir` - Path to the model directory
     /// * `metadata` - Metadata to save
+    ///
+    /// Refused, with the reason, while the model's volume cannot take a
+    /// change.
     pub async fn save_metadata(&self, model_dir: &Path, metadata: &ModelMetadata) -> Result<()> {
+        self.require_changeable_dir(model_dir).await?;
         let _lock = self.write_lock.lock().await;
         match tokio::fs::metadata(model_dir).await {
             Ok(metadata) if metadata.is_dir() => {}
@@ -1263,6 +1397,9 @@ impl ModelLibrary {
         change: impl FnOnce(&mut ModelMetadata) + Send + 'static,
         effect: MetadataProjectionEffect,
     ) -> Result<Option<MetadataRewrite>> {
+        if effect != MetadataProjectionEffect::Preview {
+            self.require_changeable_dir(model_dir).await?;
+        }
         let _lock = self.write_lock.lock().await;
         match tokio::fs::metadata(model_dir).await {
             Ok(metadata) if metadata.is_dir() => {}
@@ -1287,14 +1424,18 @@ impl ModelLibrary {
 
     /// Save user overrides to a model directory.
     pub async fn save_overrides(&self, model_dir: &Path, overrides: &ModelOverrides) -> Result<()> {
-        let _lock = self.write_lock.lock().await;
-        self.require_finalized_import_edit(model_dir, None)?;
-        save_overrides_projection_async(
-            self.store_lifetime.clone(),
-            model_dir.to_path_buf(),
-            overrides.clone(),
-        )
-        .await
+        self.require_changeable_dir(model_dir).await?;
+        {
+            let _lock = self.write_lock.lock().await;
+            self.require_finalized_import_edit(model_dir, None)?;
+            save_overrides_projection_async(
+                self.store_lifetime.clone(),
+                model_dir.to_path_buf(),
+                overrides.clone(),
+            )
+            .await?;
+        }
+        self.keep_home_up_to_date(model_dir).await
     }
 
     // ========================================
@@ -1308,12 +1449,17 @@ impl ModelLibrary {
     /// # Arguments
     ///
     /// * `model_dir` - Path to the model directory
+    ///
+    /// A model whose volume cannot take a change now is left as it is: its
+    /// row is the copy of the one on its volume.
     pub async fn index_model_dir(&self, model_dir: &Path) -> Result<()> {
+        if self.its_volume_refuses(model_dir).await? {
+            return Ok(());
+        }
         self.validate_import_effect_async(model_dir).await?;
         let prepared = self.prepare_index_projection_async(model_dir).await?;
         self.persist_index_projection(model_dir, prepared).await?;
-
-        Ok(())
+        self.keep_home_up_to_date(model_dir).await
     }
 
     pub async fn model_scope_is_current(&self, model_dir: &Path) -> Result<bool> {
@@ -1947,7 +2093,7 @@ impl ModelLibrary {
     /// Existing finalized copied assets use bounded canonical/receipt checks.
     /// Cold adoption of an already Ready copied asset verifies its full payload.
     pub async fn rebuild_index(&self) -> Result<usize> {
-        self.replay_pending_review_projections().await?;
+        self.replay_pending_review_projections(false).await?;
         let existing = self.index.list_all()?;
         let mut discovered = HashSet::new();
         let mut count = 0;
@@ -1955,9 +2101,24 @@ impl ModelLibrary {
             if let Some(id) = self.get_model_id(&directory) {
                 discovered.insert(id);
             }
+            if self.waits_for_its_volume(&directory).await? {
+                continue;
+            }
             match self.prepare_index_projection_async(&directory).await {
                 Ok(prepared) => {
-                    self.persist_index_projection(&directory, prepared).await?;
+                    match self.persist_index_projection(&directory, prepared).await {
+                        // Its volume went away, or was changed elsewhere,
+                        // since it was asked above.
+                        Err(error) if is_volume_refusal(&error) => {
+                            tracing::info!(path = %directory.display(), %error, "A model waits for its volume");
+                            continue;
+                        }
+                        persisted => persisted?,
+                    };
+                    if let Err(error) = self.keep_home_up_to_date(&directory).await {
+                        // Reading the volume does it again.
+                        tracing::warn!(path = %directory.display(), %error, "A model's files on its volume were not brought up to date");
+                    }
                     count += 1;
                 }
                 Err(PumasError::DownloadRootBusy) => return Err(PumasError::DownloadRootBusy),
@@ -2175,10 +2336,19 @@ impl ModelLibrary {
                 };
 
             if let Some(id) = self.get_model_id(model_dir) {
-                if self
+                let moved = match self
                     .follow_moved_folder(&id, model_dir, &mut metadata)
-                    .await?
+                    .await
                 {
+                    Ok(moved) => moved,
+                    // Its volume takes no change now. The others go on.
+                    Err(error) if is_volume_refusal(&error) => {
+                        result.errors.push((model_dir.clone(), error.to_string()));
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                if moved {
                     expected = self.index.get(&id)?;
                 } else if let Some(other) = self.another_models_folder(&id, model_dir, &metadata)? {
                     let error = Self::another_models_folder_error(&id, &other);
@@ -2255,13 +2425,18 @@ impl ModelLibrary {
                 let record = metadata_to_record(&model_id, model_dir, &metadata);
                 match self
                     .index
-                    .upsert_projection_if_unchanged(&record, expected.as_ref())?
+                    .upsert_projection_if_unchanged(&record, expected.as_ref())
                 {
-                    crate::index::ProjectionCommit::Conflict => result.errors.push((
+                    Ok(crate::index::ProjectionCommit::Conflict) => result.errors.push((
                         model_dir.clone(),
                         "Index changed during rebuild; newer row preserved".into(),
                     )),
-                    _ => result.indexed += 1,
+                    Ok(_) => result.indexed += 1,
+                    // Its volume takes no change now. The others go on.
+                    Err(error) if is_volume_refusal(&error) => {
+                        result.errors.push((model_dir.clone(), error.to_string()));
+                    }
+                    Err(error) => return Err(error),
                 }
             }
         }
@@ -2316,13 +2491,18 @@ impl ModelLibrary {
 
         for mut record in rows {
             let expected = record.clone();
-            if cleanup_metadata_projection_record(&mut record)
-                && self
-                    .index
-                    .upsert_projection_if_unchanged(&record, Some(&expected))?
-                    .changed()
+            if !cleanup_metadata_projection_record(&mut record) {
+                continue;
+            }
+            match self
+                .index
+                .upsert_projection_if_unchanged(&record, Some(&expected))
             {
-                updated_models += 1;
+                Ok(commit) => updated_models += usize::from(commit.changed()),
+                Err(error) if is_volume_refusal(&error) => {
+                    tracing::info!(model_id = record.id, %error, "A model waits for its volume");
+                }
+                Err(error) => return Err(error),
             }
         }
 
@@ -2473,6 +2653,7 @@ impl ModelLibrary {
             });
         }
 
+        self.require_changeable(model_id).await?;
         let model_dir = self.library_root.join(model_id);
         let current = self.load_effective_metadata_by_id(model_id)?;
         self.require_finalized_import_edit(&model_dir, current.as_ref())?;
@@ -2611,6 +2792,7 @@ impl ModelLibrary {
             });
         }
 
+        self.require_changeable(model_id).await?;
         let model_dir = self.library_root.join(model_id);
         let current = self.load_effective_metadata_by_id(model_id)?;
         self.require_finalized_import_edit(&model_dir, current.as_ref())?;
@@ -2654,12 +2836,11 @@ impl ModelLibrary {
 
     /// Finish review projections a failure or crash interrupted after the
     /// overlay committed. Each failure is logged and stays pending for the
-    /// next rebuild.
-    async fn replay_pending_review_projections(&self) -> Result<()> {
+    /// next rebuild. `reindex` is false when a rebuild of the index follows.
+    pub(super) async fn replay_pending_review_projections(&self, reindex: bool) -> Result<()> {
         for (model_id, token) in self.index.list_pending_metadata_projections()? {
-            // The rebuild that follows re-indexes every model directory.
             if let Err(error) = self
-                .project_reviewed_metadata(&model_id, &token, false)
+                .project_reviewed_metadata(&model_id, &token, reindex)
                 .await
             {
                 tracing::warn!(%model_id, %error, "Review projection stays pending");
@@ -3202,6 +3383,20 @@ impl ModelLibrary {
         cascade: bool,
         execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
     ) -> Result<()> {
+        self.delete_model_forgetting(model_id, cascade, execution, None)
+            .await
+    }
+
+    /// As [`Self::delete_model_with_execution`]. `forgotten` is the volume a
+    /// person forgets: nothing of the model there is changed, and its details
+    /// here are saved first.
+    pub(crate) async fn delete_model_forgetting(
+        &self,
+        model_id: &str,
+        cascade: bool,
+        execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
+        forgotten: Option<super::volumes::ForgottenVolume>,
+    ) -> Result<()> {
         let authority = self.mutation_authority()?;
         let tasks = authority.tasks();
         let library = self.clone();
@@ -3210,7 +3405,9 @@ impl ModelLibrary {
             .run_owned("delete model", move |context| async move {
                 owned_mutation_outcome(
                     library
-                        .delete_model_owned(&model_id, cascade, authority, context, execution)
+                        .delete_model_owned(
+                            &model_id, cascade, authority, context, execution, forgotten,
+                        )
                         .await,
                 )
             })
@@ -3224,7 +3421,19 @@ impl ModelLibrary {
         authority: LibraryMutationAuthority,
         context: crate::api::RuntimeTaskContext,
         execution: Option<crate::model_library::mutation_authority::ModelDeletionExecution>,
+        forgotten: Option<super::volumes::ForgottenVolume>,
     ) -> Result<()> {
+        let delete_records = {
+            let index = self.index.clone();
+            let model_id = model_id.to_string();
+            let forgotten = forgotten.clone();
+            move || match &forgotten {
+                Some(forgotten) => {
+                    index.delete_with_forgotten_home(&model_id, &forgotten.volume_id)
+                }
+                None => index.delete_with_records(&model_id),
+            }
+        };
         let execution = execution.map(Arc::new);
         let retained_execution = execution.clone();
         let model_dir = self.library_root.join(model_id);
@@ -3258,9 +3467,11 @@ impl ModelLibrary {
                     .unwrap_or(StorageKind::LibraryOwned);
                 // Refuse while the placed payload's volume is offline or a
                 // move holds the model; otherwise journal its removal.
-                let placed_payloads = match volume_library
-                    .prepare_placed_payload_delete(&targets[0].0, &targets[0].1)
-                {
+                let placed_payloads = match volume_library.prepare_placed_payload_delete(
+                    &targets[0].0,
+                    &targets[0].1,
+                    forgotten.as_ref(),
+                ) {
                     Ok(journals) => journals,
                     Err(error) => {
                         mutation.finish_unstarted()?;
@@ -3304,14 +3515,43 @@ impl ModelLibrary {
                 })
                 .await??;
         }
-        mutation.mark_started();
 
         // Remove from index first
         let deletion_index = self.index.clone();
         let deletion_model_id = model_id.to_string();
-        context
+        let volume_library = self.clone();
+        let delete_first = delete_records.clone();
+        let aside;
+        (mutation, aside) = context
             .run_blocking("remove model index entry", move || {
-                deletion_index.delete_with_records(&deletion_model_id)
+                let aside = match has_folder
+                    .then(|| volume_library.set_deleted_model_aside(&deletion_model_id))
+                    .transpose()
+                {
+                    Ok(aside) => aside.flatten(),
+                    Err(error) => {
+                        mutation.finish_unstarted()?;
+                        return Err(error);
+                    }
+                };
+                match delete_first() {
+                    Ok(_) => {
+                        mutation.mark_started();
+                        Ok((mutation, aside))
+                    }
+                    // Its volume could not take the change, for example. The
+                    // model is as it was, and can be deleted later.
+                    Err(error) => {
+                        // A database that does not answer has not deleted it.
+                        if !matches!(deletion_index.get(&deletion_model_id), Ok(None)) {
+                            if let Some(aside) = &aside {
+                                volume_library.put_deleted_model_back(&deletion_model_id, aside)?;
+                            }
+                            mutation.finish_unstarted()?;
+                        }
+                        Err(error)
+                    }
+                }
             })
             .await??;
 
@@ -3339,25 +3579,25 @@ impl ModelLibrary {
         // Delete the library-owned registry artifact directory only. A model
         // whose files are missing has none.
         if has_folder {
+            let volume_library = self.clone();
+            let deleted = model_id.to_string();
             context
-                .run_blocking("remove model directory", move || {
-                    destination.remove_model_directory_all()
+                .run_blocking("remove model directory", move || match aside {
+                    Some(aside) => volume_library.remove_deleted_model(&deleted, &aside),
+                    None => destination.remove_model_directory_all(),
                 })
                 .await??;
             // A scan may have found the folder before it was gone.
-            let deletion_index = self.index.clone();
-            let deletion_model_id = model_id.to_string();
             context
-                .run_blocking("remove a rescanned model index entry", move || {
-                    deletion_index.delete_with_records(&deletion_model_id)
-                })
+                .run_blocking("remove a rescanned model index entry", delete_records)
                 .await??;
         }
-        if !placed_payloads.is_empty() {
+        {
             let volume_library = self.clone();
+            let deleted = model_id.to_string();
             context
                 .run_blocking("remove placed model payload", move || {
-                    volume_library.finish_placed_payload_delete(&placed_payloads)
+                    volume_library.finish_placed_payload_delete(&deleted, &placed_payloads)
                 })
                 .await?;
         }
@@ -3613,6 +3853,9 @@ impl ModelLibrary {
     /// Uses an acquired publication's exact primary role when present; legacy
     /// unselected models retain their largest-file compatibility behavior.
     pub fn get_primary_model_file(&self, model_id: &str) -> Option<PathBuf> {
+        if self.placed_files_problem(model_id).is_some() {
+            return None;
+        }
         let model_dir = self.library_root.join(model_id);
         match super::importer::publication::acquired_primary_model_file(self, &model_dir) {
             Ok(Some(primary)) => Some(primary),
@@ -3665,6 +3908,23 @@ impl ModelLibrary {
             return Err(PumasError::Validation {
                 field: "import_publication".into(),
                 message: format!("model '{model_id}' has an unconfirmed copied import publication and is unavailable"),
+            });
+        }
+        let problem = self
+            .store_lifetime
+            .spawn_blocking({
+                let library = self.clone();
+                let model_id = model_id.to_string();
+                move || library.placed_files_problem(&model_id)
+            })
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!("Failed to check a model's files: {error}"))
+            })?;
+        if let Some(problem) = problem {
+            return Err(PumasError::Validation {
+                field: "model_files".into(),
+                message: format!("model '{model_id}' cannot be used: {problem}"),
             });
         }
         let storage_kind = metadata.storage_kind.unwrap_or(StorageKind::LibraryOwned);
@@ -4797,6 +5057,7 @@ impl ModelLibrary {
                 message: "Choose a category, or clear the choice to re-detect it".into(),
             });
         }
+        self.require_changeable(model_id).await?;
         let model_dir = self.library_root.join(model_id);
         let authority = self.mutation_authority()?;
         let destination = authority.root().resolve(&model_dir)?;
@@ -5185,6 +5446,7 @@ impl ModelLibrary {
             new_family,
             action,
         } = plan;
+        self.require_changeable(&model_id).await?;
         metadata.model_id = Some(model_id.clone());
         // Before the old ID in the metadata of a hand-moved folder is gone.
         self.carry_records_of_moved_folder(&model_id, &model_dir, &original_metadata)?;
@@ -5227,7 +5489,9 @@ impl ModelLibrary {
         let refusal = refusal.clone();
         tasks
             .run_owned("reclassify model relocation", move |context| async move {
-                owned_mutation_outcome(
+                let unchanged = AtomicBool::new(true);
+                let moving_id = model_id.clone();
+                let outcome = owned_mutation_outcome(
                     library
                         .reclassify_model_relocation_owned(
                             model_id,
@@ -5242,9 +5506,18 @@ impl ModelLibrary {
                             authority,
                             context,
                             refusal,
+                            &unchanged,
                         )
                         .await,
-                )
+                );
+                match outcome {
+                    // Nothing is half done, so this must not fail shutdown.
+                    Err(error) if unchanged.load(Ordering::Acquire) => {
+                        tracing::warn!("Could not move {moving_id}, it stays in place: {error}");
+                        Ok(Err(error))
+                    }
+                    outcome => outcome,
+                }
             })
             .await?
     }
@@ -5373,6 +5646,7 @@ impl ModelLibrary {
         authority: LibraryMutationAuthority,
         context: crate::api::RuntimeTaskContext,
         refusal: CustodyRefusal,
+        unchanged: &AtomicBool,
     ) -> Result<Option<String>> {
         self.require_finalized_import_edit(&old_dir, Some(&original_metadata))?;
         let expected_publication = if original_metadata.import_publication.is_some() {
@@ -5388,12 +5662,17 @@ impl ModelLibrary {
         let relocation_root = authority.root().clone();
         let relocation_source_path = old_dir.clone();
         let relocation_target_path = new_dir.clone();
-        let (mut mutation, source_destination, target_destination) = context
+        let claimed = context
             .run_blocking("claim model reclassification", move || {
                 let source_destination = relocation_root.resolve(&relocation_source_path)?;
                 let target_destination = relocation_root.resolve(&relocation_target_path)?;
-                let mutation =
-                    authority.acquire_noting(&mutation_index, &claim_targets, &refusal)?;
+                let mutation = authority.acquire_move_noting(
+                    &mutation_index,
+                    &claim_targets,
+                    &source_destination,
+                    &target_destination,
+                    &refusal,
+                )?;
                 let held_metadata = match source_destination.read_model_metadata() {
                     Ok(metadata) => metadata,
                     Err(error) => {
@@ -5408,69 +5687,96 @@ impl ModelLibrary {
                         message: "Reclassification source metadata disappeared".into(),
                     });
                 };
-                let metadata_matches = match (
+                let (held, original) = match (
                     serde_json::to_value(&held_metadata),
                     serde_json::to_value(&original_metadata),
                 ) {
-                    (Ok(held), Ok(original)) => held == original,
+                    (Ok(held), Ok(original)) => (held, original),
                     (Err(error), _) | (_, Err(error)) => {
                         mutation.finish_unstarted()?;
                         return Err(error.into());
                     }
                 };
-                if !metadata_matches {
+                if held != original {
                     mutation.finish_unstarted()?;
                     return Err(PumasError::Validation {
                         field: "model_library.mutation".into(),
                         message: "Reclassification source changed after preflight".into(),
                     });
                 }
-                Ok::<_, PumasError>((mutation, source_destination, target_destination))
+                Ok::<_, PumasError>((mutation, source_destination, target_destination, original))
             })
-            .await??;
-        if !tokio::fs::try_exists(&old_dir).await? || tokio::fs::try_exists(&new_dir).await? {
-            context
-                .run_blocking("release unstarted model reclassification", move || {
-                    mutation.finish_unstarted()
-                })
-                .await??;
-            return Err(PumasError::Validation {
-                field: "model_library.mutation".into(),
-                message: "Reclassification paths changed while acquiring custody".into(),
-            });
-        }
-        if !self.identity_is_free(&new_model_id)? {
-            // A row at the target would make the index move drop the rows
-            // that name this model; refuse before anything moves.
-            context
-                .run_blocking("release unstarted model reclassification", move || {
-                    mutation.finish_unstarted()
-                })
-                .await??;
-            return Err(stale_target_row(&new_model_id));
-        }
-        if let Some(expected) = &expected_publication {
-            if serde_json::to_value(self.index.get(&old_model_id)?)?
-                != serde_json::to_value(Some(expected))?
-            {
-                mutation.finish_unstarted()?;
-                return Err(PumasError::Validation {
-                    field: "import_publication".into(),
-                    message: "Source publication generation changed before reclassification".into(),
-                });
+            .await?;
+        let (mut mutation, source_destination, target_destination, original) = match claimed {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                // Nothing is touched yet. Only a claim could stay behind.
+                let free = self
+                    .index
+                    .list_intent_model_deletion_claims()
+                    .is_ok_and(|claims| {
+                        !claims
+                            .iter()
+                            .any(|claim| [&old_model_id, &new_model_id].contains(&&claim.model_id))
+                    });
+                unchanged.store(free, Ordering::Release);
+                return Err(error);
             }
-        }
-        mutation.mark_started();
-        // Only a missing model that nobody recorded anything about is left here.
-        self.index.delete(&new_model_id)?;
-
+        };
+        unchanged.store(false, Ordering::Release);
         let rename_source = source_destination.clone();
         let rename_target = target_destination.clone();
-        context
-            .run_blocking("move reclassified model", move || {
-                rename_source.rename_model_directory_noreplace(&rename_target)
-            })
-            .await??;
+        let moved = async {
+            if !tokio::fs::try_exists(&old_dir).await? || tokio::fs::try_exists(&new_dir).await? {
+                return Err(PumasError::Validation {
+                    field: "model_library.mutation".into(),
+                    message: "Reclassification paths changed while acquiring custody".into(),
+                });
+            }
+            if !self.identity_is_free(&new_model_id)? {
+                // A row at the target would make the index move drop the rows
+                // that name this model; refuse before anything moves.
+                return Err(stale_target_row(&new_model_id));
+            }
+            if let Some(expected) = &expected_publication {
+                if serde_json::to_value(self.index.get(&old_model_id)?)?
+                    != serde_json::to_value(Some(expected))?
+                {
+                    return Err(PumasError::Validation {
+                        field: "import_publication".into(),
+                        message: "Source publication generation changed before reclassification"
+                            .into(),
+                    });
+                }
+            }
+            mutation.mark_started();
+            context
+                .run_blocking("move reclassified model", move || {
+                    rename_source.rename_model_directory_noreplace(&rename_target)
+                })
+                .await?
+        }
+        .await;
+        if let Err(error) = moved {
+            let settled = context
+                .run_blocking("settle failed model move", move || {
+                    if mutation.started() {
+                        if !source_destination.move_changed_nothing(&target_destination, &original)
+                        {
+                            return Ok(false);
+                        }
+                        // The move may have made the folder above the new place.
+                        if let Err(error) = target_destination.remove_empty_parents() {
+                            tracing::debug!("An empty folder of a failed move stays: {error}");
+                        }
+                    }
+                    mutation.finish_unchanged()?;
+                    Ok::<_, PumasError>(true)
+                })
+                .await??;
+            unchanged.store(settled, Ordering::Release);
+            return Err(error);
+        }
 
         metadata.model_id = Some(new_model_id.clone());
         metadata.model_type = Some(normalize_name(&new_type));
@@ -5486,6 +5792,8 @@ impl ModelLibrary {
             })
             .await??;
         if let Some(expected) = expected_publication {
+            // Only a missing model that nobody recorded anything about is left.
+            self.index.delete(&new_model_id)?;
             self.project_owned_import_move(&expected, &moved_destination, &moved_metadata)?;
         } else {
             self.settle_relocated_index(&old_model_id, &new_model_id, &new_dir, &moved_metadata)
@@ -5537,8 +5845,11 @@ impl ModelLibrary {
         metadata: &ModelMetadata,
     ) -> Result<()> {
         // The relocation refused a stale row at the target before it moved
-        // anything, so the target identity is free here.
+        // anything: only a missing model that nobody recorded anything about is
+        // left there. Without the old row, a scan that saw the moved folder has
+        // carried it over already, and the row at the target is the model's own.
         if self.index.get(old_model_id)?.is_some() {
+            self.index.delete(new_model_id)?;
             let record = projection::metadata_to_record(new_model_id, new_dir, metadata);
             self.index
                 .replace_model_id_preserving_references(old_model_id, &record)?;
@@ -5689,6 +6000,24 @@ impl ModelLibrary {
             .unwrap_or_default()
     }
 
+    /// The IDs that changes which did not finish still claim, each with the
+    /// reason why Pumas changes nothing there. Fails while the library is in
+    /// use, since the claims can belong to a change that runs.
+    pub(crate) fn unfinished_changes(&self) -> Result<Vec<(String, String)>> {
+        let _grant = self
+            .mutation_authority()?
+            .root()
+            .try_acquire_execution_grant()?;
+        let claims = self.index.list_intent_model_deletion_claims()?;
+        Ok(claims
+            .into_iter()
+            .map(|claim| {
+                let reason = left_claim_reason(&claim.model_id);
+                (claim.model_id, reason)
+            })
+            .collect())
+    }
+
     /// Cleanup duplicate model directories that share the same repo_id.
     ///
     /// The pass is conservative:
@@ -5716,6 +6045,13 @@ impl ModelLibrary {
         let mut mutated = false;
         let mut by_repo: HashMap<String, Vec<DuplicateRepoEntry>> = HashMap::new();
         let model_dirs: Vec<PathBuf> = self.model_dirs().collect();
+        // The library root is held, so no running change owns these claims.
+        let left_claims = self
+            .index
+            .list_intent_model_deletion_claims()?
+            .into_iter()
+            .map(|claim| claim.model_id)
+            .collect::<HashSet<_>>();
 
         for model_dir in model_dirs {
             let Some(model_id) = self.get_model_id(&model_dir) else {
@@ -5740,6 +6076,14 @@ impl ModelLibrary {
                     continue;
                 }
                 Err(error) => return Err(error),
+            }
+            if let Some(refusal) = self.volume_refusal(&model_id)? {
+                tracing::info!(
+                    model_id,
+                    reason = refusal.reason,
+                    "Duplicate cleanup passes over a model that waits for its volume"
+                );
+                continue;
             }
             let payload_file_count = count_payload_files_in_model_dir(&model_dir);
             let payload_size_bytes = payload_size_bytes_in_model_dir(&model_dir);
@@ -5783,6 +6127,22 @@ impl ModelLibrary {
                 let Some(preferred) = entries.first().cloned() else {
                     continue;
                 };
+                // One such model must not stop the scan of all the others.
+                let claimed = entries
+                    .iter()
+                    .filter(|entry| left_claims.contains(&entry.model_id))
+                    .map(|entry| (entry.model_id.clone(), left_claim_reason(&entry.model_id)))
+                    .collect::<Vec<_>>();
+                if !claimed.is_empty() {
+                    tracing::debug!(
+                        "Duplicate cleanup passes over the copies of {}: an earlier change of one did not finish",
+                        preferred.model_id
+                    );
+                    report.blocked_models.extend(claimed);
+                    report.unresolved_duplicate_dirs += entries.len() - 1;
+                    report.unresolved_duplicate_groups += 1;
+                    continue;
+                }
                 let claim_targets = entries
                     .iter()
                     .map(|entry| (entry.model_id.clone(), entry.model_dir.clone()))
@@ -5817,15 +6177,29 @@ impl ModelLibrary {
 
                 // Before a copy is judged by its records, and before the old ID
                 // in its metadata is gone.
+                let mut waits = false;
                 for entry in entries.iter().filter(|entry| entry.model_dir.exists()) {
                     let folder = authority.root().resolve(&entry.model_dir)?;
                     if let Some(metadata) = folder.read_model_metadata()? {
-                        mutated |= self.carry_records_of_moved_folder(
+                        match self.carry_records_of_moved_folder(
                             &entry.model_id,
                             &entry.model_dir,
                             &metadata,
-                        )?;
+                        ) {
+                            Ok(carried) => mutated |= carried,
+                            Err(error) if is_volume_refusal(&error) => {
+                                tracing::info!(model_id = entry.model_id, %error, "Duplicate cleanup passes over a model that waits for its volume");
+                                waits = true;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
+                }
+                if waits {
+                    report.unresolved_duplicate_dirs += entries.len() - 1;
+                    report.unresolved_duplicate_groups += 1;
+                    mutation.finish_success()?;
+                    continue;
                 }
 
                 for duplicate in entries.iter().skip(1) {
@@ -5859,6 +6233,18 @@ impl ModelLibrary {
                     if crate::model_library::volumes::placement::has_placed_payload(
                         &duplicate.model_dir,
                     ) {
+                        unresolved = true;
+                        report.unresolved_duplicate_dirs += 1;
+                        continue;
+                    }
+
+                    // Only a person removes one of two copies on different
+                    // volumes.
+                    if duplicate.payload_file_count > 0
+                        && crate::model_library::volumes::placement::has_placed_payload(
+                            &preferred.model_dir,
+                        )
+                    {
                         unresolved = true;
                         report.unresolved_duplicate_dirs += 1;
                         continue;
@@ -5921,10 +6307,15 @@ impl ModelLibrary {
                     if retained.model_id == preferred.model_id {
                         let record =
                             metadata_to_record(&retained.model_id, &retained.model_dir, &metadata);
-                        mutated |= self
+                        match self
                             .index
-                            .upsert_projection_if_unchanged(&record, expected_index.as_ref())?
-                            .changed();
+                            .upsert_projection_if_unchanged(&record, expected_index.as_ref())
+                        {
+                            Ok(commit) => mutated |= commit.changed(),
+                            // Its volume left since it was asked above.
+                            Err(error) if is_volume_refusal(&error) => unresolved = true,
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
 
@@ -6210,7 +6601,10 @@ async fn calculate_total_size_async(model_dirs: Vec<PathBuf>) -> Result<u64> {
         let mut total = 0_u64;
 
         for model_dir in model_dirs {
-            for entry in WalkDir::new(&model_dir).into_iter().filter_map(|e| e.ok()) {
+            let entries = WalkDir::new(&model_dir)
+                .into_iter()
+                .filter_entry(|entry| entry.file_name() != super::card_media::CARD_MEDIA_DIR);
+            for entry in entries.filter_map(|e| e.ok()) {
                 if entry.file_type().is_file() {
                     let filename = entry.file_name().to_string_lossy();
                     if filename == METADATA_FILENAME || filename == OVERRIDES_FILENAME {
@@ -6637,7 +7031,8 @@ pub struct DuplicateRepoCleanupReport {
     /// Number of metadata files whose `model_id` was normalized to on-disk path.
     pub normalized_metadata_ids: usize,
     /// Eligible model IDs retained because copied publication is not finalized,
-    /// with the actionable per-model refusal. These are not removed duplicates.
+    /// or because an earlier change did not finish, with the actionable
+    /// per-model refusal. These are not removed duplicates.
     #[serde(default)]
     pub blocked_models: Vec<(String, String)>,
 }
@@ -7143,6 +7538,8 @@ fn is_metadata_artifact_filename(name: &str) -> bool {
         || (name.starts_with("metadata.json.") && name.ends_with(".tmp"))
         || name == "overrides.json"
         || name == ".pumas_download"
+        // In the folder of a model on a volume.
+        || name == crate::model_library::volumes::journal::PAYLOAD_RECORD
 }
 
 fn count_payload_files_in_model_dir(model_dir: &Path) -> usize {
@@ -7151,6 +7548,7 @@ fn count_payload_files_in_model_dir(model_dir: &Path) -> usize {
     WalkDir::new(model_dir)
         .min_depth(1)
         .into_iter()
+        .filter_entry(is_model_content)
         .filter_map(|entry| entry.ok())
         .filter(|entry| {
             crate::model_library::volumes::placement::is_payload_file(
@@ -7169,6 +7567,7 @@ fn payload_size_bytes_in_model_dir(model_dir: &Path) -> u64 {
     WalkDir::new(model_dir)
         .min_depth(1)
         .into_iter()
+        .filter_entry(is_model_content)
         .filter_map(|entry| entry.ok())
         .filter(|entry| {
             crate::model_library::volumes::placement::is_payload_file(
@@ -7682,6 +8081,7 @@ fn collect_relative_file_paths(root: &Path) -> Result<BTreeSet<PathBuf>> {
     for entry in WalkDir::new(root)
         .min_depth(1)
         .into_iter()
+        .filter_entry(is_model_content)
         .filter_map(|e| e.ok())
     {
         if !entry.file_type().is_file() {
@@ -9044,9 +9444,9 @@ fn download_projection_status(
             .iter()
             // A placed file whose volume is away is not missing.
             .filter(|relative_path| {
-                !crate::model_library::volumes::placement::exists_or_placed(
-                    &model_dir.join(relative_path),
-                )
+                !recorded_file(model_dir, relative_path).is_some_and(|path| {
+                    crate::model_library::volumes::placement::exists_or_placed(&path)
+                })
             })
             .count()
     };
@@ -9083,7 +9483,7 @@ fn downloaded_artifact_size_bytes(model_dir: &Path, expected_files: &[String]) -
     expected_files
         .iter()
         .filter_map(|relative_path| {
-            let complete_path = model_dir.join(relative_path);
+            let complete_path = recorded_file(model_dir, relative_path)?;
             if complete_path.is_file() {
                 return complete_path.metadata().ok().map(|metadata| metadata.len());
             }
@@ -11678,6 +12078,262 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+    }
+
+    const LEFT: &str = "audio/old/whisper";
+    const WANTED: &str = "audio/openai/whisper";
+
+    /// The library after a scan of v0.9.0 or v0.9.1 failed to move `LEFT` to
+    /// `WANTED`, as the next start finds it. These versions took both claims,
+    /// failed to rename the folder and left the claims. `changed` is what happened to the files since then.
+    async fn library_with_left_claims(
+        claimed: &[&str],
+        changed: impl FnOnce(&Path),
+    ) -> (TempDir, ModelLibrary) {
+        let (temp_dir, library) = setup_library().await;
+        let root = library.library_root().to_path_buf();
+        let model_dir = root.join(LEFT);
+        std::fs::create_dir_all(&model_dir).unwrap();
+        write_min_safetensors(&model_dir.join("model.safetensors"));
+        std::fs::write(
+            model_dir.join("config.json"),
+            r#"{"architectures":["WhisperForConditionalGeneration"],"model_type":"whisper"}"#,
+        )
+        .unwrap();
+        let metadata = ModelMetadata {
+            model_id: Some(LEFT.into()),
+            model_type: Some("audio".into()),
+            family: Some("openai".into()),
+            ..Default::default()
+        };
+        library.save_metadata(&model_dir, &metadata).await.unwrap();
+        library.index_model_dir(&model_dir).await.unwrap();
+        library
+            .index()
+            .set_link_exclusion(LEFT, "comfyui", true)
+            .unwrap();
+        drop(library);
+        let database = rusqlite::Connection::open(root.join("models.db")).unwrap();
+        for model_id in claimed {
+            database
+                .execute(
+                    "INSERT INTO intent_deletion_claims(model_id, claim_token, created_at)
+                     VALUES (?1, ?2, ?3)",
+                    [
+                        *model_id,
+                        &uuid::Uuid::new_v4().to_string(),
+                        "2026-12-24T10:11:12.131415+00:00",
+                    ],
+                )
+                .unwrap();
+        }
+        drop(database);
+        changed(&root);
+        let library = ModelLibrary::new(&root).await.unwrap();
+        install_test_mutation_authority(&temp_dir, &library);
+        (temp_dir, library)
+    }
+
+    fn left_claims(library: &ModelLibrary) -> Vec<String> {
+        let claims = library.index().list_intent_model_deletion_claims().unwrap();
+        claims.into_iter().map(|claim| claim.model_id).collect()
+    }
+
+    #[tokio::test]
+    async fn a_move_that_v0_9_left_undone_is_done_by_the_next_scan() {
+        let (_temp_dir, library) = library_with_left_claims(&[LEFT, WANTED], |_| {}).await;
+        let result = library.reclassify_all_models().await.unwrap();
+        assert_eq!(result.errors, []);
+        assert_eq!(result.changes, [(LEFT.to_string(), WANTED.to_string())]);
+        let root = library.library_root();
+        assert!(!root.join(LEFT).exists());
+        assert!(root.join(WANTED).join("model.safetensors").exists());
+        assert!(library.index().get(LEFT).unwrap().is_none());
+        assert!(library.index().is_link_excluded(WANTED, "comfyui").unwrap());
+        assert!(left_claims(&library).is_empty());
+        library.delete_model(WANTED, false).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn claims_stay_unless_the_disk_shows_that_nothing_was_moved() {
+        fn rename(root: &Path, to: &str) {
+            std::fs::create_dir_all(root.join(to).parent().unwrap()).unwrap();
+            std::fs::rename(root.join(LEFT), root.join(to)).unwrap();
+        }
+        const ELSEWHERE: &str = "audio/mine/whisper";
+        const BOTH: &[&str] = &[LEFT, WANTED];
+        // What is claimed, what changed, and the model that a scan refuses.
+        type Case = (
+            &'static str,
+            &'static [&'static str],
+            fn(&Path),
+            Option<&'static str>,
+        );
+        let cases: [Case; 6] = [
+            // A deletion that did not finish claims one model.
+            ("only the model", &[LEFT], |_| {}, Some(LEFT)),
+            ("only the new ID", &[WANTED], |_| {}, Some(LEFT)),
+            // The move got as far as the record. Then a person moved it back.
+            (
+                "the record has the new ID",
+                BOTH,
+                |root| {
+                    let record = root.join(LEFT).join(METADATA_FILENAME);
+                    let text = std::fs::read_to_string(&record).unwrap();
+                    assert!(text.contains(LEFT));
+                    std::fs::write(&record, text.replace(LEFT, WANTED)).unwrap();
+                },
+                Some(LEFT),
+            ),
+            (
+                "something is at the new place",
+                BOTH,
+                |root| std::fs::create_dir_all(root.join(WANTED)).unwrap(),
+                Some(LEFT),
+            ),
+            // By hand, or by a move that stopped before the record. The model
+            // is where it belongs, so a scan has nothing to move.
+            (
+                "moved to the new place",
+                BOTH,
+                |root| rename(root, WANTED),
+                None,
+            ),
+            (
+                "moved by hand to another family",
+                BOTH,
+                |root| rename(root, ELSEWHERE),
+                Some(ELSEWHERE),
+            ),
+        ];
+        for (case, claimed, change, refused) in cases {
+            let (_temp_dir, library) = library_with_left_claims(claimed, change).await;
+            let result = library.reclassify_all_models().await.unwrap();
+            assert_eq!(result.changes, [], "{case}");
+            let errors = result.errors;
+            assert_eq!(errors.first().map(|(id, _)| id.as_str()), refused, "{case}");
+            if let Some((_, reason)) = errors.first() {
+                assert!(
+                    reason.contains("did not finish") || reason.contains("already exists"),
+                    "{case}: {reason}"
+                );
+            }
+            assert_eq!(left_claims(&library), claimed, "{case}");
+            let place = refused.unwrap_or(WANTED);
+            let weights = library.library_root().join(place).join("model.safetensors");
+            assert!(weights.exists(), "{case}");
+            // The scan says so for each of them, also where nothing is to move.
+            let unfinished = library.unfinished_changes().unwrap();
+            assert_eq!(unfinished.len(), claimed.len(), "{case}");
+            for ((model_id, reason), claim) in unfinished.iter().zip(claimed) {
+                assert_eq!(model_id, claim, "{case}");
+                assert!(reason.contains("did not finish"), "{case}: {reason}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn claims_of_a_move_that_still_runs_are_left_alone() {
+        let (_temp_dir, library) = library_with_left_claims(&[LEFT, WANTED], |_| {}).await;
+        // As another process does, which holds the library for the whole move.
+        let other =
+            crate::model_library::DownloadDestinationRoot::open(library.library_root()).unwrap();
+        let running = other.try_acquire_execution_grant().unwrap();
+        let result = library.reclassify_all_models().await.unwrap();
+        assert_eq!(result.deferred.len(), 1);
+        assert_eq!(left_claims(&library), [LEFT, WANTED]);
+        assert!(library.library_root().join(LEFT).exists());
+        drop(running);
+        let result = library.reclassify_all_models().await.unwrap();
+        assert_eq!(result.changes.len(), 1);
+        assert!(left_claims(&library).is_empty());
+    }
+
+    /// The checks that the move itself makes, without the early ones of a scan.
+    #[tokio::test]
+    async fn left_claims_are_taken_over_only_if_disk_and_downloads_allow_it() {
+        for (case, taken) in [
+            ("nothing was moved", true),
+            ("something is at the new place", false),
+            ("the download state cannot be read", false),
+        ] {
+            let (temp_dir, library) = library_with_left_claims(&[LEFT, WANTED], |_| {}).await;
+            let root = library.library_root().to_path_buf();
+            match case {
+                "something is at the new place" => {
+                    std::fs::create_dir_all(root.join(WANTED)).unwrap()
+                }
+                "the download state cannot be read" => std::fs::write(
+                    temp_dir.path().join("download-state/downloads.json"),
+                    r#"{"schema_version":4,"downloads":{}}"#,
+                )
+                .unwrap(),
+                _ => {}
+            }
+            let authority = library.mutation_authority().unwrap();
+            let acquired = authority.acquire_move_noting(
+                library.index(),
+                &[LEFT, WANTED].map(|id| (id.to_string(), root.join(id))),
+                &authority.root().resolve(&root.join(LEFT)).unwrap(),
+                &authority.root().resolve(&root.join(WANTED)).unwrap(),
+                &CustodyRefusal::default(),
+            );
+            assert_eq!(left_claims(&library), [LEFT, WANTED], "{case}");
+            match acquired {
+                Ok(mutation) => {
+                    assert!(taken, "{case}");
+                    mutation.finish_unchanged().unwrap();
+                    assert!(left_claims(&library).is_empty());
+                }
+                Err(error) => {
+                    assert!(!taken, "{case}: {error}");
+                    let unreadable = case == "the download state cannot be read";
+                    let error = error.to_string();
+                    assert_eq!(error.contains("must be an array"), unreadable, "{error}");
+                    assert_eq!(error.contains("did not finish"), !unreadable, "{error}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_left_claim_does_not_stop_the_cleanup_of_other_duplicates() {
+        let (_temp_dir, library) = library_with_left_claims(&[LEFT, WANTED], |_| {}).await;
+        let root = library.library_root().to_path_buf();
+        let repo_of = |model_id: &str| match model_id {
+            LEFT | "audio/other/whisper" => "openai/whisper",
+            _ => "acme/tiny",
+        };
+        for model_id in [
+            LEFT,
+            "audio/other/whisper",
+            "llm/acme/tiny",
+            "llm/copy/tiny",
+        ] {
+            let model_dir = root.join(model_id);
+            std::fs::create_dir_all(&model_dir).unwrap();
+            if model_id != "llm/copy/tiny" {
+                write_min_safetensors(&model_dir.join("model.safetensors"));
+            }
+            let mut metadata = library
+                .load_metadata(&model_dir)
+                .unwrap()
+                .unwrap_or_default();
+            metadata.model_id = Some(model_id.into());
+            metadata.repo_id = Some(repo_of(model_id).into());
+            library.save_metadata(&model_dir, &metadata).await.unwrap();
+            library.index_model_dir(&model_dir).await.unwrap();
+        }
+        let report = library.cleanup_duplicate_repo_entries().unwrap();
+        assert_eq!(report.duplicate_repo_groups, 2);
+        assert_eq!(report.removed_duplicate_dirs, 1);
+        assert_eq!(report.unresolved_duplicate_dirs, 1);
+        assert_eq!(report.unresolved_duplicate_groups, 1);
+        assert_eq!(report.blocked_models.len(), 1);
+        assert_eq!(report.blocked_models[0].0, LEFT);
+        assert!(!root.join("llm/copy/tiny").exists());
+        assert!(root.join(LEFT).exists() && root.join("audio/other/whisper").exists());
+        assert_eq!(left_claims(&library), [LEFT, WANTED]);
     }
 
     #[tokio::test]
@@ -16550,6 +17206,10 @@ mod tests {
         std::fs::create_dir_all(second_dir.join("nested")).unwrap();
         std::fs::write(first_dir.join("weights.gguf"), vec![0_u8; 11]).unwrap();
         std::fs::write(second_dir.join("nested").join("voice.onnx"), vec![0_u8; 7]).unwrap();
+        // What Pumas saved for the model card is not part of the model.
+        let media = second_dir.join(super::super::card_media::CARD_MEDIA_DIR);
+        std::fs::create_dir(&media).unwrap();
+        std::fs::write(media.join("image.png"), vec![0_u8; 5]).unwrap();
         library
             .save_overrides(
                 &first_dir,

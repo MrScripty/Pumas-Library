@@ -2,7 +2,7 @@
 use super::tests::{backend_request, fixture, json_body, operation, public_server, record};
 use super::*;
 use axum::{
-    http::Uri,
+    http::{Method, Uri},
     routing::{get, post},
     Router,
 };
@@ -45,6 +45,7 @@ fn reply() -> Value {
 async fn caps(state: Arc<AppState>) -> Value {
     let response = handle_capabilities(
         State(state),
+        crate::access::Caller::owner(),
         Ok(Query(CapabilityQuery {
             model: "llama".into(),
             profile: None,
@@ -96,12 +97,15 @@ async fn backend(value: Value) -> (String, Calls, tokio::task::JoinHandle<()>) {
                 }
             }),
         )
-        .fallback(move |uri: Uri| {
+        .fallback(move |method: Method, uri: Uri| {
             let calls = fallback_calls.clone();
             async move {
                 // A malformed appended endpoint must not hide traffic behind
                 // a route miss when a test asserts zero backend requests.
-                calls.lock().unwrap().push((uri.to_string(), Value::Null));
+                // Another program that looks for Pumas is not such traffic.
+                if method != Method::GET || uri != pumas_library::discovery::HTTP_DISCOVERY_PATH {
+                    calls.lock().unwrap().push((uri.to_string(), Value::Null));
+                }
                 StatusCode::NOT_FOUND
             }
         });
@@ -135,7 +139,7 @@ async fn send_json(socket: &mut TcpStream, value: &Value) {
     socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
 }
 async fn accept_props(listener: &TcpListener) -> TcpStream {
-    let (mut socket, _) = listener.accept().await.unwrap();
+    let (mut socket, _) = pumas_library::test_http::accept(listener).await.unwrap();
     let header = headers(&mut socket).await;
     assert!(header.starts_with("GET /props?"), "{header}");
     let target = header.split_whitespace().nth(1).unwrap();
@@ -157,7 +161,7 @@ async fn eof(socket: &mut TcpStream) {
 }
 async fn no_replay(listener: &TcpListener) {
     assert!(
-        futures::poll!(Box::pin(listener.accept())).is_pending(),
+        pumas_library::test_http::nobody_connected(listener).await,
         "unexpected backend replay/POST"
     );
 }
@@ -334,9 +338,11 @@ async fn image_descriptor_requires_selected_semantics_supported_profile_and_live
                     .record_unserved_model("models/llama", None, None, None)
                     .await
                     .unwrap();
-                config.provider = RuntimeProviderId::Ollama;
-                config.provider_mode = RuntimeProviderMode::OllamaServe;
-                served.provider = RuntimeProviderId::Ollama;
+                config.provider = RuntimeProviderId::OnnxRuntime;
+                config.provider_mode = RuntimeProviderMode::OnnxServe;
+                config.management_mode = RuntimeManagementMode::Managed;
+                config.endpoint_url = None;
+                served.provider = RuntimeProviderId::OnnxRuntime;
                 state
                     .api
                     .upsert_runtime_profile(config.clone())
@@ -421,7 +427,11 @@ async fn codec_format_count_and_option_errors_precede_every_backend_probe() {
         unknown["input"]["url"] = json!("http://forbidden.invalid/image.png");
         cases.push(unknown);
         for value in cases {
-            let response = tokio::select! { response = operation(state.clone(),value) => response, request=listener.accept()=>panic!("invalid image reached provider: {request:?}") };
+            let response = pumas_library::test_http::without_connecting(
+                &listener,
+                operation(state.clone(), value),
+            )
+            .await;
             assert!(matches!(
                 response.status(),
                 StatusCode::BAD_REQUEST
@@ -618,7 +628,8 @@ async fn actual_http_disconnect_and_shutdown_close_held_probe_or_post_without_re
                         }
                         send_json(&mut socket, &props()).await;
                     }
-                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let (mut socket, _) =
+                        pumas_library::test_http::accept(&listener).await.unwrap();
                     let wire = backend_request(&mut socket).await;
                     assert!(wire.starts_with("POST /v1/chat/completions "));
                     assert!(wire.contains("\"model\":\"models/llama\""));

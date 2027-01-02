@@ -1,17 +1,26 @@
 //! JSON-RPC request handlers, split by domain.
 
 #[cfg(feature = "inference-plugins")]
+mod access;
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod cloud_sharing;
+#[cfg(feature = "inference-plugins")]
 pub(crate) mod connectors;
 mod conversion;
+#[cfg(feature = "inference-plugins")]
+mod engine_exit;
 #[cfg(feature = "inference-plugins")]
 mod gateway_stream;
 mod intent;
 pub(crate) mod links;
 #[cfg(feature = "inference-plugins")]
+mod local_ollama;
+pub(crate) mod model_card_assets;
+#[cfg(feature = "inference-plugins")]
 mod model_operations;
 mod models;
 #[cfg(feature = "inference-plugins")]
-mod ollama;
+mod network_endpoint;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway;
 #[cfg(feature = "inference-plugins")]
@@ -29,6 +38,14 @@ mod plugin_target;
 mod plugins;
 mod process;
 #[cfg(feature = "inference-plugins")]
+pub(crate) mod remote_models;
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod remote_providers;
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod remote_requests;
+#[cfg(feature = "inference-plugins")]
+mod request_scheduler;
+#[cfg(feature = "inference-plugins")]
 pub(crate) mod runtime_probes;
 #[cfg(feature = "inference-plugins")]
 mod runtime_profiles;
@@ -43,9 +60,9 @@ mod serving_llama_cpp;
 #[cfg(feature = "inference-plugins")]
 mod serving_llama_cpp_router;
 #[cfg(feature = "inference-plugins")]
-mod serving_llama_cpp_shared;
+pub(crate) use serving_llama_cpp_router::{ask_router, RouterWord};
 #[cfg(feature = "inference-plugins")]
-mod serving_ollama;
+mod serving_llama_cpp_shared;
 #[cfg(feature = "inference-plugins")]
 mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
@@ -60,6 +77,8 @@ mod serving_strata;
 mod serving_torch;
 #[cfg(feature = "inference-plugins")]
 mod serving_trellis;
+#[cfg(feature = "inference-plugins")]
+mod serving_unload;
 mod shared;
 mod status;
 #[cfg(test)]
@@ -68,6 +87,8 @@ mod status_diagnostic_tests;
 pub(crate) mod test_support;
 #[cfg(feature = "inference-plugins")]
 mod torch;
+#[cfg(feature = "inference-plugins")]
+mod usage;
 #[cfg(feature = "inference-plugins")]
 mod versions;
 #[cfg(feature = "inference-plugins")]
@@ -84,7 +105,7 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
     response::{
-        sse::{Event, KeepAlive, KeepAliveStream, Sse},
+        sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
     Json,
@@ -117,17 +138,31 @@ pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
 #[cfg(all(test, feature = "inference-plugins"))]
 pub(crate) use model_operations::samples;
 #[cfg(feature = "inference-plugins")]
+pub(crate) use model_operations::{
+    capability_name, contract_refusal, enum_name, files_for, rewrite_files, status_for, FilesFor,
+    Readers, Unread,
+};
+#[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
-#[cfg(feature = "inference-plugins")]
-pub(crate) use model_operations::{rewrite_files, Readers, Unread};
-#[cfg(feature = "inference-plugins")]
-pub(crate) use openai_gateway::openai_gateway_generates;
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
 #[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway::{
+    openai_endpoint_name, openai_gateway_generates, provider_supports_openai_gateway_endpoint,
+    served_model_list, wait_for_model,
+};
+#[cfg(feature = "inference-plugins")]
 pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
 #[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway_images::check as check_image_request;
+#[cfg(feature = "inference-plugins")]
 pub(crate) use openai_gateway_model_echo::{echo_in_json, SseModelEcho};
+#[cfg(feature = "inference-plugins")]
+pub(crate) use remote_requests::NO_RETRY;
+#[cfg(all(test, feature = "inference-plugins"))]
+pub(crate) use serving::unserve_model;
+#[cfg(feature = "inference-plugins")]
+pub(crate) use serving::{request_with_effective_gateway_alias, serve, unserve};
 
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]
@@ -203,18 +238,6 @@ pub async fn handle_health() -> impl IntoResponse {
     Json(json!({"status": "ok"}))
 }
 
-/// Tag only the five read-only update producers. Inference and retention
-/// responses retain their operation and delivery obligations.
-fn observation_response(
-    sse: Sse<KeepAliveStream<BoxStream<'static, Result<Event, Infallible>>>>,
-) -> Response {
-    let mut response = sse.into_response();
-    response
-        .extensions_mut()
-        .insert(crate::http_transport::ObservationStream);
-    response
-}
-
 /// Server-sent model-library update notification stream.
 pub async fn handle_model_library_update_events(
     State(state): State<Arc<AppState>>,
@@ -242,9 +265,9 @@ pub async fn handle_model_library_update_events(
             }
         };
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -342,9 +365,9 @@ pub async fn handle_model_download_update_events(
             }
         };
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 async fn build_model_download_update_stream_state(
@@ -380,9 +403,9 @@ pub async fn handle_runtime_profile_update_events(
     let stream_state = build_runtime_profile_update_stream_state(state, query.cursor).await;
     let stream = stream::unfold(stream_state, next_runtime_profile_update_event).boxed();
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[cfg(feature = "inference-plugins")]
@@ -433,9 +456,9 @@ pub async fn handle_serving_status_update_events(
     let stream_state = build_serving_status_update_stream_state(state, query.cursor).await;
     let stream = stream::unfold(stream_state, next_serving_status_update_event).boxed();
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[cfg(feature = "inference-plugins")]
@@ -503,9 +526,9 @@ pub async fn handle_status_telemetry_update_events(
             }
         };
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 /// Main JSON-RPC handler, without a disconnect signal (unit tests).
@@ -702,6 +725,37 @@ type BoxedOutcome<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = pumas_library::Result<RpcOutcome>> + Send + 'a>,
 >;
 
+/// A model's parts, with the recipes of the installed runtimes that load it
+/// from parts.
+async fn model_parts(
+    state: &AppState,
+    model_id: &str,
+    scope: pumas_library::model_library::parts::PartsScope<'_>,
+    #[cfg_attr(not(feature = "inference-plugins"), allow(unused_variables))] profile_id: Option<
+        &str,
+    >,
+) -> pumas_library::Result<pumas_library::model_library::parts::ModelParts> {
+    use pumas_library::model_library::parts::RecipeCatalog;
+    let mut catalogs = std::collections::HashMap::new();
+    for reads in state.api.model_part_recipe_runtimes(model_id).await? {
+        if scope.runtime.is_some_and(|runtime| runtime != reads) {
+            continue;
+        }
+        let catalog = match reads {
+            #[cfg(feature = "inference-plugins")]
+            pumas_library::sd_cpp_distribution::COMPONENTS_RUNTIME => {
+                serving_sd_cpp::recipe_catalog(state, profile_id).await
+            }
+            _ => RecipeCatalog {
+                recipes: Vec::new(),
+                unavailable: Some("this build of Pumas does not run it.".into()),
+            },
+        };
+        catalogs.insert(reads.to_string(), catalog);
+    }
+    state.api.get_model_parts(model_id, &catalogs, scope).await
+}
+
 /// The component-declaration commands (ADR 0011, ADR 0012). A plain function that
 /// returns the boxed future: the future is built in this function's own
 /// frame, so the dispatch frame, which every request uses, holds only the
@@ -737,6 +791,23 @@ fn dispatch_components_command(state: &AppState, command: RpcCommand) -> BoxedOu
                     Box::new(crate::contract::ModelComponentsOutcome::new(components))
                 })
                 .map(RpcOutcome::ModelComponents),
+            RpcCommand::GetModelParts {
+                model_id,
+                runtime,
+                recipe,
+                profile_id,
+                candidates,
+            } => {
+                let scope = pumas_library::model_library::parts::PartsScope {
+                    runtime: runtime.as_deref(),
+                    recipe: recipe.as_deref(),
+                    candidates,
+                };
+                model_parts(state, &model_id, scope, profile_id.as_deref())
+                    .await
+                    .map(|parts| Box::new(crate::contract::ModelPartsOutcome::new(parts)))
+                    .map(RpcOutcome::ModelParts)
+            }
             other => Err(pumas_library::PumasError::Other(format!(
                 "{} is not a component command",
                 other.method()
@@ -1136,7 +1207,8 @@ async fn dispatch_admitted_command(
         // One boxed helper: each arm here adds stack to every request's frame.
         command @ (RpcCommand::SetModelComponents { .. }
         | RpcCommand::ClearModelComponents { .. }
-        | RpcCommand::GetModelComponents { .. }) => {
+        | RpcCommand::GetModelComponents { .. }
+        | RpcCommand::GetModelParts { .. }) => {
             boxed(|| dispatch_components_command(state, command)).await
         }
         RpcCommand::FinishRetainedImport { model_id } => {
@@ -1246,13 +1318,13 @@ async fn dispatch_admitted_command(
         RpcCommand::OpenUrl { url } => boxed(|| process::open_url(state, url))
             .await
             .map(RpcOutcome::OperationStatus),
-        RpcCommand::DownloadModelFromHf { request } => {
-            boxed(|| models::download_model_from_hf(state, request))
+        RpcCommand::DownloadModelFromHf { request, volume_id } => {
+            boxed(|| models::download_model_from_hf(state, request, volume_id))
                 .await
                 .map(RpcOutcome::DownloadStarted)
         }
-        RpcCommand::StartModelDownloadFromHf { request } => {
-            boxed(|| models::start_model_download_from_hf(state, request))
+        RpcCommand::StartModelDownloadFromHf { request, volume_id } => {
+            boxed(|| models::start_model_download_from_hf(state, request, volume_id))
                 .await
                 .map(RpcOutcome::DownloadStarted)
         }
@@ -1336,6 +1408,27 @@ async fn dispatch_admitted_command(
         .map(crate::contract::RegisterLibraryVolumeOutcome::new)
         .map(Box::new)
         .map(RpcOutcome::RegisterLibraryVolume),
+        RpcCommand::CheckLibraryVolume { path } => {
+            // It only reads, for as long as the drive takes; closing Pumas
+            // does not wait for it.
+            let shutdown = state.shutdown_request.clone();
+            let checked = async {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.requested() => {
+                        Ok(pumas_library::model_library::CheckVolumeOutcome::Refused {
+                            code: pumas_library::model_library::VolumeRefusalCode::VolumeOffline,
+                            reason: "Pumas is closing".into(),
+                        })
+                    }
+                    checked = state.api.check_library_volume(std::path::Path::new(&path)) => checked,
+                }
+            };
+            boxed(|| checked)
+                .await
+                .map(crate::contract::CheckLibraryVolumeOutcome::new)
+                .map(RpcOutcome::CheckLibraryVolume)
+        }
         RpcCommand::UnregisterLibraryVolume { volume_id } => {
             boxed(|| state.api.unregister_library_volume(&volume_id))
                 .await
@@ -1357,6 +1450,54 @@ async fn dispatch_admitted_command(
                 .map(Box::new)
                 .map(RpcOutcome::ModelMove)
         }
+        RpcCommand::FindLibraryVolumes => boxed(|| state.api.find_library_volumes())
+            .await
+            .map(crate::contract::LibraryVolumesOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::LibraryVolumes),
+        RpcCommand::OpenFoundLibraryVolume { found_id } => {
+            // A drive that hangs may take minutes; closing Pumas does not
+            // wait for it. Nothing is lost: the look only reads.
+            let shutdown = state.shutdown_request.clone();
+            let opened = async {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.requested() => {
+                        Ok(pumas_library::model_library::OpenFoundVolumeOutcome::Refused {
+                            code: pumas_library::model_library::FoundVolumeCode::SearchOff,
+                            reason: "Pumas is closing".into(),
+                        })
+                    }
+                    opened = state.api.open_found_library_volume(&found_id) => opened,
+                }
+            };
+            boxed(|| opened)
+                .await
+                .map(crate::contract::OpenFoundLibraryVolumeOutcome::new)
+                .map(Box::new)
+                .map(RpcOutcome::OpenFoundLibraryVolume)
+        }
+        RpcCommand::ForgetLibraryVolume {
+            volume_id,
+            confirmation,
+        } => boxed(|| state.api.forget_library_volume(&volume_id, confirmation))
+            .await
+            .map(crate::contract::ForgetLibraryVolumeOutcome::new)
+            .map(RpcOutcome::ForgetLibraryVolume),
+        RpcCommand::ChooseLibraryVolumeRecords { volume_id, keep } => {
+            boxed(|| state.api.choose_library_volume_records(&volume_id, keep))
+                .await
+                .map(crate::contract::ChooseLibraryVolumeRecordsOutcome::new)
+                .map(RpcOutcome::ChooseLibraryVolumeRecords)
+        }
+        RpcCommand::DismissFoundLibraryVolume {
+            found_id,
+            dismissed,
+        } => boxed(|| state.api.dismiss_found_library_volume(&found_id, dismissed))
+            .await
+            .map(crate::contract::DismissFoundLibraryVolumeOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::DismissFoundLibraryVolume),
         RpcCommand::CheckLibraryConsistency => boxed(|| state.api.check_library_consistency())
             .await
             .map(Box::new)
@@ -1590,25 +1731,13 @@ async fn dispatch_admitted_command(
                 .map(RpcOutcome::RemoveVersion)
         }
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::IsOllamaRunning => boxed(|| process::is_ollama_running(state))
-            .await
-            .map(RpcOutcome::RuntimeRunning),
-        #[cfg(feature = "inference-plugins")]
         RpcCommand::IsTorchRunning => boxed(|| process::is_torch_running(state))
             .await
             .map(RpcOutcome::RuntimeRunning),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::StopOllama => boxed(|| process::stop_ollama(state))
-            .await
-            .map(RpcOutcome::RuntimeStop),
-        #[cfg(feature = "inference-plugins")]
         RpcCommand::StopTorch => boxed(|| process::stop_torch(state))
             .await
             .map(RpcOutcome::RuntimeStop),
-        #[cfg(feature = "inference-plugins")]
-        RpcCommand::LaunchOllama => boxed(|| process::launch_ollama(state))
-            .await
-            .map(RpcOutcome::RuntimeLaunch),
         #[cfg(feature = "inference-plugins")]
         RpcCommand::LaunchTorch => boxed(|| process::launch_torch(state))
             .await
@@ -2124,6 +2253,8 @@ async fn dispatch_method(
         "search_hf_models" => boxed(|| models::search_hf_models(state, params)).await,
         "get_hf_cache_settings" => boxed(|| models::get_hf_cache_settings(state)).await,
         "set_hf_cache_settings" => boxed(|| models::set_hf_cache_settings(state, params)).await,
+        "get_card_media_settings" => boxed(|| models::get_card_media_settings(state)).await,
+        "set_card_media_settings" => boxed(|| models::set_card_media_settings(state, params)).await,
         "get_related_models" => boxed(|| models::get_related_models(state, params)).await,
         "import_batch" => boxed(|| models::import_batch(state, params)).await,
         "import_external_diffusers_directory" => {
@@ -2218,39 +2349,23 @@ async fn dispatch_method(
         #[cfg(feature = "inference-plugins")]
         "open_active_install" => boxed(|| process::open_active_install(state, params)).await,
 
-        // Ollama Model Management
+        // The removed local Ollama
         #[cfg(feature = "inference-plugins")]
-        "ollama_list_models" => boxed(|| ollama::ollama_list_models(state, params)).await,
-        #[cfg(feature = "inference-plugins")]
-        "ollama_list_models_for_profile" => {
-            boxed(|| ollama::ollama_list_models_for_profile(state, params)).await
+        "get_local_ollama_removal" => {
+            boxed(|| local_ollama::get_local_ollama_removal(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "ollama_create_model" => boxed(|| ollama::ollama_create_model(state, params)).await,
-        #[cfg(feature = "inference-plugins")]
-        "ollama_create_model_for_profile" => {
-            boxed(|| ollama::ollama_create_model_for_profile(state, params)).await
+        "accept_local_ollama_proposal" => {
+            boxed(|| local_ollama::accept_local_ollama_proposal(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "ollama_delete_model" => boxed(|| ollama::ollama_delete_model(state, params)).await,
-        #[cfg(feature = "inference-plugins")]
-        "ollama_delete_model_for_profile" => {
-            boxed(|| ollama::ollama_delete_model_for_profile(state, params)).await
+        "acknowledge_local_ollama_removal" => {
+            boxed(|| local_ollama::acknowledge_local_ollama_removal(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "ollama_load_model" => boxed(|| ollama::ollama_load_model(state, params)).await,
-        #[cfg(feature = "inference-plugins")]
-        "ollama_load_model_for_profile" => {
-            boxed(|| ollama::ollama_load_model_for_profile(state, params)).await
+        "remove_local_ollama_versions" => {
+            boxed(|| local_ollama::remove_local_ollama_versions(state, params)).await
         }
-        #[cfg(feature = "inference-plugins")]
-        "ollama_unload_model" => boxed(|| ollama::ollama_unload_model(state, params)).await,
-        #[cfg(feature = "inference-plugins")]
-        "ollama_unload_model_for_profile" => {
-            boxed(|| ollama::ollama_unload_model_for_profile(state, params)).await
-        }
-        #[cfg(feature = "inference-plugins")]
-        "ollama_list_running" => boxed(|| ollama::ollama_list_running(state, params)).await,
 
         // Torch Inference Server
         #[cfg(feature = "inference-plugins")]
@@ -2272,14 +2387,94 @@ async fn dispatch_method(
         #[cfg(feature = "inference-plugins")]
         "get_plugin" => boxed(|| plugins::get_plugin(state, params)).await,
         #[cfg(feature = "inference-plugins")]
+        "get_usage_report" => boxed(|| usage::get_usage_report(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_usage_settings" => boxed(|| usage::set_usage_settings(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "clear_usage_records" => boxed(|| usage::clear_usage_records(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_budgets" => boxed(|| usage::get_budgets(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_budget" => boxed(|| usage::set_budget(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "remove_budget" => boxed(|| usage::remove_budget(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_access_policy" => boxed(|| access::get_access_policy(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_access_grant" => boxed(|| access::set_access_grant(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "remove_access_grant" => boxed(|| access::remove_access_grant(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "check_access" => boxed(|| access::check_access(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_access_settings" => boxed(|| access::set_access_settings(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "create_endpoint_key" => boxed(|| access::create_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "rotate_endpoint_key" => boxed(|| access::rotate_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "revoke_endpoint_key" => boxed(|| access::revoke_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_network_endpoint" => {
+            boxed(|| network_endpoint::get_network_endpoint(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "set_network_endpoint" => {
+            boxed(|| network_endpoint::set_network_endpoint(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "create_network_certificate" => {
+            boxed(|| network_endpoint::create_network_certificate(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "use_network_certificate" => {
+            boxed(|| network_endpoint::use_network_certificate(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "get_request_scheduler" => {
+            boxed(|| request_scheduler::get_request_scheduler(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "set_request_scheduler" => {
+            boxed(|| request_scheduler::set_request_scheduler(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "set_key_may_load" => boxed(|| request_scheduler::set_key_may_load(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_key_may_be_interactive" => {
+            boxed(|| request_scheduler::set_key_may_be_interactive(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "cancel_waiting_request" => {
+            boxed(|| request_scheduler::cancel_waiting_request(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "forget_model_run" => boxed(|| request_scheduler::forget_model_run(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_model_pinned" => boxed(|| request_scheduler::set_model_pinned(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "end_model_lease" => boxed(|| request_scheduler::end_model_lease(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
         "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_connector_status" => boxed(|| connectors::get_connector_status(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "install_connector" => boxed(|| connectors::install_connector(state, params)).await,
         #[cfg(feature = "inference-plugins")]
+        "list_connector_cloud_models" => {
+            boxed(|| connectors::list_connector_cloud_models(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "restore_connector_install" => {
+            boxed(|| connectors::restore_connector_install(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
         "list_connector_versions" => {
             boxed(|| connectors::list_connector_versions(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "read_connector_enrollment_code" => {
+            boxed(|| connectors::read_connector_enrollment_code(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
         "start_connector_enrollment" => {
@@ -2300,6 +2495,18 @@ async fn dispatch_method(
         #[cfg(feature = "inference-plugins")]
         "remove_connector_enrollment" => {
             boxed(|| connectors::remove_connector_enrollment(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "get_remote_providers" => boxed(|| remote_providers::get_remote_providers(state)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_remote_provider" => {
+            boxed(|| remote_providers::set_remote_provider(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "get_remote_catalog" => boxed(|| remote_providers::get_remote_catalog(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "refresh_remote_catalog" => {
+            boxed(|| remote_providers::refresh_remote_catalog(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
         "call_plugin_endpoint" => boxed(|| plugins::call_plugin_endpoint(state, params)).await,
@@ -2720,18 +2927,14 @@ mod tests {
             } else {
                 "Process manager not initialized".to_string()
             };
-            for response in [
-                api.launch_ollama("fixture", path).await.unwrap(),
-                api.launch_torch("fixture", path).await.unwrap(),
-            ] {
-                let raw = serde_json::to_value(&response).unwrap();
-                assert_eq!(raw, json!({"success":false,"error":expected_error}));
-                assert_eq!(
-                    serde_json::to_value(crate::contract::RuntimeLaunchOutcome::from(response))
-                        .unwrap(),
-                    raw
-                );
-            }
+            let response = api.launch_torch("fixture", path).await.unwrap();
+            let raw = serde_json::to_value(&response).unwrap();
+            assert_eq!(raw, json!({"success":false,"error":expected_error}));
+            assert_eq!(
+                serde_json::to_value(crate::contract::RuntimeLaunchOutcome::from(response))
+                    .unwrap(),
+                raw
+            );
         }
     }
 
@@ -2739,48 +2942,42 @@ mod tests {
     async fn runtime_launch_rpc_admission_and_missing_manager() {
         let temp = TempDir::new().unwrap();
         let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
-        for method in ["launch_ollama", "launch_torch"] {
-            for (params, accepted) in crate::contract::runtime_launch_requests() {
-                let mut request = json!({"jsonrpc":"2.0","id":"launch-fixture","method":method});
-                if let Some(params) = params {
-                    request["params"] = params;
-                }
-                let response = handle_rpc(
-                    State(state.clone()),
-                    Bytes::from(serde_json::to_vec(&request).unwrap()),
-                )
+        let method = "launch_torch";
+        for (params, accepted) in crate::contract::runtime_launch_requests() {
+            let mut request = json!({"jsonrpc":"2.0","id":"launch-fixture","method":method});
+            if let Some(params) = params {
+                request["params"] = params;
+            }
+            let response = handle_rpc(
+                State(state.clone()),
+                Bytes::from(serde_json::to_vec(&request).unwrap()),
+            )
+            .await
+            .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 65_536)
                 .await
-                .into_response();
-                assert_eq!(response.status(), StatusCode::OK);
-                let body = axum::body::to_bytes(response.into_body(), 65_536)
-                    .await
-                    .unwrap();
-                let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
-                #[cfg(feature = "inference-plugins")]
-                if accepted {
-                    let app = if method == "launch_ollama" {
-                        "ollama"
-                    } else {
-                        "torch"
-                    };
-                    assert_eq!(
-                        wire,
-                        json!({"jsonrpc":"2.0","id":"launch-fixture","result":{"success":false,"error":format!("Version manager not initialized for {app}")}})
-                    );
-                    continue;
-                }
-                #[cfg(feature = "inference-plugins")]
-                let error = crate::contract::PublicError::invalid_params();
-                #[cfg(not(feature = "inference-plugins"))]
-                let error = {
-                    let _ = accepted;
-                    crate::contract::PublicError::method_not_found()
-                };
+                .unwrap();
+            let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
+            #[cfg(feature = "inference-plugins")]
+            if accepted {
                 assert_eq!(
                     wire,
-                    json!({"jsonrpc":"2.0","id":"launch-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+                    json!({"jsonrpc":"2.0","id":"launch-fixture","result":{"success":false,"error":"Version manager not initialized for torch"}})
                 );
+                continue;
             }
+            #[cfg(feature = "inference-plugins")]
+            let error = crate::contract::PublicError::invalid_params();
+            #[cfg(not(feature = "inference-plugins"))]
+            let error = {
+                let _ = accepted;
+                crate::contract::PublicError::method_not_found()
+            };
+            assert_eq!(
+                wire,
+                json!({"jsonrpc":"2.0","id":"launch-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+            );
         }
     }
 
@@ -2788,43 +2985,42 @@ mod tests {
     async fn runtime_running_rpc_admission_without_process_manager() {
         let temp = TempDir::new().unwrap();
         let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
-        for method in ["is_ollama_running", "is_torch_running"] {
-            for (params, accepted) in crate::contract::runtime_launch_requests() {
-                let mut request = json!({"jsonrpc":"2.0","id":"running-fixture","method":method});
-                if let Some(params) = params {
-                    request["params"] = params;
-                }
-                let response = handle_rpc(
-                    State(state.clone()),
-                    Bytes::from(serde_json::to_vec(&request).unwrap()),
-                )
+        let method = "is_torch_running";
+        for (params, accepted) in crate::contract::runtime_launch_requests() {
+            let mut request = json!({"jsonrpc":"2.0","id":"running-fixture","method":method});
+            if let Some(params) = params {
+                request["params"] = params;
+            }
+            let response = handle_rpc(
+                State(state.clone()),
+                Bytes::from(serde_json::to_vec(&request).unwrap()),
+            )
+            .await
+            .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 65_536)
                 .await
-                .into_response();
-                assert_eq!(response.status(), StatusCode::OK);
-                let body = axum::body::to_bytes(response.into_body(), 65_536)
-                    .await
-                    .unwrap();
-                let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
-                #[cfg(feature = "inference-plugins")]
-                if accepted {
-                    assert_eq!(
-                        wire,
-                        json!({"jsonrpc":"2.0","id":"running-fixture","result":false})
-                    );
-                    continue;
-                }
-                #[cfg(feature = "inference-plugins")]
-                let error = crate::contract::PublicError::invalid_params();
-                #[cfg(not(feature = "inference-plugins"))]
-                let error = {
-                    let _ = accepted;
-                    crate::contract::PublicError::method_not_found()
-                };
+                .unwrap();
+            let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
+            #[cfg(feature = "inference-plugins")]
+            if accepted {
                 assert_eq!(
                     wire,
-                    json!({"jsonrpc":"2.0","id":"running-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+                    json!({"jsonrpc":"2.0","id":"running-fixture","result":false})
                 );
+                continue;
             }
+            #[cfg(feature = "inference-plugins")]
+            let error = crate::contract::PublicError::invalid_params();
+            #[cfg(not(feature = "inference-plugins"))]
+            let error = {
+                let _ = accepted;
+                crate::contract::PublicError::method_not_found()
+            };
+            assert_eq!(
+                wire,
+                json!({"jsonrpc":"2.0","id":"running-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+            );
         }
     }
 
@@ -2833,56 +3029,54 @@ mod tests {
         let temp = TempDir::new().unwrap();
         // This helper explicitly disables process management; never use a real runtime manager.
         let api = test_support::build_test_api(temp.path()).await;
-        for raw in [api.is_ollama_running().await, api.is_torch_running().await] {
-            assert!(!raw);
-            assert_eq!(
-                serde_json::to_value(crate::contract::RuntimeRunningOutcome::new(raw)).unwrap(),
-                json!(false)
-            );
-        }
+        let raw = api.is_torch_running().await;
+        assert!(!raw);
+        assert_eq!(
+            serde_json::to_value(crate::contract::RuntimeRunningOutcome::new(raw)).unwrap(),
+            json!(false)
+        );
     }
 
     #[tokio::test]
     async fn runtime_stop_rpc_admission_without_process_manager() {
         let temp = TempDir::new().unwrap();
         let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
-        for method in ["stop_ollama", "stop_torch"] {
-            for (params, accepted) in crate::contract::runtime_launch_requests() {
-                let mut request = json!({"jsonrpc":"2.0","id":"stop-fixture","method":method});
-                if let Some(params) = params {
-                    request["params"] = params;
-                }
-                let response = handle_rpc(
-                    State(state.clone()),
-                    Bytes::from(serde_json::to_vec(&request).unwrap()),
-                )
+        let method = "stop_torch";
+        for (params, accepted) in crate::contract::runtime_launch_requests() {
+            let mut request = json!({"jsonrpc":"2.0","id":"stop-fixture","method":method});
+            if let Some(params) = params {
+                request["params"] = params;
+            }
+            let response = handle_rpc(
+                State(state.clone()),
+                Bytes::from(serde_json::to_vec(&request).unwrap()),
+            )
+            .await
+            .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 65_536)
                 .await
-                .into_response();
-                assert_eq!(response.status(), StatusCode::OK);
-                let body = axum::body::to_bytes(response.into_body(), 65_536)
-                    .await
-                    .unwrap();
-                let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
-                #[cfg(feature = "inference-plugins")]
-                if accepted {
-                    assert_eq!(
-                        wire,
-                        json!({"jsonrpc":"2.0","id":"stop-fixture","result":{"success":false}})
-                    );
-                    continue;
-                }
-                #[cfg(feature = "inference-plugins")]
-                let error = crate::contract::PublicError::invalid_params();
-                #[cfg(not(feature = "inference-plugins"))]
-                let error = {
-                    let _ = accepted;
-                    crate::contract::PublicError::method_not_found()
-                };
+                .unwrap();
+            let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
+            #[cfg(feature = "inference-plugins")]
+            if accepted {
                 assert_eq!(
                     wire,
-                    json!({"jsonrpc":"2.0","id":"stop-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+                    json!({"jsonrpc":"2.0","id":"stop-fixture","result":{"success":false}})
                 );
+                continue;
             }
+            #[cfg(feature = "inference-plugins")]
+            let error = crate::contract::PublicError::invalid_params();
+            #[cfg(not(feature = "inference-plugins"))]
+            let error = {
+                let _ = accepted;
+                crate::contract::PublicError::method_not_found()
+            };
+            assert_eq!(
+                wire,
+                json!({"jsonrpc":"2.0","id":"stop-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+            );
         }
     }
 
@@ -2891,16 +3085,12 @@ mod tests {
         let temp = TempDir::new().unwrap();
         // This helper explicitly disables process management; never use a real stop manager.
         let api = test_support::build_test_api(temp.path()).await;
-        for raw in [
-            api.stop_ollama().await.unwrap(),
-            api.stop_torch().await.unwrap(),
-        ] {
-            assert!(!raw);
-            assert_eq!(
-                serde_json::to_value(crate::contract::RuntimeStopOutcome::new(raw)).unwrap(),
-                json!({"success":false})
-            );
-        }
+        let raw = api.stop_torch().await.unwrap();
+        assert!(!raw);
+        assert_eq!(
+            serde_json::to_value(crate::contract::RuntimeStopOutcome::new(raw)).unwrap(),
+            json!({"success":false})
+        );
     }
 
     #[tokio::test]
@@ -2983,6 +3173,22 @@ mod tests {
                 "code":-32601,"message":"The requested method is not supported.","data":{"class":"not_found"},
             }})
         );
+    }
+
+    /// A drive may hang for minutes; a call that waits for one must not hold
+    /// up the end of Pumas.
+    #[tokio::test]
+    async fn opening_a_found_drive_ends_when_pumas_closes() {
+        let temp = TempDir::new().unwrap();
+        let state = test_support::build_test_app_state(temp.path()).await;
+        state.shutdown_request.request();
+        let command = RpcCommand::OpenFoundLibraryVolume {
+            found_id: "f".into(),
+        };
+        let outcome = dispatch_admitted_command(&state, command).await;
+        let outcome = outcome.ok().unwrap();
+        let wire = outcome.into_value().unwrap();
+        assert!(wire.to_string().contains("Pumas is closing"), "{wire}");
     }
 
     #[tokio::test]
@@ -3166,6 +3372,101 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_local_ollama_request_is_refused_with_the_reason() {
+        let temp = TempDir::new().unwrap();
+        let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
+        let call = |method: &str, params: Value| {
+            let state = Arc::clone(&state);
+            let request =
+                json!({"jsonrpc":"2.0","id":"ollama","method":method,"params":params}).to_string();
+            async move {
+                let response = handle_rpc(State(state), Bytes::from(request))
+                    .await
+                    .into_response();
+                let body = axum::body::to_bytes(response.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        let mut requests: Vec<_> = crate::contract::LOCAL_OLLAMA_METHODS
+            .into_iter()
+            .map(|method| (method, json!({})))
+            .collect();
+        requests.push(("ollama_load_model", json!({"model_name": "m"})));
+        for method in [
+            "install_version",
+            "get_available_versions",
+            "get_installed_versions",
+            "switch_version",
+        ] {
+            requests.push((method, json!({"app_id": "ollama", "tag": "v0.13.0"})));
+        }
+        for (method, params) in requests {
+            let wire = call(method, params).await;
+            assert_eq!(
+                wire["error"]["message"],
+                pumas_library::local_ollama::REMOVED_REASON,
+                "{method}: {wire}"
+            );
+            assert_eq!(wire["error"]["data"]["class"], "unavailable", "{method}");
+        }
+        // What an older client polls or keeps for the app still answers.
+        let status = call("get_status", json!({})).await;
+        assert_eq!(status["result"]["ollama_running"], false);
+        let exclusions = call("get_link_exclusions", json!({"app_id": "ollama"})).await;
+        assert!(exclusions.get("error").is_none(), "{exclusions}");
+    }
+
+    #[cfg(feature = "inference-plugins")]
+    #[tokio::test]
+    async fn serving_and_launching_ollama_are_refused_and_the_removal_is_told() {
+        use pumas_library::local_ollama::REMOVED_REASON;
+        let temp = TempDir::new().unwrap();
+        let state = test_support::build_test_app_state(temp.path()).await;
+        let call = async |method: &str, params: Value| match dispatch_method(
+            &state, method, &params,
+        )
+        .await
+        {
+            Ok(reply) => Ok(reply),
+            Err(RpcDispatchError::Domain(error)) => Err(error.to_string()),
+            Err(RpcDispatchError::MethodNotFound) => panic!("{method} is unknown"),
+        };
+        let config = json!({
+            "provider": "ollama", "profile_id": "ollama-default",
+            "device_mode": "auto", "keep_loaded": true,
+        });
+        let reply = call(
+            "serve_model",
+            json!({"request": {"model_id": "llm/a/b", "config": config}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply["loaded"], false);
+        assert_eq!(reply["load_error"]["message"], REMOVED_REASON, "{reply}");
+        assert_eq!(reply["load_error"]["code"], "unsupported_provider");
+
+        let removal = call("get_local_ollama_removal", json!({})).await.unwrap();
+        assert_eq!(removal["removal"]["was_used"], false);
+        assert_eq!(removal["removal"]["reason"], REMOVED_REASON);
+
+        let versions = temp.path().join("ollama-versions/v0.13.0");
+        std::fs::create_dir_all(&versions).unwrap();
+        std::fs::write(versions.join("ollama"), b"fake").unwrap();
+        let refused = call("remove_local_ollama_versions", json!({}))
+            .await
+            .unwrap_err();
+        assert!(refused.contains("confirm"), "{refused}");
+        assert!(versions.join("ollama").exists());
+        let removed = call("remove_local_ollama_versions", json!({"confirm": true}))
+            .await
+            .unwrap();
+        assert_eq!(removed, json!({"success": true, "freed_bytes": 4}));
+        assert!(!versions.exists());
+    }
+
+    #[tokio::test]
     async fn version_info_rpc_preserves_no_manager_and_feature_gate() {
         let temp = TempDir::new().unwrap();
         let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
@@ -3257,11 +3558,11 @@ mod tests {
             let providers = wire["result"]["providers"].as_array().unwrap();
             assert_eq!(
                 providers.len(),
-                7 + usize::from(pumas_library::basalt_distribution::available()),
+                6 + usize::from(pumas_library::basalt_distribution::available()),
             );
-            assert_eq!(providers[2]["provider"], "onnx_runtime");
-            assert_eq!(providers[2]["app_id"], "onnx-runtime");
-            let rejected = call(json!({"app_id":"ollama"})).await;
+            assert_eq!(providers[1]["provider"], "onnx_runtime");
+            assert_eq!(providers[1]["app_id"], "onnx-runtime");
+            let rejected = call(json!({"app_id":"torch"})).await;
             assert_eq!(rejected["error"]["code"], -32602);
         }
         #[cfg(not(feature = "inference-plugins"))]

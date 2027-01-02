@@ -1,6 +1,7 @@
 //! Shared llama.cpp serving adapter helpers.
 
 use super::serving::serving_error;
+use crate::provider_clients::LlamaModelState;
 use crate::server::AppState;
 use pumas_app_manager::version_manager::llama_cpp_runtime_has_gpu_backend;
 use pumas_library::models::{
@@ -8,9 +9,90 @@ use pumas_library::models::{
     ServeModelRequest,
 };
 use pumas_library::runtime_profiles::RuntimeProfileLaunchOverrides;
+use pumas_library::serving::ServingLoadOperation;
 use pumas_library::ProviderRegistry;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tracing::warn;
+
+/// How long a server may give no sign that it is loading a model before nobody
+/// can say what became of the load. A load has no limit of its own: a large model
+/// on a hard disk takes minutes, and the server says that it goes on.
+pub(super) const LOAD_SILENCE: Duration = Duration::from_secs(60);
+
+/// Follows a load by what the llama.cpp server says about it.
+pub(super) struct LoadWatch {
+    silence: Duration,
+    last_sign: tokio::time::Instant,
+    /// The server accepted the load. What it says before is about earlier ones.
+    pub(super) accepted: bool,
+}
+
+impl LoadWatch {
+    pub(super) fn new(silence: Duration, now: tokio::time::Instant) -> Self {
+        Self {
+            silence,
+            last_sign: now,
+            accepted: false,
+        }
+    }
+
+    pub(super) fn accepted(&mut self, now: tokio::time::Instant) {
+        self.accepted = true;
+        self.last_sign = now;
+    }
+
+    /// When to stop waiting for a sign.
+    pub(super) fn gives_up_at(&self) -> tokio::time::Instant {
+        self.last_sign + self.silence
+    }
+
+    /// How the load ended, if it did. `heard` is what it said, `None`
+    /// when it did not answer.
+    pub(super) fn ended(
+        &mut self,
+        now: tokio::time::Instant,
+        heard: Result<Option<LlamaModelState>, String>,
+    ) -> Option<Result<(), String>> {
+        match heard {
+            Err(reason) => return Some(Err(reason)),
+            Ok(Some(LlamaModelState::Loaded)) if self.accepted => return Some(Ok(())),
+            Ok(Some(LlamaModelState::Loading)) => self.last_sign = now,
+            _ => {}
+        }
+        (now >= self.gives_up_at()).then(|| {
+            Err(format!(
+                "llama.cpp gave no sign of loading the selected model for {} s",
+                self.silence.as_secs()
+            ))
+        })
+    }
+}
+
+/// Why nobody waits for a load any more that the server goes on with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CalledOff {
+    /// The owner stopped it, or its runtime profile.
+    Stopped,
+    Quitting,
+}
+
+impl CalledOff {
+    pub(super) fn reason(self) -> String {
+        match self {
+            Self::Stopped => "the load was stopped".into(),
+            Self::Quitting => "Pumas is quitting".into(),
+        }
+    }
+}
+
+/// Until the load is called off.
+pub(super) async fn called_off(state: &AppState, load: &ServingLoadOperation) -> CalledOff {
+    tokio::select! {
+        () = load.stopped() => CalledOff::Stopped,
+        () = state.shutdown_request.clone().requested() => CalledOff::Quitting,
+    }
+}
 
 pub(super) fn provider_request_model_id(
     request: &ServeModelRequest,
@@ -170,28 +252,6 @@ mod tests {
         assert_eq!(
             provider_request_model_id(&request, &registry),
             "llm/qwen/model-gguf"
-        );
-
-        let ollama_request = ServeModelRequest {
-            model_id: "llm/qwen/model-gguf".to_string(),
-            config: ModelServingConfig {
-                provider: RuntimeProviderId::Ollama,
-                profile_id: RuntimeProfileId::parse("ollama-default").unwrap(),
-                device_mode: RuntimeDeviceMode::Gpu,
-                device_id: None,
-                gpu_layers: None,
-                tensor_split: None,
-                cpu_moe_layers: None,
-                context_size: Some(8192),
-                parallel_requests: None,
-                keep_loaded: true,
-                model_alias: Some("qwen-gpu".to_string()),
-            },
-        };
-
-        assert_eq!(
-            provider_request_model_id(&ollama_request, &registry),
-            "qwen-gpu"
         );
     }
 

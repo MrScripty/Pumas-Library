@@ -308,7 +308,7 @@ describe('useInstallationManager', () => {
       installation = result.current.installVersion('v2.0.0');
       await Promise.resolve();
     });
-    rerender({ appId: 'ollama', activeInstall: null });
+    rerender({ appId: 'llama-cpp', activeInstall: null });
     getInstallationProgressMock.mockClear();
     await act(async () => {
       admission.resolve({ success: true, message: 'Installation of v2.0.0 started' });
@@ -494,6 +494,7 @@ describe('useInstallationManager', () => {
       });
 
     const { result } = renderHook(() => useInstallationManager({
+      appId: 'torch',
       availableVersions,
       onRefreshVersions: vi.fn(),
     }));
@@ -548,7 +549,7 @@ describe('useInstallationManager', () => {
     });
     expect(getInstallationProgressMock).toHaveBeenCalledWith('torch');
 
-    rerender({ appId: 'ollama' });
+    rerender({ appId: 'llama-cpp' });
     await act(async () => {
       await result.current.installVersion('new-tag');
     });
@@ -563,7 +564,7 @@ describe('useInstallationManager', () => {
       await oldProgress.promise;
       await Promise.resolve();
     });
-    expect(getInstallationProgressMock).toHaveBeenNthCalledWith(2, 'ollama');
+    expect(getInstallationProgressMock).toHaveBeenNthCalledWith(2, 'llama-cpp');
     expect(result.current.installationProgress).toBeNull();
 
     await act(async () => {
@@ -617,6 +618,7 @@ describe('useInstallationManager', () => {
 
     const { result, rerender, unmount } = renderHook(
       ({ enabled }) => useInstallationManager({
+        appId: 'torch',
         enabled,
         availableVersions,
         onRefreshVersions: vi.fn(),
@@ -649,6 +651,7 @@ describe('useInstallationManager', () => {
     getInstallationProgressMock.mockReturnValueOnce(pendingProgress.promise);
 
     const { result, unmount } = renderHook(() => useInstallationManager({
+      appId: 'torch',
       availableVersions,
       onRefreshVersions: vi.fn(),
     }));
@@ -678,6 +681,7 @@ describe('useInstallationManager', () => {
       });
 
     const { result } = renderHook(() => useInstallationManager({
+      appId: 'torch',
       availableVersions,
       onRefreshVersions,
     }));
@@ -711,6 +715,7 @@ describe('useInstallationManager', () => {
       .mockResolvedValue(activeProgress);
 
     const { result } = renderHook(() => useInstallationManager({
+      appId: 'torch',
       availableVersions,
       onRefreshVersions: vi.fn(),
     }));
@@ -796,6 +801,7 @@ describe('useInstallationManager', () => {
       .mockRejectedValue(new APIError('bridge closed', 'get_installation_progress'));
 
     const { result } = renderHook(() => useInstallationManager({
+      appId: 'torch',
       availableVersions,
       onRefreshVersions: vi.fn(),
     }));
@@ -851,6 +857,7 @@ describe('useInstallationManager', () => {
     getInstallationProgressMock.mockResolvedValue(failedProgress);
 
     const { result } = renderHook(() => useInstallationManager({
+      appId: 'torch',
       availableVersions,
       onRefreshVersions: vi.fn(),
     }));
@@ -925,6 +932,7 @@ describe('useInstallationManager', () => {
     installVersionApiMock.mockResolvedValue({ success: false, error: 'install denied' });
 
     const { result } = renderHook(() => useInstallationManager({
+      appId: 'torch',
       availableVersions,
       onRefreshVersions: vi.fn(),
     }));

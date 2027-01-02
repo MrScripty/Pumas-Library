@@ -52,8 +52,8 @@ export function useVersionFetching({
   enabled = true,
   trackAvailableVersions = true,
 }: UseVersionFetchingOptions = {}): UseVersionFetchingResult {
-  const resolvedAppId = appId ?? 'ollama';
-  const isEnabled = enabled;
+  const resolvedAppId = appId ?? '';
+  const isEnabled = enabled && resolvedAppId !== '';
   const [installedVersions, setInstalledVersions] = useState<string[]>([]);
   const [activeVersion, setActiveVersion] = useState<string | null>(null);
   const [versionStatus, setVersionStatus] = useState<VersionStatus | null>(null);

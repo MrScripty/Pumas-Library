@@ -20,7 +20,7 @@ generation may legitimately remain silent until its terminal result.
 
 The duration-unbounded transport applies to all registered generation routes:
 
-- `POST /v1/chat/completions` (Ollama and llama.cpp through the shared
+- `POST /v1/chat/completions` (llama.cpp and the other chat runtimes through the shared
   gateway handler, progressively forwarding SSE for `stream: true`);
 - `POST /v1/completions` (same shared handler, client seam, and response
   function as chat);
@@ -34,8 +34,14 @@ loading, installation, non-generation inference, cancellation cleanup, and
 shutdown. Those budgets must never become a maximum generation duration.
 
 The evidence proves that Pumas propagates a client disconnect to its provider
-connection. It does not prove that an Ollama or llama.cpp worker stops
+connection. It does not prove that a llama.cpp worker stops
 generating after that disconnect.
+
+A request to a cloud model
+([`remote_requests.rs`](../../rust/crates/pumas-rpc/src/handlers/remote_requests.rs))
+follows the same rules through a client of its own, which also never follows a
+redirect. An answer that breaks off is an unknown outcome there too, and the
+provider may have charged for it, so its whole reservation stays charged.
 
 ## Cancellation, custody, and uncertainty
 
@@ -54,6 +60,10 @@ generating after that disconnect.
   claims compute stopped and never replays automatically. A
   connection-establishment failure is an unavailable/connect outcome, never
   proof that admitted generation was cancelled or completed.
+- When a managed engine dies, the message of the failure says so (see
+  [errors](model-operations-v1.md#errors)). A forwarded `/v1` event stream gets
+  one more event, `data: {"error": {...}}` with code `transport_lost`, before it
+  breaks off. The outcome is still unknown.
 - There is no public cancellation API and no automatic retry after an
   uncertain result.
 

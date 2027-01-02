@@ -65,6 +65,8 @@ async fn settle(primary: Arc<PrimaryState>) -> Result<()> {
         super::state_runtime_profiles::stop_all_managed_runtime_profiles(&primary),
         primary.external_service_tasks.shutdown_owned(),
     );
+    // After the background search ended, so no other marking starts.
+    primary.model_library.finish_drive_marker().await;
     let acquisition = primary.acquisition.shutdown().await;
     let mut failures = Vec::new();
     for (name, result) in [

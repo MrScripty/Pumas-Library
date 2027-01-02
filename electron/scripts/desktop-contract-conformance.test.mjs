@@ -507,9 +507,20 @@ test('library volume replies decode exactly, refusals in band', () => {
     ['library_volumes_report', contract.decodeLibraryVolumesOutcome],
     ['register_library_volume_registered', contract.decodeRegisterLibraryVolumeOutcome],
     ['register_library_volume_refused', contract.decodeRegisterLibraryVolumeOutcome],
+    ['check_library_volume_ready', contract.decodeCheckLibraryVolumeOutcome],
+    ['check_library_volume_refused', contract.decodeCheckLibraryVolumeOutcome],
     ['unregister_library_volume_refused', contract.decodeUnregisterLibraryVolumeOutcome],
     ['move_model_to_volume_accepted', contract.decodeModelMoveRequestOutcome],
     ['move_model_to_volume_refused', contract.decodeModelMoveRequestOutcome],
+    ['forget_library_volume_needs_confirmation', contract.decodeForgetLibraryVolumeOutcome],
+    ['forget_library_volume_forgotten', contract.decodeForgetLibraryVolumeOutcome],
+    ['forget_library_volume_refused', contract.decodeForgetLibraryVolumeOutcome],
+    ['choose_library_volume_records_chosen', contract.decodeChooseLibraryVolumeRecordsOutcome],
+    ['choose_library_volume_records_refused', contract.decodeChooseLibraryVolumeRecordsOutcome],
+    ['open_found_library_volume_opened', contract.decodeOpenFoundLibraryVolumeOutcome],
+    ['open_found_library_volume_refused', contract.decodeOpenFoundLibraryVolumeOutcome],
+    ['dismiss_found_library_volume_recorded', contract.decodeDismissFoundLibraryVolumeOutcome],
+    ['dismiss_found_library_volume_refused', contract.decodeDismissFoundLibraryVolumeOutcome],
   ]) {
     const value = fixtures[key];
     assert.ok(value, key);
@@ -1049,7 +1060,7 @@ test('update-stream payloads made by Rust decode exactly and stay closed', () =>
     models: [{...model, modelCard: {...model.modelCard, anything: [1, 'two']}}]}).status, 'valid');
   // The engine answer: chat engines run a text GGUF, the 3D engine refuses its task.
   assert.deepEqual(model.runtimeProviders.filter((entry) => entry.runnable).map((entry) => entry.provider),
-    ['ollama', 'llama_cpp']);
+    ['llama_cpp']);
   const trellis = model.runtimeProviders.find((entry) => entry.provider === 'trellis_cpp');
   assert.equal(trellis.refusal.code, 'unsupported_task');
   assert.equal(model.servingTask.state, 'known');
@@ -1147,6 +1158,7 @@ test('model-import, search, download-start and conversion requests match the Rus
     lookup_hf_metadata_for_bundle_directory: contract.decodeBundleDirectoryParams,
     detect_sharded_sets: contract.decodeDetectShardedSetsParams,
     search_hf_models: contract.decodeSearchHfModelsParams,
+    set_card_media_settings: contract.decodeSetCardMediaSettingsParams,
     set_hf_cache_settings: contract.decodeSetHfCacheSettingsParams,
     start_model_download_from_hf: contract.decodeDownloadModelFromHfParams,
     start_model_conversion: contract.decodeStartModelConversionParams,
@@ -1253,9 +1265,14 @@ test('model-library and link requests never admit what the backend refuses (SF-0
     delete_model_migration_report: contract.decodeDeleteModelMigrationReportParams,
     prune_model_migration_reports: contract.decodePruneModelMigrationReportsParams,
     register_library_volume: contract.decodeRegisterLibraryVolumeParams,
+    check_library_volume: contract.decodeCheckLibraryVolumeParams,
     unregister_library_volume: contract.decodeLibraryVolumeIdParams,
     move_model_to_volume: contract.decodeMoveModelToVolumeParams,
     cancel_model_move: contract.decodeCancelModelMoveParams,
+    forget_library_volume: contract.decodeForgetLibraryVolumeParams,
+    choose_library_volume_records: contract.decodeChooseLibraryVolumeRecordsParams,
+    open_found_library_volume: contract.decodeOpenFoundLibraryVolumeParams,
+    dismiss_found_library_volume: contract.decodeDismissFoundLibraryVolumeParams,
   };
   const probes = fixtures.model_library_request_probes;
   assert.ok(Array.isArray(probes) && probes.length > 0);
@@ -1277,7 +1294,7 @@ test('model-library and link requests never admit what the backend refuses (SF-0
     'every method has an admitted canonical request');
 });
 
-test('runtime, serving, model-operation, artifact, Ollama, plugin and version replies made by Rust decode exactly and stay closed', () => {
+test('runtime, serving, model-operation, artifact, local Ollama, plugin and version replies made by Rust decode exactly and stay closed', () => {
   const replies = [
     ['disk_space', contract.decodeDiskSpaceResponse],
     ['launcher_version', contract.decodeLauncherVersionOutcome],
@@ -1285,6 +1302,27 @@ test('runtime, serving, model-operation, artifact, Ollama, plugin and version re
     ['plugins', contract.decodePluginsOutcome],
     ['plugins_every_field', contract.decodePluginsOutcome],
     ['connectors', contract.decodeConnectorsOutcome],
+    ['remote.providers', contract.decodeRemoteProvidersOutcome],
+    ['remote.provider', contract.decodeRemoteProviderOutcome],
+    ['remote.provider_refused', contract.decodeRemoteProviderOutcome],
+    ['remote.catalog', contract.decodeRemoteCatalogOutcome],
+    ['remote.catalog_refused', contract.decodeRemoteCatalogOutcome],
+    ['usage.report', contract.decodeUsageReportOutcome],
+    ['usage.report_refused', contract.decodeUsageReportOutcome],
+    ['usage.settings', contract.decodeUsageSettingsOutcome],
+    ['usage.cleared', contract.decodeClearUsageOutcome],
+    ['usage.budgets', contract.decodeBudgetsOutcome],
+    ['usage.budget_refused', contract.decodeBudgetsOutcome],
+    ['access.policy', contract.decodeAccessPolicyOutcome],
+    ['access.grant_refused', contract.decodeAccessGrantOutcome],
+    ['access.allowed', contract.decodeCheckAccessOutcome],
+    ['access.denied', contract.decodeCheckAccessOutcome],
+    ['access.settings', contract.decodeAccessSettingsOutcome],
+    ['access.key_issued', contract.decodeEndpointKeyOutcome],
+    ['network_endpoint.on', contract.decodeNetworkEndpointOutcome],
+    ['network_endpoint.refused', contract.decodeNetworkEndpointOutcome],
+    ['request_scheduler.busy', contract.decodeRequestSchedulerOutcome],
+    ['request_scheduler.refused', contract.decodeRequestSchedulerOutcome],
     ['operation_status_success', contract.decodeOperationStatusOutcome],
     ['operation_status_failed', contract.decodeOperationStatusOutcome],
     ['operation_status_failed_because', contract.decodeOperationStatusOutcome],
@@ -1305,10 +1343,8 @@ test('runtime, serving, model-operation, artifact, Ollama, plugin and version re
     ['generated_artifacts_refused', contract.decodeGeneratedArtifactsReply],
     ['generated_artifact_deleted', contract.decodeDeleteGeneratedArtifactReply],
     ['generated_artifact_not_deleted', contract.decodeDeleteGeneratedArtifactReply],
-    ['ollama_models', contract.decodeOllamaModelsOutcome],
-    ['ollama_running_models', contract.decodeOllamaRunningModelsOutcome],
-    ['ollama_model_created', contract.decodeOllamaCreateModelOutcome],
-    ['ollama_model_refused', contract.decodeOllamaCreateModelOutcome],
+    ['local_ollama.removal', contract.decodeLocalOllamaRemovalOutcome],
+    ['local_ollama.versions_removed', contract.decodeLocalOllamaVersionsRemovedOutcome],
     ['release_size', contract.decodeReleaseSize],
     ['release_size_archive_only', contract.decodeReleaseSize],
   ];
@@ -1326,11 +1362,10 @@ test('runtime, serving, model-operation, artifact, Ollama, plugin and version re
   }
   // Envelopes whose producer always succeeds, and a refusal without its reason.
   for (const [value, decode] of [
-    [{...fixtures.ollama_models, success: false}, contract.decodeOllamaModelsOutcome],
+    [{...fixtures.local_ollama.removal, success: false}, contract.decodeLocalOllamaRemovalOutcome],
     [{...fixtures.plugins, success: false}, contract.decodePluginsOutcome],
     [{success: false}, contract.decodeOperationStatusOutcome],
     [{success: true, error: 'contradiction'}, contract.decodeOperationStatusOutcome],
-    [{success: false}, contract.decodeOllamaCreateModelOutcome],
     [{deleted: false}, contract.decodeDeleteGeneratedArtifactReply],
     [{error: {code: 'unknown', message: 'x'}}, contract.decodeGeneratedArtifactsReply],
     [{...fixtures.release_size, total_size: -1}, contract.decodeReleaseSize],

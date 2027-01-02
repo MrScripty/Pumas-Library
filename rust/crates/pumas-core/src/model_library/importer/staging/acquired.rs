@@ -65,6 +65,7 @@ impl ModelImporter {
             .await?;
         if let (true, Some(model_id)) = (result.success, result.model_id.as_deref()) {
             self.redetect_unresolved_download(model_id).await;
+            self.library.notify_model_imported(model_id);
         }
         Ok(result)
     }

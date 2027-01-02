@@ -1,5 +1,5 @@
 //! Source-neutral package completeness for local, HF and acquired model sets.
-use crate::acquisition::{AcquisitionRecord, AcquisitionWorkspace};
+use crate::acquisition::{AcquisitionWorkspace, ArtifactManifest, VerifiedFile};
 use crate::error::{PumasError, Result};
 use crate::model_library::sharding;
 use serde::{
@@ -180,25 +180,24 @@ fn validate_diffusers_index(bytes: &[u8], selected: &BTreeSet<&str>) -> Result<(
 
 pub(crate) fn validate_acquired(
     workspace: &AcquisitionWorkspace,
-    record: &AcquisitionRecord,
+    manifest: &ArtifactManifest,
+    files: &[VerifiedFile],
     diffusers: bool,
 ) -> Result<()> {
     validate_readers(
-        &record
-            .manifest
+        &manifest
             .files()
             .iter()
             .map(|file| file.logical_path().to_owned())
             .collect::<Vec<_>>(),
         diffusers,
         |path| {
-            let index = record
-                .manifest
+            let index = manifest
                 .files()
                 .iter()
                 .position(|file| file.logical_path() == path)
                 .ok_or_else(|| invalid("Selected package input is unavailable"))?;
-            workspace.open_verified_readonly(&record.manifest.files()[index], &record.files[index])
+            workspace.open_verified_readonly(&manifest.files()[index], &files[index])
         },
     )
 }

@@ -1,10 +1,11 @@
 use super::*;
-use crate::provider_clients::{LlamaCppRouterClient, OllamaClientFactory};
+use crate::provider_clients::LlamaCppRouterClient;
 use crate::server::AppState;
 use axum::body::{to_bytes, Bytes};
 use axum::extract::{OriginalUri, State};
 use axum::http::{header, StatusCode};
 use pumas_app_manager::SizeCalculator;
+use pumas_library::access::Principal;
 use pumas_library::models::{
     RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeProfileId, RuntimeProviderId,
     ServedModelLoadState, ServingEndpointStatus, ServingStatusSnapshot,
@@ -51,6 +52,9 @@ fn snapshot(served_models: Vec<ServedModelStatus>) -> ServingStatusSnapshot {
         served_models,
         router_profiles: Vec::new(),
         last_errors: Vec::new(),
+        loads: Vec::new(),
+        unloads: Vec::new(),
+        failed_unloads: Vec::new(),
     }
 }
 
@@ -72,7 +76,14 @@ async fn gateway_test_state_with_clients(
     let launcher_root = temp_dir.path().to_path_buf();
     let api = crate::handlers::test_support::build_test_api(&launcher_root).await;
     let onnx_session_manager = OnnxSessionManager::new(onnx_backend, 2).unwrap();
+    let remote_providers = pumas_library::remote_providers::RemoteProviders::new(
+        &crate::plugins::registry(),
+        &api.launcher_data_dir(),
+        api.secret_store(),
+    );
+    let request_scheduler = crate::request_scheduler::RequestScheduler::open(&api.metadata_dir());
     let state = Arc::new(AppState {
+        request_scheduler,
         #[cfg(feature = "s3")]
         s3_imports: crate::s3_imports::S3Imports::unavailable(),
         shutdown_request: crate::server::ShutdownRequest::default(),
@@ -90,14 +101,13 @@ async fn gateway_test_state_with_clients(
         .unwrap(),
         provider_registry: ProviderRegistry::builtin(),
         llama_cpp_router_client: LlamaCppRouterClient::new(reqwest::Client::new()),
-        ollama_client_factory: OllamaClientFactory::new(
-            pumas_app_manager::OllamaHttpClients::new().unwrap(),
-        ),
         onnx_session_manager,
         runtime_probes: Default::default(),
         owner_activity: Default::default(),
         #[cfg(feature = "inference-plugins")]
         connectors: Default::default(),
+        remote_providers,
+        network: Default::default(),
         trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
             reqwest::Client::new().into(),
             crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
@@ -164,13 +174,14 @@ async fn load_onnx_session(temp_dir: &TempDir, state: &AppState) {
 }
 
 async fn record_llama_served_model(state: &AppState, endpoint_url: &str) {
-    let mut profile = pumas_library::models::RuntimeProfileConfig::default_ollama();
-    profile.profile_id = RuntimeProfileId::parse("llama-cpu").unwrap();
-    profile.provider = RuntimeProviderId::LlamaCpp;
-    profile.provider_mode = pumas_library::models::RuntimeProviderMode::LlamaCppDedicated;
+    let mut profile = pumas_library::models::RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("llama-cpu").unwrap(),
+        RuntimeProviderId::LlamaCpp,
+        pumas_library::models::RuntimeProviderMode::LlamaCppDedicated,
+        "llama.cpp",
+    );
     profile.management_mode = pumas_library::models::RuntimeManagementMode::External;
     profile.endpoint_url = Some(RuntimeEndpointUrl::parse(endpoint_url).unwrap());
-    profile.port = None;
     state.api.upsert_runtime_profile(profile).await.unwrap();
     state
         .api
@@ -201,7 +212,7 @@ async fn spawn_gateway_response_server(status: StatusCode, body: &'static str) -
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let mut request_bytes = [0_u8; 1024];
         let _ = socket.read(&mut request_bytes).await;
         let reason = status.canonical_reason().unwrap_or("gateway response");
@@ -222,7 +233,7 @@ async fn proxy_response_preserves_success_status_content_type_and_body_under_lim
     let endpoint = spawn_gateway_response_server(StatusCode::CREATED, "created").await;
     let provider_response = reqwest::Client::new().get(endpoint).send().await.unwrap();
 
-    let response = proxy_response(provider_response, None).await;
+    let response = proxy_response(provider_response, None, &Caller::owner()).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(
         response.headers().get(header::CONTENT_TYPE).unwrap(),
@@ -239,7 +250,7 @@ async fn proxy_response_rejects_streamed_overflow_without_content_length() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let mut request = [0_u8; 1024];
         let _ = socket.read(&mut request).await;
         socket
@@ -270,7 +281,7 @@ async fn proxy_response_rejects_streamed_overflow_without_content_length() {
         .headers()
         .get(header::CONTENT_LENGTH)
         .is_none());
-    let response = proxy_response(provider_response, None).await;
+    let response = proxy_response(provider_response, None, &Caller::owner()).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     let error: Value = serde_json::from_slice(&body).unwrap();
@@ -283,7 +294,7 @@ async fn proxy_response_maps_truncated_body_to_bad_gateway() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         let mut request = [0_u8; 1024];
         let _ = socket.read(&mut request).await;
         socket
@@ -296,7 +307,7 @@ async fn proxy_response_maps_truncated_body_to_bad_gateway() {
     });
 
     let provider_response = reqwest::Client::new().get(endpoint).send().await.unwrap();
-    let response = proxy_response(provider_response, None).await;
+    let response = proxy_response(provider_response, None, &Caller::owner()).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     let error: Value = serde_json::from_slice(&body).unwrap();
@@ -304,11 +315,34 @@ async fn proxy_response_maps_truncated_body_to_bad_gateway() {
     server.await.unwrap();
 }
 
+#[tokio::test]
+async fn another_caller_gets_an_engine_reason_with_every_path_left_out() {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/someone".into());
+    let told = async |path: &str, caller: Caller| {
+        let body = json!({"error": {"message": format!("unsupported value {path}")}}).to_string();
+        // The server takes a text that lives as long as the test.
+        let endpoint = spawn_gateway_response_server(StatusCode::BAD_REQUEST, body.leak()).await;
+        let answer = reqwest::Client::new().get(endpoint).send().await.unwrap();
+        let answer = proxy_response(answer, None, &caller).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        let answer = to_bytes(answer.into_body(), 1_048_576).await.unwrap();
+        let answer: Value = serde_json::from_slice(&answer).unwrap();
+        answer["error"]["message"].as_str().unwrap().to_owned()
+    };
+    let key = || Caller::from(Principal::EndpointKey("key".into()));
+    assert_eq!(told(&home, key()).await, "unsupported value [path]");
+    assert_eq!(told("/srv/other", key()).await, "unsupported value [path]");
+    assert_eq!(
+        told("/srv/other", Caller::owner()).await,
+        "unsupported value /srv/other"
+    );
+}
+
 async fn spawn_hanging_gateway_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        let (_socket, _) = listener.accept().await.unwrap();
+        let (_socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
         tokio::time::sleep(Duration::from_secs(300)).await;
     });
     format!("http://{addr}")
@@ -317,6 +351,7 @@ async fn spawn_hanging_gateway_server() -> String {
 async fn openai_proxy_json(state: Arc<AppState>, path: &str, body: Value) -> (StatusCode, Value) {
     let response = handle_openai_proxy(
         State(state),
+        crate::access::Caller::owner(),
         OriginalUri(path.parse().unwrap()),
         None,
         Bytes::from(body.to_string()),
@@ -328,8 +363,14 @@ async fn openai_proxy_json(state: Arc<AppState>, path: &str, body: Value) -> (St
 }
 
 async fn openai_proxy_bytes(state: Arc<AppState>, path: &str, body: Bytes) -> (StatusCode, Value) {
-    let response =
-        handle_openai_proxy(State(state), OriginalUri(path.parse().unwrap()), None, body).await;
+    let response = handle_openai_proxy(
+        State(state),
+        crate::access::Caller::owner(),
+        OriginalUri(path.parse().unwrap()),
+        None,
+        body,
+    )
+    .await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
@@ -400,10 +441,6 @@ fn provider_request_model_id_keeps_llama_cpp_catalog_id() {
         provider_request_model_id(&llama, &registry),
         "models/example"
     );
-
-    let mut ollama = loaded_status("models/example", "ollama-default", Some("example-gpu"));
-    ollama.provider = RuntimeProviderId::Ollama;
-    assert_eq!(provider_request_model_id(&ollama, &registry), "example-gpu");
 }
 
 #[test]
@@ -471,7 +508,7 @@ fn generation_policy_is_duration_unbounded_for_all_generation_routes() {
 
 #[test]
 fn provider_endpoint_capability_comes_from_registry_behavior() {
-    let mut behavior = ProviderBehavior::ollama();
+    let mut behavior = ProviderBehavior::llama_cpp();
     behavior.openai_endpoints = vec![
         OpenAiGatewayEndpoint::Models,
         OpenAiGatewayEndpoint::Embeddings,
@@ -479,12 +516,12 @@ fn provider_endpoint_capability_comes_from_registry_behavior() {
     let registry = ProviderRegistry::from_behaviors([behavior]);
 
     assert!(provider_supports_openai_gateway_endpoint(
-        RuntimeProviderId::Ollama,
+        RuntimeProviderId::LlamaCpp,
         OpenAiGatewayEndpoint::Embeddings,
         &registry
     ));
     assert!(!provider_supports_openai_gateway_endpoint(
-        RuntimeProviderId::Ollama,
+        RuntimeProviderId::LlamaCpp,
         OpenAiGatewayEndpoint::ChatCompletions,
         &registry
     ));
@@ -932,7 +969,8 @@ async fn models_list_keeps_healthy_routes_and_reports_a_lost_routers_models_unav
     // `data` keeps meaning "routable now": only the healthy model is in it.
     assert_eq!(
         body["data"],
-        json!([{"id":"healthy","object":"model","created":0,"owned_by":"pumas","profiles":["other"]}])
+        json!([{"id":"healthy","object":"model","created":0,"owned_by":"pumas","profiles":["other"],
+                "execution_location":"local","provider":"llama_cpp"}])
     );
     // The lost router's model is reported additively, with the reason.
     assert_eq!(
@@ -986,11 +1024,38 @@ async fn models_list_with_nothing_routable_while_a_router_reconnects_is_refused_
             observation,
             RouterCatalogState::Current,
         ));
-        let (status, headers, body) = json_response(openai_models_snapshot_response(value)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{observation:?}");
-        assert_eq!(headers[header::RETRY_AFTER], "1");
-        assert_eq!(body["error"]["code"], "endpoint_unavailable");
+        // Nor does a cloud model that cannot be used now make it a list.
+        let cloud = Err(json!({"id": "cloud:one", "code": "missing_credential"}));
+        for remote in [Vec::new(), vec![cloud]] {
+            let list = model_list_response(
+                partition_model_list(value.clone(), Vec::new()),
+                &std::collections::HashMap::new(),
+                &std::collections::HashMap::new(),
+                remote,
+            );
+            let (status, headers, body) = json_response(list).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{observation:?}");
+            assert_eq!(headers[header::RETRY_AFTER], "1");
+            assert_eq!(body["error"]["code"], "endpoint_unavailable");
+        }
     }
+}
+
+#[tokio::test]
+async fn a_cloud_model_with_a_served_models_name_is_not_listed_beside_it() {
+    let value = snapshot(vec![loaded_status("local", "profile", Some("cloud:one"))]);
+    let cloud = |id: &str| Ok(json!({"id": id, "provider": "cloud"}));
+    let list = model_list_response(
+        partition_model_list(value, Vec::new()),
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+        vec![cloud("cloud:one"), cloud("cloud:two")],
+    );
+    let (_, _, body) = json_response(list).await;
+    let ids: Vec<_> = body["data"].as_array().unwrap().iter().collect();
+    assert_eq!(ids.len(), 2, "{body}");
+    assert_eq!(ids[0]["profiles"], json!(["profile"]), "{body}");
+    assert_eq!(ids[1]["id"], "cloud:two");
 }
 
 #[tokio::test]
@@ -1025,6 +1090,96 @@ async fn uncertain_catalog_with_current_observation_cannot_discover_or_route() {
     );
 }
 
+/// The router would load the model again for a request that was matched to it just
+/// before the unload began.
+#[tokio::test]
+async fn a_request_is_not_sent_to_a_model_whose_unload_began_meanwhile() {
+    let (_temp, state) = gateway_test_state().await;
+    // Nothing listens there: a request that is sent gets another answer.
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    let status = state.api.get_serving_status().await.unwrap();
+    let served = status.snapshot.served_models[0].clone();
+    let path = "/v1/chat/completions";
+    let caller = crate::access::Caller::owner();
+    let names = operation_names(path).unwrap();
+    let ask = async || {
+        let access = AccessTo {
+            caller: &caller,
+            operation: &names,
+        };
+        let answer = dispatch_served(
+            state.clone(),
+            access,
+            Box::new(served.clone()),
+            "llama".into(),
+            openai_gateway_policy_for_path(path).unwrap(),
+            OriginalUri(path.parse().unwrap()),
+            None,
+            json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}]}),
+            None,
+            None,
+        );
+        json_response(answer.await).await
+    };
+    let unload = (state.api).begin_serving_unload(&served.model_id, &served.profile_id);
+    let (code, headers, body) = ask().await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(headers.contains_key(header::RETRY_AFTER));
+    let reason = body["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("being unloaded"), "{reason}");
+    drop(unload);
+    let (_, _, body) = ask().await;
+    assert!(!body.to_string().contains("being unloaded"), "{body}");
+}
+
+/// The unload waits for it, so its model is there for it until it has ended.
+#[tokio::test]
+async fn a_request_that_an_unload_waits_for_still_finds_its_model() {
+    let (_temp, state) = gateway_test_state().await;
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    let status = state.api.get_serving_status().await.unwrap();
+    let served = status.snapshot.served_models[0].clone();
+    let path = "/v1/chat/completions";
+    let names = operation_names(path).unwrap();
+    let caller = || {
+        let owner = crate::access::Caller::owner();
+        let start = crate::request_record::start(&state, &owner, path, None);
+        let ledger = state.api.usage_ledger().unwrap();
+        owner.with_record(RequestRecord::begin(&ledger, start))
+    };
+    let finds = async |caller: &crate::access::Caller| {
+        let access = AccessTo {
+            caller,
+            operation: &names,
+        };
+        let found = find_selected_served_model(&state, access, "llama", None).await;
+        matches!(found.unwrap(), OpenAiServedModelLookup::Found(_))
+    };
+    let (before, after) = (caller(), caller());
+    assert!(finds(&before).await);
+    let _unload = (state.api).begin_serving_unload(&served.model_id, &served.profile_id);
+    assert!(finds(&before).await);
+    assert!(!finds(&after).await);
+    let access = AccessTo {
+        caller: &before,
+        operation: &names,
+    };
+    let answer = dispatch_served(
+        state.clone(),
+        access,
+        Box::new(served),
+        "llama".into(),
+        openai_gateway_policy_for_path(path).unwrap(),
+        OriginalUri(path.parse().unwrap()),
+        None,
+        json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}]}),
+        None,
+        None,
+    );
+    let (_, _, body) = json_response(answer.await).await;
+    assert!(!body.to_string().contains("being unloaded"), "{body}");
+}
+
 #[tokio::test]
 async fn a_request_for_a_model_its_router_cannot_route_gives_the_listed_reason() {
     use pumas_library::models::{RouterCatalogState, RouterObservationState};
@@ -1056,6 +1211,7 @@ async fn a_request_for_a_model_its_router_cannot_route_gives_the_listed_reason()
         state.api.record_router_profile_sync_for_test(sync).unwrap();
         let response = handle_openai_proxy(
             State(state.clone()),
+            crate::access::Caller::owner(),
             OriginalUri("/v1/chat/completions".parse().unwrap()),
             None,
             chat(),
@@ -1075,7 +1231,7 @@ async fn a_request_for_a_model_its_router_cannot_route_gives_the_listed_reason()
         // with nothing else routable, the whole list is a 503 instead).
         if !retry_after {
             let (_, _, listed) = json_response(
-                handle_openai_models(State(state.clone()))
+                handle_openai_models(State(state.clone()), crate::access::Caller::owner())
                     .await
                     .into_response(),
             )
@@ -1105,6 +1261,8 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     let mut chat = loaded_status("chat", "chat-profile", None);
     chat.context_size = Some(8192);
     let facts = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("llama.cpp".into()),
         engine_version: Some("b9082+cuda-12".into()),
         available: vec![
@@ -1135,6 +1293,8 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     // A name or version over 64 bytes would be dropped by the consumer; it
     // is omitted rather than cut.
     let long = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("llama.cpp".into()),
         engine_version: Some("v".repeat(65)),
         available: vec![],
@@ -1143,12 +1303,16 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     let entry = openai_model_entry_with(chat.clone(), None, Some(&long));
     assert_eq!(entry["engine"], json!({"name": "llama.cpp"}));
     let exact = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_version: Some("v".repeat(64)),
         ..long
     };
     let entry = openai_model_entry_with(chat.clone(), None, Some(&exact));
     assert_eq!(entry["engine"]["version"], json!("v".repeat(64)));
     let unnamed = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("n".repeat(65)),
         engine_version: Some("1".into()),
         available: vec![],
@@ -1159,6 +1323,8 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
 
     // Each field is omitted when unknown; OpenAI's fields never change.
     let unknown = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("llama.cpp".into()),
         ..ModelListFacts::default()
     };
@@ -1180,6 +1346,8 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
 
     // Where the model runs is listed only when known (ct-agent reads it).
     let on_cpu = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         device: Some("cpu"),
         ..ModelListFacts::default()
     };
@@ -1192,6 +1360,8 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     let mut image = loaded_status("image", "torch-profile", None);
     image.provider = RuntimeProviderId::Torch;
     let facts = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("Torch".into()),
         engine_version: None,
         available: vec![Capability::ImageGeneration],
@@ -1220,6 +1390,7 @@ fn model_facts_come_from_the_registry_the_running_profile_and_available_descript
             option_bounds: vec![],
             voices: vec![],
             option_choices: vec![],
+            image_roles: vec![],
         }
     }
     let registry = ProviderRegistry::builtin();
@@ -1306,6 +1477,8 @@ fn an_id_served_by_several_profiles_states_only_what_they_share() {
     let mut large = loaded_status("chat", "large", None);
     large.context_size = Some(32768);
     let facts = |version: &str, available: Vec<Capability>| ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("llama.cpp".into()),
         engine_version: Some(version.into()),
         available,
@@ -1413,6 +1586,8 @@ fn a_torch_label_is_also_listed_in_operations() {
     let mut embedding = loaded_status("embed", "torch-profile", None);
     embedding.provider = RuntimeProviderId::Torch;
     let facts = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("Torch".into()),
         engine_version: None,
         available: vec![Capability::TextEmbedding],
@@ -1450,6 +1625,8 @@ fn work_labels_are_the_same_on_every_runtime() {
         ),
     ] {
         let facts = ModelListFacts {
+            narrowed: false,
+            not_by_endpoint: Vec::new(),
             engine_name: None,
             engine_version: None,
             available,
@@ -1517,6 +1694,8 @@ fn work_labels_are_the_closed_vocabulary_torch_shipped() {
 fn a_trellis_mesh_model_lists_its_work_label() {
     use crate::contract::model_operations::Capability;
     let facts = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("trellis.cpp".to_owned()),
         engine_version: None,
         available: vec![Capability::MeshGeneration],
@@ -1617,8 +1796,12 @@ async fn models_list_reports_a_torch_model_whose_runtime_is_not_ready_with_the_r
     drop(vacant);
     record_torch_image_model(&state, &endpoint).await;
     record_llama_served_model(&state, "http://127.0.0.1:9").await;
-    let (status, _, body) =
-        json_response(handle_openai_models(State(state)).await.into_response()).await;
+    let (status, _, body) = json_response(
+        handle_openai_models(State(state), crate::access::Caller::owner())
+            .await
+            .into_response(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["data"].as_array().unwrap().len(), 1, "{body}");
     assert_eq!(body["data"][0]["id"], "llama");
@@ -1639,7 +1822,7 @@ async fn models_list_says_a_torch_model_is_still_loading() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
+        while let Ok((mut socket, _)) = pumas_library::test_http::accept(&listener).await {
             let request = read_test_backend_request(&mut socket).await;
             let body = if request.starts_with("GET /health") {
                 TORCH_PROTOCOL_3_HANDSHAKE
@@ -1652,7 +1835,7 @@ async fn models_list_says_a_torch_model_is_still_loading() {
     record_torch_image_model(&state, &endpoint).await;
     record_llama_served_model(&state, "http://127.0.0.1:9").await;
     let (status, _, body) = json_response(
-        handle_openai_models(State(state.clone()))
+        handle_openai_models(State(state.clone()), crate::access::Caller::owner())
             .await
             .into_response(),
     )
@@ -1796,7 +1979,7 @@ async fn spawn_torch_stub_inner(
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
-            let (mut socket, _) = match listener.accept().await {
+            let (mut socket, _) = match pumas_library::test_http::accept(&listener).await {
                 Ok(accepted) => accepted,
                 Err(_) => break,
             };
@@ -1836,7 +2019,7 @@ async fn spawn_torch_generation_result_stub(
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
             if request.starts_with("GET /health") {
                 write_test_backend_response(
@@ -1968,7 +2151,7 @@ async fn generation_transport_survives_silence_beyond_former_policy() {
         let backend_admitted = admitted.clone();
         let (release_response, response_released) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let _request = read_test_backend_request(&mut socket).await;
             backend_admitted.notify_one();
             let _ = response_released.await;
@@ -2037,7 +2220,7 @@ async fn generation_disconnect_drops_pumas_request_without_replay() {
     // Dropping the Pumas gateway future closes the provider transport: the
     // test observes the backend EOF and exactly one provider hit. This proves
     // the Pumas-boundary cancellation signal only; it claims nothing about
-    // external Ollama or llama.cpp worker cleanup, which stays with each
+    // external llama.cpp worker cleanup, which stays with each
     // provider lifecycle owner.
     for path in ["/v1/chat/completions", "/v1/completions"] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2047,7 +2230,7 @@ async fn generation_disconnect_drops_pumas_request_without_replay() {
         let backend = {
             let hits = hits.clone();
             tokio::spawn(async move {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
                 let _request = read_test_backend_request(&mut socket).await;
                 hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 started_tx.send(()).unwrap();
@@ -2069,6 +2252,7 @@ async fn generation_disconnect_drops_pumas_request_without_replay() {
         };
         let request = tokio::spawn(handle_openai_proxy(
             State(state),
+            crate::access::Caller::owner(),
             OriginalUri(path.parse().unwrap()),
             None,
             Bytes::from(body.to_string()),
@@ -2104,7 +2288,7 @@ async fn lost_generation_response_is_uncertain_and_not_replayed() {
         let hits = hits.clone();
         async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
+                let Ok((mut socket, _)) = pumas_library::test_http::accept(&listener).await else {
                     break;
                 };
                 hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -2227,7 +2411,7 @@ async fn image_transport_survives_silence_beyond_former_policy() {
     let backend_admitted = admitted.clone();
     tokio::spawn(async move {
         loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
             if request.starts_with("GET /health") {
                 write_test_backend_response(
@@ -2293,7 +2477,7 @@ async fn image_rejects_oversized_whole_payload() {
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
             if request.starts_with("GET /health") {
                 write_test_backend_response(
@@ -2354,9 +2538,9 @@ async fn image_admission_rejects_replaced_runtime_before_generation() {
     // endpoint no longer matches the admitted one, so the stale observation
     // is not admitted and generation is never reached.
     let generate_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let replacement_endpoint = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    // Held to the end, so the first runtime cannot be given the same port.
+    let replacement = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let replacement_endpoint = format!("http://{}", replacement.local_addr().unwrap());
     let (_temp_dir, state) = gateway_test_state().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let primary_endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -2365,7 +2549,7 @@ async fn image_admission_rejects_replaced_runtime_before_generation() {
         let generate_hits = generate_hits.clone();
         async move {
             loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
+                let (mut socket, _) = pumas_library::test_http::accept(&listener).await.unwrap();
                 let request = read_test_backend_request(&mut socket).await;
                 if request.starts_with("GET /health") {
                     let mut replacement = loaded_status("image", "torch-profile", None);
@@ -2446,6 +2630,15 @@ fn image_admission_rejects_same_endpoint_process_replacement() {
 
 #[tokio::test]
 async fn image_client_disconnect_closes_backend_request() {
+    image_request_ends(false).await;
+}
+
+#[tokio::test]
+async fn an_image_request_ends_when_the_owner_stops_its_model() {
+    image_request_ends(true).await;
+}
+
+async fn image_request_ends(stopped_by_owner: bool) {
     // Dropping the Pumas image future closes the sidecar request: the stub
     // observes EOF on the held generation socket with exactly one admission.
     // This proves Pumas-boundary disconnect propagation and retained admission
@@ -2461,10 +2654,13 @@ async fn image_client_disconnect_closes_backend_request() {
     .await;
     let (_root, state) = gateway_test_state().await;
     record_torch_image_model(&state, endpoint.as_str()).await;
+    let (_caller_is_there, signal) = tokio::sync::watch::channel(false);
+    let end = crate::http_transport::RequestDisconnect::from_signal(signal);
     let request = tokio::spawn(handle_openai_proxy(
         State(state),
+        crate::access::Caller::owner(),
         OriginalUri("/v1/images/generations".parse().unwrap()),
-        None,
+        Some(axum::Extension(end.clone())),
         Bytes::from(
             json!({"model": "image", "prompt": "a bird", "width": 512, "height": 512}).to_string(),
         ),
@@ -2476,8 +2672,15 @@ async fn image_client_disconnect_closes_backend_request() {
     })
     .await
     .expect("gateway never admitted the image request");
-    request.abort();
-    let _ = request.await;
+    if stopped_by_owner {
+        end.stop();
+        let (code, _, body) = json_response(request.await.unwrap()).await;
+        assert_eq!(code, StatusCode::BAD_GATEWAY);
+        assert!(body.to_string().contains("stopped the model"), "{body}");
+    } else {
+        request.abort();
+        let _ = request.await;
+    }
     tokio::time::timeout(Duration::from_secs(10), disconnected_rx)
         .await
         .expect("gateway retained the sidecar request after Pumas disconnect")
@@ -2501,7 +2704,7 @@ async fn spawn_chat_backend_naming_its_own_model() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
+        while let Ok((mut socket, _)) = pumas_library::test_http::accept(&listener).await {
             let request = read_test_backend_request(&mut socket).await;
             if request.contains("\"stream\":true") {
                 let events = "data: {\"id\":\"c1\",\"model\":\"/models/llama-q4.gguf\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
@@ -2539,7 +2742,7 @@ async fn chat_answers_echo_the_model_id_the_client_requested() {
     assert_eq!(body["object"], "chat.completion");
 
     let response = handle_openai_proxy(
-        State(state),
+        State(state), crate::access::Caller::owner(),
         OriginalUri("/v1/chat/completions".parse().unwrap()),
         None,
         Bytes::from(
@@ -2603,6 +2806,7 @@ async fn an_image_request_for_an_unroutable_chat_model_is_refused_not_retried() 
         state.api.record_router_profile_sync_for_test(sync).unwrap();
         let response = handle_openai_proxy(
             State(state.clone()),
+            crate::access::Caller::owner(),
             OriginalUri("/v1/images/generations".parse().unwrap()),
             None,
             Bytes::from(
@@ -2624,7 +2828,7 @@ async fn an_image_request_with_an_unknown_field_names_it() {
     let (status, body) = openai_proxy_json(
         state,
         "/v1/images/generations",
-        json!({"model": "image", "prompt": "a bird", "size": "1024x1024"}),
+        json!({"model": "image", "prompt": "a bird", "size": "1024x1024", "style": "vivid"}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -2633,15 +2837,35 @@ async fn an_image_request_with_an_unknown_field_names_it() {
         body["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("unknown field `size`"),
+            .contains("the field \"style\" is not supported"),
         "{body}"
     );
+}
+
+#[test]
+fn an_endpoint_is_listed_only_for_a_caller_its_route_lets_in() {
+    use crate::contract::model_operations::Capability;
+    let work = |granted: &str| {
+        let mut facts = ModelListFacts {
+            available: vec![Capability::ChatGeneration, Capability::ImageToText],
+            ..Default::default()
+        };
+        facts.narrow(|names| names.iter().any(|name| name.as_str() == granted));
+        served_work_names(&facts)
+    };
+    assert_eq!(work("chat"), ["chat"]);
+    assert_eq!(work("chat_generation"), ["chat"]);
+    // The chat route asks for chat, also when a request has an image.
+    assert_eq!(work("image_to_text"), ["image_to_text"]);
+    assert!(work("rerank").is_empty());
 }
 
 #[test]
 fn a_model_serves_its_endpoint_names_then_its_other_operations() {
     use crate::contract::model_operations::Capability;
     let facts = ModelListFacts {
+        narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: None,
         engine_version: None,
         available: vec![

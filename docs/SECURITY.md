@@ -35,13 +35,14 @@ maintainer explicitly announces otherwise.
   `PUMAS_RPC_READY` line and `health_check` that echo it, so another process
   on the port is never taken for its backend; `--exit-on-stdin-eof` stops the
   backend when the desktop dies.
-- `pumas-rpc` has no LAN mode. Its receiving HTTP boundary rejects
+- The main server of `pumas-rpc` has no LAN mode. Its receiving HTTP boundary rejects
   non-loopback Host values, non-loopback or malformed Origin values, duplicate
   authority/origin headers, and originless cross-site browser requests before
   dispatch. CORS controls response visibility and is not authorization.
 - Direct local clients without browser headers remain supported. These checks
-  do not authenticate hostile native processes with the same local privileges;
-  a future remote node interface needs a separate authenticated/encrypted contract.
+  do not authenticate hostile native processes with the same local privileges.
+- Containers and other computers can use models only through a listener of its
+  own, off by default; see [Network access](#network-access).
 - The Torch sidecar is loopback-only by default. Non-loopback use requires both
   `PUMAS_TORCH_ALLOW_LAN=1` and `PUMAS_TORCH_API_TOKEN`; all routes except
   `/health` then require the token. A Pumas-managed launch always sets a random
@@ -59,6 +60,51 @@ maintainer explicitly announces otherwise.
   files inside those roots, with Transformers' native implementation and no
   repository code (`trust_remote_code=False`). There is no separate audio
   sandbox.
+- A library drive Pumas finds is untrusted until a person adds it. Pumas only
+  reads it: it follows no symbolic links and no path out of the drive, limits
+  sizes and time, and opens its database as immutable, or from a private copy if
+  a journal was left. Before a drive is added or opened by itself, Pumas looks
+  through all of it, and refuses it when its library holds a link, another mount
+  or a model name that is no plain path. A database with a table, view, trigger or index Pumas does
+  not make is refused before any of its data is read, and no SQL kept in the
+  file runs. See
+  [ADR 0019](adr/0019-self-contained-library-volumes.md).
+- A model card is untrusted text. The renderer parses it as Markdown with raw
+  HTML, keeps only a listed set of elements and attributes
+  (`frontend/src/components/markdown/schema.ts`) and builds page elements from
+  the result; no HTML string is inserted. Scripts, styles, event attributes,
+  forms, frames, inline SVG and `javascript:` or `data:` links are removed. An
+  SVG is shown only by `<img>`, where it cannot run script. Images, video and
+  audio come only from the model's own folder, through a read-only route that
+  serves nothing but files the card refers to, never follows links, decides a
+  file's type from its bytes and sends it with a sandboxing CSP and `nosniff`.
+  The page's CSP admits no remote image or media, so viewing a card contacts no
+  server. Parsing runs in a worker that is stopped after ten seconds, and a text
+  that would expand far past its own size (link definitions, table grids) is
+  shown as written. The page lays out and paints what is left on its own
+  thread, so an SVG is shown, and served, only when `model_library/card_svg.rs`
+  accepts it: a list of allowed elements (shapes, text, gradients, clips, masks,
+  embedded pictures, blurs and shadows, and `<use>` of a single shape), and a
+  limit on fonts and on how often parts apply to others. Patterns, markers, dashes,
+  animation, and style sheets with references or with selectors that combine
+  elements are not on the list. Any other SVG gets a placeholder that says why.
+  What an image may draw grows with its size, so a card with many or very large
+  images is still slow to show.
+- Fetching a card's media lets the card name an address Pumas contacts
+  (`network/public_fetch.rs`). Only `http` and `https` addresses on the public
+  internet are contacted: names are resolved by Pumas, every non-public result
+  is dropped, the connection goes to the addresses that were checked, and each
+  redirect is checked again. No proxy is used, because a proxy would resolve
+  the name itself. No cookies, referrer or credentials from the address are
+  sent; the Hugging Face token goes only to Hugging Face, and only for files of
+  the model's own repository. A file is stored only when its first bytes are a
+  known image, video or audio type, under a name Pumas makes, in
+  `.pumas-card/` of the model's folder, within the per-model limits. The
+  manifest there is read as untrusted input. Files that are refused count
+  against limits of their own, so a card cannot keep Pumas downloading. A
+  public address that belongs to this computer or its network, which IPv6
+  allows, cannot be told from any other; what it answers never reaches the
+  card's author.
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.
 
@@ -71,8 +117,11 @@ Manager on Windows, a Secret Service such as GNOME Keyring or KWallet on
 Linux), through one store in `pumas_library::secret_store`
 ([ADR 0016](adr/0016-one-secret-store.md)). It holds the Hugging Face token
 (`pumas-library.huggingface-token`), a saved GitHub API token
-(`pumas-library.github-token`) and S3 source credentials
-(`pumas-library.s3-source`). No secret is written to a file in plain text.
+(`pumas-library.github-token`), S3 source credentials
+(`pumas-library.s3-source`), connector enrolment tokens
+(`pumas-library.connector-token`), endpoint keys (`pumas-library.endpoint-key`)
+and one API key per remote provider (`pumas-library.provider-credential`). No
+secret is written to a file in plain text.
 Without a keychain, saving is refused with the reason and the alternatives
 (`HF_TOKEN` or the Hugging Face CLI login, `PUMAS_GITHUB_TOKEN`, AWS profiles
 or one-off S3 credentials); there is no plain-text fallback.
@@ -100,6 +149,79 @@ and enabled for `pumas-core`'s own integration tests) the default store
 reports no keychain and the Hugging Face client reads no token file or
 variable; tests supply an in-memory store.
 
+### Access policy
+
+Who may use which model is decided in one place, `pumas_library::access`
+([ADR 0018](adr/0018-remote-providers-access-policy.md), section 6). Grants
+and the records of endpoint keys (id, label, user, dates) are in
+`launcher-data/metadata/access_policy.json`. A key's value, or a digest of
+it, is never in that file: the value is in the OS keychain and in the one
+answer that makes or rotates it. A policy file that cannot be read is left as
+it is and allows only the owner's use of local models. If the owner required an
+endpoint key, or the file no longer says whether they did, a request without
+one is then refused too.
+
+`/v1` and model operations take a request without a key as the owner's, unless
+the owner requires one (off by default). A key that is unknown, rotated or
+revoked is refused with 401. The desktop's routes (`/rpc`, `/events/*`) refuse
+endpoint keys, and stay limited to loopback callers without a browser origin.
+
+### Network access
+
+The owner can open the model endpoint to containers and other computers
+([ADR 0020](adr/0020-network-model-endpoint.md)). It is a separate
+listener with a router of its own (`pumas-rpc/src/network_listener/`), so
+`/rpc`, `/events/*` and any route nobody decided to expose do not exist on it.
+
+- Every request needs an endpoint key; no request there is the owner's. Wrong
+  keys are answered more and more slowly, for the source that sends them only.
+- Before a key is accepted, connections (in total and per source), the TLS
+  handshake, the request head and all waiting times are bounded, and no body
+  is read. A few sources cannot keep the others out.
+- A key has its share of connections, requests and memory for bodies, and a
+  client that does not read its answer is disconnected.
+- Traffic that can leave the computer uses TLS. The private key of the
+  certificate is in the OS keychain (`pumas-library.network-certificate-key`),
+  or in the file the person names on the command line, which Pumas reads and
+  does not copy. Plain HTTP is only for loopback, or for a bridge that the Linux
+  kernel shows to have nothing but `veth` ports that lead to other network
+  namespaces. What an administrator connects inside such a namespace is not
+  visible to Pumas.
+- A request with an `Origin` header, or a `Host` that is not one of the
+  listener's names, is refused.
+- A request body may hold only the fields listed for its route
+  (`request_rules.rs`). Media must be in the request; a URL or a path is
+  refused, so a caller cannot make Pumas or a runtime open one.
+- Revoking or replacing a key, or turning access off, closes its connections.
+- The settings are in `launcher-data/metadata/network_endpoint.json`, which holds
+  no secret. Pumas never changes a firewall or a router.
+
+### Loading models for requests
+
+Loading a model on demand is off until the owner turns it on
+([ADR 0021](adr/0021-request-scheduler.md)). An endpoint key may cause loads only
+if the owner allows it for that key, and only of models the key may use. For any
+other model it gets the same answer as for one that does not exist. The number of
+waiting requests is limited, in total and per caller, and those from the network
+to half of the network listener's places. A key that is revoked, or loses the
+model or the owner's leave while its request waits, has nothing loaded. Requests
+through a shared connector never load or unload a model. The status shows a
+caller its own requests only, but it does say that a model it may use is in use.
+
+A load can unload a model that Pumas loaded for someone else, but never one that is
+in use. A key can keep a model loaded for the time the owner allows, by default
+15 minutes at a time, and only when it may cause loads.
+
+### Usage records
+
+`launcher-data/usage/ledger.db` has one record for each request that runs a
+model ([ADR 0018](adr/0018-remote-providers-access-policy.md), section 7): the
+principal, model, operation, times, outcome, a refusal's code, the usage the
+response reported, and the app and group labels the caller sent. It holds no
+prompt, file or answer text, no error message and no key. Records stay on this
+machine, are kept until the owner sets a retention or clears them, and are not
+sent anywhere.
+
 ### Redaction
 
 Hugging Face tokens and other secrets must never appear in logs, errors, URLs,
@@ -118,13 +240,14 @@ values, secret `key=value` pairs, labelled values (`token: X`,
 `Authorization: X`), JSON pairs (`"token":"X"`), URL user info and URL query
 strings (which can hold signatures) are redacted; and the home directory is
 shown as `~`. Messages may include other local paths and query-free URLs, which
-the receiving boundary already restricts to loopback clients of the same user.
+the main server restricts to loopback clients of the same user. Endpoint-key
+holders on the network listener may see them too.
 Raw subprocess output is not forwarded. New transports must reuse the same
 projection rather than serializing errors directly.
 
 ## Runtime Install Integrity
 
-Ollama and llama.cpp releases are installed only from bytes that match the
+llama.cpp releases are installed only from bytes that match the
 publisher's SHA-256 digest, which Pumas reads from a fresh GitHub release API
 response. A release asset without a digest is refused, as is a download or a
 cached archive that does not hash to it; a cached archive is re-hashed before
@@ -162,11 +285,11 @@ prompts, images and outputs then cross the network unencrypted.
 
 ## Owned Runtime Processes
 
-Runtime children Pumas starts (Ollama, Torch and llama.cpp, from the legacy
+Runtime children Pumas starts (such as Torch and llama.cpp, from the legacy
 launcher and the runtime-profile owner) start from an empty environment plus an
 allowlist (`platform::child_environment`): process basics, locale, temporary
-and XDG directories, GPU selection and driver discovery, the proxy/TLS
-transport set and `OLLAMA_*` settings. Loader and interpreter injection
+and XDG directories, GPU selection and driver discovery, and the proxy/TLS
+transport set. Loader and interpreter injection
 (`LD_PRELOAD`, `LD_AUDIT`, `DYLD_*`, `PYTHONPATH`, `PYTHONHOME`, other
 `PYTHON*`), credentials such as `HF_TOKEN`, and the inherited
 `LD_LIBRARY_PATH` are no longer passed; a launch that needs a library path sets
@@ -180,7 +303,7 @@ reports a process as running only while its record matches the live process,
 and re-checks before every signal. A bare PID file (no identity, for example
 from an older Pumas), a reused PID or a record from before the current boot is
 never signalled: the stop reports it as skipped with a reason
-(`stop_ollama`/`stop_torch` return the skips) and discards the stale file.
+(`stop_torch` returns the skips) and discards the stale file.
 
 ## Dependency and Release Evidence
 
@@ -269,8 +392,7 @@ so their rows were dropped.
 
 | Dependency | Advisory | Why it is accepted |
 | --- | --- | --- |
-| `lru` 0.16.4 | RUSTSEC-2026-0253 (unsound) | Only in `s3` builds, through `aws-sdk-s3` 1.137.0. The trigger is absent: the key is a `String` with no custom `Drop`, and `pop` is never called. Ignored in `rust/deny.toml`. |
-| `bincode` 1.3.3, `instant` 0.1.13, `paste` 1.0.15, `basic-toml` 0.1.10, `pin-utils` 0.1.0 | Unmaintained notices (RUSTSEC-2026-0374 for `basic-toml`, RUSTSEC-2026-0441 for `pin-utils`) | Pulled in by UniFFI tooling, `notify`, macro dependencies, UniFFI's `askama` templates and the S3 SDK's `aws-smithy-http` respectively; no known vulnerability. `rust/deny.toml` does not fail on unmaintained notices. |
+| `bincode` 1.3.3, `paste` 1.0.15, `basic-toml` 0.1.10 | Unmaintained notices (RUSTSEC-2026-0374 for `basic-toml`) | Pulled in by UniFFI tooling, macro dependencies and UniFFI's `askama` templates respectively; no known vulnerability. `rust/deny.toml` does not fail on unmaintained notices. |
 
 ### Dependency currency
 
@@ -285,7 +407,7 @@ license outside `rust/deny.toml`.
 An older major version is acceptable while it still receives fixes and the
 scan reports nothing against it. A gating finding with no fix on the current
 major makes the upgrade release-blocking. Known older majors at the last
-review: `axum` 0.7, `rusqlite` 0.32, `sysinfo` 0.32, `notify` 7, `governor` 0.7,
+review: `axum` 0.7, `rusqlite` 0.32, `sysinfo` 0.32, `notify` 7,
 `dirs` 5, `uniffi` 0.28 and `rustler` 0.34. The lock also carries several
 `rand` and `windows-sys` majors through transitive dependencies.
 

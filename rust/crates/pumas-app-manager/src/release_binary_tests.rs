@@ -95,6 +95,7 @@ fn spec(asset: &str) -> ReleaseBinarySpec {
         checks: vec![ReleaseCheck::ChecksumFile {
             name: "SHA256SUMS".into(),
         }],
+        version_args: Vec::new(),
     }
 }
 
@@ -109,7 +110,7 @@ fn every_release_variant_installs_upstreams_agent_for_its_platform() {
         .release
         .sources
         .iter()
-        .find(|source| source.installer == InstallerStrategy::ReleaseBinary)
+        .find(|source| source.kind == ReleaseSourceKind::GithubRelease)
         .expect("a release source");
     assert_eq!(source.repo.as_deref(), Some(REPO));
     let published = release("v0.1.0", false, &upstream_assets());
@@ -122,7 +123,8 @@ fn every_release_variant_installs_upstreams_agent_for_its_platform() {
         let arch = variant
             .arch
             .expect("a release variant names its architecture");
-        let spec = ReleaseBinarySpec::from_variant(source, variant, "ct-agent").unwrap();
+        let spec = ReleaseBinarySpec::from_variant(&manifest.release, source, variant, "ct-agent")
+            .unwrap();
         assert_eq!(
             spec.asset,
             upstream_agent(variant.os, arch),
@@ -388,6 +390,9 @@ async fn a_release_installs_its_checked_asset_with_the_shared_receipt() {
     assert_eq!(receipt.asset.as_deref(), Some("ct-agent-linux-amd64"));
     assert_eq!(receipt.sha256, sha256_hex(&agent));
     assert_eq!(std::fs::read(&receipt.executable).unwrap(), agent);
+    // A build of the same commit would have that commit's directory.
+    assert!(installs.join(&receipt.sha256).is_dir());
+    assert!(!installs.join(COMMIT).exists());
     assert_eq!(source_build::installed(&installs).unwrap(), Some(receipt));
     assert!(!root.path().join("scratch").exists());
 }
@@ -524,13 +529,18 @@ fn a_staged_copy_that_is_not_the_checked_one_replaces_nothing() {
     let installs = root.path().join("installs");
     let built = root.path().join("built");
     std::fs::write(&built, b"agent").unwrap();
-    let error = source_build::publish(
-        &installs,
-        "ct-agent",
-        COMMIT,
-        &built,
-        Some(&sha256_hex(b"another")),
-        |_, _| unreachable!("no receipt is made for a refused copy"),
+    let error = publish(
+        &NewInstall {
+            install_root: installs.clone(),
+            id: COMMIT.into(),
+            entry: "ct-agent".into(),
+            from: built,
+            expected: Some(sha256_hex(b"another")),
+            version_args: Vec::new(),
+            notices: Vec::new(),
+        },
+        &AtomicBool::new(false),
+        |_| unreachable!("no receipt is made for a refused copy"),
     )
     .unwrap_err();
     assert!(error.contains("it was not installed"), "{error}");

@@ -56,7 +56,7 @@ const MODEL: ModelInfo = { id: 'llm/qwen4', name: 'Qwen4', category: 'llm', form
 vi.mock('./api/adapter', () => ({
   getElectronAPI: () => ({ get_model_run_options: getRunOptions, upsert_runtime_profile: upsertProfile }),
   isAPIAvailable: () => true,
-  api: {},
+  api: { get_local_ollama_removal: () => new Promise(() => undefined) },
 }));
 vi.mock('./hooks/useRuntimeProfiles', () => ({
   useRuntimeProfiles: () => {
@@ -83,7 +83,7 @@ vi.mock('./hooks/useSelectedAppVersions', () => ({
   useSelectedAppVersions: () => ({
     appVersions: UNSUPPORTED_VERSION_STATE,
     installationProgress: null,
-    installedVersionsByAppId: { strata: ['v0.4.0'], 'llama-cpp': [], ollama: [] },
+    installedVersionsByAppId: { strata: ['v0.4.0'], 'llama-cpp': [] },
   }),
 }));
 vi.mock('./hooks/useServingStatus', () => ({
@@ -121,9 +121,6 @@ vi.mock('./hooks/useLauncherUpdates', () => ({
     launcherUpdateState: null,
     openLauncherUpdate: vi.fn(),
   }),
-}));
-vi.mock('./hooks/useOllamaProcess', () => ({
-  useOllamaProcess: () => ({ isStarting: false, isStopping: false, launchError: null, launchLogPath: null }),
 }));
 vi.mock('./hooks/useTorchProcess', () => ({
   useTorchProcess: () => ({ isStarting: false, isStopping: false, launchError: null, launchLogPath: null }),

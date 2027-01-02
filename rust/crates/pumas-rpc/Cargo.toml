@@ -17,6 +17,7 @@ path = "src/main.rs"
 # Internal crates
 pumas-library = { workspace = true, default-features = false, features = ["hf-client"] }
 pumas-app-manager = { workspace = true, optional = true }
+pumas-scheduler = { workspace = true, optional = true }
 
 # Owned workspace handles; existing locked packages, enabled only for S3.
 cap-std = { workspace = true, optional = true }
@@ -26,11 +27,10 @@ same-file = { version = "1.0.6", optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "net", "macros", "signal", "process", "io-util"] }
 
 # HTTP server
-# `multipart` reads the OpenAI-compatible transcription upload (multer).
-axum = { workspace = true, features = ["multipart"] }
+axum = { workspace = true }
 # Own HTTP/1 connection shutdown; these versions already exist in Cargo.lock.
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
-http-body = "1"
+http-body = { version = "1", optional = true }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 tower = { workspace = true, features = ["limit", "util"] }
 tower-http = { workspace = true }
@@ -38,25 +38,29 @@ tower-http = { workspace = true }
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
-base64 = "=0.23.1"
-crc32fast = "=1.5.6"
-image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "png", "webp"] }
+base64 = { version = "=0.23.1", optional = true }
+crc32fast = { version = "=1.5.6", optional = true }
+image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "png", "webp"], optional = true }
 # Safe API; build the checksum-pinned bundled libjpeg-turbo statically by default.
-turbojpeg = { version = "=1.6.0", default-features = false, features = ["cmake"] }
-turbojpeg-sys = { version = "=1.2.0", default-features = false }
+turbojpeg = { version = "=1.6.0", default-features = false, features = ["cmake"], optional = true }
 schemars = { version = "=1.2.3", optional = true }
 tempfile = { workspace = true, optional = true }
+# Network access to the model endpoint (ADR 0020): interface addresses, TLS and
+# the certificate it uses.
+sysinfo = { workspace = true, features = ["network"], optional = true }
+sha2 = { workspace = true, optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+x509-parser = { version = "0.18", default-features = false, optional = true }
 futures = { workspace = true }
 
 # Error handling
 anyhow = { workspace = true }
 
-# Filesystem paths
-dirs = { workspace = true }
-
 # URL parsing
 url = { workspace = true }
-chrono = { workspace = true }
+chrono = { workspace = true, optional = true }
 
 # Logging
 tracing = { workspace = true }
@@ -68,6 +72,10 @@ reqwest = { workspace = true }
 # CLI argument parsing
 clap = { version = "4", features = ["derive"] }
 
+# Asks the kernel what kind of network an address is on.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net"], optional = true }
+
 [features]
 s3 = ["pumas-library/s3", "dep:cap-std", "dep:same-file"]
 # Weak forwarding preserves the inference-disabled dependency boundary.
@@ -78,6 +86,22 @@ default = ["inference-plugins", "basalt", "s3"]
 basalt = ["inference-plugins", "pumas-library/basalt"]
 inference-plugins = [
     "dep:pumas-app-manager",
+    "dep:pumas-scheduler",
+    "dep:base64",
+    "dep:chrono",
+    "dep:crc32fast",
+    "dep:http-body",
+    "dep:image",
+    "dep:rcgen",
+    "dep:rustix",
+    "dep:rustls",
+    "dep:sha2",
+    "dep:sysinfo",
+    "dep:tokio-rustls",
+    "dep:turbojpeg",
+    "dep:x509-parser",
+    # Reads the OpenAI-compatible transcription upload (multer).
+    "axum/multipart",
     "pumas-library/onnx-runtime",
     "pumas-library/process-manager",
     "pumas-library/gpu-monitor",

@@ -10,7 +10,6 @@ The setting is called **Requests at once** in the run panel and in a preset's se
 | --- | --- | --- | --- |
 | llama.cpp, one process per model | Each run, or the preset | Up to 4, as many as fit (see below) | The run's context length, or shared: llama.cpp's own context when none is set |
 | llama.cpp router | The preset | 4 | Shared: the model's context |
-| Ollama (managed) | The preset (`OLLAMA_NUM_PARALLEL`) | Pumas' own `OLLAMA_NUM_PARALLEL`, else 1 | Ollama's own context, reserved per request |
 | Basalt | The preset (`--max-running`, or `--parallel` before 0.7), up to what the release declares | 1 | The whole context |
 | Torch | Not settable | 1 per device | Not applicable |
 | ONNX, trellis.cpp, external runtimes | Not settable | Not reported | Not applicable |
@@ -40,12 +39,6 @@ Pumas chooses as follows:
 
 The router runs every model of a preset in one process. Its slots are set on the preset: `--parallel N --kv-unified`, 4 by default. Each model's context comes from its preset entry and the slots share it. A change applies when the preset's router next starts.
 
-### Ollama
-
-Ollama reads `OLLAMA_NUM_PARALLEL` once, when `ollama serve` starts. It applies to every model that process loads. Each parallel request reserves its own context, so a model's context memory grows N times. Ollama 0.23.1 reports a default of 1 and queues up to `OLLAMA_MAX_QUEUE` (512) requests.
-
-Pumas sets `OLLAMA_NUM_PARALLEL` for a managed Ollama preset that sets a count. Otherwise it writes nothing. Ollama then inherits the `OLLAMA_NUM_PARALLEL` Pumas itself was started with, or keeps its own default of 1, and status reports that count. The default stays at Ollama's own because the preset starts before any model is chosen, so the memory of more contexts cannot be checked. A change applies when the preset's Ollama next starts. Pumas does not change an external Ollama; its capacity is reported as unknown.
-
 ### Basalt
 
 Each Basalt release declares its own setting and range in its server's `--help`. Up to 0.6 it is `--parallel N` (1 to 8 in 0.5, 1 to 64 in 0.6); in 0.5 `--max-context` is divided among the slots unless `--slot-full-context` gives each slot all of it. From 0.6 the slots share one KV pool that reaches the whole context, and 0.7 renamed the setting `--max-running N` (1 to 64). Other requests wait in Basalt's queue.
@@ -61,7 +54,7 @@ The Torch sidecar holds one lock per device for each generation, so it serves on
 `get_serving_status` returns `request_capacity`: one entry per served model with `slots`, `busy` and `context_per_request` when known, and the `source`:
 
 - `runtime`: read just now from the runtime's `GET /slots`, all served runtimes at once. llama.cpp processes and Basalt report one row per slot with its context and whether it is busy. Shared llama.cpp slots each list the whole cache as their context, which no single request is promised, so their `context_per_request` is the run's context length, or absent when they share one.
-- `launch`: what Pumas launched the runtime with. This is used for the router, Ollama, and any runtime that did not answer within 500 ms; llama-server answers between decode batches, so a long prompt batch can delay it. A silent runtime is never marked unavailable here.
+- `launch`: what Pumas launched the runtime with. This is used for the router and any runtime that did not answer within 500 ms; llama-server answers between decode batches, so a long prompt batch can delay it. A silent runtime is never marked unavailable here.
 - `runtime_design`: Torch, 1.
 - `unknown`: external runtimes and runtimes without slots.
 

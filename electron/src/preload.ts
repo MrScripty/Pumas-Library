@@ -25,7 +25,7 @@ import type {
 } from './launcher-root-recovery';
 import type { LauncherRootCommittedPresentation } from './window-presentation';
 import type { LibraryUpgradeConfirmation, LibraryUpgradeResult } from './library-upgrade-contract';
-import type { StaleInstanceReleaseConfirmation, StaleInstanceReleaseResult } from './desktop-contract';
+import type { LibraryVolumeOpenResult, StaleInstanceReleaseConfirmation, StaleInstanceReleaseResult } from './desktop-contract';
 import {
   decodeS3TransferRetryParams, type S3TransferRetryParams,
   decodeS3DiscoveryParams, decodeS3AuthenticatedDiscoveryParams,
@@ -51,6 +51,7 @@ import {
   decodeServingStatusUpdateFeed,
   decodeStatusTelemetryUpdateNotification,
   decodeConnectorStatus,
+  decodeRemoteProvidersOutcome,
   decodeUpdateStreamError,
   decodeDownloadResolutionRequest,
   type DownloadResolutionRequest,
@@ -69,21 +70,35 @@ import {
   decodeSetHfTokenParams,
   decodeSetGitHubTokenParams,
   decodeModelIdParams,
+  decodeModelPartsParams,
   decodeModelRunOptionsParams,
+  decodeSetModelComponentsParams,
   decodeImportBatchParams,
   decodeLibraryUpgradeConfirmation,
   decodeLauncherRootSelectionResult as decodeGeneratedLauncherRootSelectionResult,
   decodeLauncherRootStartupState as decodeGeneratedLauncherRootStartupState,
   decodeLibraryUpgradeResult as decodeGeneratedLibraryUpgradeResult,
+  decodeLibraryVolumeOpenResult,
   decodeStaleInstanceReleaseConfirmation,
   decodeStaleInstanceReleaseResult as decodeGeneratedStaleInstanceReleaseResult,
   type DecodeOutcome,
   type ModelDownloadUpdateOutcome,
   type ModelLibraryUpdateNotification,
   type RuntimeProfileUpdateFeed,
+  type SearchHfModelsParams,
   type ServingStatusUpdateFeed,
   type StatusTelemetryUpdateNotification,
+  type CheckAccessParams,
   type ConnectorStatus,
+  type RemoteProvidersOutcome,
+  type SetRemoteProviderParams,
+  type SetAccessGrantParams,
+  type SetAccessSettingsParams,
+  type SetNetworkEndpointParams,
+  type UseNetworkCertificateParams,
+  type SetRequestSchedulerParams,
+  type BudgetInput,
+  type UsageReportQuery,
 } from './desktop-contract';
 
 const launcherRootPresentationTimeoutListeners = new Set<() => void>();
@@ -361,14 +376,22 @@ const electronAPI = {
   // ========================================
   // Process Management
   // ========================================
-  launch_ollama: () => apiCall('launch_ollama',
-    requireDecoded(decodeRuntimeLaunchParams({}), 'launch_ollama request')
-  ),
-  stop_ollama: () => apiCall('stop_ollama',
-    requireDecoded(decodeRuntimeLaunchParams({}), 'stop_ollama request')
-  ),
+  get_local_ollama_removal: () => apiCall('get_local_ollama_removal'),
+  accept_local_ollama_proposal: (modelId: string) =>
+    apiCall('accept_local_ollama_proposal', { model_id: modelId }),
+  acknowledge_local_ollama_removal: () => apiCall('acknowledge_local_ollama_removal'),
+  remove_local_ollama_versions: () => apiCall('remove_local_ollama_versions', { confirm: true }),
   get_runtime_providers: () =>
     apiCall('get_runtime_providers'),
+  get_model_parts: (modelId: string, question: Record<string, unknown> = {}) =>
+    apiCall('get_model_parts',
+      requireDecoded(decodeModelPartsParams(withoutUndefined({ ...question, model_id: modelId })), 'get_model_parts request')),
+  set_model_components: (modelId: string, components: Record<string, unknown>) =>
+    apiCall('set_model_components',
+      requireDecoded(decodeSetModelComponentsParams({ model_id: modelId, components }), 'set_model_components request')),
+  clear_model_components: (modelId: string) =>
+    apiCall('clear_model_components',
+      requireDecoded(decodeModelIdParams({ model_id: modelId }), 'clear_model_components request')),
   get_model_run_options: (modelId: string, draft?: Record<string, unknown>) =>
     apiCall('get_model_run_options',
       requireDecoded(decodeModelRunOptionsParams({ ...draft, model_id: modelId }), 'get_model_run_options request')),
@@ -402,33 +425,6 @@ const electronAPI = {
     requireDecoded(decodeRuntimeLaunchParams({}), 'stop_torch request')
   ),
 
-  // Ollama Model Management
-  ollama_list_models: (connectionUrl?: string) =>
-    apiCall('ollama_list_models', { connection_url: connectionUrl }),
-  ollama_create_model: (modelId: string, modelName?: string, connectionUrl?: string) =>
-    apiCall('ollama_create_model', {
-      model_id: modelId,
-      model_name: modelName,
-      connection_url: connectionUrl,
-    }),
-  ollama_delete_model: (modelName: string, connectionUrl?: string) =>
-    apiCall('ollama_delete_model', {
-      model_name: modelName,
-      connection_url: connectionUrl,
-    }),
-  ollama_load_model: (modelName: string, connectionUrl?: string) =>
-    apiCall('ollama_load_model', {
-      model_name: modelName,
-      connection_url: connectionUrl,
-    }),
-  ollama_unload_model: (modelName: string, connectionUrl?: string) =>
-    apiCall('ollama_unload_model', {
-      model_name: modelName,
-      connection_url: connectionUrl,
-    }),
-  ollama_list_running: (connectionUrl?: string) =>
-    apiCall('ollama_list_running', { connection_url: connectionUrl }),
-
   // ========================================
   // Model Management
   // ========================================
@@ -439,10 +435,17 @@ const electronAPI = {
     kind?: string | null,
     limit?: number,
     hydrateLimit?: number,
-    refresh?: boolean
+    refresh?: boolean,
+    options?: Pick<SearchHfModelsParams, 'local' | 'session'>
   ) =>
     apiCall('search_hf_models',
-      withoutUndefined({ query, kind, limit, hydrate_limit: hydrateLimit, refresh })),
+      withoutUndefined({
+        query, kind, limit, hydrate_limit: hydrateLimit, refresh,
+        local: options?.local, session: options?.session,
+      })),
+  get_card_media_settings: () => apiCall('get_card_media_settings', {}),
+  set_card_media_settings: (maxBytes: number, maxFiles: number) =>
+    apiCall('set_card_media_settings', { max_bytes: maxBytes, max_files: maxFiles }),
   get_hf_cache_settings: () => apiCall('get_hf_cache_settings', {}),
   set_hf_cache_settings: (maxBytes: number) =>
     apiCall('set_hf_cache_settings', { max_bytes: maxBytes }),
@@ -463,7 +466,8 @@ const electronAPI = {
     releaseDate?: string | null,
     downloadUrl?: string | null,
     quant?: string | null,
-    filenames?: string[] | null
+    filenames?: string[] | null,
+    volumeId?: string | null
   ) =>
     apiCall('start_model_download_from_hf', {
       repo_id: repoId,
@@ -475,6 +479,7 @@ const electronAPI = {
       download_url: downloadUrl,
       quant,
       filenames,
+      volume_id: volumeId,
     }),
   cancel_model_download: (downloadId: string) =>
     apiCall('cancel_model_download', { download_id: downloadId }),
@@ -688,6 +693,7 @@ const electronAPI = {
       label: label ?? undefined,
       take_over: takeOver === true ? true : undefined,
     }),
+  check_library_volume: (path: string) => apiCall('check_library_volume', { path }),
   unregister_library_volume: (volumeId: string) =>
     apiCall('unregister_library_volume', { volume_id: volumeId }),
   move_model_to_volume: async (modelId: string, volumeId: string) => {
@@ -699,6 +705,15 @@ const electronAPI = {
   },
   cancel_model_move: (modelId: string) =>
     apiCall('cancel_model_move', { model_id: modelId }),
+  forget_library_volume: (volumeId: string, confirmation?: string | null) =>
+    apiCall('forget_library_volume', { volume_id: volumeId, confirmation: confirmation ?? undefined }),
+  choose_library_volume_records: (volumeId: string, keep: 'volume' | 'library') =>
+    apiCall('choose_library_volume_records', { volume_id: volumeId, keep }),
+  find_library_volumes: () => apiCall('find_library_volumes'),
+  open_found_library_volume: (foundId: string) =>
+    apiCall('open_found_library_volume', { found_id: foundId }),
+  dismiss_found_library_volume: (foundId: string, dismissed: boolean) =>
+    apiCall('dismiss_found_library_volume', { found_id: foundId, dismissed }),
 
   set_model_link_exclusion: (modelId: string, appId: string, excluded: boolean) =>
     apiCall('set_model_link_exclusion', { model_id: modelId, app_id: appId, excluded }),
@@ -820,6 +835,12 @@ const electronAPI = {
     );
   },
 
+  open_library_volume: async (folder: string | null): Promise<LibraryVolumeOpenResult> =>
+    decodeOrThrow(
+      decodeLibraryVolumeOpenResult(await invokeMain('launcher:openLibraryVolume', folder)),
+      'Invalid library volume result.'
+    ),
+
   open_active_install: (appId: string) => apiCall('open_active_install', { app_id: appId }),
 
   close_window: async () => {
@@ -853,14 +874,47 @@ const electronAPI = {
   get_plugins: () => apiCall('get_plugins'),
   get_connectors: () => apiCall('get_connectors'),
   get_connector_status: (connectorId?: string) => apiCall('get_connector_status', connectorId ? { connector_id: connectorId } : {}),
-  install_connector: (connectorId: string, version?: string) => apiCall('install_connector', { connector_id: connectorId, ...(version ? { version } : {}) }),
+  install_connector: (connectorId: string, version?: string, source?: string) => apiCall('install_connector', { connector_id: connectorId, ...(version ? { version } : {}), ...(source ? { source } : {}) }),
+  restore_connector_install: (connectorId: string) => apiCall('restore_connector_install', { connector_id: connectorId }),
   list_connector_versions: (connectorId: string, forceRefresh = false) => apiCall('list_connector_versions', { connector_id: connectorId, force_refresh: forceRefresh }),
+  list_connector_cloud_models: (connectorId: string) => apiCall('list_connector_cloud_models', { connector_id: connectorId }),
+  read_connector_enrollment_code: (connectorId: string, inviteCode: string, server?: string) => apiCall('read_connector_enrollment_code', { connector_id: connectorId, invite_code: inviteCode, ...(server ? { server } : {}) }),
   start_connector_enrollment: (connectorId: string, inviteCode: string, server?: string) => apiCall('start_connector_enrollment', { connector_id: connectorId, invite_code: inviteCode, ...(server ? { server } : {}) }),
   cancel_connector_enrollment: (connectorId: string) => apiCall('cancel_connector_enrollment', { connector_id: connectorId }),
   accept_connector_notice: (connectorId: string, version: string) => apiCall('accept_connector_notice', { connector_id: connectorId, version }),
   set_connector_sharing: (connectorId: string, enabled: boolean, abort = false) => apiCall('set_connector_sharing', { connector_id: connectorId, enabled, abort }),
   set_connector_policy: (policy: { connector_id: string; picked_models?: { model_id: string; alias?: string }[]; allowed_endpoints?: string[]; allow_tools?: boolean; vouched_only?: boolean }) => apiCall('set_connector_policy', policy),
   remove_connector_enrollment: (connectorId: string) => apiCall('remove_connector_enrollment', { connector_id: connectorId }),
+  get_remote_providers: () => apiCall('get_remote_providers'),
+  set_remote_provider: (change: SetRemoteProviderParams) => apiCall('set_remote_provider', change),
+  get_remote_catalog: (providerId: string) => apiCall('get_remote_catalog', { provider_id: providerId }),
+  refresh_remote_catalog: (providerId: string) => apiCall('refresh_remote_catalog', { provider_id: providerId }),
+  get_usage_report: (query: UsageReportQuery) => apiCall('get_usage_report', query),
+  set_usage_settings: (settings: { retention_days: number | null }) => apiCall('set_usage_settings', settings),
+  clear_usage_records: () => apiCall('clear_usage_records'),
+  get_budgets: () => apiCall('get_budgets'),
+  set_budget: (budget: BudgetInput) => apiCall('set_budget', budget),
+  remove_budget: (id: string) => apiCall('remove_budget', { id }),
+  get_access_policy: () => apiCall('get_access_policy'),
+  set_access_grant: (grant: SetAccessGrantParams) => apiCall('set_access_grant', grant),
+  remove_access_grant: (grantId: string) => apiCall('remove_access_grant', { grant_id: grantId }),
+  check_access: (query: CheckAccessParams) => apiCall('check_access', query),
+  set_access_settings: (settings: SetAccessSettingsParams) => apiCall('set_access_settings', settings),
+  create_endpoint_key: (label: string, user?: string) => apiCall('create_endpoint_key', { label, ...(user ? { user } : {}) }),
+  rotate_endpoint_key: (keyId: string) => apiCall('rotate_endpoint_key', { key_id: keyId }),
+  revoke_endpoint_key: (keyId: string) => apiCall('revoke_endpoint_key', { key_id: keyId }),
+  get_network_endpoint: () => apiCall('get_network_endpoint'),
+  set_network_endpoint: (change: SetNetworkEndpointParams) => apiCall('set_network_endpoint', change),
+  create_network_certificate: () => apiCall('create_network_certificate'),
+  use_network_certificate: (certificate: UseNetworkCertificateParams) => apiCall('use_network_certificate', certificate),
+  get_request_scheduler: () => apiCall('get_request_scheduler'),
+  set_request_scheduler: (change: SetRequestSchedulerParams) => apiCall('set_request_scheduler', change),
+  set_key_may_be_interactive: (keyId: string, may: boolean) => apiCall('set_key_may_be_interactive', { key_id: keyId, may_be_interactive: may }),
+  set_key_may_load: (keyId: string, mayLoad: boolean) => apiCall('set_key_may_load', { key_id: keyId, may_load: mayLoad }),
+  cancel_waiting_request: (id: number) => apiCall('cancel_waiting_request', { id }),
+  set_model_pinned: (modelId: string, pinned: boolean) => apiCall('set_model_pinned', { model_id: modelId, pinned }),
+  end_model_lease: (id: number) => apiCall('end_model_lease', { id }),
+  forget_model_run: (modelId: string, profileId: string) => apiCall('forget_model_run', { model_id: modelId, profile_id: profileId }),
 
   // ========================================
   // Window Controls (Electron-specific)
@@ -897,6 +951,11 @@ const electronAPI = {
     callback: (status: ConnectorStatus) => void,
     onError: (message: string) => void
   ): (() => void) => subscribeUpdateStream('connector', decodeConnectorStatus,
+    { callback, onError }),
+  onRemoteProviderUpdate: (
+    callback: (providers: RemoteProvidersOutcome) => void,
+    onError: (message: string) => void
+  ): (() => void) => subscribeUpdateStream('remote-provider', decodeRemoteProvidersOutcome,
     { callback, onError }),
 
   // ========================================

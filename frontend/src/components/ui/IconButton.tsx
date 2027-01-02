@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { useHover } from '@react-aria/interactions';
+import React from 'react';
+import { useFocusWithin } from '../../hooks/useFocusWithin';
+import { useHover } from '../../hooks/useHover';
 
 type IconButtonSize = 'sm' | 'md' | 'lg';
 type IconButtonVariant = 'ghost' | 'subtle' | 'solid';
@@ -53,15 +54,10 @@ export const IconButton: React.FC<IconButtonProps> = ({
   className = '',
   active = false,
 }) => {
-  const [isHovered, setIsHovered] = useState(false);
+  const { hoverProps, isHovered } = useHover({ isDisabled: disabled });
   // Keyboard users get the same visible label as pointer users. The
   // accessible name already comes from aria-label.
-  const [isFocused, setIsFocused] = useState(false);
-  const { hoverProps } = useHover({
-    onHoverStart: () => setIsHovered(true),
-    onHoverEnd: () => setIsHovered(false),
-    isDisabled: disabled,
-  });
+  const { focusWithinProps, isFocusWithin } = useFocusWithin();
 
   return (
     <button
@@ -78,11 +74,10 @@ export const IconButton: React.FC<IconButtonProps> = ({
         ${className}
       `.trim().replace(/\s+/g, ' ')}
       {...hoverProps}
-      onFocus={() => setIsFocused(true)}
-      onBlur={() => setIsFocused(false)}
+      {...focusWithinProps}
     >
       {icon}
-      {(isHovered || isFocused) && tooltip && !disabled && (
+      {(isHovered || isFocusWithin) && tooltip && !disabled && (
         <div
           className={`absolute ${tooltipPositionClasses[tooltipPosition]} px-1.5 py-0.5 bg-[hsl(var(--surface-overlay))] border border-[hsl(var(--border-default))] rounded text-[10px] text-[hsl(var(--text-primary))] whitespace-nowrap z-50 pointer-events-none`}
           role="tooltip"

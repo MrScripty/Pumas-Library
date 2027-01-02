@@ -11,12 +11,16 @@ mod gateway_alias;
 mod observation;
 mod operation;
 use observation::refresh_endpoint;
+mod load_plan;
 pub mod parallel_requests;
 mod placement;
 pub mod request_capacity;
 mod run_options;
-pub use operation::ServingLoadOperation;
+pub(crate) use load_plan::{choose_profile, load_needs};
+pub use load_plan::{LoadNeeds, ProfileChoice};
+pub use observation::UnknownRouterLoads;
 use operation::ServingState;
+pub use operation::{ServingLoadOperation, ServingUnload};
 pub use parallel_requests::{
     ContextSharing, ParallelRequestsPlan, ParallelRequestsScope, ParallelRequestsSource,
 };
@@ -30,10 +34,13 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
 pub use engine_match::{
-    task_tag_serving_tasks, ModelServingTask, ModelTaskState, RuntimeProviderMatch,
+    task_tag_serving_tasks, ModelServingTask, ModelTaskState, PrimaryFileFacts,
+    RuntimeProviderMatch,
 };
 use engine_match::{ModelArtifacts, ProviderRefusal};
-pub use gateway_alias::{effective_gateway_model_alias, MAX_GATEWAY_ALIAS_BYTES};
+pub use gateway_alias::{
+    derive_model_alias, effective_gateway_model_alias, MAX_GATEWAY_ALIAS_BYTES,
+};
 use gateway_alias::{validate_gateway_alias_contract, validate_gateway_alias_is_unique};
 use placement::validate_provider_placement;
 
@@ -64,10 +71,8 @@ pub struct ServingValidationProfile {
 pub struct ServingValidationContext {
     pub model_exists: bool,
     pub primary_artifact_format: Option<ExecutableArtifactFormat>,
-    /// The model is a reranker whose GGUF has no ranking head
-    /// (`cls.output.weight`), so a reranking runtime would score it with
-    /// meaningless values.
-    pub reranker_without_ranking_head: bool,
+    /// What the model's primary file shows beyond its format.
+    pub primary_file: PrimaryFileFacts,
     /// The model's task, which the provider must serve.
     pub model_task: ModelServingTask,
     pub profile: Option<ServingValidationProfile>,
@@ -202,6 +207,7 @@ impl ServingService {
                 profile_id,
                 model_alias,
             );
+            state.forget_failed_unloads_of_gone();
             (state.project(), event)
         };
         self.publish_event(event);
@@ -224,6 +230,7 @@ impl ServingService {
                 Some(profile_id),
                 Some(model_alias),
             );
+            state.forget_failed_unloads_of_gone();
             (state.project(), event)
         })?;
         self.publish_event(event);
@@ -327,6 +334,8 @@ impl ServingService {
             return None;
         }
 
+        state.forget_failed_unloads_of_gone();
+        let snapshot = &mut state.snapshot;
         refresh_endpoint(snapshot);
         bump_snapshot_cursor(snapshot);
         let cursor = snapshot.cursor.clone();
@@ -465,6 +474,16 @@ pub fn validate_model_serving_request(
 ) -> ModelServeValidationResponse {
     let mut errors = Vec::new();
     let model_id = request.model_id.trim();
+    if request.config.provider == RuntimeProviderId::Ollama {
+        // One reason; what else the request gets wrong no longer matters.
+        return ModelServeValidationResponse::from_errors(vec![ModelServeError::non_critical(
+            ModelServeErrorCode::UnsupportedProvider,
+            crate::local_ollama::REMOVED_REASON,
+        )
+        .for_model(model_id)
+        .for_profile(request.config.profile_id.clone())
+        .for_provider(request.config.provider)]);
+    }
     let effective_alias = effective_gateway_model_alias(request);
 
     if model_id.is_empty() {
@@ -488,6 +507,7 @@ pub fn validate_model_serving_request(
         &request.config.profile_id,
         request.config.provider,
         request.config.model_alias.as_deref(),
+        provider_registry,
     ));
     errors.extend(validate_gateway_alias_is_unique(
         model_id,
@@ -576,7 +596,7 @@ fn validate_provider_artifact_compatibility(
         engine_match::provider_model_refusal(
             ModelArtifacts::Primary(context.primary_artifact_format),
             &context.model_task,
-            context.reranker_without_ranking_head,
+            &context.primary_file,
             behavior,
         )
     } else {
@@ -648,8 +668,8 @@ mod tests {
         let mut loading = loaded_status("synthetic/loading", "router-loading", None);
         loading.load_state = ServedModelLoadState::Loading;
         snapshot.served_models.push(loading);
-        let mut available = loaded_status("synthetic/available", "ollama", None);
-        available.provider = RuntimeProviderId::Ollama;
+        let mut available = loaded_status("synthetic/available", "torch", None);
+        available.provider = RuntimeProviderId::Torch;
         ServingService::record_loaded_model_locked(&mut snapshot, available);
         assert_eq!(snapshot.endpoint.model_count, 1);
         ServingService::record_unloaded_model_locked(
@@ -667,8 +687,8 @@ mod tests {
         ServeModelRequest {
             model_id: "models/example".to_string(),
             config: ModelServingConfig {
-                provider: RuntimeProviderId::Ollama,
-                profile_id: RuntimeProfileId::parse("ollama-default").unwrap(),
+                provider: RuntimeProviderId::LlamaCpp,
+                profile_id: RuntimeProfileId::parse("llama-cpp-default").unwrap(),
                 device_mode: RuntimeDeviceMode::Auto,
                 device_id: None,
                 gpu_layers: None,
@@ -686,11 +706,11 @@ mod tests {
         ServingValidationContext {
             model_exists: true,
             primary_artifact_format: Some(ExecutableArtifactFormat::Gguf),
-            reranker_without_ranking_head: false,
+            primary_file: Default::default(),
             model_task: ModelServingTask::resolve("llm", [Some("text-generation")]),
             profile: Some(ServingValidationProfile {
-                provider: RuntimeProviderId::Ollama,
-                provider_mode: RuntimeProviderMode::OllamaServe,
+                provider: RuntimeProviderId::LlamaCpp,
+                provider_mode: RuntimeProviderMode::LlamaCppRouter,
                 management_mode: RuntimeManagementMode::Managed,
                 state: RuntimeLifecycleState::Running,
                 device_mode: RuntimeDeviceMode::Auto,
@@ -813,7 +833,7 @@ mod tests {
         ServingValidationContext {
             model_exists: true,
             primary_artifact_format: Some(ExecutableArtifactFormat::Onnx),
-            reranker_without_ranking_head: false,
+            primary_file: Default::default(),
             model_task: ModelServingTask::resolve("embedding", [Some("feature-extraction")]),
             profile: Some(ServingValidationProfile {
                 provider: RuntimeProviderId::OnnxRuntime,
@@ -920,8 +940,8 @@ mod tests {
         let status = ServedModelStatus {
             model_id: "models/example".to_string(),
             model_alias: Some("example".to_string()),
-            provider: RuntimeProviderId::Ollama,
-            profile_id: RuntimeProfileId::parse("ollama-default").unwrap(),
+            provider: RuntimeProviderId::LlamaCpp,
+            profile_id: RuntimeProfileId::parse("llama-cpp-default").unwrap(),
             load_state: crate::models::ServedModelLoadState::Loaded,
             device_mode: RuntimeDeviceMode::Auto,
             device_id: None,
@@ -1003,18 +1023,18 @@ mod tests {
         let service = service();
         let mut llama = loaded_status("models/shared", "shared-profile", Some("shared"));
         llama.provider = RuntimeProviderId::LlamaCpp;
-        let mut ollama = loaded_status("models/shared", "shared-profile", Some("shared"));
-        ollama.provider = RuntimeProviderId::Ollama;
+        let mut torch = loaded_status("models/shared", "shared-profile", Some("shared"));
+        torch.provider = RuntimeProviderId::Torch;
         let profile_id = llama.profile_id.clone();
 
         service.record_loaded_model(llama).await;
-        let loaded = service.record_loaded_model(ollama).await;
+        let loaded = service.record_loaded_model(torch).await;
         assert_eq!(loaded.served_models.len(), 2);
 
         let unloaded = service
             .record_unloaded_model(
                 "models/shared",
-                Some(RuntimeProviderId::Ollama),
+                Some(RuntimeProviderId::Torch),
                 Some(&profile_id),
                 Some("shared"),
             )
@@ -1028,7 +1048,7 @@ mod tests {
         assert!(service
             .find_served_model(
                 "models/shared",
-                Some(RuntimeProviderId::Ollama),
+                Some(RuntimeProviderId::Torch),
                 Some(&profile_id),
             )
             .await
@@ -1147,9 +1167,26 @@ mod tests {
     }
 
     #[test]
+    fn a_local_ollama_serve_is_refused_with_the_reason_alone() {
+        let mut request = request();
+        request.config.provider = RuntimeProviderId::Ollama;
+        let mut context = valid_context();
+        context.model_exists = false;
+
+        let response = validate(&request, &context);
+
+        assert!(!response.valid);
+        assert_eq!(response.errors.len(), 1);
+        assert_eq!(
+            response.errors[0].message,
+            crate::local_ollama::REMOVED_REASON
+        );
+    }
+
+    #[test]
     fn serving_service_validation_uses_composed_provider_registry() {
         let service = ServingService::with_provider_registry(ProviderRegistry::from_behaviors([
-            ProviderBehavior::llama_cpp(),
+            ProviderBehavior::onnx_runtime(),
         ]));
         let response = service.validate_request(&request(), &valid_context());
 
@@ -1163,7 +1200,7 @@ mod tests {
 
     #[test]
     fn validation_uses_composed_provider_artifact_compatibility() {
-        let mut behavior = ProviderBehavior::ollama();
+        let mut behavior = ProviderBehavior::llama_cpp();
         behavior.local_artifact_formats.clear();
         let service =
             ServingService::with_provider_registry(ProviderRegistry::from_behaviors([behavior]));
@@ -1184,7 +1221,7 @@ mod tests {
     fn validation_refuses_a_provider_that_does_not_serve_the_models_task() {
         // trellis.cpp loads GGUF but serves only 3D generation (#286).
         let service = ServingService::with_provider_registry(ProviderRegistry::from_behaviors([
-            ProviderBehavior::ollama(),
+            ProviderBehavior::llama_cpp(),
             ProviderBehavior::trellis_cpp(),
         ]));
         let mut request = request();
@@ -1213,17 +1250,19 @@ mod tests {
     #[test]
     fn reranking_runtimes_refuse_a_reranker_gguf_without_a_ranking_head() {
         let mut context = valid_context();
-        context.reranker_without_ranking_head = true;
+        context.primary_file.reranker_without_ranking_head = true;
         // A provider with no reranking runtime is not judged by this fact.
-        let plain = ServingService::with_provider_registry(ProviderRegistry::from_behaviors([
-            ProviderBehavior::ollama(),
-        ]));
+        let mut plain = ProviderBehavior::llama_cpp();
+        plain
+            .serving_tasks
+            .retain(|task| *task != ServingTask::Reranking);
+        let plain =
+            ServingService::with_provider_registry(ProviderRegistry::from_behaviors([plain]));
         assert!(plain.validate_request(&request(), &context).valid);
 
-        let mut reranking = ProviderBehavior::ollama();
-        reranking.serving_tasks.push(ServingTask::Reranking);
-        let service =
-            ServingService::with_provider_registry(ProviderRegistry::from_behaviors([reranking]));
+        let service = ServingService::with_provider_registry(ProviderRegistry::from_behaviors([
+            ProviderBehavior::llama_cpp(),
+        ]));
         let response = service.validate_request(&request(), &context);
         assert!(!response.valid);
         assert!(response.errors.iter().any(|error| {
@@ -1232,7 +1271,7 @@ mod tests {
                     .message
                     .contains("no ranking head (cls.output.weight)")
         }));
-        context.reranker_without_ranking_head = false;
+        context.primary_file.reranker_without_ranking_head = false;
         assert!(service.validate_request(&request(), &context).valid);
     }
 
@@ -1242,8 +1281,8 @@ mod tests {
         context.model_exists = false;
         context.primary_artifact_format = None;
         context.profile = Some(ServingValidationProfile {
-            provider: RuntimeProviderId::LlamaCpp,
-            provider_mode: RuntimeProviderMode::LlamaCppRouter,
+            provider: RuntimeProviderId::Torch,
+            provider_mode: RuntimeProviderMode::TorchServe,
             management_mode: RuntimeManagementMode::External,
             state: RuntimeLifecycleState::Stopped,
             device_mode: RuntimeDeviceMode::Auto,
@@ -1276,7 +1315,7 @@ mod tests {
     }
 
     #[test]
-    fn validation_rejects_ollama_per_model_placement_fields() {
+    fn validation_rejects_per_model_placement_fields_the_router_does_not_take() {
         let mut request = request();
         request.config.device_mode = RuntimeDeviceMode::Gpu;
         request.config.device_id = Some("cuda:0".to_string());
@@ -1298,13 +1337,13 @@ mod tests {
     }
 
     #[test]
-    fn validation_accepts_ollama_profile_matching_device_request() {
+    fn validation_accepts_a_device_request_that_matches_its_profile() {
         let mut request = request();
         request.config.device_mode = RuntimeDeviceMode::Cpu;
         let mut context = valid_context();
         context.profile = Some(ServingValidationProfile {
-            provider: RuntimeProviderId::Ollama,
-            provider_mode: RuntimeProviderMode::OllamaServe,
+            provider: RuntimeProviderId::LlamaCpp,
+            provider_mode: RuntimeProviderMode::LlamaCppRouter,
             management_mode: RuntimeManagementMode::Managed,
             state: RuntimeLifecycleState::Running,
             device_mode: RuntimeDeviceMode::Cpu,
@@ -1562,6 +1601,32 @@ mod tests {
             .iter()
             .any(|error| error.code == ModelServeErrorCode::InvalidRequest
                 && error.message.contains("model_alias")));
+    }
+
+    #[test]
+    fn an_alias_cannot_look_like_a_cloud_providers_model() {
+        let registry = ProviderRegistry::builtin()
+            .with_remote_provider_ids(["example-cloud".to_string(), "other".to_string()]);
+        let service = ServingService::with_provider_registry(registry);
+        let messages = |alias: &str| {
+            let mut request = request();
+            request.config.model_alias = Some(alias.to_string());
+            let response = service.validate_request(&request, &valid_context());
+            assert_eq!(response.valid, response.errors.is_empty());
+            response
+                .errors
+                .into_iter()
+                .map(|error| error.message)
+                .collect::<Vec<_>>()
+        };
+        for alias in ["example-cloud:gemma4:31b", "Example-Cloud:x", "other:"] {
+            let messages = messages(alias);
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            assert!(messages[0].contains("cloud provider"), "{messages:?}");
+        }
+        assert!(messages("example-cloud-9b").is_empty());
+        // Another name with ':' is refused for its character alone.
+        assert!(!messages("qwen3:8b")[0].contains("cloud provider"));
     }
 
     #[test]

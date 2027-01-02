@@ -295,3 +295,16 @@ def prepare_declared_quantization(model_dir: Path, index: dict) -> list[str]:
                 f"installed {library} does not recognize; it would load the weights unquantized"
             )
     return sorted({config["quant_method"] for config in declared.values()})
+
+
+def _is_scalar(value: Any) -> bool:
+    return value is None or isinstance(value, (bool, int, float, str))
+
+
+def unshared_components(components: Mapping, sibling: Any) -> list[str]:
+    """Names of loaded ``components`` that ``sibling`` holds a different object for."""
+    return sorted(
+        name
+        for name, value in components.items()
+        if not _is_scalar(value) and getattr(sibling, name, None) is not value
+    )

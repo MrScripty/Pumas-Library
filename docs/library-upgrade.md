@@ -1,5 +1,60 @@
 # Opening an older library
 
+## Library drives of 0.9.0
+
+Pumas 0.9.0 kept only the weight files of a model on an additional library
+volume. Newer versions keep the whole model there, with its details. Models
+that 0.9.0 moved are completed by themselves the first time the drive is
+connected: in the background, one model at a time, without copying or changing
+a weight file. **Library maintenance → Library volumes** shows how far it is,
+and why a model has to wait. You can go on using the models.
+
+Before the first change Pumas saves a copy of the library's database as
+`shared-resources/models/.pumas-volumes/models-before-0.10.0.db`. After it,
+versions 0.8.0 to 0.9.0 refuse the library, without changing it, and ask for the
+newer version. There is no way back to them. Versions 0.7.0 and older do not
+check this; do not open the library with them.
+
+Pumas does not complete models on a drive formatted with FAT or exFAT, or with a
+filesystem it does not recognise, because pulling out such a drive at the wrong
+moment can lose a folder. Those models work as before, but their details cannot
+be changed while the drive is away. Moving one to the main volume and back
+completes it. A model that you download to such a drive is complete at once,
+because it can be downloaded again if the drive loses it.
+
+On Windows and macOS, 0.9.0 knew an additional drive only by its drive letter
+or mount point. Newer versions know the drive itself, so it may come back at
+another one. They learn that the first time they see the drive at its old
+place. A drive that is already somewhere else then has to be registered once
+more, or connected at its old place once. The same holds on Windows for a drive
+that has another letter after Windows was installed again, or on another
+computer.
+
+## Use a library drive on another computer
+
+Connect the drive and open **Library maintenance → Library volumes**. Under
+**Found drives** there are two ways to use it:
+
+- **Open by itself** restarts Pumas with only that drive. You can run, edit, add
+  and delete its models. When the drive is back at its own library, that library
+  shows the changes. A model you deleted is reported there as gone, until you
+  remove its entry. Downloads, S3 imports and moves are off meanwhile. If
+  other programs may use your models over the network, they can reach those of
+  the drive now. **Open my library**, or the next start of Pumas, goes back.
+- **Add to this library** makes it a drive of the library that is open. A drive
+  belongs to one library at a time: where it came from, its models are listed but
+  unavailable, until you add it there again.
+
+A download to the drive that is running has to be paused first. An unfinished one
+stays on the drive, and its own library goes on with it when the drive is free.
+
+Neither works for a drive that only holds weight files from version 0.9.0. Open
+its library once with this version while the drive is connected. A drive with
+links, pipes or other mounts inside its library is refused, and nothing on it is
+changed.
+
+## The download database
+
 If the desktop app shows **Library upgrade required**, the selected library's
 download database needs an explicit offline upgrade. Opening or selecting a
 library never performs this upgrade automatically. The app stays open so you

@@ -723,6 +723,83 @@ pub struct HfSearchParams {
     pub refresh: bool,
 }
 
+/// Whether a search also answers with models Pumas already knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum HfLocalMatches {
+    /// Only when Hugging Face does not answer.
+    #[default]
+    None,
+    /// After the search's own results, without repeating any.
+    Include,
+    /// Nothing else: no request is sent.
+    Only,
+}
+
+/// How a person's search is answered.
+#[derive(Debug, Clone, Default)]
+pub struct HfSearchOptions {
+    pub local: HfLocalMatches,
+    /// Names one search box. While its searches keep coming, only the last
+    /// one is sent to Hugging Face; the others are answered as superseded.
+    /// A search that asks for local answers only ends the wait of an earlier
+    /// one the same way.
+    pub session: Option<String>,
+}
+
+/// Where a search's answer comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum HfAnswerSource {
+    /// Hugging Face, asked just now.
+    #[serde(rename = "huggingface")]
+    HuggingFace,
+    /// Hugging Face's earlier answer to the same search.
+    CachedSearch,
+    /// The models Pumas has seen, searched locally.
+    Catalog,
+}
+
+/// Why a search was answered without Hugging Face.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum HfSearchNoticeCode {
+    /// It could not be reached.
+    Offline,
+    /// It is limiting requests.
+    RateLimited,
+    /// It answered with an error, or not readably.
+    Unavailable,
+}
+
+/// What to tell the user about a search Hugging Face did not answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct HfSearchNotice {
+    pub code: HfSearchNoticeCode,
+    pub message: String,
+    /// When Hugging Face said to ask again, if it did.
+    pub retry_after_secs: Option<u64>,
+}
+
+/// The answer to a person's search.
+#[derive(Debug, Clone)]
+pub struct HfSearchAnswer {
+    /// Each says whether it is cached and when it was last seen.
+    pub models: Vec<HuggingFaceModel>,
+    pub answered_from: HfAnswerSource,
+    /// When Hugging Face gave this answer; `None` for the local catalog,
+    /// whose models were seen at different times.
+    pub observed_at: Option<String>,
+    pub notice: Option<HfSearchNotice>,
+    /// A later search of the same session took this one's place before it
+    /// was sent.
+    pub superseded: bool,
+}
+
 /// LFS file information from HuggingFace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -760,20 +837,19 @@ pub struct RegularFileInfo {
 /// Consumers that need those details refetch when they are missing.
 pub const REPO_FILE_TREE_VERSION: u32 = 2;
 
-/// The one size bound over the Hugging Face cache stores and what each
-/// holds (#376). Bytes are file lengths for trees and detail records, and
-/// the search database's used pages for the search cache.
+/// The size bound over the Hugging Face cache and what each kind of record
+/// holds (#376). Bytes are what the records take in the store's database.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HfCacheBound {
-    /// The bound over all stores together, in bytes.
+    /// The bound over all records together, in bytes.
     pub max_bytes: u64,
     /// The bound a new install starts with.
     pub default_max_bytes: u64,
-    /// What all stores hold together.
+    /// What all records hold together.
     pub used_bytes: u64,
-    /// Search and repository rows in `search.sqlite`.
+    /// Searches and the local catalog.
     pub search_cache_bytes: u64,
-    /// Repository tree files.
+    /// Repository file trees.
     pub repo_tree_bytes: u64,
     /// Model-detail records, anonymous and token-seen.
     pub model_detail_bytes: u64,
@@ -819,6 +895,7 @@ pub struct RepoFileTree {
 /// A token-seen record can describe a gated or private repository. It is kept
 /// after sign-out and is tagged so a consumer can say how it was learned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum HfSeenWith {
     /// The request carried no Hugging Face credential.

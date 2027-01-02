@@ -68,7 +68,7 @@ impl ModelIndex {
             message: "Failed to acquire connection lock".into(),
             source: None,
         })?;
-        Ok(conn.query_row("SELECT id, path, cleaned_name, official_name, model_type, tags_json, hashes_json, metadata_json, updated_at FROM models WHERE json_extract(metadata_json, '$.import_publication.id') = ?1 LIMIT 1", params![publication_id], Self::row_to_record).optional()?)
+        Ok(conn.query_row("SELECT id, path, cleaned_name, official_name, model_type, tags_json, hashes_json, metadata_json, updated_at FROM models WHERE json_extract(metadata_json, '$.import_publication.id') = ?1 LIMIT 1", params![publication_id], Self::row_to_record).optional()?.map(|record| self.locate(record)))
     }
 
     pub(crate) fn upsert_projection_if_unchanged(
@@ -98,7 +98,7 @@ impl ModelIndex {
             source: None,
         })?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let current = Self::projection_row(&tx, &record.id)?;
+        let current = Self::projection_row(&tx, &record.id)?.map(|row| self.locate(row));
         if serde_json::to_value(&current)? != serde_json::to_value(expected)? {
             return Ok(ProjectionCommit::Conflict);
         }
@@ -146,7 +146,7 @@ impl ModelIndex {
             return Ok(ProjectionCommit::Conflict);
         }
         let (changed, event) = self.upsert_with_conn(&tx, record)?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         if let Some(event) = event {
             self.publish_model_library_update_event_with_conn(&conn, event)?;
         }

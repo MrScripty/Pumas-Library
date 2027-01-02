@@ -88,7 +88,10 @@ fn gated_effect_survives_runtime(effect: Effect) {
             .build()
             .await
             .unwrap();
-        api.shutdown_intent().await.unwrap();
+        // The cleanups run in the owner that this closes.
+        if !matches!(effect, Effect::DirectCleanup | Effect::DispatchCleanup) {
+            api.shutdown_intent().await.unwrap();
+        }
         let library = Arc::downgrade(api.model_library());
         let service = Arc::downgrade(api.acquisition());
         let store = Arc::downgrade(api.acquisition().store());

@@ -47,7 +47,7 @@ describe('request controls', () => {
     const llama = testRuntimeProvider('llama_cpp');
     expect([...requestControlsFor(llama, profile({}))]).toEqual(['context_size']);
     expect(requestControlsFor(llama, profile({ provider_mode: 'llama_cpp_dedicated' })).has('gpu_layers')).toBe(true);
-    expect(requestControlsFor(testRuntimeProvider('ollama'), profile({ provider: 'ollama', provider_mode: 'ollama_serve' })).size).toBe(0);
+    expect(requestControlsFor(testRuntimeProvider('onnx_runtime'), profile({ provider: 'onnx_runtime', provider_mode: 'onnx_serve' })).size).toBe(0);
     expect(requestControlsFor(undefined, profile({})).size).toBe(0);
   });
 
@@ -87,9 +87,9 @@ describe('request controls', () => {
     expect(buildServingConfig(router, { ...draft, contextSize: 'abc' }, controls)).toBeNull();
     expect(buildServingConfig(router, { ...draft, contextSize: '1,048,' }, controls)).toBeNull();
     // An engine that takes no context per load ignores the field.
-    const ollama = profile({ provider: 'ollama', provider_mode: 'ollama_serve' });
-    const none = runControls(requestControlsFor(testRuntimeProvider('ollama'), ollama), 'gpu');
-    expect(buildServingConfig(ollama, { ...draft, contextSize: 'abc' }, none)?.context_size).toBeNull();
+    const onnx = profile({ provider: 'onnx_runtime', provider_mode: 'onnx_serve' });
+    const none = runControls(requestControlsFor(testRuntimeProvider('onnx_runtime'), onnx), 'gpu');
+    expect(buildServingConfig(onnx, { ...draft, contextSize: 'abc' }, none)?.context_size).toBeNull();
   });
 });
 
@@ -128,7 +128,7 @@ describe('parallel requests', () => {
 
 describe('placement choices', () => {
   it('offer every device mode when the request may choose, ordered GPU, split, CPU', () => {
-    const choices = placementChoices(testRuntimeProvider('ollama'), [], 'ollama', true);
+    const choices = placementChoices({ ...testRuntimeProvider('llama_cpp'), device_modes: ['auto', 'cpu', 'gpu', 'hybrid'] }, [], 'llama_cpp', true);
     expect(choices.map((choice) => choice.mode)).toEqual(['gpu', 'hybrid', 'cpu', 'auto']);
   });
 
@@ -137,7 +137,7 @@ describe('placement choices', () => {
       profile({ profile_id: 'cpu', device: { mode: 'cpu' } }),
       profile({ profile_id: 'gpu', device: { mode: 'gpu' } }),
       profile({ profile_id: 'gpu-2', device: { mode: 'gpu' } }),
-      profile({ profile_id: 'other', provider: 'ollama', device: { mode: 'hybrid' } }),
+      profile({ profile_id: 'other', provider: 'torch', device: { mode: 'hybrid' } }),
     ];
     expect(placementChoices(testRuntimeProvider('llama_cpp'), profiles, 'llama_cpp', false)).toEqual([
       { mode: 'gpu', profileId: 'gpu' },
@@ -148,7 +148,7 @@ describe('placement choices', () => {
 
 describe('initial preset and block reasons', () => {
   const llama = testRuntimeProvider('llama_cpp');
-  const profiles = [profile({ profile_id: 'a' }), profile({ profile_id: 'b' }), profile({ profile_id: 'c', provider: 'ollama' })];
+  const profiles = [profile({ profile_id: 'a' }), profile({ profile_id: 'b' }), profile({ profile_id: 'c', provider: 'torch' })];
 
   it('prefers the saved route, then a running preset, then the default', () => {
     const pick = (overrides: Partial<Parameters<typeof initialProfileFor>[0]>) =>

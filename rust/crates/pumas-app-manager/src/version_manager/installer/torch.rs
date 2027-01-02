@@ -163,7 +163,7 @@ fn torch_directory_identity(path: &Path) -> std::io::Result<TorchDirectoryIdenti
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(std::io::Error::other(
-            "Torch publication directory identity unavailable",
+            "Runtime publication directory identity unavailable",
         ));
     }
     #[cfg(unix)]
@@ -235,7 +235,7 @@ pub(super) fn write_pending_publish_marker(path: &Path, runtime: &Path) -> std::
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
             .filter(|name| name.starts_with(".torch-install-"))
-            .ok_or_else(|| std::io::Error::other("Torch publication source stage absent"))?
+            .ok_or_else(|| std::io::Error::other("Runtime publication source stage absent"))?
             .to_owned(),
     })
     .map_err(std::io::Error::other)?;
@@ -297,12 +297,10 @@ impl TorchPendingStage {
         let stage_root = std::fs::canonicalize(self.path()).map_err(PumasError::from)?;
         let scratch = std::fs::canonicalize(&scratch).map_err(PumasError::from)?;
         if !scratch.starts_with(&stage_root) || scratch == stage_root {
-            return Err(failed(
-                "Torch installer scratch directory escaped its stage",
-            ));
+            return Err(failed("Installer scratch directory escaped its stage"));
         }
         if !scratch.is_dir() {
-            return Err(failed("Torch installer scratch path is not a directory"));
+            return Err(failed("Installer scratch path is not a directory"));
         }
         Ok(scratch)
     }
@@ -318,7 +316,7 @@ impl Drop for TorchPendingStage {
                 let _ = std::fs::remove_file(&self.marker);
             }
             Err(error) => {
-                warn!(%error, path = %self.path().display(), "Torch stage retained for pending cleanup")
+                warn!(%error, path = %self.path().display(), "Runtime stage retained for pending cleanup")
             }
         }
     }
@@ -428,7 +426,7 @@ fn retry_pending_runtime_cleanup_locked(
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
-                    warn!(%error, path = %inner.display(), "Registered Torch marker cleanup remains pending");
+                    warn!(%error, path = %inner.display(), "Registered runtime marker cleanup remains pending");
                     continue;
                 }
             }
@@ -448,7 +446,7 @@ fn retry_pending_runtime_cleanup_locked(
         if destination.exists() {
             if let Some((expected, _)) = &durable_owner {
                 if torch_directory_identity(&destination).ok() != Some(*expected) {
-                    warn!(path = %destination.display(), "Torch pending publication does not own destination identity");
+                    warn!(path = %destination.display(), "Pending runtime publication does not own destination identity");
                     continue;
                 }
             }
@@ -456,7 +454,7 @@ fn retry_pending_runtime_cleanup_locked(
                 Ok(contents) if contents == TORCH_PUBLISHING_MARKER => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     if durable_owner.is_none() {
-                        warn!(path = %destination.display(), "Torch publication ownership marker absent; pending cleanup retained");
+                        warn!(path = %destination.display(), "Runtime publication ownership marker absent; pending cleanup retained");
                         continue;
                     }
                 }
@@ -464,7 +462,7 @@ fn retry_pending_runtime_cleanup_locked(
                 Err(error) => return Err(error),
             }
             if let Err(error) = std::fs::remove_dir_all(&destination) {
-                warn!(%error, path = %destination.display(), "Unregistered Torch publication remains pending cleanup");
+                warn!(%error, path = %destination.display(), "Unregistered runtime publication remains pending cleanup");
                 continue;
             }
         }
@@ -504,13 +502,13 @@ fn retry_pending_runtime_cleanup_locked(
             if let Err(error) =
                 pumas_library::platform::filesystem::rename_directory_noreplace(&stage, &quarantine)
             {
-                warn!(%error, path = %stage.display(), "Locked Torch stage remains pending cleanup");
+                warn!(%error, path = %stage.display(), "Locked runtime stage remains pending cleanup");
                 continue;
             }
         }
         if quarantine.exists() {
             if let Err(error) = std::fs::remove_dir_all(&quarantine) {
-                warn!(%error, path = %quarantine.display(), "Torch quarantine remains pending cleanup");
+                warn!(%error, path = %quarantine.display(), "Runtime quarantine remains pending cleanup");
                 continue;
             }
         }
@@ -1114,7 +1112,7 @@ fn prune_torch_orphan_quarantines_locked(
 ) -> std::io::Result<()> {
     let mut quarantines = list_owned_torch_orphan_quarantines(app, versions_dir)?;
     quarantines.retain(|quarantine| only_tag.is_none_or(|tag| quarantine.tag == tag));
-    quarantines.sort_by(|left, right| right.timestamp_ms.cmp(&left.timestamp_ms));
+    quarantines.sort_by_key(|quarantine| std::cmp::Reverse(quarantine.timestamp_ms));
     for quarantine in quarantines.into_iter().skip(max_keep) {
         if let Err(error) = std::fs::remove_dir_all(quarantine.path) {
             if error.kind() != std::io::ErrorKind::NotFound {
@@ -1138,7 +1136,7 @@ pub(super) fn schedule_torch_orphan_prune(
         if let Err(error) =
             prune_torch_orphan_quarantines(&versions_dir, max_keep, only_tag.as_deref())
         {
-            warn!(%error, phase, "Torch orphan cleanup failed");
+            warn!(%error, phase, "Runtime orphan cleanup failed");
         }
     });
 }
@@ -1241,7 +1239,17 @@ const MODALITY_PACKAGES: &[(&str, &[&str])] = &[
 /// Packages of a modality that a platform may lack without that modality, as
 /// `resolve_runtime.py`'s `COMPONENTS` lists them (a test keeps them equal):
 /// each is resolved with its modality or left out alone with a reason.
-const MODALITY_COMPONENTS: &[(&str, &str)] = &[("sdnq", "image"), ("av", "image")];
+const MODALITY_COMPONENTS: &[(&str, &str)] = &[
+    ("sdnq", "image"),
+    ("av", "image"),
+    ("torchaudio", "audio"),
+    ("mistral-common", "audio"),
+];
+
+/// Packages compiled against one Torch build, as `resolve_runtime.py`'s
+/// `CHANNEL_PACKAGES` lists them (a test keeps them equal), with the modality
+/// they belong to. They come from that build's official index, as Torch does.
+const CHANNEL_PACKAGES: &[(&str, &str)] = &[("torchvision", "image"), ("torchaudio", "audio")];
 
 fn modality_packages(modality: &str) -> impl Iterator<Item = &'static str> {
     let own = MODALITY_PACKAGES
@@ -1401,7 +1409,7 @@ fn trusted_macos_pypi_torch_wheel(
     macos_cpu: bool,
 ) -> bool {
     if !macos_cpu
-        || !matches!(name, "torch" | "torchvision")
+        || !(name == "torch" || CHANNEL_PACKAGES.iter().any(|(package, _)| *package == name))
         || url.host_str() != Some("files.pythonhosted.org")
         || !url.path().starts_with("/packages/")
         || version.contains('+')
@@ -1506,8 +1514,12 @@ fn validate_direct_torch_report(
         }
         let url = reqwest::Url::parse(&artifact.url)
             .map_err(|_| failed("Torch report contains an invalid artifact URL"))?;
+        let channel_modality = CHANNEL_PACKAGES
+            .iter()
+            .find(|(package, _)| *package == artifact.name)
+            .map(|(_, modality)| *modality);
         let trusted_source = plain_https_wheel_url(&url, &artifact.url)
-            && if artifact.name == "torch" || artifact.name == "torchvision" {
+            && if artifact.name == "torch" || channel_modality.is_some() {
                 (matches!(
                     url.host_str(),
                     Some("download.pytorch.org" | "download-r2.pytorch.org")
@@ -1545,11 +1557,11 @@ fn validate_direct_torch_report(
                 ));
             }
         }
-        if artifact.name == "torchvision"
-            && (!resolution
+        if channel_modality.is_some_and(|owner| {
+            !resolution
                 .modalities
                 .iter()
-                .any(|modality| modality == "image")
+                .any(|modality| modality == owner)
                 || !(artifact.version.ends_with(&format!("+{build}"))
                     || (cfg!(target_os = "macos")
                         && build == "cpu"
@@ -1557,11 +1569,12 @@ fn validate_direct_torch_report(
                         && artifact
                             .version
                             .bytes()
-                            .all(|byte| byte.is_ascii_digit() || byte == b'.'))))
-        {
-            return Err(failed(
-                "Torchvision build differs from selected Torch build",
-            ));
+                            .all(|byte| byte.is_ascii_digit() || byte == b'.')))
+        }) {
+            return Err(failed(format!(
+                "{} build differs from selected Torch build",
+                artifact.name
+            )));
         }
         let item = &entries[index];
         let report_name = item["metadata"]["name"]
@@ -1806,7 +1819,7 @@ pub(crate) struct StagedFile {
 
 pub(crate) fn validate_staged_files(target: &Path, manifest: &StagedFilesManifest) -> Result<()> {
     if manifest.files.is_empty() || manifest.files.len() > 200_000 {
-        return Err(failed("Torch staged file manifest is empty or oversized"));
+        return Err(failed("Staged file manifest is empty or oversized"));
     }
     let mut expected = std::collections::HashMap::new();
     for item in &manifest.files {
@@ -1820,46 +1833,46 @@ pub(crate) fn validate_staged_files(target: &Path, manifest: &StagedFilesManifes
             || !item.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
             || expected.insert(item.path.as_str(), item).is_some()
         {
-            return Err(failed("Torch staged file manifest has an invalid entry"));
+            return Err(failed("Staged file manifest has an invalid entry"));
         }
     }
     let mut seen = 0;
     for entry in walkdir::WalkDir::new(target).follow_links(false) {
-        let entry = entry.map_err(|_| failed("Cannot inspect Torch staged packages"))?;
+        let entry = entry.map_err(|_| failed("Cannot inspect staged packages"))?;
         if entry.file_type().is_symlink() {
-            return Err(failed("Torch staged packages contain a symlink"));
+            return Err(failed("Staged packages contain a symlink"));
         }
         if entry.file_type().is_dir() {
             continue;
         }
         if !entry.file_type().is_file() {
-            return Err(failed("Torch staged packages contain a special file"));
+            return Err(failed("Staged packages contain a special file"));
         }
         let relative = entry
             .path()
             .strip_prefix(target)
-            .map_err(|_| failed("Torch staged file escaped its target"))?;
+            .map_err(|_| failed("Staged file escaped its target"))?;
         let name = relative
             .to_str()
-            .ok_or_else(|| failed("Torch staged file name is invalid"))?
+            .ok_or_else(|| failed("Staged file name is invalid"))?
             .replace(std::path::MAIN_SEPARATOR, "/");
         let item = expected
             .get(name.as_str())
-            .ok_or_else(|| failed("Torch staged packages contain an unreported file"))?;
+            .ok_or_else(|| failed("Staged packages contain an unreported file"))?;
         // Content, not size: a same-size substitution must be refused too.
         let mut file = std::fs::File::open(entry.path())
-            .map_err(|_| failed("Cannot read Torch staged package file"))?;
+            .map_err(|_| failed("Cannot read staged package file"))?;
         let (size, digest) = sha256::digest_reader(&mut file)
-            .map_err(|_| failed("Cannot read Torch staged package file"))?;
+            .map_err(|_| failed("Cannot read staged package file"))?;
         if size != item.size || item.sha256.parse::<Sha256Digest>() != Ok(digest) {
             return Err(failed(format!(
-                "Torch staged file differs from its manifest: {name}"
+                "Staged file differs from its manifest: {name}"
             )));
         }
         seen += 1;
     }
     if seen != expected.len() {
-        return Err(failed("Torch staged wheel manifest names missing files"));
+        return Err(failed("Staged wheel manifest names missing files"));
     }
     Ok(())
 }
@@ -2019,15 +2032,13 @@ pub(crate) fn move_verified_packages(
         .collect::<std::io::Result<Vec<_>>>()
         .map_err(PumasError::from)?;
     if entries.is_empty() {
-        return Err(failed("Torch installer staged no packages"));
+        return Err(failed("The installer staged no packages"));
     }
     for entry in &entries {
         let file_type = entry.file_type().map_err(PumasError::from)?;
         let destination = packages.join(entry.file_name());
         if file_type.is_symlink() || destination.exists() {
-            return Err(failed(
-                "Torch package staging contains a link or venv collision",
-            ));
+            return Err(failed("Package staging contains a link or venv collision"));
         }
     }
     for entry in entries {
@@ -3633,6 +3644,7 @@ mod managed_python_provenance_tests {
             "scipy",
             "numba",
             "llvmlite",
+            "torchaudio",
         ];
         let mut resolution = DirectTorchResolution {
             release: "2.14.0".into(),
@@ -3651,20 +3663,25 @@ mod managed_python_provenance_tests {
             )]
             .into_iter()
             .collect(),
-            omitted_packages: Default::default(),
+            omitted_packages: [(
+                "mistral-common".to_owned(),
+                "No compatible binary wheel for mistral-common".to_owned(),
+            )]
+            .into_iter()
+            .collect(),
             extras: Vec::new(),
             artifacts: names
                 .iter()
                 .map(|name| crate::version_manager::TorchArtifact {
                     name: (*name).into(),
-                    version: if *name == "torch" {
-                        "2.14.0+cpu"
-                    } else {
-                        "1.0.0"
+                    version: match *name {
+                        "torch" => "2.14.0+cpu",
+                        "torchaudio" => "2.11.1+cpu",
+                        _ => "1.0.0",
                     }
                     .into(),
-                    url: if *name == "torch" {
-                        "https://download.pytorch.org/whl/cpu/torch/torch-fixture.whl".into()
+                    url: if matches!(*name, "torch" | "torchaudio") {
+                        format!("https://download.pytorch.org/whl/cpu/{name}-fixture.whl")
                     } else {
                         format!("https://files.pythonhosted.org/packages/{name}-fixture.whl")
                     },
@@ -3705,6 +3722,29 @@ mod managed_python_provenance_tests {
             .to_string()
             .contains("audio dependency"));
         resolution.artifacts = complete;
+
+        // Torchaudio is built for one Torch build and comes from its index.
+        let position = resolution
+            .artifacts
+            .iter()
+            .position(|artifact| artifact.name == "torchaudio")
+            .unwrap();
+        let official = resolution.artifacts[position].clone();
+        resolution.artifacts[position].version = "2.11.1+cu130".into();
+        assert!(check(&resolution)
+            .unwrap_err()
+            .to_string()
+            .contains("torchaudio build differs"));
+        resolution.artifacts[position] = crate::version_manager::TorchArtifact {
+            version: "2.11.1".into(),
+            url: "https://files.pythonhosted.org/packages/torchaudio-fixture.whl".into(),
+            ..official.clone()
+        };
+        assert!(check(&resolution)
+            .unwrap_err()
+            .to_string()
+            .contains("untrusted wheel source"));
+        resolution.artifacts[position] = official;
 
         // A modality is resolved or left out with a reason, never silently.
         let reason = resolution.omitted_modalities.remove("image").unwrap();
@@ -3854,6 +3894,15 @@ mod managed_python_provenance_tests {
             .flat_map(|(name, owner)| [(*name).to_owned(), (*owner).to_owned()])
             .collect();
         assert_eq!(own, components);
+        let channel: Vec<_> = CHANNEL_PACKAGES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(channel, tuple("CHANNEL_PACKAGES"));
+        for (name, owner) in CHANNEL_PACKAGES {
+            assert!(
+                MODALITY_COMPONENTS.contains(&(name, owner))
+                    || modality_packages(owner).any(|package| package == *name),
+                "{name}"
+            );
+        }
         assert!(modality_packages("image").any(|name| name == "transformers"));
         assert!(modality_packages("audio").any(|name| name == "jinja2"));
         assert!(!modality_packages("text").any(|name| name == "diffusers"));

@@ -96,6 +96,13 @@ fn http_fixture_entry() {
                     publish(&root, body);
                 }
                 let body = std::fs::read(root.join("snapshot.json")).unwrap();
+                // An answer that is old when it arrives.
+                if root.join("hold_answer").exists() {
+                    std::fs::write(root.join("answer_held"), b"").unwrap();
+                    while root.join("hold_answer").exists() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
                 let head=format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len());
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(&body);
@@ -361,6 +368,169 @@ async fn an_unconfirmed_reload_survives_a_reconnect_inside_its_window_and_settle
     fixture.owner.stop(&id).await.unwrap();
 }
 
+/// What the router says about the model ends an uncertainty about its load, and
+/// no other.
+#[tokio::test]
+async fn a_load_with_an_unknown_outcome_settles_once_the_router_tells_it() {
+    use crate::models::RouterCatalogState;
+    let fixture = Fixture::new();
+    let (serving, _library, id, receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    let root = fixture.root.path();
+    let uncertain = |s: &crate::models::ServingStatusSnapshot| {
+        s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
+    };
+    let begin = || fixture.owner.begin_router_model_operation(&id, &receipt);
+    let start = start_of_model_a(&id);
+    for (told, loaded) in [("loaded", 1), ("unloaded", 0)] {
+        publish(root, response("unloaded"));
+        wait_snapshot(&serving, |s| s.served_models.is_empty()).await;
+        let load = serving.begin_load(&start).unwrap();
+        publish(root, response("loading"));
+        let mut operation = begin().unwrap();
+        operation.mark_loading("model/a").unwrap();
+        // Whoever started it left.
+        drop((operation, load));
+        // Still on its way, so nothing is settled.
+        wait_snapshot(&serving, uncertain).await;
+        assert!(begin().is_err());
+        publish(root, response(told));
+        let settled = wait_snapshot(&serving, |s| {
+            s.router_profiles[0].observation_state == RouterObservationState::Current
+        })
+        .await;
+        assert_eq!(settled.endpoint.model_count, loaded, "{told}");
+        // Its row says so too, without a person, and keeps the model's name.
+        let row = &settled.served_models[0];
+        assert_eq!(row.model_alias.as_deref(), Some("quick"), "{told}");
+        let code = row.last_error.as_ref().map(|error| error.code);
+        let (state, reason) = match loaded {
+            1 => (ServedModelLoadState::Loaded, None),
+            _ => (
+                ServedModelLoadState::Failed,
+                Some(crate::models::ModelServeErrorCode::ProviderLoadFailed),
+            ),
+        };
+        assert_eq!((row.load_state, code), (state, reason), "{told}");
+        begin().unwrap().finish().unwrap();
+    }
+    // Another doubt than about a load is not for the router to end.
+    let load = serving.begin_load(&start).unwrap();
+    let mut operation = begin().unwrap();
+    operation.mark_loading("model/a").unwrap();
+    operation.mark_mutating().unwrap();
+    publish(root, response("loaded"));
+    drop((operation, load));
+    wait_snapshot(&serving, uncertain).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(begin().is_err());
+    // Nor is the model free to be started elsewhere.
+    assert!(serving.begin_load(&start).is_err());
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+fn start_of_model_a(id: &RuntimeProfileId) -> crate::models::ServeModelRequest {
+    crate::models::ServeModelRequest {
+        model_id: "model/a".into(),
+        config: serde_json::from_value(serde_json::json!({
+            "provider": "llama_cpp", "profile_id": id, "device_mode": "cpu",
+            "keep_loaded": true, "model_alias": "quick",
+        }))
+        .unwrap(),
+    }
+}
+
+/// An answer the router gave before the load says nothing about it, however
+/// late it arrives.
+#[tokio::test]
+async fn an_answer_from_before_a_load_does_not_settle_it() {
+    use crate::models::{ModelServeErrorCode, RouterCatalogState};
+    let fixture = Fixture::new();
+    // The held answer is still awaited when it comes.
+    let liveness = RouterLiveness {
+        lost_after: Duration::from_secs(60),
+        read_budget: Duration::from_secs(30),
+        ..TEST_LIVENESS
+    };
+    let (serving, _library, id, receipt) = start_with(&fixture, None, liveness).await;
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    let root = fixture.root.path();
+    publish(root, response("unloaded"));
+    wait_snapshot(&serving, |s| s.served_models.is_empty()).await;
+    std::fs::write(root.join("hold_answer"), b"").unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while !root.join("answer_held").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the observer should read the model list");
+
+    let load = serving.begin_load(&start_of_model_a(&id)).unwrap();
+    publish(root, response("loading"));
+    let begin = || fixture.owner.begin_router_model_operation(&id, &receipt);
+    let mut operation = begin().unwrap();
+    operation.mark_loading("model/a").unwrap();
+    drop((operation, load));
+    std::fs::remove_file(root.join("hold_answer")).unwrap();
+
+    let doubted = wait_snapshot(&serving, |s| {
+        s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
+    })
+    .await;
+    let error = doubted.served_models[0].last_error.as_ref().unwrap();
+    assert_eq!(error.code, ModelServeErrorCode::Unknown);
+    assert!(begin().is_err());
+
+    publish(root, response("loaded"));
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    begin().unwrap().finish().unwrap();
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+/// A start gives the router back before it has ended itself. When the router
+/// tells the outcome in between, the start must not stay unknown.
+#[tokio::test]
+async fn a_load_that_ends_after_the_router_told_its_outcome_settles_too() {
+    use crate::models::ModelServeErrorCode;
+    let fixture = Fixture::new();
+    let (serving, _library, id, receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    let root = fixture.root.path();
+    let begin = || fixture.owner.begin_router_model_operation(&id, &receipt);
+    for told in ["unloaded", "loaded"] {
+        publish(root, response("unloaded"));
+        wait_snapshot(&serving, |s| {
+            let mut rows = s.served_models.iter();
+            rows.all(|row| row.load_state == ServedModelLoadState::Failed)
+        })
+        .await;
+        let load = serving.begin_load(&start_of_model_a(&id)).unwrap();
+        let mut operation = begin().unwrap();
+        operation.mark_loading("model/a").unwrap();
+        publish(root, response(told));
+        drop(operation);
+        tokio::time::timeout(Duration::from_secs(12), async {
+            while begin().is_err() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the router's word should settle its state");
+        drop(load);
+        wait_snapshot(&serving, |s| {
+            let row = &s.served_models[0];
+            let code = row.last_error.as_ref().map(|error| error.code);
+            match told {
+                "loaded" => row.load_state == ServedModelLoadState::Loaded,
+                _ => code == Some(ModelServeErrorCode::ProviderLoadFailed),
+            }
+        })
+        .await;
+    }
+    fixture.owner.stop(&id).await.unwrap();
+}
+
 #[tokio::test]
 async fn an_unconfirmed_reload_whose_window_passes_during_a_reconnect_is_uncertain() {
     use crate::models::RouterCatalogState;
@@ -432,17 +602,19 @@ async fn wait_snapshot(
     service: &ServingService,
     predicate: impl Fn(&crate::models::ServingStatusSnapshot) -> bool,
 ) -> crate::models::ServingStatusSnapshot {
-    tokio::time::timeout(Duration::from_secs(12), async {
-        loop {
-            let snapshot = service.status().await.snapshot;
-            if predicate(&snapshot) {
-                return snapshot;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    let until = tokio::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        let snapshot = service.status().await.snapshot;
+        if predicate(&snapshot) {
+            return snapshot;
         }
-    })
-    .await
-    .expect("synthetic router observation should settle")
+        // What it stayed at tells which wait of a test this was, and why.
+        assert!(
+            tokio::time::Instant::now() < until,
+            "synthetic router observation should settle: {snapshot:#?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 async fn setup(
     fixture: &Fixture,
@@ -867,7 +1039,7 @@ async fn confirmed_natural_child_exit_retires_observation_authority() {
         s.router_profiles.is_empty() && s.served_models.is_empty()
     })
     .await;
-    assert!(fixture.owner.stop(&id).await.is_err());
+    assert!(fixture.owner.stop(&id).await.unwrap());
     fixture.owner.ensure_inactive(&id).unwrap();
 }
 
@@ -951,4 +1123,122 @@ async fn observer_join_failure_survives_later_process_cleanup_and_repeated_stop(
         fixture.owner.stop(&id).await.unwrap_err().to_string(),
         first
     );
+}
+
+/// The router goes on calling a model loaded while its process ends. What it said
+/// then can arrive after the end of the unload.
+#[tokio::test]
+async fn an_unloaded_model_is_not_brought_back_by_what_its_router_said_before() {
+    let fixture = Fixture::new();
+    let (serving, _library, id, receipt) = start(&fixture).await;
+    let loaded = wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    let alias = loaded.served_models[0].model_alias.clone().unwrap();
+    let root = fixture.root.path();
+    let state = |s: &crate::models::ServingStatusSnapshot| {
+        s.served_models.first().map(|row| row.load_state)
+    };
+    let unload = serving.begin_unload("model/a", &id);
+    // It is looked at again, and still said to be loaded.
+    publish(root, response("loading"));
+    publish(root, response("loaded"));
+    for _ in 0..30 {
+        let snapshot = serving.status().await.snapshot;
+        assert_ne!(state(&snapshot), Some(ServedModelLoadState::Loaded));
+        assert_eq!(snapshot.endpoint.model_count, 0);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // This answer is on its way when the unload ends.
+    std::fs::write(root.join("hold_answer"), b"").unwrap();
+    let mut old = response("loaded");
+    old["data"][0]["status"]["args"][3] = "18001".into();
+    publish(root, old);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !root.join("answer_held").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    publish(root, response("unloaded"));
+    let gone = ("model/a", RuntimeProviderId::LlamaCpp, &id, alias.as_str());
+    serving
+        .record_unloaded_model_for_owned_profile(gone, &fixture.owner, &receipt)
+        .await
+        .unwrap();
+    drop(unload);
+    std::fs::remove_file(root.join("hold_answer")).unwrap();
+    for _ in 0..50 {
+        let snapshot = serving.status().await.snapshot;
+        assert_eq!(state(&snapshot), None);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Loaded again on purpose, it is there again.
+    publish(root, response("loaded"));
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    // One that stays is loaded as before.
+    let unload = serving.begin_unload("model/a", &id);
+    let shown = serving.status().await.snapshot;
+    assert_eq!(state(&shown), Some(ServedModelLoadState::Unloading));
+    drop(unload);
+    let shown = serving.status().await.snapshot;
+    assert_eq!(state(&shown), Some(ServedModelLoadState::Loaded));
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+/// A model that crashed while it was loaded is shown as failed until it is started
+/// again.
+#[tokio::test]
+async fn a_failure_the_router_reports_does_not_reserve_its_model() {
+    let fixture = Fixture::new();
+    let (serving, _library, id, _receipt) = start(&fixture).await;
+    let mut failed = response("unloaded");
+    failed["data"][0]["status"]["failed"] = true.into();
+    publish(fixture.root.path(), failed);
+    let snapshot = wait_snapshot(&serving, |s| {
+        s.served_models
+            .first()
+            .is_some_and(|row| row.load_state == ServedModelLoadState::Failed)
+    })
+    .await;
+    let reason = snapshot.served_models[0].last_error.as_ref().unwrap();
+    assert_eq!(reason.message, "Router child reported failure");
+    let request = |model: &str, alias: &str| crate::models::ServeModelRequest {
+        model_id: model.into(),
+        config: serde_json::from_value(serde_json::json!({
+            "provider": "llama_cpp", "profile_id": id, "device_mode": "cpu",
+            "keep_loaded": true, "model_alias": alias,
+        }))
+        .unwrap(),
+    };
+    // It fails again, by the name it was started with now. That is free for
+    // another model too.
+    let load = serving.begin_load(&request("model/a", "chat")).unwrap();
+    load.finish_failure(reason.clone());
+    drop(load);
+    let name = |s: &crate::models::ServingStatusSnapshot| {
+        let mut rows = s.served_models.iter();
+        let row = rows.find(|row| row.model_id == "model/a");
+        row.and_then(|row| row.model_alias.clone())
+    };
+    wait_snapshot(&serving, |s| name(s).as_deref() == Some("chat")).await;
+    let other = serving.begin_load(&request("model/b", "chat")).unwrap();
+    // The router loads the first one by itself, which cannot have it back.
+    publish(fixture.root.path(), response("loaded"));
+    let shown = wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
+    assert_eq!(name(&shown).as_deref(), Some("model/a"));
+    let mut failed = response("unloaded");
+    failed["data"][0]["status"]["failed"] = true.into();
+    publish(fixture.root.path(), failed);
+    wait_snapshot(&serving, |s| s.endpoint.model_count == 0).await;
+    drop(other);
+    let load = serving.begin_load(&request("model/a", "quick")).unwrap();
+    let snapshot = serving.status().await.snapshot;
+    let rows = snapshot.served_models.iter();
+    let rows: Vec<_> = rows.filter(|row| row.model_id == "model/a").collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_ne!(rows[0].load_state, ServedModelLoadState::Failed);
+    // One that still runs does.
+    assert!(serving.begin_load(&request("model/a", "other")).is_err());
+    drop(load);
+    fixture.owner.stop(&id).await.unwrap();
 }

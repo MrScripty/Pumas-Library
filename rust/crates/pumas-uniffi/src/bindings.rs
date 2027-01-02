@@ -181,6 +181,7 @@ impl From<pumas_library::PumasError> for FfiError {
                 message: format!("Invalid version tag: {}", tag),
             },
             PumasError::InvalidParams { message } => FfiError::Validation { message },
+            PumasError::VolumeRefused { reason, .. } => FfiError::Validation { message: reason },
             PumasError::SharedInstanceLost { pid, port } => FfiError::Other(format!(
                 "Shared instance lost (PID {} on port {})",
                 pid, port
@@ -514,6 +515,7 @@ mod tests {
             serving_task: None,
             observed_at: None,
             cached: false,
+            seen_with: None,
         };
 
         let ffi_model = FfiHuggingFaceModel::from(model);
@@ -546,6 +548,7 @@ mod tests {
             serving_task: None,
             observed_at: None,
             cached: false,
+            seen_with: None,
         };
 
         let ffi_model = FfiHuggingFaceModel::from(model);

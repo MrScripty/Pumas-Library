@@ -68,7 +68,7 @@ describe('useAvailableVersionState', () => {
   it('maps available versions and schedules follow-up refreshes', async () => {
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: true,
     }));
 
@@ -76,7 +76,7 @@ describe('useAvailableVersionState', () => {
       await result.current.fetchAvailableVersions(true);
     });
 
-    expect(getAvailableVersionsMock).toHaveBeenCalledWith(true, 'ollama');
+    expect(getAvailableVersionsMock).toHaveBeenCalledWith(true, 'llama-cpp');
     expect(result.current.availableVersions).toEqual([
       expect.objectContaining({
         tagName: 'v1.2.3',
@@ -89,7 +89,7 @@ describe('useAvailableVersionState', () => {
       vi.advanceTimersByTime(1500);
     });
 
-    expect(getAvailableVersionsMock).toHaveBeenNthCalledWith(2, false, 'ollama');
+    expect(getAvailableVersionsMock).toHaveBeenNthCalledWith(2, false, 'llama-cpp');
   });
 
   it('tracks rate-limit state when version fetching is throttled', async () => {
@@ -102,7 +102,7 @@ describe('useAvailableVersionState', () => {
 
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: true,
     }));
 
@@ -125,7 +125,7 @@ describe('useAvailableVersionState', () => {
           name: '',
           publishedAt: '2026-04-13T00:00:00Z',
           prerelease: false,
-          htmlUrl: 'https://github.com/ollama/ollama/releases/tag/v0.8.0',
+          htmlUrl: 'https://github.com/ggml-org/llama.cpp/releases/tag/v0.8.0',
           totalSize: 1024,
           archiveSize: 512,
           dependenciesSize: 512,
@@ -138,7 +138,7 @@ describe('useAvailableVersionState', () => {
 
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: true,
     }));
 
@@ -151,7 +151,7 @@ describe('useAvailableVersionState', () => {
         tagName: ' v0.8.0 λ ',
         name: '',
         publishedAt: '2026-04-13T00:00:00Z',
-        htmlUrl: 'https://github.com/ollama/ollama/releases/tag/v0.8.0',
+        htmlUrl: 'https://github.com/ggml-org/llama.cpp/releases/tag/v0.8.0',
         totalSize: 1024,
         body: undefined,
         installing: false,
@@ -162,7 +162,7 @@ describe('useAvailableVersionState', () => {
   it('does not poll background cache state when available-version tracking is disabled', async () => {
     renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: false,
     }));
 
@@ -178,7 +178,7 @@ describe('useAvailableVersionState', () => {
     const fresh = { ...stale, is_valid: true, age_seconds: 1 };
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: true,
     }));
     getGithubCacheStatusMock.mockReset();
@@ -198,7 +198,7 @@ describe('useAvailableVersionState', () => {
       vi.advanceTimersByTime(2000);
     });
     expect(getAvailableVersionsMock).toHaveBeenCalledTimes(2);
-    expect(getAvailableVersionsMock).toHaveBeenLastCalledWith(false, 'ollama');
+    expect(getAvailableVersionsMock).toHaveBeenLastCalledWith(false, 'llama-cpp');
     await act(async () => {
       vi.advanceTimersByTime(4000);
     });
@@ -206,12 +206,12 @@ describe('useAvailableVersionState', () => {
   });
 
   it('keeps tracking a refresh that starts after an earlier one failed, and shows its success', async () => {
-    const failed = { has_cache: true, is_valid: false, is_fetching: false, age_seconds: 7200, last_fetched: '2026-11-30T12:00:00Z', releases_count: 1, refresh_error: 'Network error: GitHub stopped sending the ollama/ollama release list (page 1) for 30 seconds' };
+    const failed = { has_cache: true, is_valid: false, is_fetching: false, age_seconds: 7200, last_fetched: '2026-11-30T12:00:00Z', releases_count: 1, refresh_error: 'Network error: GitHub stopped sending the ggml-org/llama.cpp release list (page 1) for 30 seconds' };
     const refreshing = { ...failed, is_fetching: true, refresh_error: null };
     const fresh = { ...failed, is_valid: true, age_seconds: 1, refresh_error: null };
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: true,
     }));
     getGithubCacheStatusMock.mockReset();
@@ -253,7 +253,7 @@ describe('useAvailableVersionState', () => {
   it('shows the rate limit of a refresh GitHub refused, with the cached versions', async () => {
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: false,
     }));
     getAvailableVersionsMock.mockResolvedValueOnce({
@@ -275,10 +275,10 @@ describe('useAvailableVersionState', () => {
 
   it('reloads a stale listing with the reason once its background refresh fails, and only once', async () => {
     const stale = { has_cache: true, is_valid: false, is_fetching: false, age_seconds: 7200, last_fetched: '2026-11-30T12:00:00Z', releases_count: 1, refresh_error: null };
-    const failed = { ...stale, refresh_error: 'Network error: GitHub stopped sending the ollama/ollama release list (page 1) for 30 seconds' };
+    const failed = { ...stale, refresh_error: 'Network error: GitHub stopped sending the ggml-org/llama.cpp release list (page 1) for 30 seconds' };
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: true,
     }));
     getGithubCacheStatusMock.mockReset();
@@ -310,7 +310,7 @@ describe('useAvailableVersionState', () => {
   it('keeps the reason no versions could be listed until a listing succeeds', async () => {
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: false,
     }));
     const listing = await getAvailableVersionsMock() as Record<string, unknown>;
@@ -329,7 +329,7 @@ describe('useAvailableVersionState', () => {
   it('does not reload a listing served from a valid cache', async () => {
     const { result } = renderHook(() => useAvailableVersionState({
       isEnabled: true,
-      resolvedAppId: 'ollama',
+      resolvedAppId: 'llama-cpp',
       trackAvailableVersions: true,
     }));
     await act(async () => {

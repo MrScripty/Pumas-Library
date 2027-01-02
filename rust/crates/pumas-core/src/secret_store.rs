@@ -76,6 +76,18 @@ pub enum SecretKind {
     /// [`connector_token_account`]. It reaches the connector on a pipe and is
     /// never written to a file, a log, an event or the desktop contract.
     ConnectorToken,
+    /// The owner's API key for one remote provider (ADR 0018 section 3); the
+    /// account is the provider's plugin id. It is sent only to that
+    /// provider's origin.
+    ProviderCredential,
+    /// An endpoint key the owner made (ADR 0018 section 6), presented by a
+    /// client on `/v1`; the account is the key's id. Its value is otherwise
+    /// only in the answer that makes or rotates it.
+    EndpointKey,
+    /// The private key of the certificate that network access to the model
+    /// endpoint uses (ADR 0020), as base64 PKCS#8; the account is the
+    /// certificate's id.
+    NetworkCertificateKey,
 }
 
 impl SecretKind {
@@ -88,6 +100,9 @@ impl SecretKind {
             Self::HuggingFaceToken => "pumas-library.huggingface-token",
             Self::GitHubToken => "pumas-library.github-token",
             Self::ConnectorToken => "pumas-library.connector-token",
+            Self::ProviderCredential => "pumas-library.provider-credential",
+            Self::EndpointKey => "pumas-library.endpoint-key",
+            Self::NetworkCertificateKey => "pumas-library.network-certificate-key",
         }
     }
 
@@ -103,6 +118,15 @@ impl SecretKind {
             Self::GitHubToken => "set the PUMAS_GITHUB_TOKEN environment variable instead",
             Self::ConnectorToken => {
                 "a connector's credential is kept only in the keychain, so enrol once a keychain is available"
+            }
+            Self::ProviderCredential => {
+                "set the provider's API key environment variable instead, if it has one"
+            }
+            Self::EndpointKey => {
+                "an endpoint key is kept only in the keychain, so make or use one once a keychain is available"
+            }
+            Self::NetworkCertificateKey => {
+                "the private key of the network certificate is kept only in the keychain, so turn on encrypted network access once a keychain is available"
             }
         }
     }
@@ -530,6 +554,7 @@ mod memory {
         fail_next: Mutex<Option<MemoryOperation>>,
         corrupt_stores: AtomicBool,
         before_next_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        before_next_load: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl MemorySecrets {
@@ -564,6 +589,12 @@ mod memory {
         /// another process acting while a keychain prompt is open would).
         pub fn before_next_store(&self, hook: impl FnOnce() + Send + 'static) {
             *self.before_next_store.lock().unwrap() = Some(Box::new(hook));
+        }
+
+        /// Run `hook` when the next entry is read, before it is, as one that
+        /// waits on an unlock prompt would.
+        pub fn before_next_load(&self, hook: impl FnOnce() + Send + 'static) {
+            *self.before_next_load.lock().unwrap() = Some(Box::new(hook));
         }
 
         /// Make every store save something other than what it was given.
@@ -620,6 +651,10 @@ mod memory {
         }
 
         fn load(&self, service: &str, account: &str) -> Result<Option<Secret>, Failure> {
+            let hook = self.before_next_load.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
             self.check(MemoryOperation::Load)?;
             Ok(self
                 .entries
@@ -743,6 +778,38 @@ mod tests {
             .is_none());
         store.delete(SecretKind::ConnectorToken, &account).unwrap();
         assert!(memory.services().is_empty());
+    }
+
+    #[test]
+    fn a_provider_credential_has_its_own_service_and_no_plain_text_fallback() {
+        assert_eq!(
+            SecretKind::ProviderCredential.service(),
+            "pumas-library.provider-credential"
+        );
+        let (store, memory) = SecretStore::in_memory();
+        store
+            .store(
+                SecretKind::ProviderCredential,
+                "openrouter",
+                &"fixture-key".into(),
+            )
+            .unwrap();
+        assert_eq!(
+            memory
+                .get(SecretKind::ProviderCredential, "openrouter")
+                .as_deref(),
+            Some("fixture-key")
+        );
+        memory.set_available(false);
+        let refusal = store
+            .store(
+                SecretKind::ProviderCredential,
+                "openrouter",
+                &"other-key".into(),
+            )
+            .unwrap_err();
+        assert!(refusal.reason().contains("environment variable"));
+        assert!(!refusal.reason().contains("other-key"));
     }
 
     #[test]

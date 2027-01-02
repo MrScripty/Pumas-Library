@@ -26,6 +26,9 @@ reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+# Errors
+thiserror = { workspace = true }
+
 # Logging
 tracing = { workspace = true }
 
@@ -38,7 +41,6 @@ fs2 = { workspace = true }
 zip = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
-xz2 = "=0.1.7"
 zstd = { workspace = true }
 
 # Time handling
@@ -54,13 +56,10 @@ regex = { workspace = true }
 async-trait = { workspace = true }
 futures = { workspace = true }
 
-# Hashing (for Ollama blob uploads)
+# Hashing (for downloaded archives and wheels)
 sha2 = { workspace = true }
 url = { workspace = true }
-getrandom = "=0.3.4"
-
-# Byte buffers (for streaming uploads)
-bytes = { workspace = true }
+rand = { workspace = true }
 
 # Platform-specific: Unix
 [target.'cfg(unix)'.dependencies]

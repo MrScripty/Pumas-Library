@@ -93,14 +93,20 @@ is refused with `output_unavailable` while it is unset).
   "prompt": "A watercolor kingfisher beside a quiet stream",
   "width": 1024,
   "height": 1024,
-  "seed": 12345
+  "seed": 12345,
+  "image": {"encoding": "png", "data_base64": "..."},
+  "mask": {"encoding": "png", "data_base64": "..."},
+  "strength": 0.8
 }
 ```
 
 `model_id`, a nonblank `prompt`, `width`, and `height` are required;
 `width` and `height` are positive integers with no defaults. `seed` is an
 optional integer from 0 through 4,294,967,295; when omitted, the provider
-selects a random 32-bit seed and reports it. Unknown fields are rejected.
+selects a random 32-bit seed and reports it. `image`, `mask` and `strength`
+are optional and described under [Image edits](#image-edits); a request without
+them runs the same pipeline call as before they existed. Unknown fields are
+rejected.
 The provider performs no public-shape adaptation: no `n`,
 `response_format`, or `size` handling exists here.
 
@@ -121,8 +127,8 @@ The model is any Diffusers package loaded with `model_type`
 `diffusers-image`: the adapter is generic and reads the package's own
 declarations (its pipeline and component classes in `model_index.json`, and
 each component's `quantization_config`), as the video adapter does. A
-package whose pipeline needs an input image generates through the
-text-to-image pipeline diffusers maps it to. A package of single-file
+package whose pipeline needs an input image generates from text through the
+text-to-image pipeline diffusers maps it to, when there is one. A package of single-file
 transformers loads over the base pipeline passed as `pipeline_path`, from
 what each file's safetensors header declares (`quantization_config.method`,
 `model_class`, `config._class_name`). The backend decides which precision the
@@ -141,11 +147,76 @@ that declares a per-pixel memory estimate refuses a request beyond the
 budget derived from free GPU memory with `out_of_memory`; the generic
 adapter declares neither.
 
-The PNG must match the requested dimensions and is limited to 8 MiB.
+The PNG must match the requested dimensions. Its size is bounded by what a
+picture of those dimensions can need: four bytes a pixel, 1/64 of that for the
+container, and 64 KiB for metadata. The sidecar and the gateway derive the same
+bound, so neither refuses a picture of the requested size for its bytes. A typed
+operation's answer has a bound of its own, the `max_response_bytes` that the
+model's descriptor states.
 `steps`, `guidance`, and `memory_policy` are adapter-reported values the
 gateway relays into public metadata unchanged. These six canonical fields are
 required. Unknown additive private result fields are accepted within the
-12 MiB whole-response bound, but the gateway never projects them publicly.
+whole-response bound (the PNG bound as base64, and 64 KiB), but the gateway
+never projects them publicly.
+
+### Image edits
+
+`image` is the picture to change (`png` or `jpeg`), `mask` an image of the same
+size that says where it may change (white changes, black is kept), and
+`strength` how far (0 to 1; omitted, the pipeline's own default applies).
+`mask` and `strength` need an `image`.
+
+At load the sidecar works out which pipeline runs each kind of request. It uses
+no model list, only the pipelines' own call parameters and the counterparts
+that Diffusers' `AutoPipelineForText2Image`, `AutoPipelineForImage2Image` and
+`AutoPipelineForInpainting` mappings give the declared class:
+
+| Request | Pipeline |
+| --- | --- |
+| Text | The declared one. If it needs an image (its call takes `strength`, gives `image` no default, or is its own image-to-image counterpart without being its own text-to-image one), its text-to-image counterpart |
+| Image | Its image-to-image counterpart, else the declared one when its call takes `image` |
+| Image and mask | Its inpainting counterpart, or the declared one when its call takes `mask_image` |
+
+- A package that declares an inpainting pipeline serves masked edits only: its
+  weights may be made for inpainting.
+- A pipeline whose call takes `layers` is refused at load: it returns several
+  pictures, not one.
+- A pipeline with a `controlnet`, or a `control_image` parameter, gets no edits:
+  its image steers the layout and is not one to change.
+- A counterpart is built from the loaded components and holds the same objects,
+  so it copies no weights. If its constructor changes the scheduler's
+  configuration, it gets a scheduler of its own and the loaded one is restored,
+  so text generation is unaffected. One that would hold other objects, needs further
+  parameters or cannot use model CPU offload is left out, with a warning in the
+  runtime log. The pipeline about to run installs its offload hooks when another
+  one ran last.
+
+A ready image slot reports the outcome as an additive `image_generation`
+object. The gateway builds the public descriptor from it, and treats a slot
+without it (an older sidecar) as text only:
+
+```json
+"image_generation": {
+  "accepts_text": true,
+  "image": {"accepts_strength": true, "default_strength": 0.6},
+  "mask": {"accepts_strength": true, "default_strength": 1.0}
+}
+```
+
+`image` and `mask` are absent for edits the package does not serve.
+
+The sidecar fits an edit's images itself, because Diffusers' pipelines differ:
+some stretch the source and some ignore the requested size. Source and mask are
+cropped alike around the centre to the output's shape and scaled to it; the
+source is resampled smoothly, and the mask takes the pixel nearest to each
+output pixel's middle, cut at 50% brightness (128 of 255). That is the same
+reading the gateway checks before admission. Diffusers' own mask processors cut
+at the same level, so nothing is lost by cutting earlier. When the pipeline
+generates at a rounded-up size, the edges of both are repeated into the margin
+that is cropped off the result. A pipeline that takes the image as a reference
+(neither `strength` nor `mask_image` in its call) gets it whole. An edit's
+output has at most as many pixels as Pillow decodes
+(`Image.MAX_IMAGE_PIXELS`).
 
 ## Speech slots
 
@@ -157,6 +228,19 @@ mapping (recognition) or its text-to-waveform mapping (synthesis); otherwise,
 or when the runtime lacks a package the architecture needs, the load is
 refused (`model_rejected`) with the reason. The slot's `model_type` reports
 the task it was loaded for.
+
+Every install brings librosa, torchaudio and mistral-common for those
+architectures. torchaudio comes from the same official index as Torch and is
+never newer than it. Where one of the last two has no wheel, or cannot be
+installed with the rest, only that package is left out and the installation
+records why; the probe reports them as `torchaudio_backend` and
+`mistral_backend`. The refusal for a missing package repeats that reason,
+and advises a reinstall only for a package Pumas asks for that the installation
+does not record as left out.
+
+mistral-common changes no text model: the text loaders have Transformers read
+the tokenizer itself, although it would hand a package with a `tekken.json` to
+mistral-common once that is installed.
 
 How a recognition model takes a recording is read from its processor's own
 signature, never from a list of models. A processor with Transformers'
@@ -204,8 +288,9 @@ when the model's decoder declares fewer positions (less 32 for its prompt).
 CTC models decode in one pass and report `stop`. Refusals use the codes
 below; `invalid_request` carries a reason naming the field, or the language
 when the model refuses the recording with it. `package_unavailable` (503) means
-the processor did not take the recording, so no inference ran; `model_failure`
-(502) means the model failed on it afterwards. Both messages name the class and
+the processor did not take the recording, so no inference ran, or that the
+runtime lacks a package; `model_failure` (502) means the model failed on it
+afterwards. Both messages name the class and
 the kind of error, and the library's own text stays in the runtime log.
 
 ## Private speech endpoint
@@ -216,10 +301,14 @@ the kind of error, and the library's own text stays in the runtime log.
 resolves the caller's voice name to it, and the sidecar passes it to a model
 whose forward pass takes `speaker_id` (a model without one refuses it with
 `invalid_request`). A `voice` name is refused: voices reach Torch only as
-declared speaker ids. The result is the audio primitive as float PCM at the
-model's own rate: `{"encoding": "pcm_f32le", "sample_rate_hz", "channels",
-"sample_count", "data_base64"}`, samples clipped to [-1, 1], at most 24 MiB
-of samples so the typed response fits its 32 MiB bound.
+declared speaker ids. A model that fails on the text is answered as for a
+transcription: `invalid_request` when it refuses the value sent with a
+`speaker_id`, `package_unavailable` (503) when a package is missing, else
+`model_failure` (502), without the library's own text. The
+result is the audio primitive as float PCM at the model's own rate:
+`{"encoding": "pcm_f32le", "sample_rate_hz", "channels", "sample_count",
+"data_base64"}`, samples clipped to [-1, 1], at most 24 MiB of samples so the
+typed response fits its 32 MiB bound.
 
 ## Private video generation endpoint
 
@@ -425,12 +514,17 @@ never forwarded:
 | `out_of_memory` | Insufficient GPU memory, at admission (budget from free memory) or during generation |
 | `cancelled` | Gateway disconnect; work stopped at a checkpoint |
 | `backend_failure` | Adapter or pipeline failure |
-| `invalid_backend_response` | Adapter returned an unusable image or video frames |
+| `invalid_backend_response` | Adapter returned an unusable image or video frames. For an image, `made_width` and `made_height` tell the size it made instead, or `png_bytes` and `max_png_bytes` that it holds too many bytes |
 | `invalid_request` | A request field breaks a rule the provider or model declares; the message names it |
+| `unsupported_option` | The pipeline that would run takes no such option; `option` names it (`guidance`, `strength`) |
+| `unsupported_input` | The loaded pipelines do not serve such a request; `input` names what they do not take (`text` alone, `image` or `mask`) |
+| `unusable_image` | The source or its mask cannot be decoded, or their sizes differ |
+| `mask_too_small` | The mask's white falls between the pixels the pipeline reads when it shrinks the mask to its latents (every `vae_scale_factor`-th), so nothing would change |
+| `strength_too_low` | The strength, stated or the pipeline's default, leaves none of the inference steps to run; `steps` is their number |
 | `output_unavailable` | Video staging root not configured (`PUMAS_TORCH_OUTPUT_ROOT`) |
 | `encoder_unavailable` | The host `ffmpeg` or both video encoders are missing |
 | `package_unavailable` | The runtime lacks a package the model needs during the call, or a speech model's processor does not take the recording; the message says which |
-| `model_failure` | A speech model failed on a recording it was given; the message is safe to pass on (public 502 `provider_failure`) |
+| `model_failure` | A speech model failed on a recording or a text it was given; the message is safe to pass on (public 502 `provider_failure`) |
 
 ## Lifetime and cancellation ownership
 
@@ -455,7 +549,10 @@ never forwarded:
   video additions (`video_generation` capability, `diffusers-video` load type,
   the slot `generation` facts, `POST /api/videos/generate`,
   `encoder_unavailable`, `output_unavailable` and `PUMAS_TORCH_OUTPUT_ROOT`),
-  and the transcription codes `package_unavailable` and `model_failure`.
+  and the image edits (`image`, `mask` and `strength`, the slot
+  `image_generation` facts, and the codes `unsupported_input`,
+  `unusable_image`, `mask_too_small` and `strength_too_low`), and the
+  transcription code `model_failure`.
   An older client decodes an unknown code as `backend_failure`.
 - Requests are closed and reject unknown fields. Results require the canonical
   fields but permit bounded additive fields; changing required semantics still
@@ -492,6 +589,11 @@ and does not imply a record (ADR 0014, section 12).
   disconnect custody: `torch-server/tests/test_video_api.py`; package
   declarations, generation facts, request rules and host encoding:
   `torch-server/tests/test_video_generation.py`
+- Image edits: which pipeline runs what, sharing and offload
+  `torch-server/tests/test_image_generation.py`; decoding and fitting
+  `torch-server/tests/test_image_input.py`; descriptor, refusals and the
+  request the gateway sends
+  `rust/crates/pumas-rpc/src/handlers/model_operations/torch_image_tests.rs`
 - Gateway adaptation and error mapping:
   `rust/crates/pumas-rpc/src/handlers/openai_gateway.rs`,
   `openai_gateway_images.rs`, and `openai_gateway_tests.rs`

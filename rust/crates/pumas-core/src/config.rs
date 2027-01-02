@@ -215,7 +215,6 @@ impl RegistryConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum AppId {
     #[default]
-    Ollama,
     LlamaCpp,
     Torch,
     OnnxRuntime,
@@ -239,8 +238,7 @@ pub enum AppId {
 
 impl AppId {
     /// Every app.
-    pub const ALL: [AppId; 10] = [
-        AppId::Ollama,
+    pub const ALL: [AppId; 9] = [
         AppId::LlamaCpp,
         AppId::Torch,
         AppId::OnnxRuntime,
@@ -255,7 +253,6 @@ impl AppId {
     /// Return the lowercase string identifier for this runtime.
     pub fn as_str(&self) -> &'static str {
         match self {
-            AppId::Ollama => "ollama",
             AppId::LlamaCpp => "llama-cpp",
             AppId::Torch => "torch",
             AppId::OnnxRuntime => "onnx-runtime",
@@ -300,7 +297,6 @@ impl AppId {
     /// Return the GitHub `owner/repo` path for this app's upstream repository.
     pub fn github_repo(&self) -> &'static str {
         match self {
-            AppId::Ollama => "ollama/ollama",
             AppId::LlamaCpp => "ggml-org/llama.cpp",
             AppId::Torch => "pytorch/pytorch",
             AppId::OnnxRuntime => "microsoft/onnxruntime",
@@ -316,7 +312,6 @@ impl AppId {
     /// Return the directory name used to store installed versions of this app.
     pub fn versions_dir_name(&self) -> &'static str {
         match self {
-            AppId::Ollama => "ollama-versions",
             AppId::LlamaCpp => "llama-cpp-versions",
             AppId::Torch => "torch-versions",
             AppId::OnnxRuntime => "onnx-runtime-versions",
@@ -332,7 +327,6 @@ impl AppId {
     /// Default network port for this app's local server, or 0 if none.
     pub fn default_port(&self) -> u16 {
         match self {
-            AppId::Ollama => 11434,
             AppId::LlamaCpp => 18080,
             AppId::Torch => 8400,
             // Managed profiles allocate their ports; no fixed server port.
@@ -349,7 +343,6 @@ impl AppId {
     /// Default base URL for this app's local server API, or empty if none.
     pub fn default_base_url(&self) -> &'static str {
         match self {
-            AppId::Ollama => "http://127.0.0.1:11434",
             AppId::LlamaCpp => "http://127.0.0.1:18080",
             AppId::Torch => "http://127.0.0.1:8400",
             AppId::OnnxRuntime
@@ -366,7 +359,6 @@ impl AppId {
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.to_lowercase().as_str() {
-            "ollama" => Some(AppId::Ollama),
             "llama-cpp" | "llamacpp" | "llama.cpp" => Some(AppId::LlamaCpp),
             "torch" => Some(AppId::Torch),
             "onnx-runtime" | "onnxruntime" | "onnx_runtime" => Some(AppId::OnnxRuntime),
@@ -396,16 +388,15 @@ mod tests {
         // A new app stops this match from compiling: give it the next
         // position, and list it in `ALL` there.
         let position = |app: AppId| match app {
-            AppId::Ollama => 0,
-            AppId::LlamaCpp => 1,
-            AppId::Torch => 2,
-            AppId::OnnxRuntime => 3,
-            AppId::Basalt => 4,
-            AppId::TrellisCpp => 5,
-            AppId::Strata => 6,
-            AppId::SdCpp => 7,
-            AppId::Vllm => 8,
-            AppId::Sglang => 9,
+            AppId::LlamaCpp => 0,
+            AppId::Torch => 1,
+            AppId::OnnxRuntime => 2,
+            AppId::Basalt => 3,
+            AppId::TrellisCpp => 4,
+            AppId::Strata => 5,
+            AppId::SdCpp => 6,
+            AppId::Vllm => 7,
+            AppId::Sglang => 8,
         };
         for (index, app) in AppId::ALL.into_iter().enumerate() {
             assert_eq!(position(app), index, "{app:?}");
@@ -415,7 +406,6 @@ mod tests {
     #[test]
     fn test_app_id_roundtrip() {
         for app_id in [
-            AppId::Ollama,
             AppId::LlamaCpp,
             AppId::Torch,
             AppId::OnnxRuntime,
@@ -434,7 +424,6 @@ mod tests {
         assert!(AppId::OnnxRuntime.has_version_manager());
         assert!(AppId::OnnxRuntime.uses_native_archive_installer());
         assert!(AppId::LlamaCpp.uses_native_archive_installer());
-        assert!(!AppId::Ollama.uses_native_archive_installer());
         assert!(!AppId::Torch.uses_native_archive_installer());
         assert_eq!(AppId::OnnxRuntime.github_repo(), "microsoft/onnxruntime");
         assert_eq!(

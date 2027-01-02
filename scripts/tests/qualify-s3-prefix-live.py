@@ -70,6 +70,7 @@ class Rpc:
                 if name.startswith("AWS_"):
                     env.pop(name)
         env.pop("PUMAS_GITHUB_TOKEN", None)
+        env["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
         if os.name == "posix" and os.uname().sysname == "Linux":
             # The product binary reads saved tokens from the OS keychain (ADR
             # 0016); an unreachable session bus keeps it from the user's.

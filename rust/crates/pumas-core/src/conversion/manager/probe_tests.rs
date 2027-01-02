@@ -73,9 +73,10 @@ fn base_fixture(root: &Path, source: &str) -> PathBuf {
     python
 }
 
-async fn await_file(path: &Path) {
+async fn await_pid(path: &Path) {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while !path.exists() {
+        // The shell makes the file a moment before it writes the number.
+        while std::fs::read_to_string(path).map_or(true, |pid| pid.trim().is_empty()) {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     })
@@ -90,7 +91,7 @@ async fn base_reads_share_dropped_waiter_work_then_observe_fresh_imports() {
     let manager = manager(root.path()).await;
     let mut first = Box::pin(manager.is_environment_ready_async());
     assert!(futures::poll!(first.as_mut()).is_pending());
-    await_file(&python.with_file_name("python.pid")).await;
+    await_pid(&python.with_file_name("python.pid")).await;
     let mut second = Box::pin(manager.is_environment_ready_async());
     assert!(futures::poll!(second.as_mut()).is_pending());
     drop(first);
@@ -140,7 +141,7 @@ fn base_probe_and_setup_imports_drain_with_one_blocking_thread() {
                 }
             });
             assert!(futures::poll!(request.as_mut()).is_pending());
-            await_file(&python.with_file_name("python.pid")).await;
+            await_pid(&python.with_file_name("python.pid")).await;
             drop(request);
             let mut shutdown = Box::pin(manager.shutdown_setup());
             let _ = futures::poll!(shutdown.as_mut());
@@ -249,16 +250,9 @@ async fn manager_shutdown_closes_all_probe_and_setup_owners_before_drain() {
     for read in &mut reads {
         assert!(futures::poll!(read.as_mut()).is_pending());
     }
-    tokio::time::timeout(std::time::Duration::from_secs(3), async {
-        while pythons
-            .iter()
-            .any(|python| !python.with_file_name("python.pid").exists())
-        {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("all probes start while runtime stays responsive");
+    for python in &pythons {
+        await_pid(&python.with_file_name("python.pid")).await;
+    }
     let mut status_read = Box::pin(manager.backend_status_async());
     assert!(futures::poll!(status_read.as_mut()).is_pending());
     drop(status_read);

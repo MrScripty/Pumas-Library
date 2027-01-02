@@ -108,6 +108,19 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
         )}
       </div>
 
+      {location?.changesRefused && (
+        <p className="text-[hsl(var(--accent-warning))]">
+          {location.deletionRefused
+            ? "Its details can't be changed, and it can't be deleted, "
+            : "Its details can't be changed "}
+          {/* Why a drive is away is said above. */}
+          {location.changesRefused.code === 'volume_offline'
+            ? `until ${location.volumeLabel} is back.`
+            : `now: ${location.changesRefused.reason}`}
+          {location.changesRefused.code === 'records_diverged' && '. Choose under Library maintenance → Library volumes.'}
+        </p>
+      )}
+
       {running && (
         <div className="flex flex-wrap items-center gap-2">
           <div
@@ -141,7 +154,7 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
         </div>
       )}
 
-      {!running && canOfferMoves && (
+      {!running && canOfferMoves && report.opened_alone == null && (
         <div className="flex flex-wrap items-center gap-2">
           {moveTargets.map((volume) => (
             <button

@@ -7,7 +7,7 @@ import type {
   RemoteSearchSource,
 } from '../types/apps';
 
-const SOURCES: readonly CachedDiscoverySource[] = ['anonymous-hf-detail-cache', 'authenticated-hf-detail-cache', 'hf-search-cache'];
+const SOURCES: readonly CachedDiscoverySource[] = ['anonymous-hf-detail-cache', 'authenticated-hf-detail-cache', 'hf-search-cache', 'hf-file-tree-cache'];
 const VISIBILITIES: readonly CachedDiscoveryVisibility[] = ['public-ungated', 'gated', 'private', 'unknown'];
 const SEEN_WITH: readonly CachedDiscoverySeenWith[] = ['anonymous', 'token'];
 

@@ -26,6 +26,7 @@ use pumas_library::models::{
     ServingStatusResponse, ServingStatusUpdateFeed, StatusTelemetrySnapshot,
     StatusTelemetryUpdateNotification,
 };
+use pumas_library::usage::{BudgetInput, UsageReportQuery};
 use schemars::{generate::SchemaSettings, JsonSchema};
 
 // System status, runtime profiles, serving, model operations, generated
@@ -234,6 +235,8 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
         next_retry_delay_seconds: None,
         error: None,
         notices: Vec::new(),
+        volume_id: Some("11111111-1111-4111-8111-111111111111".into()),
+        waiting_for_volume: Some("Second drive is not connected".into()),
     };
     let download_push =
         project_download_notification(&pumas_library::models::ModelDownloadUpdateNotification {
@@ -725,7 +728,7 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
             stopped: vec![],
             skipped: vec![pumas_library::process::RuntimeStopSkip {
                 pid: Some(4242),
-                pid_file: "/fixture/ollama.pid".into(),
+                pid_file: "/fixture/torch-2.pid".into(),
                 reason: "skipped: not owned by Pumas".into(),
             }],
         },
@@ -1034,6 +1037,11 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         DismissRuntimeInstallFailureOutcome,
         ModelRunOptionsOutcome,
         ModelRunOptionsParams,
+        ModelPartsOutcome,
+        ModelPartsParams,
+        SetModelComponentsParams,
+        ModelComponentsOutcome,
+        ClearedModelComponentsOutcome,
         TorchPythonChoice,
         TorchVerifiedRuntime,
         TorchVerifiedPackage,
@@ -1089,6 +1097,8 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         SearchHfModelsParams,
         SetHfCacheSettingsParams,
         HfCacheSettingsOutcome,
+        SetCardMediaSettingsParams,
+        CardMediaSettingsOutcome,
         DownloadModelFromHfParams,
         StartModelConversionParams,
         ConversionIdParams,
@@ -1112,8 +1122,18 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         // Library volumes (ADR 0013).
         RegisterLibraryVolumeParams,
         LibraryVolumeIdParams,
+        CheckLibraryVolumeParams,
+        CheckLibraryVolumeOutcome,
         MoveModelToVolumeParams,
         CancelModelMoveParams,
+        ForgetLibraryVolumeParams,
+        ForgetLibraryVolumeOutcome,
+        ChooseLibraryVolumeRecordsParams,
+        ChooseLibraryVolumeRecordsOutcome,
+        OpenFoundLibraryVolumeParams,
+        DismissFoundLibraryVolumeParams,
+        OpenFoundLibraryVolumeOutcome,
+        DismissFoundLibraryVolumeOutcome,
         LibraryVolumesOutcome,
         RegisterLibraryVolumeOutcome,
         UnregisterLibraryVolumeOutcome,
@@ -1161,12 +1181,47 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         CheckLauncherUpdatesParams,
         UpdateCheckResult,
         PluginsOutcome,
+        UsageReportQuery,
+        UsageReportOutcome,
+        SetUsageSettingsParams,
+        UsageSettingsOutcome,
+        ClearUsageOutcome,
+        BudgetInput,
+        RemoveBudgetParams,
+        BudgetsOutcome,
+        AccessPolicyOutcome,
+        SetAccessGrantParams,
+        RemoveAccessGrantParams,
+        AccessGrantOutcome,
+        CheckAccessParams,
+        CheckAccessOutcome,
+        SetAccessSettingsParams,
+        AccessSettingsOutcome,
+        CreateEndpointKeyParams,
+        EndpointKeyParams,
+        EndpointKeyOutcome,
+        // Network access to the model endpoint (ADR 0020).
+        NetworkEndpointOutcome,
+        SetNetworkEndpointParams,
+        UseNetworkCertificateParams,
+        // The request scheduler (ADR 0021).
+        RequestSchedulerOutcome,
+        SetRequestSchedulerParams,
+        SetKeyMayBeInteractiveParams,
+        SetKeyMayLoadParams,
+        CancelWaitingRequestParams,
+        ForgetModelRunParams,
+        SetModelPinnedParams,
+        EndModelLeaseParams,
         ConnectorsOutcome,
         ConnectorStatusParams,
         ConnectorStatusOutcome,
         ConnectorIdParams,
         InstallConnectorParams,
+        ConnectorCloudModelsOutcome,
         ConnectorVersionsParams,
+        ReadConnectorEnrollmentCodeParams,
+        ConnectorEnrollmentCodeOutcome,
         ConnectorVersionsOutcome,
         ConnectorCommandOutcome,
         StartConnectorEnrollmentParams,
@@ -1174,6 +1229,12 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         SetConnectorSharingParams,
         SetConnectorPolicyParams,
         ConnectorStatus,
+        // Cloud providers (ADR 0018).
+        RemoteProvidersOutcome,
+        SetRemoteProviderParams,
+        RemoteProviderIdParams,
+        RemoteProviderOutcome,
+        RemoteCatalogOutcome,
         OpenPathParams,
         OperationStatusOutcome,
         RuntimeAppParams,
@@ -1199,12 +1260,10 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         GeneratedArtifactsReply,
         DeleteGeneratedArtifactParams,
         DeleteGeneratedArtifactReply,
-        OllamaConnectionParams,
-        OllamaModelsOutcome,
-        OllamaRunningModelsOutcome,
-        OllamaCreateModelParams,
-        OllamaCreateModelOutcome,
-        OllamaModelNameParams,
+        LocalOllamaRemovalOutcome,
+        AcceptLocalOllamaProposalParams,
+        RemoveLocalOllamaVersionsParams,
+        LocalOllamaVersionsRemovedOutcome,
         GetAvailableVersionsParams,
         RuntimeVersionParams,
         CalculateReleaseSizeParams,
@@ -1224,15 +1283,14 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
     use pumas_library::models::{
         DownloadOption, FileGroup, HuggingFaceModel, ModelRuntimeRoute, ModelServeError,
         ModelServeErrorCode, RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeLifecycleState,
-        RuntimeProfileConfig, RuntimeProfileId, RuntimeProfileStatus, RuntimeProfilesSnapshot,
-        RuntimeProviderId, ServedModelLoadState, ServedModelStatus, ServingEndpointMode,
-        ServingEndpointStatus, ServingStatusSnapshot,
+        RuntimeProfileId, RuntimeProfileStatus, RuntimeProfilesSnapshot, RuntimeProviderId,
+        ServedModelLoadState, ServedModelStatus, ServingEndpointMode, ServingEndpointStatus,
+        ServingStatusSnapshot,
     };
-    let profile = RuntimeProfileConfig::default_ollama();
     let endpoint =
-        RuntimeEndpointUrl::parse("http://127.0.0.1:11434").map_err(anyhow::Error::msg)?;
-    let mut llama = RuntimeProfileConfig::default_ollama();
-    llama.profile_id = RuntimeProfileId::parse("llama-default").map_err(anyhow::Error::msg)?;
+        RuntimeEndpointUrl::parse("http://127.0.0.1:18080").map_err(anyhow::Error::msg)?;
+    let profile = runtime_family::profile_fixture("llama-cpp-default")?;
+    let mut llama = runtime_family::profile_fixture("llama-tuned")?;
     llama.device.device_id = Some("cuda:0".into());
     llama.device.gpu_layers = Some(-1);
     llama.device.tensor_split = Some(vec![0.5, 0.5]);
@@ -1244,17 +1302,18 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
         snapshot: RuntimeProfilesSnapshot {
             default_profile_id: Some(profile.profile_id.clone()),
             routes: vec![ModelRuntimeRoute {
-                provider: RuntimeProviderId::Ollama,
+                provider: RuntimeProviderId::LlamaCpp,
                 model_id: "llm/example/model".into(),
                 profile_id: Some(profile.profile_id.clone()),
                 auto_load: true,
+                model_alias: Some("example".into()),
             }],
             statuses: vec![RuntimeProfileStatus {
                 profile_id: profile.profile_id.clone(),
                 state: RuntimeLifecycleState::Running,
                 endpoint_url: Some(endpoint.clone()),
                 pid: Some(4242),
-                log_path: Some("/fixture/logs/ollama.log".into()),
+                log_path: Some("/fixture/logs/llama-cpp.log".into()),
                 last_error: Some("fixture error".into()),
                 runtime_version: None,
             }],
@@ -1265,7 +1324,7 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
     let error = ModelServeError::non_critical(ModelServeErrorCode::InsufficientMemory, "fixture")
         .for_model("llm/example/model")
         .for_profile(profile.profile_id.clone())
-        .for_provider(RuntimeProviderId::Ollama);
+        .for_provider(RuntimeProviderId::LlamaCpp);
     let serving = ServingStatusResponse {
         success: true,
         error: None,
@@ -1279,7 +1338,7 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
             served_models: vec![ServedModelStatus {
                 model_id: "llm/example/model".into(),
                 model_alias: Some("example".into()),
-                provider: RuntimeProviderId::Ollama,
+                provider: RuntimeProviderId::LlamaCpp,
                 profile_id: profile.profile_id,
                 load_state: ServedModelLoadState::Loaded,
                 device_mode: RuntimeDeviceMode::Gpu,
@@ -1300,7 +1359,7 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
         },
         request_capacity: vec![pumas_library::models::ServedRequestCapacity {
             model_id: "llm/example/model".into(),
-            profile_id: RuntimeProfileId::parse("ollama-default").expect("fixture profile id"),
+            profile_id: RuntimeProfileId::parse("llama-cpp-default").expect("fixture profile id"),
             model_alias: Some("example".into()),
             slots: Some(4),
             busy: Some(1),
@@ -1313,7 +1372,6 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
         "text-generation",
         &["gguf".to_string()],
         &pumas_library::providers::ProviderRegistry::from_behaviors([
-            pumas_library::providers::ProviderBehavior::ollama(),
             pumas_library::providers::ProviderBehavior::llama_cpp(),
             pumas_library::providers::ProviderBehavior::trellis_cpp(),
         ]),
@@ -1359,11 +1417,25 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
         serving_task: Some(search_engines.0),
         observed_at: Some("2026-11-05T00:00:00Z".into()),
         cached: true,
+        seen_with: Some(pumas_library::model_library::HfSeenWith::Token),
     };
     Ok(serde_json::json!({
         "runtime_profiles_snapshot": serde_json::to_value(runtime_profiles)?,
         "serving_status": serde_json::to_value(serving)?,
-        "hf_model_search": serde_json::to_value(HfModelSearchOutcome::found(vec![model]))?,
+        "hf_model_search": serde_json::to_value(HfModelSearchOutcome::answered(
+            pumas_library::model_library::HfSearchAnswer {
+                models: vec![model],
+                answered_from: pumas_library::model_library::HfAnswerSource::CachedSearch,
+                observed_at: Some("2026-11-05T00:00:00Z".into()),
+                notice: Some(pumas_library::model_library::HfSearchNotice {
+                    code: pumas_library::model_library::HfSearchNoticeCode::RateLimited,
+                    message: "Hugging Face is limiting requests for now.".into(),
+                    retry_after_secs: Some(60),
+                }),
+                superseded: false,
+            },
+            true,
+        ))?,
         "hf_model_search_failed": serde_json::to_value(HfModelSearchOutcome::failed(
             &PumasError::Config { message: "private diagnostic".into() },
         ))?,
@@ -1438,8 +1510,8 @@ fn update_stream_fixtures() -> anyhow::Result<Value> {
                 error: None,
                 version: "0.8.0".into(),
                 message: "Ready".into(),
-                ollama_running: true,
-                torch_running: false,
+                ollama_running: false,
+                torch_running: true,
                 last_launch_error: None,
                 last_launch_log: None,
                 app_resources: Some(AppResources {
@@ -2231,6 +2303,9 @@ fn refine_named(name: &str, schema: &mut Value) {
             | "RuntimeInstallsOutcome"
             | "DismissRuntimeInstallFailureOutcome"
             | "ModelRunOptionsOutcome"
+            | "ModelPartsOutcome"
+            | "ModelComponentsOutcome"
+            | "ClearedModelComponentsOutcome"
             | "VersionRepairOutcome"
             | "RepairVersionStarted" => Some(true),
             "InstallVersionFailed"

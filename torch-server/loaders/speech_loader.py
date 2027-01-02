@@ -17,6 +17,7 @@ lease (``ModelManager.audio_lease``) until the worker returns.
 import inspect
 import json
 import logging
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,7 @@ from threading import Event
 from typing import Any
 
 from audio_contract import LANGUAGES, MAX_AUDIO_SAMPLES, MAX_TEXT_BYTES, SAMPLE_RATE
+from probe_runtime import COMPONENT_CAPABILITIES, MODALITY_IMPORTS
 from validation import ModelLoadRefusal
 
 logger = logging.getLogger(__name__)
@@ -59,7 +61,8 @@ class SpeechCancelled(RuntimeError):
 
 
 class SpeechCallRefused(RuntimeError):
-    """The processor did not take a recording, so no inference ran.
+    """The processor did not take a recording, or a package is missing, so the
+    call produced nothing.
 
     The message is written here and names classes and types only. The
     library's own text, which can carry local paths, goes to the log.
@@ -67,8 +70,8 @@ class SpeechCallRefused(RuntimeError):
 
 
 class SpeechModelFailed(RuntimeError):
-    """The model failed on a recording it was given; the message, written here
-    as for ``SpeechCallRefused``, says where."""
+    """The model failed on a recording or a text it was given; the message,
+    written here as for ``SpeechCallRefused``, says where."""
 
 
 @dataclass(frozen=True)
@@ -206,6 +209,54 @@ def _named_library(message: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _installation() -> dict:
+    """What Pumas recorded when it installed this runtime; empty when unknown."""
+    try:
+        record = json.loads((Path(sys.prefix).parent / "runtime.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def _missing_package(name: str | None) -> str:
+    """Why this runtime lacks package or module ``name``, and what helps."""
+    if name is None:
+        return (
+            "This speech model needs a package that this Torch runtime does not include; "
+            "details are in the Torch runtime log"
+        )
+
+    def spelled(value: str) -> str:
+        value = value.lower().replace("-", "_")
+        # The distribution protobuf is the module google.protobuf.
+        return value.removeprefix("google.").partition(".")[0]
+
+    module = spelled(name)
+    needs = f"This speech model needs {name}, which this Torch runtime does not include"
+    installation = _installation()
+    omitted = installation.get("omitted_modalities") or {}
+    left_out = installation.get("omitted_packages") or {}
+    owners = [
+        modality
+        for modality, modules in MODALITY_IMPORTS.items()
+        if module in map(spelled, modules)
+    ]
+    # One modality that was installed is enough for the package to be expected.
+    reasons = [omitted.get(modality) for modality in owners]
+    if not all(reasons):
+        reasons = []
+    for package, (_, _, owner) in COMPONENT_CAPABILITIES.items():
+        if module == spelled(package):
+            owners.append(owner)
+            reasons += [left_out.get(package), omitted.get(owner)]
+    if not owners:
+        return f"{needs}, and reinstalling it may not bring that package"
+    reason = next(filter(None, reasons), None)
+    if reason:
+        return f"{needs}: {reason}. Another Torch version, build or Python may have it"
+    return f"{needs}; reinstall the runtime to add it"
+
+
 def _parameters(callable_) -> dict[str, inspect.Parameter]:
     """The parameters ``callable_`` declares; none when it declares nothing readable."""
     try:
@@ -335,6 +386,27 @@ def _generate_language(model, call: TranscriptionCall, language: str) -> str | N
     return None
 
 
+def _missing_recording_settings(root: Path) -> str | None:
+    """Which file with the recording settings a readable package lacks, if any.
+
+    Transformers reads them from ``preprocessor_config.json``, or from a section
+    of ``processor_config.json`` that not every package's file has.
+    """
+    # A package that is gone altogether (a drive went away) is not incomplete.
+    if not (root / "config.json").is_file() or (root / "preprocessor_config.json").is_file():
+        return None
+    combined = root / "processor_config.json"
+    if not combined.is_file():
+        return "neither preprocessor_config.json nor processor_config.json"
+    try:
+        settings = json.loads(combined.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(settings, dict) or {"feature_extractor", "audio_processor"} & set(settings):
+        return None
+    return "no preprocessor_config.json, and no recording settings in its processor_config.json"
+
+
 def load_speech_model(model_path: Path, device: Any, task: str) -> SpeechModel:
     """Load a package for ``task`` from local files, without repository code."""
     _supported_device(device)
@@ -345,15 +417,19 @@ def load_speech_model(model_path: Path, device: Any, task: str) -> SpeechModel:
     except ImportError as error:
         # A package the architecture needs (librosa for some feature
         # extractors, for example) is missing from this runtime.
-        missing = error.name or _named_library(str(error)) or "a required package"
-        raise SpeechRuntimeUnsupported(
-            f"This speech model needs {missing}, which this Torch runtime does not include; "
-            "reinstall the runtime so it carries the audio packages"
-        ) from error
+        missing = error.name or _named_library(str(error))
+        logger.warning("A speech model needs a package this runtime lacks", exc_info=error)
+        raise SpeechRuntimeUnsupported(_missing_package(missing)) from error
     except OSError as error:
+        missing = _missing_recording_settings(root) if kind != "waveform" else None
+        if missing is not None:
+            raise ModelLoadRefusal(
+                f"This package has {missing}, so nothing says how to prepare a recording for "
+                "the model; get a complete copy of the model"
+            ) from error
         raise ModelLoadRefusal(
-            "The installed Transformers could not read this package's processor or weights "
-            "(for example a missing preprocessor_config.json); inspect the runtime log"
+            "The installed Transformers could not read this package's processor or weights; "
+            "inspect the runtime log"
         ) from error
 
 
@@ -412,24 +488,42 @@ def _finish_device_work(torch, device, failure) -> None:
         logger.warning("CUDA synchronize failed after an earlier failure", exc_info=True)
 
 
-def _safe_failure(kind: type, owner, error: Exception, language: str | None = None) -> Exception:
+def _safe_failure(
+    kind: type,
+    owner,
+    error: Exception,
+    *,
+    language: str | None = None,
+    speaker_id: int | None = None,
+    given: str = "recording",
+) -> Exception:
     """The caller-safe ``kind`` of failure for ``error``, which ``owner`` raised.
 
-    ``language`` is the one this call passed. It is the only value of the call
-    the caller chose, so a ``ValueError`` is answered as a request refusal.
+    ``language`` or ``speaker_id`` is the one this call passed. It is the only
+    value of the call the caller chose besides what was ``given``, so a
+    ``ValueError`` is answered as a request refusal. A package this runtime
+    lacks is ``SpeechCallRefused`` whoever asked for it.
     """
     name = type(owner).__name__
-    logger.warning("%s failed on a transcription", name, exc_info=error)
+    logger.warning("%s failed on a speech request", name, exc_info=error)
     if isinstance(error, ImportError):
         missing = error.name or _named_library(str(error)) or "a package"
-        return kind(f"{name} needs {missing}, which this Torch runtime does not include")
+        return SpeechCallRefused(
+            f"{name} needs {missing}, which this Torch runtime does not include "
+            "(details are in the Torch runtime log)"
+        )
     if language is not None and isinstance(error, ValueError):
         return ValueError(
             f"{name} did not take this recording with language {language!r}; the model or its "
             "generation_config.json may not support it (details are in the Torch runtime log)"
         )
+    if speaker_id is not None and isinstance(error, ValueError):
+        return ValueError(
+            f"{name} did not take this {given} with speaker_id {speaker_id}; the model may not "
+            "have that speaker (details are in the Torch runtime log)"
+        )
     return kind(
-        f"{name} could not process the recording ({type(error).__name__}); "
+        f"{name} could not process the {given} ({type(error).__name__}); "
         "details are in the Torch runtime log"
     )
 
@@ -518,7 +612,7 @@ def transcribe(
             inputs = call.prepare(audio, language)
         except _CALL_ERRORS as error:
             raise _safe_failure(
-                SpeechCallRefused, processor, error, language if call.language else None
+                SpeechCallRefused, processor, error, language=language if call.language else None
             ) from error
         _check_cancel(cancel)
         inputs = inputs.to(model.device, dtype=model.dtype)
@@ -547,7 +641,7 @@ def transcribe(
                     )
         except _CALL_ERRORS as error:
             raise _safe_failure(
-                SpeechModelFailed, model, error, generate_options.get("language")
+                SpeechModelFailed, model, error, language=generate_options.get("language")
             ) from error
         _check_cancel(cancel)
     except BaseException as error:
@@ -587,7 +681,10 @@ def synthesize(loaded: SpeechModel, text: str, speaker_id: int | None, cancel: E
 
     The result is ``{"encoding": "pcm_f32le", "sample_rate_hz", "channels",
     "sample_count", "data_base64"}`` at the model's own sample rate, with
-    samples clipped to [-1, 1].
+    samples clipped to [-1, 1]. A model that fails on the text raises
+    ``SpeechModelFailed``, ``ValueError`` when the speaker may be the cause, or
+    ``SpeechCallRefused`` when a package is missing, without the library's own
+    text.
     """
     _check_cancel(cancel)
     if loaded.task != SPEECH_SYNTHESIS:
@@ -619,8 +716,13 @@ def synthesize(loaded: SpeechModel, text: str, speaker_id: int | None, cancel: E
             options["generate_kwargs"] = {
                 "stopping_criteria": StoppingCriteriaList([CancelCriterion()])
             }
-        with torch.inference_mode():
-            output = synthesizer(text, **options)
+        try:
+            with torch.inference_mode():
+                output = synthesizer(text, **options)
+        except _CALL_ERRORS as error:
+            raise _safe_failure(
+                SpeechModelFailed, synthesizer.model, error, speaker_id=speaker_id, given="text"
+            ) from error
         _check_cancel(cancel)
     except BaseException as error:
         failure = error

@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { OpenedVolumeBanner } from './OpenedVolumeBanner';
 import { StatusNoticesBanner } from './StatusNoticesBanner';
 import { ModelImportDialog } from './ModelImportDialog';
 import { ModelImportDropZone } from './ModelImportDropZone';
@@ -43,7 +44,7 @@ export default function LibraryOnlyApp() {
     launcherUpdateState,
     openLauncherUpdate,
   } = useLauncherUpdates();
-  const { excludedModels, starredModels, toggleLink, toggleStar } = useModelPreferences({ selectedAppId: null });
+  const { excludedModels, linkError, starredModels, toggleLink, toggleStar } = useModelPreferences({ selectedAppId: null });
   const { closeWindow, minimizeWindow, openModelsRoot, chooseLibraryRoot } = useAppWindowActions();
   const { handleImportComplete, handleImportDialogClose, handlePathsDropped, importPaths, showImportDialog } =
     useAppImportDialog({ onImportComplete: fetchModels });
@@ -98,10 +99,12 @@ export default function LibraryOnlyApp() {
         onClose={closeWindow}
       />
       <div className="notices">
+        <OpenedVolumeBanner />
         <StatusNoticesBanner notices={status?.notices ?? []} />
       </div>
       <Rail view={view} engines={[]} showEngines={false} ramTotalBytes={null} vramTotalBytes={null} onNavigate={setView} />
       <main className="main">
+        {linkError && <p role="alert" className="note">{linkError}</p>}
         <ModelManager
           mode={view.kind === 'discover' || view.kind === 'maintenance' ? view.kind : 'library'}
           searchQuery={query}

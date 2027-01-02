@@ -227,6 +227,9 @@ class DiffusionLeaseTests(unittest.IsolatedAsyncioTestCase):
         started, release, cancelled = threading.Event(), threading.Event(), threading.Event()
 
         class Adapter:
+            def variant(self, _edit):
+                return self
+
             def generate(self, _prompt, _width, _height, _seed, cancel):
                 started.set()
                 release.wait(5)

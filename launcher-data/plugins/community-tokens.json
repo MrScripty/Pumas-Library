@@ -31,6 +31,15 @@
         "installer": "release_binary",
         "repo": "economyofwisdom/communitytokens.org",
         "checksums": "SHA256SUMS"
+      },
+      {
+        "id": "upstream-download",
+        "kind": "direct_download",
+        "installer": "release_binary",
+        "baseUrl": "https://communitytokens.org/dl/",
+        "checksums": "SHA256SUMS",
+        "versionHeader": "X-CT-Agent-Version",
+        "notices": ["LICENSE", "THIRD_PARTY_NOTICES"]
       }
     ],
     "buildTools": [
@@ -47,9 +56,37 @@
       "linux": "ct-agent",
       "macos": "ct-agent",
       "windows": "ct-agent.exe"
-    }
+    },
+    "versionArgs": ["version"]
   },
   "variants": [
+    {
+      "id": "linux-x86_64-download",
+      "os": "linux",
+      "arch": "x86_64",
+      "source": "upstream-download",
+      "asset": "ct-agent-linux-amd64",
+      "qualification": "qualified",
+      "evidence": "community-tokens-linux-x86_64-download"
+    },
+    {
+      "id": "macos-aarch64-download",
+      "os": "macos",
+      "arch": "aarch64",
+      "source": "upstream-download",
+      "asset": "ct-agent-darwin-arm64",
+      "qualification": "untested",
+      "reason": "The ready-made ct-agent has not been run with Pumas on macOS yet. Pumas's installer and process handling are tested there with a stand-in program"
+    },
+    {
+      "id": "windows-x86_64-download",
+      "os": "windows",
+      "arch": "x86_64",
+      "source": "upstream-download",
+      "asset": "ct-agent-windows-amd64.exe",
+      "qualification": "untested",
+      "reason": "The ready-made ct-agent has not been run with Pumas on Windows yet. Pumas is tested there with a ct-agent built from the same source"
+    },
     {
       "id": "linux-x86_64-release",
       "os": "linux",
@@ -114,12 +151,44 @@
       "displayName": "Community Tokens",
       "homepage": "https://communitytokens.org",
       "enrollUrl": "https://communitytokens.org/#share-your-computer",
-      "enrollCodeLabel": "Enrolment code",
+      "enrollCodeLabel": "Command or enrolment code",
       "enrollSteps": [
-        "Ask the Community Tokens operators for an invite code.",
-        "Enter it and a box name on the enrolment page.",
-        "Copy the code at the end of its command into the field below. Don't run the command.",
+        "Get an invite code from the Community Tokens operators, or from someone who shares a computer there. It goes on their page, not here.",
+        "On that page press Begin, enter the invite code and a box name, and press Get the command.",
+        "Copy the whole command into the field below within 10 minutes. Don't run it.",
         "Type the confirmation code Pumas shows on that page."
+      ],
+      "otherCodes": [
+        {
+          "prefix": "cti_",
+          "reason": "This is an invite code. Enter it on the Community Tokens page instead, then paste the command that page shows here."
+        }
+      ],
+      "enrollHints": [
+        {
+          "message": "unknown enrollment code",
+          "hint": "A code works only on the gateway that made it, and for a short time. If yours is from another gateway, enter its address under Server. Otherwise get a new code."
+        }
+      ],
+      "enrollCommands": [
+        {
+          "before": ["sh", "-s", "--"],
+          "serverVariable": "CT_SERVER"
+        },
+        {
+          "before": ["ct-agent", "enroll"],
+          "serverFlag": "--server"
+        }
+      ],
+      "links": [
+        {
+          "label": "Live network",
+          "path": "/dashboard"
+        },
+        {
+          "label": "This computer",
+          "path": "/hero?box={box}"
+        }
       ],
       "defaultServer": "https://communitytokens.org",
       "serverOverride": true,
@@ -293,6 +362,15 @@
           "reason": "/reason",
           "terminalReasons": [
             "already_serving"
+          ]
+        },
+        "update_notice": {
+          "to": "notice",
+          "code": "/code",
+          "message": "/message",
+          "updateCodes": [
+            "update_available",
+            "unsupported_version"
           ]
         },
         "error": {

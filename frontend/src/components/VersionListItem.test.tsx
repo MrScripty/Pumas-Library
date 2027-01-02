@@ -35,7 +35,7 @@ const downloadProgress: InstallationProgress = {
   stage: 'download',
   stage_progress: 50,
   overall_progress: 8,
-  current_item: 'ollama-linux-amd64.tar.zst',
+  current_item: 'llama-b1-bin-ubuntu-x64.tar.gz',
   downloaded_bytes: 512,
   total_size: 1024,
   dependency_count: null,

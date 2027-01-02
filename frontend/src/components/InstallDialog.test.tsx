@@ -4,31 +4,31 @@ import { InstallDialog } from './InstallDialog';
 import { APIError } from '../errors';
 import type { InstallationProgress, VersionRelease } from '../hooks/useVersions';
 
-const ollamaPatchReleases: VersionRelease[] = [
+const patchReleases: VersionRelease[] = [
   {
     tagName: 'v0.22.1',
-    name: 'Ollama 0.22.1',
+    name: 'Runtime 0.22.1',
     publishedAt: '2026-04-12T00:00:00Z',
     prerelease: false,
     offer: 'offered',
   },
   {
     tagName: 'v0.22.0',
-    name: 'Ollama 0.22.0',
+    name: 'Runtime 0.22.0',
     publishedAt: '2026-04-11T00:00:00Z',
     prerelease: false,
     offer: 'superseded',
   },
   {
     tagName: 'v0.20.7',
-    name: 'Ollama 0.20.7',
+    name: 'Runtime 0.20.7',
     publishedAt: '2026-04-10T00:00:00Z',
     prerelease: false,
     offer: 'offered',
   },
   {
     tagName: 'v0.20.6',
-    name: 'Ollama 0.20.6',
+    name: 'Runtime 0.20.6',
     publishedAt: '2026-04-09T00:00:00Z',
     prerelease: false,
     offer: 'superseded',
@@ -138,19 +138,19 @@ describe('InstallDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it('lists only the releases the backend offers, such as the latest patch of each Ollama minor', () => {
+  it('lists only the releases the backend offers, such as the latest patch of each Runtime minor', () => {
     render(
       <InstallDialog
         isOpen={true}
         onClose={vi.fn()}
-        availableVersions={ollamaPatchReleases}
+        availableVersions={patchReleases}
         installedVersions={[]}
         isLoading={false}
         onInstallVersion={vi.fn().mockResolvedValue(true)}
         onCancelInstallation={vi.fn().mockResolvedValue(true)}
         onRefreshAll={vi.fn().mockResolvedValue(undefined)}
         onRemoveVersion={vi.fn().mockResolvedValue(true)}
-        appDisplayName="Ollama"
+        appDisplayName="Runtime"
       />
     );
 
@@ -199,7 +199,7 @@ describe('InstallDialog', () => {
       <InstallDialog
         isOpen={true}
         onClose={vi.fn()}
-        availableVersions={ollamaPatchReleases}
+        availableVersions={patchReleases}
         installedVersions={[]}
         isLoading={false}
         onInstallVersion={vi.fn().mockResolvedValue(true)}
@@ -218,7 +218,7 @@ describe('InstallDialog', () => {
         <InstallDialog
           isOpen={true}
           onClose={vi.fn()}
-          availableVersions={ollamaPatchReleases}
+          availableVersions={patchReleases}
           installedVersions={[]}
           isLoading={false}
           onInstallVersion={vi.fn().mockResolvedValue(true)}
@@ -238,7 +238,7 @@ describe('InstallDialog', () => {
         <InstallDialog
           isOpen={true}
           onClose={vi.fn()}
-          availableVersions={ollamaPatchReleases}
+          availableVersions={patchReleases}
           installedVersions={['v0.22.1']}
           isLoading={false}
           onInstallVersion={vi.fn().mockResolvedValue(true)}
@@ -280,7 +280,7 @@ describe('InstallDialog', () => {
       <InstallDialog
         isOpen={true}
         onClose={vi.fn()}
-        availableVersions={ollamaPatchReleases}
+        availableVersions={patchReleases}
         installedVersions={[]}
         isLoading={false}
         onInstallVersion={vi.fn().mockResolvedValue(true)}
@@ -308,7 +308,7 @@ describe('InstallDialog', () => {
       <InstallDialog
         isOpen={true}
         onClose={vi.fn()}
-        availableVersions={ollamaPatchReleases}
+        availableVersions={patchReleases}
         installedVersions={[]}
         isLoading={false}
         onInstallVersion={vi.fn().mockResolvedValue(true)}
@@ -329,14 +329,14 @@ describe('InstallDialog', () => {
   });
 
   it('shows a refused start beside its version and keeps the running install', async () => {
-    const reason = 'Version installation failed: ollama v0.22.1 is stopping after a cancel request. '
+    const reason = 'Version installation failed: runtime v0.22.1 is stopping after a cancel request. '
       + 'Try again when it has stopped.';
     const onInstallVersion = vi.fn().mockRejectedValue(new APIError(reason, 'install_version'));
     render(
       <InstallDialog
         isOpen={true}
         onClose={vi.fn()}
-        availableVersions={ollamaPatchReleases}
+        availableVersions={patchReleases}
         installedVersions={[]}
         isLoading={false}
         onInstallVersion={onInstallVersion}

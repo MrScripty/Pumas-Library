@@ -1,5 +1,5 @@
 //! Disposable local HTTPS controls for the real RPC/worker/acquisition owners.
-use super::tests::{gguf, params, rpc, terminal};
+use super::tests::{gguf, params, reopen, rpc, terminal};
 use super::*;
 use crate::server::{start_server, LoopbackHost};
 use serde_json::{json, Value};
@@ -141,16 +141,21 @@ impl Drop for RetrySource {
         self.thread.take().unwrap().join().unwrap();
     }
 }
+/// Also one that was open a moment ago.
+async fn open_library(root: &Path) -> pumas_library::PumasApi {
+    reopen::after_fork_release(|| {
+        pumas_library::PumasApi::builder(root)
+            .auto_create_dirs(true)
+            .with_hf_client(false)
+            .with_process_manager(false)
+            .build()
+    })
+    .await
+    .unwrap()
+}
 async fn open_server(root: &Path) -> crate::server::ServerHandle {
-    let api = pumas_library::PumasApi::builder(root)
-        .auto_create_dirs(true)
-        .with_hf_client(false)
-        .with_process_manager(false)
-        .build()
-        .await
-        .unwrap();
     start_server(
-        api,
+        open_library(root).await,
         LoopbackHost::parse("127.0.0.1").unwrap(),
         0,
         crate::http_transport::HttpShutdownPolicy::default(),
@@ -932,15 +937,8 @@ async fn browser_retry_real_rpc_host() {
     server.shutdown().await.unwrap();
     let record_path = root.join("launcher-data/downloads.json");
     let before = std::fs::read(&record_path).unwrap();
-    let api = pumas_library::PumasApi::builder(&root)
-        .auto_create_dirs(true)
-        .with_hf_client(false)
-        .with_process_manager(false)
-        .build()
-        .await
-        .unwrap();
     server = start_server(
-        api,
+        open_library(&root).await,
         LoopbackHost::parse("127.0.0.1").unwrap(),
         port,
         crate::http_transport::HttpShutdownPolicy::default(),

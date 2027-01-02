@@ -44,6 +44,8 @@ import {
   sortAndFilterRemoteResults,
 } from './ModelManagerUtils';
 import { startRemoteModelDownload } from './ModelManagerRemoteDownload';
+import { DownloadVolumeSelect } from './DownloadVolumeSelect';
+import { PRIMARY_VOLUME_ID } from '../hooks/useLibraryVolumes';
 import { modelsAPI } from '../api/models';
 import { categoryIcon } from './calm/kinds';
 import { formatGb } from './calm/format';
@@ -143,6 +145,7 @@ export function ModelManager({
 }: ModelWorkspaceProps) {
   const [showS3Import, setShowS3Import] = useState(false);
   const [isGitHubTokenOpen, setIsGitHubTokenOpen] = useState(false);
+  const [downloadVolumeId, setDownloadVolumeId] = useState(PRIMARY_VOLUME_ID);
   const [remoteSearchSource, setRemoteSearchSource] = useState<RemoteSearchSource>('huggingface');
   const [remoteQuery, setRemoteQuery] = useState('');
   const [selectedKind, setSelectedKind] = useState('all');
@@ -203,6 +206,7 @@ export function ModelManager({
     results: remoteResults,
     kinds: remoteKinds,
     error: remoteError,
+    notice: remoteNotice,
     isLoading: isRemoteLoading,
     hydratingRepoIds,
     hydratedRepoIds,
@@ -327,7 +331,10 @@ export function ModelManager({
       setDownloadErrors((previous) => ({ ...previous, [model.repoId]: 'Switch to Hugging Face search for current download details.' }));
       return;
     }
-    await startRemoteModelDownload({ filenames, model, quant, openHfAuth, setDownloadErrors, startDownload });
+    await startRemoteModelDownload({
+      filenames, model, quant, openHfAuth, setDownloadErrors, startDownload,
+      volumeId: downloadVolumeId === PRIMARY_VOLUME_ID ? null : downloadVolumeId,
+    });
   };
 
   const searchDeveloper = (developer: string) => {
@@ -477,6 +484,8 @@ export function ModelManager({
       isShown={mode === 'maintenance'}
       activeVersion={activeVersion}
       onModelsImported={onModelsImported}
+      runsModels={Boolean(onServeModel)}
+      onOpenRuntimeInstall={onOpenRuntimeInstall}
       onBack={() => {
         returnFocusToMaintenanceRef.current = true;
         onShowLibrary();
@@ -492,6 +501,7 @@ export function ModelManager({
           <div className="sub">Search Hugging Face. Downloads go to your library and can resume later.</div>
         </div>
         <div className="end">
+          <DownloadVolumeSelect volumeId={downloadVolumeId} onChange={setDownloadVolumeId} />
           <button type="button" className="btn quiet" onClick={openHfAuth}>
             <KeyRound className="i sm" aria-hidden="true" />
             Hugging Face sign-in
@@ -576,6 +586,7 @@ export function ModelManager({
         models={filteredRemoteResults}
         isLoading={isRemoteLoading}
         error={remoteError}
+        notice={remoteNotice}
         searchQuery={remoteQuery}
         downloadStatusByRepo={downloadStatusByRepo}
         downloadErrors={downloadErrors}

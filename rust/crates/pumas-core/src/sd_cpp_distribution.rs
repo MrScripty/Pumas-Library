@@ -28,19 +28,30 @@
 //!   in `model_library::components::RUNTIME_SLOTS`; which file fills which
 //!   slot is the model's declaration, not a rule here.
 
+mod recipe_server;
+pub use recipe_server::RecipeServer;
+
 use std::path::{Path, PathBuf};
 
-use crate::model_library::components::{ModelComponents, SlotSpec};
+use crate::model_library::components::{ModelComponents, PartKind, SlotSpec};
 use crate::models::{GitHubAsset, GitHubRelease};
 
 /// The `runtime` value of a stable-diffusion.cpp component declaration.
 pub const COMPONENTS_RUNTIME: &str = "sd-cpp";
 
-const fn slot(id: &'static str, option: &'static str) -> SlotSpec {
+const fn slot(
+    id: &'static str,
+    option: &'static str,
+    accepts: &'static [PartKind],
+    what: &'static str,
+) -> SlotSpec {
     SlotSpec {
         id,
         required: false,
         option: Some(option),
+        accepts,
+        what,
+        shard: 1,
     }
 }
 
@@ -49,24 +60,104 @@ const fn slot(id: &'static str, option: &'static str) -> SlotSpec {
 /// correspondence. Which slots are required depends on the recipe, which the
 /// running server checks when the model is served.
 pub const COMPONENT_SLOTS: &[SlotSpec] = &[
-    slot("model", "--model"),
-    slot("diffusion_model", "--diffusion-model"),
-    slot("high_noise_diffusion_model", "--high-noise-diffusion-model"),
-    slot("uncond_diffusion_model", "--uncond-diffusion-model"),
-    slot("clip_l", "--clip_l"),
-    slot("clip_g", "--clip_g"),
-    slot("t5xxl", "--t5xxl"),
-    slot("llm", "--llm"),
-    slot("llm_vision", "--llm_vision"),
-    slot("audio_encoder", "--audio-encoder"),
-    slot("embeddings_connectors", "--embeddings-connectors"),
-    slot("clip_vision", "--clip_vision"),
-    slot("vae", "--vae"),
-    slot("audio_vae", "--audio-vae"),
-    slot("tae", "--tae"),
-    slot("taesd", "--tae"),
-    slot("tokenizer", "--tokenizer"),
-    slot("control_net", "--control-net"),
+    slot(
+        "model",
+        "--model",
+        &[PartKind::Checkpoint],
+        "an all-in-one checkpoint",
+    ),
+    slot(
+        "diffusion_model",
+        "--diffusion-model",
+        &[PartKind::Diffusion],
+        "a diffusion model",
+    ),
+    slot(
+        "high_noise_diffusion_model",
+        "--high-noise-diffusion-model",
+        &[PartKind::Diffusion],
+        "a high-noise diffusion model",
+    ),
+    slot(
+        "uncond_diffusion_model",
+        "--uncond-diffusion-model",
+        &[PartKind::Diffusion],
+        "an unconditional diffusion model",
+    ),
+    slot(
+        "clip_l",
+        "--clip_l",
+        &[PartKind::ClipText],
+        "a CLIP-L text encoder",
+    ),
+    slot(
+        "clip_g",
+        "--clip_g",
+        &[PartKind::ClipText],
+        "a CLIP-G text encoder",
+    ),
+    slot(
+        "t5xxl",
+        "--t5xxl",
+        &[PartKind::T5Encoder],
+        "a T5 text encoder",
+    ),
+    slot(
+        "llm",
+        "--llm",
+        &[PartKind::LanguageModel],
+        "a language model used as text encoder",
+    ),
+    slot(
+        "llm_vision",
+        "--llm_vision",
+        &[PartKind::VisionProjector, PartKind::ClipVision],
+        "the text encoder's vision part",
+    ),
+    slot(
+        "audio_encoder",
+        "--audio-encoder",
+        &[PartKind::Speech],
+        "an audio encoder",
+    ),
+    slot(
+        "embeddings_connectors",
+        "--embeddings-connectors",
+        &[PartKind::Connector],
+        "a text connector",
+    ),
+    slot(
+        "clip_vision",
+        "--clip_vision",
+        &[PartKind::ClipVision],
+        "a CLIP image encoder",
+    ),
+    slot("vae", "--vae", &[PartKind::Vae], "a VAE"),
+    slot(
+        "audio_vae",
+        "--audio-vae",
+        &[PartKind::AudioVae, PartKind::Vae],
+        "an audio VAE",
+    ),
+    slot("tae", "--tae", &[PartKind::TinyVae], "a preview VAE (TAE)"),
+    slot(
+        "taesd",
+        "--tae",
+        &[PartKind::TinyVae],
+        "a preview VAE (TAE)",
+    ),
+    slot(
+        "tokenizer",
+        "--tokenizer",
+        &[PartKind::Tokenizer],
+        "a tokenizer",
+    ),
+    slot(
+        "control_net",
+        "--control-net",
+        &[PartKind::ControlNet],
+        "a ControlNet",
+    ),
 ];
 
 /// stable-diffusion.cpp loads no model without a main model slot.

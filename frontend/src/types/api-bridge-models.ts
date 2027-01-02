@@ -1,7 +1,7 @@
 import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/desktop-contract';
 import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
-import type { HfCacheSettingsOutcome } from '@pumas/desktop-contract';
-import type { LibraryVolumesOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
+import type { CardMediaSettingsOutcome, HfCacheSettingsOutcome } from '@pumas/desktop-contract';
+import type { CheckLibraryVolumeOutcome, ChooseLibraryVolumeRecordsOutcome, DismissFoundLibraryVolumeOutcome, ForgetLibraryVolumeOutcome, LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
@@ -39,6 +39,7 @@ import type {
   RelatedModelsResponse,
   ResumePartialDownloadResponse,
   ScanSharedStorageResponse,
+  HfSearchOptions,
   SearchHFModelsResponse,
   UpdateInferenceSettingsResponse,
   UpdateModelNotesResponse,
@@ -80,8 +81,12 @@ export interface DesktopBridgeModelAPI {
     kind?: string | null,
     limit?: number,
     hydrateLimit?: number,
-    refresh?: boolean
+    refresh?: boolean,
+    options?: HfSearchOptions
   ): Promise<SearchHFModelsResponse>;
+  /** How much card media each model may store. 0 bytes turns saving it off. */
+  get_card_media_settings(): Promise<CardMediaSettingsOutcome>;
+  set_card_media_settings(maxBytes: number, maxFiles: number): Promise<CardMediaSettingsOutcome>;
   get_hf_cache_settings(): Promise<HfCacheSettingsOutcome>;
   set_hf_cache_settings(maxBytes: number): Promise<HfCacheSettingsOutcome>;
   get_hf_download_details(
@@ -98,7 +103,8 @@ export interface DesktopBridgeModelAPI {
     releaseDate?: string | null,
     downloadUrl?: string | null,
     quant?: string | null,
-    filenames?: string[] | null
+    filenames?: string[] | null,
+    volumeId?: string | null
   ): Promise<ModelDownloadResponse>;
   cancel_model_download(downloadId: string): Promise<BaseResponse>;
   pause_model_download(downloadId: string): Promise<BaseResponse>;
@@ -159,6 +165,9 @@ export interface DesktopBridgeModelAPI {
     takeOver?: boolean
   ): Promise<RegisterLibraryVolumeOutcome>;
 
+  /** Whether the volume in this folder can be opened by itself. Changes nothing. */
+  check_library_volume(path: string): Promise<CheckLibraryVolumeOutcome>;
+
   /** Remove a volume registration; refused while a model uses it. */
   unregister_library_volume(volumeId: string): Promise<UnregisterLibraryVolumeOutcome>;
 
@@ -167,6 +176,30 @@ export interface DesktopBridgeModelAPI {
 
   /** Cancel a running move before it switches. */
   cancel_model_move(modelId: string): Promise<ModelMoveRequestOutcome>;
+
+  /**
+   * Forget a volume whose drive is not coming back. Without the confirmation
+   * of its reply nothing changes.
+   */
+  forget_library_volume(volumeId: string, confirmation?: string | null): Promise<ForgetLibraryVolumeOutcome>;
+
+  /** Settle which records stay on a volume whose `changes_refused` says `records_diverged`. */
+  choose_library_volume_records(
+    volumeId: string,
+    keep: 'volume' | 'library'
+  ): Promise<ChooseLibraryVolumeRecordsOutcome>;
+
+  /** Look at every connected drive again; `report.found_search` says how far it is. */
+  find_library_volumes(): Promise<LibraryVolumesOutcome>;
+
+  /** What a found drive holds. Nothing on the drive is changed (ADR 0019). */
+  open_found_library_volume(foundId: string): Promise<OpenFoundLibraryVolumeOutcome>;
+
+  /** Dismiss the offer of a found drive, or with `false` offer it again. */
+  dismiss_found_library_volume(
+    foundId: string,
+    dismissed: boolean
+  ): Promise<DismissFoundLibraryVolumeOutcome>;
 
   /**
    * Get metadata for a library model (both stored and embedded)

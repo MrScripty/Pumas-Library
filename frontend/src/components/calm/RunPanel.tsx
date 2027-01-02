@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   ArrowLeft,
+  Blocks,
   Check,
   ChevronRight,
   CircleCheck,
@@ -51,7 +52,11 @@ import {
   serveBlockReason,
   type RunDraft,
 } from './runPanelModel';
+import { ModelPartsPanel } from '../ModelPartsPanel';
+import { useModelParts } from '../useModelParts';
 import { useModelRunOptions } from './useModelRunOptions';
+import { StopLoading } from './StopLoading';
+import { ForceStop, unloadText } from './ForceStop';
 import { TryPanel } from './TryPanel';
 
 
@@ -72,6 +77,8 @@ interface RunPanelProps {
   onSetUpEngine: (provider: Engine['provider'], need: EngineSetupNeed) => void;
   onCopy: (text: string, what: string) => void;
   onPreviewChange?: (preview: MemoryPreview | null) => void;
+  /** What another model is called. */
+  nameOf?: (modelId: string) => string;
 }
 
 function placementIcon(mode: RuntimeDeviceMode) {
@@ -148,6 +155,7 @@ export function RunPanel({
   onSetUpEngine,
   onCopy,
   onPreviewChange,
+  nameOf = (modelId) => modelId,
 }: RunPanelProps) {
   const runtimeProfiles = useRuntimeProfiles();
   const servingStatus = useServingStatus();
@@ -266,6 +274,24 @@ export function RunPanel({
     : undefined;
   const runOptions = useModelRunOptions(model.id, loadedKey, runOptionsDraft);
   const options = runOptions.options;
+  // The files the chosen engine loads this model from, when it takes several.
+  const modelParts = useModelParts(model.id, {
+    profileId: selectedProfile?.profile_id,
+    candidates: false,
+    revision: loadedKey,
+  });
+  const engineParts = modelParts.parts?.runtimes.find((entry) => entry.provider === provider);
+  const partsNeeded = engineParts?.state === 'incomplete' || engineParts?.state === 'invalid';
+  const [connecting, setConnecting] = useState(false);
+  // Keyboard focus follows the switch between running and connecting.
+  const partsBackRef = useRef<HTMLButtonElement>(null);
+  const partsOpenRef = useRef<HTMLButtonElement>(null);
+  const wasConnecting = useRef(false);
+  useEffect(() => {
+    if (connecting) partsBackRef.current?.focus();
+    else if (wasConnecting.current) partsOpenRef.current?.focus();
+    wasConnecting.current = connecting;
+  }, [connecting]);
   const runOptionFor = useCallback(
     (provider: string) => options?.providers.find((entry) => entry.provider === provider),
     [options]
@@ -379,9 +405,23 @@ export function RunPanel({
       row.provider === served.provider &&
       row.load_state === 'loaded'
   );
+  const load = servingStatus.snapshot?.loads?.find((row) => row.model_id === model.id && row.profile_id === profileId);
+  const unload = servingStatus.snapshot?.unloads?.find(
+    (row) => row.model_id === model.id && row.profile_id === profileId
+  );
   const isRunning = served?.load_state === 'loaded';
   const isLoading = actions.isLoading || actions.actionPhase === 'starting';
-  const phase: 'setup' | 'loading' | 'running' = isRunning ? 'running' : isLoading ? 'loading' : 'setup';
+  const failedUnload = servingStatus.snapshot?.failed_unloads?.find(
+    (row) => row.model_id === model.id && row.profile_id === profileId
+  );
+  const stopFailure = failedUnload?.reason ?? actions.stopFailure;
+  const phase: 'setup' | 'loading' | 'running' | 'unloading' = unload
+    ? 'unloading'
+    : isRunning
+      ? 'running'
+      : isLoading
+        ? 'loading'
+        : 'setup';
 
   // The band previews what this run would add while it is being set up.
   useEffect(() => {
@@ -519,7 +559,13 @@ export function RunPanel({
       )}
       {/* While running, the card above already names the preset serving it;
           an action's result, such as a failed stop, is still shown. */}
-      {actions.message && !errorText && !(phase === 'running' && actions.messageSource === 'loaded') && (
+      {stopFailure && !errorText && phase === 'running' && (
+        <p className="message warn" role="status">
+          <TriangleAlert className="i sm" aria-hidden="true" />
+          Could not stop {model.name}: {stopFailure}
+        </p>
+      )}
+      {actions.message && !errorText && actions.message !== stopFailure && !(phase === 'running' && actions.messageSource === 'loaded') && (
         <p className="message" role="status">
           {actions.message}
         </p>
@@ -552,11 +598,17 @@ export function RunPanel({
               ) : (
                 <LoaderCircle className="i animate-spin" aria-hidden="true" />
               )}
-              {phase === 'running' ? `Running on ${engine.name}` : `Loading on ${engine.name}`}
+              {phase === 'running'
+                ? `Running on ${engine.name}`
+                : unload
+                  ? `Unloading from ${engine.name}`
+                  : `Loading on ${engine.name}`}
             </h3>
             <div className="note" role="status">
               {phase === 'running'
                 ? `Ready for requests${servedRow?.memory_bytes ? `, using ${formatGb(servedRow.memory_bytes)}` : ''}.`
+                : unload
+                  ? `${unloadText(unload)}. It takes no new requests.`
                 : engine.state === 'running'
                   ? 'Reading weights into memory.'
                   : `Starting ${engine.name} first, then loading the model.`}
@@ -567,7 +619,7 @@ export function RunPanel({
                 {runtimeVersion ? `, ${engine.name} ${runtimeVersion}` : ''}
               </p>
             )}
-            {phase === 'loading' && (
+            {(phase === 'loading' || phase === 'unloading') && (
               <div className="loadbar" style={{ marginTop: 14 }} aria-hidden="true">
                 <div />
               </div>
@@ -605,12 +657,57 @@ export function RunPanel({
                 <Square className="i sm" aria-hidden="true" />
                 {actions.actionPhase === 'stopping' ? 'Stopping' : 'Stop model'}
               </button>
+              {failedUnload?.force_also_stops && failedUnload.force_also_stops.length > 0 && served && (
+                <ForceStop
+                  modelId={served.model_id}
+                  profileId={served.profile_id}
+                  modelName={model.name}
+                  alsoStops={failedUnload.force_also_stops.map(nameOf)}
+                />
+              )}
+            </>
+          ) : unload ? (
+            <>
+              <button type="button" className="btn" onClick={onClose}>
+                Close; unloading continues
+              </button>
+              {!unload.forced && (
+                <ForceStop
+                  modelId={model.id}
+                  profileId={profileId}
+                  modelName={model.name}
+                  alsoStops={(unload.also_stops ?? []).map(nameOf)}
+                />
+              )}
             </>
           ) : (
-            <button type="button" className="btn" onClick={onClose}>
-              Close; loading continues
-            </button>
+            <>
+              <button type="button" className="btn" onClick={onClose}>
+                Close; loading continues
+              </button>
+              {load && <StopLoading load={load} modelName={model.name} />}
+            </>
           )}
+        </div>
+      </aside>
+    );
+  }
+
+  if (connecting) {
+    return (
+      <aside className={`drawer${variant === 'embedded' ? ' embedded' : ''}`} aria-labelledby={titleId}>
+        {head}
+        <div className="dr-body" style={hue}>
+          <button ref={partsBackRef} type="button" className="btn quiet" onClick={() => setConnecting(false)}>
+            <ArrowLeft className="i sm" aria-hidden="true" />
+            Back to running it
+          </button>
+          <ModelPartsPanel
+            modelId={model.id}
+            provider={provider}
+            profileId={selectedProfile?.profile_id}
+            onChanged={() => void modelParts.read()}
+          />
         </div>
       </aside>
     );
@@ -704,6 +801,16 @@ export function RunPanel({
             })}
           </div>
         </fieldset>
+
+        {engine && engineParts && runOption?.runnable && !partsNeeded && (
+          <div className="parts-line">
+            <Blocks className="i sm" aria-hidden="true" />
+            <span>{engineParts.reason}</span>
+            <button ref={partsOpenRef} type="button" className="btn" onClick={() => setConnecting(true)}>
+              Parts
+            </button>
+          </div>
+        )}
 
         {engine && selectedProfile && (
           <>
@@ -1018,12 +1125,27 @@ export function RunPanel({
         )}
       </div>
       <div className="dr-foot" style={hue}>
+        {partsNeeded && !blockReason && (
+          <>
+            <button
+              ref={partsOpenRef}
+              type="button"
+              className="btn big primary"
+              onClick={() => setConnecting(true)}
+            >
+              <Blocks className="i" aria-hidden="true" />
+              Connect parts
+            </button>
+            <span className="note">{engineParts.reason}</span>
+          </>
+        )}
         <button
           type="button"
-          className="btn big primary"
+          className={`btn big${partsNeeded ? '' : ' primary'}`}
           onClick={() => void start()}
           disabled={
             Boolean(blockReason) ||
+            partsNeeded ||
             Boolean(aliasError) ||
             Boolean(contextRefusal) ||
             Boolean(parallelRefusal) ||
@@ -1036,6 +1158,8 @@ export function RunPanel({
         </button>
         {blockReason ? (
           <span className="note">{blockReason}</span>
+        ) : partsNeeded ? (
+          <span className="sr">Connect this model’s parts first.</span>
         ) : servingUnobservable ? (
           <span className="note">Serving status unavailable. Wait for it to be confirmed before running again.</span>
         ) : (

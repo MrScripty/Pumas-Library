@@ -32,7 +32,6 @@ schemars = { version = "=1.2.3", optional = true }
 
 # Error handling
 thiserror = { workspace = true }
-anyhow = { workspace = true }
 
 # Logging
 tracing = { workspace = true }
@@ -40,9 +39,6 @@ tracing-subscriber = { workspace = true, optional = true }
 
 # System information
 sysinfo = { workspace = true }
-
-# Cross-platform signal handling
-ctrlc = { workspace = true }
 
 # File operations
 tempfile = { workspace = true }
@@ -58,8 +54,6 @@ unicode-normalization = "=0.1.26"
 
 # Archive extraction
 flate2 = { workspace = true }
-tar = { workspace = true }
-zstd = { workspace = true }
 
 # Hashing
 sha2 = { workspace = true }
@@ -69,6 +63,10 @@ hex = { workspace = true }
 
 # URL encoding
 urlencoding = { workspace = true }
+base64 = "=0.23.1"
+
+# XML: SVG images of model cards, S3 listings
+roxmltree = "=0.21.3"
 
 # Async utilities
 futures = { workspace = true }
@@ -92,17 +90,11 @@ regex = { workspace = true }
 # Time handling
 chrono = { workspace = true }
 
-# TTL Cache
-mini-moka = { workspace = true }
-
-# Rate limiting
-governor = { workspace = true }
-
 # UUID generation
 uuid = { workspace = true }
 
 # Random number generation
-rand = "0.10"
+rand = { workspace = true }
 
 # Directory utilities (home dir, etc.)
 dirs = { workspace = true }
@@ -112,22 +104,25 @@ cap-primitives = { workspace = true }
 # File system watching
 notify = { workspace = true }
 
-# Model card front matter (README.md YAML) read as a non-Hub package's own declarations.
+# Model cards (src/model_library/model_card.rs): the YAML front matter, and the
+# media and files the Markdown body and its raw HTML refer to. Parsing only;
+# the frontend renders the card.
 yaml-rust2 = { version = "=0.13.2", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false }
+html5gum = { version = "0.9", default-features = false }
 
 # Explicit S3 SDK protocol owner; transport stays on the existing reqwest pool.
-aws-sdk-s3 = { version = "=1.137.0", default-features = false, features = ["rt-tokio", "http-1x"], optional = true }
-aws-credential-types = { version = "=1.2.14", optional = true }
+aws-sdk-s3 = { version = "=1.167.0", default-features = false, features = ["rt-tokio", "http-1x"], optional = true }
+aws-credential-types = { version = "=1.4.0", optional = true }
 # Standard AWS credential chain (env, shared profile, SSO, process, IMDS/ECS)
 # for explicitly selected ambient/profile S3 sources. No default HTTPS client:
 # credential providers use Pumas' own reqwest transport.
-aws-config = { version = "=1.8.18", default-features = false, features = ["rt-tokio", "sso", "credentials-process"], optional = true }
-aws-smithy-runtime-api = { version = "=1.12.3", features = ["client", "http-1x"], optional = true }
-aws-smithy-types = { version = "=1.5.0", features = ["http-body-1-x"], optional = true }
+aws-config = { version = "=1.15.0", default-features = false, features = ["rt-tokio", "sso", "credentials-process"], optional = true }
+aws-smithy-runtime-api = { version = "=1.23.1", features = ["client", "http-1x"], optional = true }
+aws-smithy-types = { version = "=1.10.1", features = ["http-body-1-x"], optional = true }
 http = { version = "=1.6.0", optional = true }
 http-body = { version = "=1.1.0", optional = true }
 http-body-util = { version = "=0.1.5", optional = true }
-roxmltree = { version = "=0.21.3", optional = true }
 
 # The one secret store (src/secret_store.rs, ADR 0016): every secret Pumas
 # keeps between sessions (saved S3 source credentials, the Hugging Face token,
@@ -142,7 +137,7 @@ uniffi = { workspace = true, optional = true }
 
 # Atomic non-replacing moves; non-reaping process observation on Linux.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "=1.1.6", features = ["fs", "process"] }
+rustix = { version = "=1.1.7", features = ["fs", "process"] }
 
 # Platform-specific: Unix
 [target.'cfg(unix)'.dependencies]
@@ -161,12 +156,6 @@ path = "tests/integration/main.rs"
 [[test]]
 name = "registry_override"
 path = "tests/registry_override/main.rs"
-
-# Managed Ollama through the profile launch path with a stand-in server; its
-# own executable, because the stand-in is this test binary run as `ollama`.
-[[test]]
-name = "ollama_managed_stub"
-path = "tests/ollama_managed_stub.rs"
 
 # A focused harness that includes production source files directly.
 [[test]]
@@ -204,7 +193,7 @@ isolated-secrets = []
 process-manager = [] # Inference runtime process management
 gpu-monitor = []     # GPU monitoring via nvidia-smi
 uniffi = ["dep:uniffi"]  # Cross-language bindings via UniFFI
-s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-config", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util", "dep:roxmltree"] # Explicit version-bound reads and bounded discovery
+s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-config", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util"] # Explicit version-bound reads and bounded discovery
 
 [lints]
 workspace = true

@@ -7,17 +7,15 @@ use crate::platform::{
     process_identity::{self, IdentityCheck, PidRecord},
     RecordedStop,
 };
-use crate::system::{ProcessResources, ResourceTracker};
+use crate::system::ResourceTracker;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
-const OLLAMA_VERSIONS_DIR: &str = "ollama-versions";
-const OLLAMA_PID_FILE: &str = "ollama.pid";
 const TORCH_VERSIONS_DIR: &str = "torch-versions";
 const TORCH_PID_FILE: &str = "torch.pid";
 const LEGACY_STOP_TIMEOUT_MS: u64 = 2000;
@@ -145,8 +143,6 @@ pub struct ProcessManager {
     last_launch_log: Arc<Mutex<Option<PathBuf>>>,
     /// Last launch error message (exclusive access only).
     last_launch_error: Arc<Mutex<Option<String>>>,
-    /// Cached Ollama liveness from startup, launch, stop, or explicit refresh.
-    ollama_status: Arc<Mutex<CachedProcessStatus>>,
     /// Cached Torch liveness from startup, launch, stop, or explicit refresh.
     torch_status: Arc<Mutex<CachedProcessStatus>>,
     /// One actual Child/reaper owner shared by observation and stop. Completed
@@ -175,10 +171,6 @@ impl ProcessManager {
         _version_paths: Option<HashMap<String, PathBuf>>,
     ) -> Result<Self> {
         let root_dir = root_dir.as_ref().to_path_buf();
-        let ollama_status = CachedProcessStatus {
-            running: Self::detect_ollama_running(&root_dir),
-            generation: 0,
-        };
         let torch_status = CachedProcessStatus {
             running: Self::detect_torch_running(&root_dir),
             generation: 0,
@@ -190,129 +182,10 @@ impl ProcessManager {
             resource_tracker: Arc::new(ResourceTracker::default()),
             last_launch_log: Arc::new(Mutex::new(None)),
             last_launch_error: Arc::new(Mutex::new(None)),
-            ollama_status: Arc::new(Mutex::new(ollama_status)),
             torch_status: Arc::new(Mutex::new(torch_status)),
             #[cfg(target_os = "linux")]
             owned_children: Arc::new(Mutex::new(HashMap::new())),
         })
-    }
-
-    /// Launch an Ollama binary version.
-    ///
-    /// # Arguments
-    ///
-    /// * `tag` - Version tag to launch
-    /// * `version_dir` - Path to the version directory containing the ollama binary
-    /// * `log_dir` - Optional directory for log files
-    pub fn launch_ollama(
-        &self,
-        tag: &str,
-        version_dir: &Path,
-        log_dir: Option<&Path>,
-    ) -> LaunchResult {
-        // Clear previous error
-        {
-            let mut error = self.last_launch_error.lock().unwrap();
-            *error = None;
-        }
-
-        // Determine log file path
-        let log_file = log_dir.map(|dir| {
-            let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-            dir.join(format!("ollama_{}_{}.log", tag, timestamp))
-        });
-
-        // Build launch config
-        let mut config = BinaryLaunchConfig::ollama(tag, version_dir);
-        if let Some(ref log_path) = log_file {
-            config = config.with_log_file(log_path);
-        }
-
-        // Launch
-        let mut result = match ProcessLauncher::launch_binary(&config) {
-            Ok(r) => r,
-            Err(e) => {
-                let error_msg = format!("Launch error: {}", e);
-                error!("{}", error_msg);
-
-                let mut last_error = self.last_launch_error.lock().unwrap();
-                *last_error = Some(error_msg.clone());
-
-                return LaunchResult {
-                    success: false,
-                    process: None,
-                    log_path: log_file,
-                    error: Some(error_msg),
-                    ready: false,
-                };
-            }
-        };
-
-        // Update state
-        if result.success {
-            let mut log = self.last_launch_log.lock().unwrap();
-            *log = result.log_path.clone();
-            let generation = self.set_ollama_status(true);
-            if let Some(child) = result.process.take() {
-                self.observe_child_exit(self.ollama_status.clone(), "ollama", generation, child);
-            }
-        } else if let Some(ref error) = result.error {
-            let mut last_error = self.last_launch_error.lock().unwrap();
-            *last_error = Some(error.clone());
-        }
-
-        result
-    }
-
-    /// Stop Ollama processes Pumas launched.
-    ///
-    /// Returns whether any process stopped. See [`Self::stop_ollama_report`]
-    /// for what was skipped and why.
-    pub fn stop_ollama(&self) -> Result<bool> {
-        self.stop_ollama_report().map(|report| report.stopped_any())
-    }
-
-    /// Stop Ollama processes Pumas launched and report what was skipped.
-    ///
-    /// Only processes with proven custody are signalled: a child this manager
-    /// still holds, or a PID record whose recorded identity matches the live
-    /// process. Anything else (an Ollama the user started, a reused PID, or a
-    /// PID file without an identity record) is left running and reported as
-    /// skipped with a reason.
-    pub fn stop_ollama_report(&self) -> Result<RuntimeStopReport> {
-        let report = self.stop_recorded("ollama", OLLAMA_VERSIONS_DIR, OLLAMA_PID_FILE)?;
-        self.refresh_ollama_running();
-        info!(
-            "stop_ollama completed: stopped={}, skipped={}",
-            report.stopped.len(),
-            report.skipped.len()
-        );
-        Ok(report)
-    }
-
-    /// Return cached Ollama liveness.
-    ///
-    /// This is intentionally a non-scanning read. Record verification happens
-    /// only at startup or explicit refresh points.
-    pub fn is_ollama_running(&self) -> bool {
-        self.ollama_status.lock().unwrap().running
-    }
-
-    /// Explicitly refresh Ollama liveness from verified PID records.
-    pub fn refresh_ollama_running(&self) -> bool {
-        let running = Self::detect_ollama_running(&self.root_dir);
-        self.set_ollama_status(running);
-        running
-    }
-
-    fn set_ollama_status(&self, running: bool) -> u64 {
-        Self::set_cached_status(&self.ollama_status, running)
-    }
-
-    /// Ollama counts as running only when a PID record proves a live process
-    /// Pumas launched. An Ollama started outside Pumas is not ours to report.
-    fn detect_ollama_running(root_dir: &Path) -> bool {
-        !Self::live_recorded_pids(root_dir, OLLAMA_VERSIONS_DIR, OLLAMA_PID_FILE).is_empty()
     }
 
     /// Launch the Torch inference server.
@@ -423,8 +296,11 @@ impl ProcessManager {
 
     /// Stop Torch server processes Pumas launched and report what was skipped.
     ///
-    /// Custody rules match [`Self::stop_ollama_report`]: an unrelated
-    /// `serve.py` is never signalled. Runtime-profile Torch processes belong
+    /// Only processes with proven custody are signalled: a child this manager
+    /// still holds, or a PID record whose recorded identity matches the live
+    /// process. Anything else (a server the user started, a reused PID, or a
+    /// PID file without an identity record) is left running and reported as
+    /// skipped with a reason, so an unrelated `serve.py` is never signalled. Runtime-profile Torch processes belong
     /// to the runtime-profile owner and are not touched by this legacy stop.
     pub fn stop_torch_report(&self) -> Result<RuntimeStopReport> {
         if legacy_torch_requires_owned_api() {
@@ -700,49 +576,6 @@ impl ProcessManager {
     pub fn resource_tracker(&self) -> &Arc<ResourceTracker> {
         &self.resource_tracker
     }
-
-    /// Aggregate resources for running Ollama processes Pumas launched.
-    pub fn aggregate_ollama_resources(&self) -> Option<ProcessResources> {
-        let mut total_cpu = 0.0f32;
-        let mut total_ram = 0.0f32;
-        let mut total_gpu = 0.0f32;
-        let mut found_any = false;
-
-        for pid in Self::live_recorded_pids(&self.root_dir, OLLAMA_VERSIONS_DIR, OLLAMA_PID_FILE) {
-            match self.resource_tracker.get_process_resources(pid, true) {
-                Ok(resources) => {
-                    debug!(
-                        "aggregate_ollama_resources: PID {} resources: cpu={}, ram={}, gpu={}",
-                        pid, resources.cpu, resources.ram_memory, resources.gpu_memory
-                    );
-                    total_cpu += resources.cpu;
-                    total_ram += resources.ram_memory;
-                    total_gpu += resources.gpu_memory;
-                    found_any = true;
-                }
-                Err(e) => {
-                    warn!(
-                        "aggregate_ollama_resources: failed to get resources for PID {}: {}",
-                        pid, e
-                    );
-                }
-            }
-        }
-
-        debug!(
-            "aggregate_ollama_resources: found_any={}, total_ram={}, total_gpu={}",
-            found_any, total_ram, total_gpu
-        );
-        if !found_any {
-            return None;
-        }
-
-        Some(ProcessResources {
-            cpu: (total_cpu * 10.0).round() / 10.0,
-            ram_memory: (total_ram * 100.0).round() / 100.0,
-            gpu_memory: (total_gpu * 100.0).round() / 100.0,
-        })
-    }
 }
 
 #[cfg(test)]
@@ -770,29 +603,6 @@ mod tests {
         // Initially should be None
         assert!(manager.last_launch_log().is_none());
         assert!(manager.last_launch_error().is_none());
-    }
-
-    #[test]
-    fn ollama_liveness_read_uses_cache_until_explicit_refresh() {
-        let temp_dir = TempDir::new().unwrap();
-        let manager = ProcessManager::new(temp_dir.path(), None).unwrap();
-        assert!(!manager.is_ollama_running());
-        let version_dir = temp_dir.path().join("ollama-versions").join("test");
-        fs::create_dir_all(&version_dir).unwrap();
-        let pid_file = version_dir.join("ollama.pid");
-        // A bare PID proves nothing, even when that PID is alive.
-        fs::write(&pid_file, std::process::id().to_string()).unwrap();
-        assert!(!manager.refresh_ollama_running());
-        process_identity::write_record(
-            &pid_file,
-            &process_identity::capture(std::process::id()).unwrap(),
-        )
-        .unwrap();
-
-        assert!(!manager.is_ollama_running());
-
-        assert!(manager.refresh_ollama_running());
-        assert!(manager.is_ollama_running());
     }
 
     #[cfg(target_os = "linux")]
@@ -862,22 +672,22 @@ mod tests {
     fn child_exit_observer_clears_matching_liveness_generation() {
         let temp_dir = TempDir::new().unwrap();
         let manager = ProcessManager::new(temp_dir.path(), None).unwrap();
-        let generation = manager.set_ollama_status(true);
+        let generation = manager.set_torch_status(true);
         let child = Command::new("sh").arg("-c").arg("exit 0").spawn().unwrap();
 
         manager.observe_child_exit(
-            manager.ollama_status.clone(),
-            "ollama-test",
+            manager.torch_status.clone(),
+            "torch-test",
             generation,
             child,
         );
 
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
-        while manager.is_ollama_running() && std::time::Instant::now() < deadline {
+        while manager.is_torch_running() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
 
-        assert!(!manager.is_ollama_running());
+        assert!(!manager.is_torch_running());
     }
 
     #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
@@ -916,7 +726,7 @@ mod tests {
         let pid = child.id();
         let group = Pid::from_raw(i32::try_from(pid).unwrap());
         let mut fixture = ObserverFixture(Arc::new(ObservedChild {
-            app: "ollama",
+            app: "torch",
             child: Mutex::new(Some(child)),
         }));
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -935,9 +745,9 @@ mod tests {
         // No live members does not mean the group identity vanished: the
         // waitable leader still pins it until the manager performs Child::wait.
         assert_eq!(getpgid(Some(group)).unwrap(), group);
-        let generation = manager.set_ollama_status(true);
+        let generation = manager.set_torch_status(true);
         let child = fixture.0.child.lock().unwrap().take().unwrap();
-        manager.observe_child_exit(manager.ollama_status.clone(), "ollama", generation, child);
+        manager.observe_child_exit(manager.torch_status.clone(), "torch", generation, child);
         fixture.0 = manager
             .owned_children
             .lock()
@@ -946,12 +756,12 @@ mod tests {
             .unwrap()
             .clone();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while manager.is_ollama_running() && std::time::Instant::now() < deadline {
+        while manager.is_torch_running() && std::time::Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(!manager.is_ollama_running());
+        assert!(!manager.is_torch_running());
         assert_eq!(
-            manager.ollama_status.lock().unwrap().generation,
+            manager.torch_status.lock().unwrap().generation,
             generation + 1
         );
         assert!(fixture.0.child.lock().unwrap().is_none());
@@ -959,7 +769,7 @@ mod tests {
             waitpid(group, Some(WaitPidFlag::WNOHANG)),
             Err(nix::errno::Errno::ECHILD)
         );
-        assert!(manager.stop_known_process("ollama", pid, 100).unwrap());
+        assert!(manager.stop_known_process("torch", pid, 100).unwrap());
     }
 
     #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
@@ -978,48 +788,36 @@ mod tests {
         let pid = child.id();
         let group = Pid::from_raw(i32::try_from(pid).unwrap());
         let fixture = ObserverFixture(Arc::new(ObservedChild {
-            app: "ollama",
+            app: "torch",
             child: Mutex::new(Some(child)),
         }));
         assert!(!fixture.0.observe_and_drain().unwrap());
         assert!(fixture.0.child.lock().unwrap().is_some());
-        assert!(!fixture.0.stop("torch", 100).unwrap());
+        assert!(!fixture.0.stop("other", 100).unwrap());
         assert!(linux_group::group_has_live_members(group.as_raw()).unwrap());
-        assert!(fixture.0.stop("ollama", 100).unwrap());
+        assert!(fixture.0.stop("torch", 100).unwrap());
         assert!(fixture.0.child.lock().unwrap().is_none());
         assert_eq!(
             waitpid(group, Some(WaitPidFlag::WNOHANG)),
             Err(nix::errno::Errno::ECHILD)
         );
-        assert!(fixture.0.stop("ollama", 100).unwrap());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn ollama_stop_and_real_exit_observer_share_child_custody() {
-        assert_stop_with_exit_observer("ollama", false);
+        assert!(fixture.0.stop("torch", 100).unwrap());
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn torch_stop_and_real_exit_observer_share_child_custody() {
-        assert_stop_with_exit_observer("torch", false);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn recorded_ollama_stop_uses_the_same_owned_child_slot() {
-        assert_stop_with_exit_observer("ollama", true);
+        assert_stop_with_exit_observer(false);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn recorded_torch_stop_uses_the_same_owned_child_slot() {
-        assert_stop_with_exit_observer("torch", true);
+        assert_stop_with_exit_observer(true);
     }
 
     #[cfg(target_os = "linux")]
-    fn assert_stop_with_exit_observer(label: &'static str, recorded_stop: bool) {
+    fn assert_stop_with_exit_observer(recorded_stop: bool) {
         use crate::platform::linux_group;
         use std::os::unix::fs::PermissionsExt;
 
@@ -1041,12 +839,7 @@ mod tests {
 
         let temp = TempDir::new().unwrap();
         let manager = ProcessManager::new(temp.path(), None).unwrap();
-        let versions = if label == "ollama" {
-            OLLAMA_VERSIONS_DIR
-        } else {
-            TORCH_VERSIONS_DIR
-        };
-        let version_dir = temp.path().join(versions).join("owned-fixture");
+        let version_dir = temp.path().join(TORCH_VERSIONS_DIR).join("owned-fixture");
         fs::create_dir_all(&version_dir).unwrap();
         let binary = version_dir.join("owned-fixture");
         fs::write(
@@ -1054,11 +847,7 @@ mod tests {
             "#!/bin/bash\nbash -c 'trap \"\" TERM; echo $$ > worker.pid; for i in $(seq 1 300); do [ -f release ] && break; sleep .01; done' &\nwait\n",
         ).unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut config = if label == "ollama" {
-            BinaryLaunchConfig::ollama("owned-fixture", &version_dir)
-        } else {
-            BinaryLaunchConfig::torch("owned-fixture", &version_dir, "serve.py")
-        };
+        let mut config = BinaryLaunchConfig::torch("owned-fixture", &version_dir, "serve.py");
         config.binary_path = binary;
         config.command = None;
         config.extra_args = Vec::new();
@@ -1083,27 +872,18 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        let status = if label == "ollama" {
-            manager.ollama_status.clone()
-        } else {
-            manager.torch_status.clone()
-        };
-        let generation = ProcessManager::set_cached_status(&status, true);
-        manager.observe_child_exit(status, label, generation, child);
+        let generation = manager.set_torch_status(true);
+        manager.observe_child_exit(manager.torch_status.clone(), "torch", generation, child);
         let pid = u32::try_from(group).unwrap();
-        let other_app = if label == "ollama" { "torch" } else { "ollama" };
-        assert!(!manager.stop_known_process(other_app, pid, 200).unwrap());
+        assert!(!manager.stop_known_process("other", pid, 200).unwrap());
         assert!(linux_group::group_has_live_members(group).unwrap());
         let stopping = manager.clone();
         let stopped = if recorded_stop {
-            let report = if label == "ollama" {
-                stopping.stop_ollama_report()
-            } else {
-                stopping.stop_torch_report()
-            };
-            report.map(|report| report.stopped == vec![pid] && report.skipped.is_empty())
+            stopping
+                .stop_torch_report()
+                .map(|report| report.stopped == vec![pid] && report.skipped.is_empty())
         } else {
-            stopping.stop_known_process(label, pid, 200)
+            stopping.stop_known_process("torch", pid, 200)
         };
         let live_before_release = linux_group::group_has_live_members(group).unwrap();
         // Only our cooperative worker sees this private release file. Never
@@ -1123,11 +903,11 @@ mod tests {
         }
         // The completed slot remains recognizable without signalling a stale
         // numeric PID after the observer or stopper performed the sole reap.
-        assert!(stopping.stop_known_process(label, pid, 200).unwrap());
+        assert!(stopping.stop_known_process("torch", pid, 200).unwrap());
     }
 
     /// Start an unrelated process whose command line looks like a runtime.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn impostor(argv0: &str) -> std::process::Child {
         Command::new("bash")
             .args(["-c", &format!("exec -a '{argv0}' sleep 30")])
@@ -1135,7 +915,7 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn wait_for_cmdline(child: &std::process::Child, needle: &str) {
         #[cfg(target_os = "linux")]
         {
@@ -1158,7 +938,7 @@ mod tests {
 
     /// Stop with records that never prove custody of `impostor`, and assert
     /// it survives every one of them.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn assert_impostor_survives(
         versions_dir: &str,
         pid_file_name: &str,
@@ -1223,17 +1003,6 @@ mod tests {
         unrelated.wait().unwrap();
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn unrelated_ollama_serve_survives_legacy_stop() {
-        assert_impostor_survives(
-            OLLAMA_VERSIONS_DIR,
-            OLLAMA_PID_FILE,
-            "ollama serve",
-            |manager| manager.stop_ollama_report().unwrap(),
-        );
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn unrelated_serve_py_survives_legacy_torch_stop() {
@@ -1247,13 +1016,13 @@ mod tests {
 
     /// A runtime launched by an earlier Pumas process is stopped through its
     /// recorded identity alone, without any in-memory child custody.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn recorded_runtime_from_a_previous_session_still_stops() {
         let temp = TempDir::new().unwrap();
-        let version_dir = temp.path().join(OLLAMA_VERSIONS_DIR).join("v1");
+        let version_dir = temp.path().join(TORCH_VERSIONS_DIR).join("v1");
         fs::create_dir_all(&version_dir).unwrap();
-        let pid_file = version_dir.join(OLLAMA_PID_FILE);
+        let pid_file = version_dir.join(TORCH_PID_FILE);
         let mut command = Command::new("sleep");
         command.arg("30");
         platform::configure_detached_command(&mut command);
@@ -1265,8 +1034,8 @@ mod tests {
         .unwrap();
 
         let manager = ProcessManager::new(temp.path(), None).unwrap();
-        assert!(manager.is_ollama_running());
-        let report = manager.stop_ollama_report().unwrap();
+        assert!(manager.is_torch_running());
+        let report = manager.stop_torch_report().unwrap();
         let exited = runtime.try_wait().unwrap().is_some() || {
             std::thread::sleep(Duration::from_millis(200));
             runtime.try_wait().unwrap().is_some()
@@ -1279,6 +1048,6 @@ mod tests {
         assert!(report.skipped.is_empty());
         assert!(exited, "the recorded runtime must stop");
         assert!(!pid_file.exists());
-        assert!(!manager.is_ollama_running());
+        assert!(!manager.is_torch_running());
     }
 }

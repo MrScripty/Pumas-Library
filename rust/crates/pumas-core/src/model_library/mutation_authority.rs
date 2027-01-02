@@ -452,6 +452,18 @@ impl LibraryMutationAuthority {
         refusal: &CustodyRefusal,
     ) -> Result<Arc<LibraryImportGuard>> {
         let grant = Arc::new(self.root.try_acquire_execution_grant()?);
+        self.protect_import_under_grant(model_dir, context, refusal, grant)
+    }
+
+    /// [`Self::protect_import_noting`] with a grant that the caller holds.
+    pub(crate) fn protect_import_under_grant(
+        &self,
+        model_dir: &Path,
+        context: crate::api::RuntimeTaskContext,
+        refusal: &CustodyRefusal,
+        grant: Arc<RootExecutionGrant>,
+    ) -> Result<Arc<LibraryImportGuard>> {
+        grant.validate_root(&self.root)?;
         let destination = self.root.resolve(model_dir)?;
         let identity = destination.persisted_identity()?;
         let target = [(
@@ -540,6 +552,37 @@ impl LibraryMutationAuthority {
         self.acquire_under_grant_noting(index, targets, grant, refusal)
     }
 
+    /// [`Self::acquire_noting`] for a move of `source` to `target`. The same
+    /// move may have failed before and left its claims, as v0.9 always did. If
+    /// it moved nothing, they are taken over. This holds the library root, so
+    /// they cannot belong to a move that still runs, here or in another process.
+    pub(crate) fn acquire_move_noting(
+        &self,
+        index: &ModelIndex,
+        targets: &[(String, PathBuf)],
+        source: &DownloadRecoveryDestination,
+        target: &DownloadRecoveryDestination,
+        refusal: &CustodyRefusal,
+    ) -> Result<LibraryMutationGuard> {
+        let grant = Arc::new(self.root.try_acquire_execution_grant()?);
+        let Some(claims) = claims_of_move_that_moved_nothing(index, source, target)? else {
+            return self.acquire_under_grant_noting(index, targets, grant, refusal);
+        };
+        let identities = self.validate_targets(targets)?;
+        self.require_no_download_custody_noting(&identities, targets, refusal)?;
+        tracing::info!(
+            "Taking over the claims of an earlier move of {} that moved nothing",
+            source.library_model_id()
+        );
+        Ok(LibraryMutationGuard {
+            index: Some(index.clone()),
+            claims,
+            _grant: grant,
+            _deletion_execution: None,
+            mutation_started: false,
+        })
+    }
+
     pub(crate) fn protect_metadata(
         &self,
         targets: &[(String, PathBuf)],
@@ -559,6 +602,43 @@ impl LibraryMutationAuthority {
         let identities = self.validate_targets(targets)?;
         self.require_no_download_custody_noting(&identities, targets, refusal)?;
         Ok(Self::metadata_guard(grant))
+    }
+
+    /// The downloads that go to other volumes of the library and are not
+    /// finished.
+    pub(crate) fn pending_volume_downloads(
+        &self,
+    ) -> Result<Vec<crate::model_library::library::PendingVolumeDownload>> {
+        let inventory = self.downloads.load_lifecycle_inventory_strict()?;
+        Ok(inventory
+            .downloads
+            .iter()
+            .filter_map(|download| {
+                let volume = download.volume.as_ref()?;
+                let admission = inventory.queue_admissions.get(&download.download_id)?;
+                Some(crate::model_library::library::PendingVolumeDownload {
+                    download_id: download.download_id.clone(),
+                    model_id: volume.model_id.clone(),
+                    volume_id: volume.volume_id.clone(),
+                    folder: admission.destination.relative_target.clone(),
+                    total_bytes: download.total_bytes,
+                })
+            })
+            .collect())
+    }
+
+    /// Whether an unfinished download brings `model_id` to the main drive. It
+    /// may not have made its folder yet.
+    pub(crate) fn downloads_to_main_drive(&self, model_id: &str) -> Result<bool> {
+        let inventory = self.downloads.load_lifecycle_inventory_strict()?;
+        Ok(inventory
+            .downloads
+            .iter()
+            .filter(|download| download.volume.is_none())
+            .filter_map(|download| inventory.queue_admissions.get(&download.download_id))
+            .any(|admission| {
+                Path::new(&admission.destination.relative_target) == Path::new(model_id)
+            }))
     }
 
     pub(crate) fn protect_metadata_under_grant(
@@ -631,7 +711,7 @@ impl LibraryMutationAuthority {
                     release_unstarted(index, &claims)?;
                     return Err(PumasError::Validation {
                         field: "model_library.mutation".into(),
-                        message: format!("Model {model_id} has an active deletion claim"),
+                        message: left_claim_reason(&model_id),
                     });
                 }
             }
@@ -972,11 +1052,22 @@ impl LibraryMutationGuard {
         self.mutation_started = true;
     }
 
+    pub(crate) fn started(&self) -> bool {
+        self.mutation_started
+    }
+
     pub(crate) fn finish_success(self) -> Result<()> {
         match self.index {
             Some(index) => release_unstarted(&index, &self.claims),
             None => Ok(()),
         }
+    }
+
+    /// Release the claims of a change that did not start, or that changed
+    /// nothing by what is on the disk. Kept claims would refuse every later
+    /// change.
+    pub(crate) fn finish_unchanged(self) -> Result<()> {
+        self.finish_success()
     }
 
     pub(crate) fn finish_unstarted(self) -> Result<()> {
@@ -991,6 +1082,41 @@ impl LibraryMutationGuard {
             None => Ok(()),
         }
     }
+}
+
+/// Why nothing is changed at an ID with a claim that no running change owns.
+pub(crate) fn left_claim_reason(model_id: &str) -> String {
+    format!(
+        "An earlier change of {model_id} did not finish and may be half done, so Pumas changes \
+         nothing there"
+    )
+}
+
+/// Both claims of an earlier move of `source` to `target`, if the disk shows
+/// that it moved nothing. The caller holds the library root. A claim does not
+/// say which change took it. A deletion takes only one of the two, a duplicate
+/// cleanup takes one for each copy, and a move that got as far as the record
+/// has written the new ID to it.
+fn claims_of_move_that_moved_nothing(
+    index: &ModelIndex,
+    source: &DownloadRecoveryDestination,
+    target: &DownloadRecoveryDestination,
+) -> Result<Option<Vec<(String, Uuid)>>> {
+    let (old_id, new_id) = (source.library_model_id(), target.library_model_id());
+    let claims = index
+        .list_intent_model_deletion_claims()?
+        .into_iter()
+        .filter(|claim| [&old_id, &new_id].contains(&&claim.model_id))
+        .map(|claim| (claim.model_id, claim.claim_token))
+        .collect::<Vec<_>>();
+    let unmoved = claims.len() == 2
+        && matches!(
+            source.read_model_metadata(),
+            Ok(Some(record)) if record.model_id.as_ref().is_none_or(|id| *id == old_id)
+                && serde_json::to_value(&record)
+                    .is_ok_and(|record| source.move_changed_nothing(target, &record))
+        );
+    Ok(unmoved.then_some(claims))
 }
 
 fn release_unstarted(index: &ModelIndex, claims: &[(String, Uuid)]) -> Result<()> {
@@ -1025,6 +1151,8 @@ pub(crate) fn owned_mutation_outcome<T>(result: Result<T>) -> Result<Result<T>> 
         {
             Ok(Err(PumasError::Validation { field, message }))
         }
+        // The model's volume is away or takes no change now.
+        Err(error) if crate::model_library::library::is_volume_refusal(&error) => Ok(Err(error)),
         result => result.map(Ok),
     }
 }

@@ -16,6 +16,7 @@ use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::source_identification::{
     collect_local_files, identify_source, IdentificationInput, LocalInputFile,
 };
+use crate::model_library::volumes::look::recorded_file;
 use crate::model_library::{self, DownloadRequest, HuggingFaceClient, ModelLibrary};
 use crate::models::{
     ImportIngestMode, ImportPackagePlan, ModelImportPlan, ModelImportPlanItem, ModelMetadata,
@@ -583,9 +584,10 @@ fn recorded_local_files(model_dir: &Path, metadata: &ModelMetadata) -> Result<Ve
     match metadata.files.as_ref().filter(|files| !files.is_empty()) {
         Some(files) => Ok(files
             .iter()
-            .filter(|file| model_dir.join(&file.name).is_file())
-            .map(|file| LocalInputFile {
-                path: model_dir.join(&file.name),
+            .filter_map(|file| Some((file, recorded_file(model_dir, &file.name)?)))
+            .filter(|(_, path)| path.is_file())
+            .map(|(file, path)| LocalInputFile {
+                path,
                 original_name: Some(
                     file.original_name
                         .clone()

@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "card_media_tests.rs"]
+mod card_media;
+
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const LATEST: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const WEIGHTS: &[u8] = b"pretend safetensors weights";
@@ -46,7 +49,7 @@ impl Hub {
         );
         let task = tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else {
+                let Ok((mut socket, _)) = crate::test_http::accept(&listener).await else {
                     return;
                 };
                 let mut header = Vec::new();
@@ -418,6 +421,49 @@ async fn backfill_fetches_only_missing_in_scope_companions_at_the_recorded_commi
 }
 
 #[tokio::test]
+async fn a_markdown_license_shows_its_own_images() {
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), None).await;
+    let model_dir = install_model(&api, "llm/acme/model", None, None, None).await;
+    let png = b"\x89PNG\r\n\x1a\nseal";
+    std::fs::write(model_dir.join("seal.png"), png).unwrap();
+    std::fs::write(model_dir.join("README.md"), "# Card\n").unwrap();
+    std::fs::write(
+        model_dir.join("LICENSE.md"),
+        "# Terms\n\n![Seal](seal.png)\n",
+    )
+    .unwrap();
+
+    let documents = api.get_model_documents("llm/acme/model").await.unwrap();
+    let asset = &documents.licenses[0].assets[0];
+    let opened = api
+        .open_model_card_asset("llm/acme/model", &asset.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(opened.read(), png);
+}
+
+#[tokio::test]
+async fn front_matter_at_its_limit_can_be_read_back_from_a_response() {
+    let root = tempfile::TempDir::new().unwrap();
+    let api = recovery_api_fixture(root.path(), None).await;
+    let model_dir = install_model(&api, "llm/acme/model", None, None, None).await;
+    // The mapping and 99 lists make the 100 levels front matter may have.
+    let card = format!("---\na: {}x{}\n---\n", "[".repeat(99), "]".repeat(99));
+    std::fs::write(model_dir.join("README.md"), card).unwrap();
+    let documents = api.get_model_documents("llm/acme/model").await.unwrap();
+    assert!(documents
+        .model_card
+        .as_ref()
+        .unwrap()
+        .front_matter
+        .is_some());
+    let response = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": documents});
+    serde_json::from_str::<serde_json::Value>(&response.to_string()).unwrap();
+}
+
+#[tokio::test]
 async fn backfill_skips_with_reasons() {
     let hub = Hub::start().await;
     standard_repo(&hub, "acme/model", COMMIT);
@@ -644,6 +690,31 @@ async fn a_backfill_transfer_holds_no_library_mutation_grant() {
         metadata.model_card_artifact.unwrap().path.as_deref(),
         Some("README.md")
     );
+}
+
+/// Files in place without their record look up to date to the next backfill, so
+/// quitting between the two must not stop the record.
+#[tokio::test]
+async fn placed_companions_are_recorded_after_their_caller_left() {
+    let hub = Hub::start().await;
+    standard_repo(&hub, "acme/model", COMMIT);
+    let root = tempfile::TempDir::new().unwrap();
+    let api = Arc::new(recovery_api_fixture(root.path(), Some(hub.base.clone())).await);
+    let id = "llm/acme/model";
+    let model_dir = install_model(&api, id, Some("acme/model"), Some(COMMIT), None).await;
+    let caller = {
+        let api = api.clone();
+        tokio::spawn(async move { api.backfill_model_companion_files(id, false).await })
+    };
+    while !model_dir.join("README.md").exists() {
+        assert!(!caller.is_finished());
+        tokio::task::yield_now().await;
+    }
+    caller.abort();
+    let _ = caller.await;
+    api.shutdown_instance().await.unwrap();
+    let recorded = read_document(&model_dir);
+    assert_eq!(recorded["model_card_artifact"]["path"], "README.md");
 }
 
 #[tokio::test]

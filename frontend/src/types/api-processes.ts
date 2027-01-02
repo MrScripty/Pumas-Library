@@ -1,12 +1,7 @@
-// Launch and Ollama replies are declared by the backend and generated.
+// Launch replies are declared by the backend and generated.
 import type { UpdateCheckResult } from '@pumas/desktop-contract';
 import type {
   LaunchResponse as DesktopLaunchResponse,
-  OllamaCreateModelOutcome,
-  OllamaModel,
-  OllamaModelsOutcome,
-  OllamaRunningModel,
-  OllamaRunningModelsOutcome,
 } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 import type { RuntimeLaunchOutcome, RuntimeStopOutcome } from '@pumas/desktop-contract';
@@ -18,20 +13,6 @@ export type LaunchResponse = DesktopLaunchResponse;
 export type RuntimeLaunchResponse = RuntimeLaunchOutcome;
 
 export type RuntimeStopResponse = RuntimeStopOutcome;
-
-export interface StopOllamaResponse extends BaseResponse {
-  // Empty body on success
-}
-
-export type OllamaModelInfo = OllamaModel;
-
-export type OllamaListModelsResponse = OllamaModelsOutcome;
-
-export type OllamaCreateModelResponse = OllamaCreateModelOutcome;
-
-export type { OllamaRunningModel };
-
-export type OllamaListRunningResponse = OllamaRunningModelsOutcome;
 
 // ============================================================================
 // Torch Inference Server Types

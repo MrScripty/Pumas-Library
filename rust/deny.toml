@@ -21,11 +21,7 @@ all-features = true
 # advisory is listed here only with the reason recorded in
 # docs/SECURITY.md#accepted-advisory-exceptions; drop it when the dependency
 # changes.
-ignore = [
-  # lru 0.16.4 through aws-sdk-s3 (s3 builds only). The trigger is absent: the
-  # key is a String with no custom Drop and `pop` is never called.
-  { id = "RUSTSEC-2026-0253", reason = "S3-only; trigger absent (see docs/SECURITY.md)" },
-]
+ignore = []
 # Unmaintained crates are reported but do not fail the scan: an unmaintained
 # notice is not a vulnerability, and SECURITY.md records each one in use.
 unmaintained = "none"

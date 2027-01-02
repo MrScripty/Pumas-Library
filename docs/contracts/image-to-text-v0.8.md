@@ -132,7 +132,7 @@ selection and semantic ambiguity errors still apply; an options kind does not
 choose a semantic task.
 
 Only enabled `LlamaCppDedicated` profiles are supported. Router,
-Ollama, Torch, and ONNX vision adapters are unavailable. Endpoint bases with
+Torch, and ONNX vision adapters are unavailable. Endpoint bases with
 queries or fragments are refused. A read-only query to
 `/props?model=<canonical-id>&autoload=false` must declare `modalities.vision:true`,
 `is_sleeping:false`, and a nonempty build string of at most 256 bytes. The request

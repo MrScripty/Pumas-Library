@@ -47,14 +47,14 @@ describe('RuntimeProfileSettingsSection', () => {
     cursor: 'runtime-profiles:0',
     profiles: [
       {
-        profile_id: 'ollama-default',
-        provider: 'ollama',
-        provider_mode: 'ollama_serve',
+        profile_id: 'torch-default',
+        provider: 'torch',
+        provider_mode: 'torch_serve',
         management_mode: 'managed',
-        name: 'Ollama Default',
+        name: 'Torch Default',
         enabled: true,
-        endpoint_url: 'http://127.0.0.1:11434/',
-        port: 11434,
+        endpoint_url: 'http://127.0.0.1:8400/',
+        port: 8400,
         device: { mode: 'auto' },
         scheduler: { auto_load: true },
       },
@@ -85,11 +85,11 @@ describe('RuntimeProfileSettingsSection', () => {
     ],
     routes: [],
     statuses: [
-      { profile_id: 'ollama-default', state: 'stopped' },
+      { profile_id: 'torch-default', state: 'stopped' },
       { profile_id: 'llama-router', state: 'stopped' },
       { profile_id: 'onnx-runtime-default', state: 'stopped' },
     ],
-    default_profile_id: 'ollama-default',
+    default_profile_id: 'torch-default',
   };
 
   beforeEach(() => {
@@ -130,16 +130,16 @@ describe('RuntimeProfileSettingsSection', () => {
     });
   });
 
-  it('keeps a new managed profile draft from inheriting the default Ollama port', async () => {
+  it('keeps a new managed profile draft from inheriting the port of the default profile', async () => {
     const user = userEvent.setup();
 
-    render(<RuntimeProfileSettingsSection provider="ollama" />);
+    render(<RuntimeProfileSettingsSection provider="torch" />);
 
-    expect(await screen.findByDisplayValue('Ollama Default')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('Torch Default')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'New runtime profile' }));
 
-    expect(screen.getByDisplayValue('New Ollama Profile')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('New Torch Profile')).toBeInTheDocument();
     expect(screen.getByRole('spinbutton', { name: /managed process port/i })).toHaveValue(null);
 
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -149,7 +149,7 @@ describe('RuntimeProfileSettingsSection', () => {
     });
     const savedProfile = upsertRuntimeProfileMock.mock.calls[0]?.[0];
     expect(savedProfile).toBeDefined();
-    expect(savedProfile?.profile_id).not.toBe('ollama-default');
+    expect(savedProfile?.profile_id).not.toBe('torch-default');
     expect(savedProfile).toMatchObject({
       management_mode: 'managed',
       endpoint_url: null,
@@ -160,13 +160,13 @@ describe('RuntimeProfileSettingsSection', () => {
   it('does not allow saved profile ids to be edited into duplicate profiles', async () => {
     const user = userEvent.setup();
 
-    render(<RuntimeProfileSettingsSection provider="ollama" />);
+    render(<RuntimeProfileSettingsSection provider="torch" />);
 
-    expect(await screen.findByDisplayValue('Ollama Default')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('Torch Default')).toBeInTheDocument();
 
     const profileIdInput = screen.getByLabelText(/profile id/i);
     expect(profileIdInput).toBeDisabled();
-    expect(profileIdInput).toHaveValue('ollama-default');
+    expect(profileIdInput).toHaveValue('torch-default');
 
     await user.clear(screen.getByLabelText('Name'));
     await user.type(screen.getByLabelText('Name'), 'Emily Llama');
@@ -177,9 +177,9 @@ describe('RuntimeProfileSettingsSection', () => {
     });
     expect(upsertRuntimeProfileMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        profile_id: 'ollama-default',
+        profile_id: 'torch-default',
         name: 'Emily Llama',
-        port: 11434,
+        port: 8400,
       })
     );
   });
@@ -187,16 +187,16 @@ describe('RuntimeProfileSettingsSection', () => {
   it('starts a selected managed runtime profile from settings', async () => {
     const user = userEvent.setup();
 
-    render(<RuntimeProfileSettingsSection provider="ollama" />);
+    render(<RuntimeProfileSettingsSection provider="torch" />);
 
-    expect(await screen.findByDisplayValue('Ollama Default')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('Torch Default')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Start runtime' }));
 
     await waitFor(() => {
       expect(launchRuntimeProfileMock).toHaveBeenCalledTimes(1);
     });
-    expect(launchRuntimeProfileMock).toHaveBeenCalledWith('ollama-default');
+    expect(launchRuntimeProfileMock).toHaveBeenCalledWith('torch-default');
   });
 
   it('scopes profiles and new drafts to the selected runtime provider', async () => {
@@ -205,7 +205,7 @@ describe('RuntimeProfileSettingsSection', () => {
     render(<RuntimeProfileSettingsSection provider="llama_cpp" />);
 
     expect(await screen.findByDisplayValue('llama.cpp Router')).toBeInTheDocument();
-    expect(screen.queryByText('Ollama Default')).not.toBeInTheDocument();
+    expect(screen.queryByText('Torch Default')).not.toBeInTheDocument();
     expect(screen.getByText('Runtime')).toBeInTheDocument();
     expect(screen.getAllByText('llama.cpp').length).toBeGreaterThan(0);
     expect(screen.queryByLabelText(/device id/i)).not.toBeInTheDocument();
@@ -233,7 +233,7 @@ describe('RuntimeProfileSettingsSection', () => {
     render(<RuntimeProfileSettingsSection provider="onnx_runtime" />);
 
     expect(await screen.findByDisplayValue('ONNX Runtime Profile')).toBeInTheDocument();
-    expect(screen.queryByText('Ollama Default')).not.toBeInTheDocument();
+    expect(screen.queryByText('Torch Default')).not.toBeInTheDocument();
     expect(screen.getAllByText('ONNX Runtime').length).toBeGreaterThan(0);
     expect(screen.getByLabelText('Mode')).toHaveValue('onnx_serve');
     expect(screen.getByLabelText('Management')).toHaveValue('managed');
@@ -329,7 +329,7 @@ describe('RuntimeProfileSettingsSection', () => {
     const user = userEvent.setup();
     getRuntimeProvidersMock.mockRejectedValueOnce(new Error('backend restarting'));
 
-    render(<RuntimeProfileSettingsSection provider="ollama" />);
+    render(<RuntimeProfileSettingsSection provider="torch" />);
 
     expect(screen.getByText('Loading runtime provider details...')).toBeInTheDocument();
     expect(
@@ -340,7 +340,7 @@ describe('RuntimeProfileSettingsSection', () => {
     await user.click(
       screen.getByRole('button', { name: 'Retry loading runtime provider details' })
     );
-    expect(await screen.findByDisplayValue('Ollama Default')).toBeInTheDocument();
+    expect(await screen.findByDisplayValue('Torch Default')).toBeInTheDocument();
     expect(getRuntimeProvidersMock).toHaveBeenCalledTimes(2);
   });
 

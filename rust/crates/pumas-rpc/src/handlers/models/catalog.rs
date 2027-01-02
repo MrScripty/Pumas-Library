@@ -10,11 +10,7 @@ use crate::server::AppState;
 use serde_json::Value;
 
 pub async fn get_models(state: &AppState) -> pumas_library::Result<ModelsOutcome> {
-    let library_root = state
-        .api
-        .launcher_root()
-        .join("shared-resources")
-        .join("models");
+    let library_root = state.api.library_root();
     state
         .catalog_projection
         .models(state.api.list_models().await?, library_root)

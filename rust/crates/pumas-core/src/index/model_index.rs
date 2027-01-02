@@ -4,11 +4,17 @@ mod catalog_snapshot;
 mod content_change;
 pub(crate) use content_change::same_model;
 mod dependency_profiles;
+pub(crate) mod found_index;
 mod publication_projection;
 pub(crate) use publication_projection::ProjectionCommit;
 #[cfg(test)]
 mod atomicity_tests;
 mod governance;
+mod homes;
+pub(crate) use homes::{
+    is_volume_index, located_path, portable_metadata, volume_index_problem, HomeVolumes, ModelHome,
+    ModelRecords, VolumeIndex,
+};
 mod intent_declarations;
 mod metadata_overlays;
 mod model_library_updates;
@@ -273,6 +279,10 @@ pub struct ModelIndex {
     update_tx: broadcast::Sender<ModelLibraryUpdateEvent>,
     _store_lifetime: crate::platform::store_lifetime::StoreLifetime,
     last_postponed: Arc<space::LastPostponed>,
+    /// Reaches the homes of models on other volumes.
+    home_volumes: Arc<std::sync::OnceLock<Arc<dyn HomeVolumes>>>,
+    /// This is the database of an additional volume.
+    on_volume: bool,
 }
 
 impl ModelIndex {
@@ -308,13 +318,22 @@ impl ModelIndex {
         Self::inspect_intent_schema(&conn)?;
         Self::inspect_index_schema_identity(&conn)?;
 
-        // Configure connection
-        Self::configure_connection(&conn)?;
+        // Configure connection. A volume's database is one file at rest, so
+        // that it can be read from a write-protected drive.
+        let on_volume = homes::is_volume_index(&db_path);
+        if on_volume {
+            Self::configure_volume_connection(&conn)?;
+        } else {
+            Self::configure_connection(&conn)?;
+        }
 
         // Ensure schema, including the FTS5 search projection, as one unit.
-        Self::ensure_index_schema(&mut conn, &fts5_config)?;
+        let identity = Self::ensure_index_schema(&mut conn, &fts5_config, on_volume)?;
         Self::ensure_intent_schema(&mut conn)?;
         Self::guard_person_records(&conn)?;
+        if identity == IndexSchemaIdentity::WithHomes {
+            Self::watch_home_records(&conn, on_volume)?;
+        }
 
         Ok(Self {
             _store_lifetime: store_lifetime,
@@ -323,6 +342,8 @@ impl ModelIndex {
             fts5_config,
             update_tx,
             last_postponed: Default::default(),
+            home_volumes: Default::default(),
+            on_volume,
         })
     }
 
@@ -337,6 +358,8 @@ impl ModelIndex {
 
         Ok(Self {
             _store_lifetime: Default::default(),
+            home_volumes: Default::default(),
+            on_volume: homes::is_volume_index(&db_path),
             db_path,
             conn: Arc::new(Mutex::new(conn)),
             fts5_config: FTS5Config::default(),
@@ -436,11 +459,40 @@ impl ModelIndex {
         })?;
         let tx = conn.transaction()?;
         let (changed, event) = self.upsert_with_conn(&tx, record)?;
-        tx.commit()?;
+        self.commit_records(tx)?;
         if let Some(event) = event {
             self.publish_model_library_update_event_with_conn(&conn, event)?;
         }
         Ok(changed)
+    }
+
+    fn write_model_row(conn: &Connection, record: &ModelRecord) -> Result<()> {
+        conn.execute(
+            "INSERT INTO models (id, path, cleaned_name, official_name, model_type,
+                                 tags_json, hashes_json, metadata_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+                 path=excluded.path,
+                 cleaned_name=excluded.cleaned_name,
+                 official_name=excluded.official_name,
+                 model_type=excluded.model_type,
+                 tags_json=excluded.tags_json,
+                 hashes_json=excluded.hashes_json,
+                 metadata_json=excluded.metadata_json,
+                 updated_at=excluded.updated_at",
+            params![
+                record.id,
+                record.path,
+                record.cleaned_name,
+                record.official_name,
+                record.model_type,
+                serde_json::to_string(&record.tags)?,
+                serde_json::to_string(&record.hashes)?,
+                serde_json::to_string_pretty(&record.metadata)?,
+                record.updated_at,
+            ],
+        )?;
+        Ok(())
     }
 
     fn upsert_with_conn(
@@ -448,6 +500,13 @@ impl ModelIndex {
         conn: &Connection,
         record: &ModelRecord,
     ) -> Result<(bool, Option<i64>)> {
+        let kept;
+        let record = if self.on_volume {
+            kept = homes::portable(record.clone());
+            &kept
+        } else {
+            record
+        };
         let (existing, arrival) = match conn
             .query_row(
                 "SELECT id, path, cleaned_name, official_name, model_type,
@@ -480,31 +539,7 @@ impl ModelIndex {
             Err(error) => return Err(error.into()),
         };
 
-        conn.execute(
-            "INSERT INTO models (id, path, cleaned_name, official_name, model_type,
-                                 tags_json, hashes_json, metadata_json, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(id) DO UPDATE SET
-                 path=excluded.path,
-                 cleaned_name=excluded.cleaned_name,
-                 official_name=excluded.official_name,
-                 model_type=excluded.model_type,
-                 tags_json=excluded.tags_json,
-                 hashes_json=excluded.hashes_json,
-                 metadata_json=excluded.metadata_json,
-                 updated_at=excluded.updated_at",
-            params![
-                record.id,
-                record.path,
-                record.cleaned_name,
-                record.official_name,
-                record.model_type,
-                serde_json::to_string(&record.tags)?,
-                serde_json::to_string(&record.hashes)?,
-                serde_json::to_string_pretty(&record.metadata)?,
-                record.updated_at,
-            ],
-        )?;
+        Self::write_model_row(conn, record)?;
         debug!("Upserted model: {}", record.id);
         if let Some(arrival) = arrival {
             Self::renew_baseline(conn, record, arrival)?;
@@ -585,7 +620,7 @@ impl ModelIndex {
         })?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(expected) = expected {
-            let current = Self::projection_row(&tx, old_id)?;
+            let current = Self::projection_row(&tx, old_id)?.map(|row| self.locate(row));
             if serde_json::to_value(&current)? != serde_json::to_value(Some(expected))? {
                 return Err(PumasError::Validation { field: "import_publication".into(), message: "Source publication index changed during its owned move; retained destination requires diagnosis".into() });
             }
@@ -640,6 +675,8 @@ impl ModelIndex {
                 record.updated_at,
             ],
         )?;
+
+        Self::rename_home(&tx, old_id, &record.id)?;
 
         let metadata_baseline_rows_copied = tx.execute(
             "INSERT OR IGNORE INTO model_metadata_baselines (
@@ -731,7 +768,7 @@ impl ModelIndex {
             )?);
         }
 
-        tx.commit()?;
+        self.commit_records(tx)?;
         for event_id in event_ids {
             self.publish_model_library_update_event_with_conn(&conn, event_id)?;
         }
@@ -764,7 +801,7 @@ impl ModelIndex {
             )
             .optional()?;
 
-        Ok(result)
+        Ok(result.map(|record| self.locate(record)))
     }
 
     /// Bounded read for retained-download candidate discovery. Repository JSON
@@ -793,8 +830,7 @@ impl ModelIndex {
             }
             Self::row_to_record(row)
         })?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        rows.map(|row| Ok(self.locate(row?))).collect()
     }
 
     /// Every model whose metadata records one of `repo_ids` as its source
@@ -820,8 +856,7 @@ impl ModelIndex {
             rusqlite::params_from_iter(lowered.iter()),
             Self::row_to_record,
         )?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        rows.map(|row| Ok(self.locate(row?))).collect()
     }
 
     /// Return every model in stable order without applying a pagination cap.
@@ -843,7 +878,7 @@ impl ModelIndex {
         let rows = stmt.query_map([], Self::row_to_record)?;
         let mut models = Vec::new();
         for row in rows {
-            models.push(row?);
+            models.push(self.locate(row?));
         }
         Ok(models)
     }
@@ -937,7 +972,7 @@ impl ModelIndex {
 
         let mut models = Vec::new();
         for row in rows {
-            Self::push_if_tagged(&mut models, row?, tags);
+            Self::push_if_tagged(&mut models, self.locate(row?), tags);
         }
 
         Ok((models, total_count))
@@ -1021,7 +1056,7 @@ impl ModelIndex {
 
         let mut models = Vec::new();
         for row in rows {
-            Self::push_if_tagged(&mut models, row.map_err(search_error)?, tags);
+            Self::push_if_tagged(&mut models, self.locate(row.map_err(search_error)?), tags);
         }
 
         Ok((models, total_count))

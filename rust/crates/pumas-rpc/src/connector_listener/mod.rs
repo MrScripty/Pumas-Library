@@ -22,6 +22,7 @@
 // lands, only the tests do.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub(crate) mod cloud;
 mod owner_activity;
 mod routes;
 mod serving_path;
@@ -30,18 +31,16 @@ mod usage;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use cloud::{CloudOffer, CloudSharing};
 pub(crate) use owner_activity::{track_owner_generation, OwnerActivity};
-// The connector supervisor reads these; until it lands only the tests do.
-#[allow(unused_imports)]
-pub(crate) use routes::ConnectorOrigin;
 pub(crate) use serving_path::{ConnectorServingPath, GatewayServingPath};
-#[allow(unused_imports)]
-pub(crate) use usage::{CallOutcome, EndpointCallCount};
+pub(crate) use usage::{ListenerUsage, BUSY_CODE, LISTENER_REFUSALS};
 
+use crate::contract::model_operations::Capability;
 use crate::server::ShutdownRequest;
 use pumas_library::secret_store::Secret;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use tokio::sync::watch;
@@ -83,6 +82,16 @@ impl ConnectorEndpoint {
         }
     }
 
+    /// The capability it runs, whose names a grant can give it by.
+    pub(crate) const fn capability(self) -> Capability {
+        match self {
+            Self::Chat => Capability::ChatGeneration,
+            Self::Images => Capability::ImageGeneration,
+            Self::Speech => Capability::SpeechGeneration,
+            Self::Transcriptions => Capability::AudioTranscription,
+        }
+    }
+
     pub(crate) fn for_path(path: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -116,6 +125,13 @@ pub(crate) struct SharedModel {
     /// The id `/v1/models` lists for the model (its gateway alias or library
     /// id). It never leaves this machine.
     pub(crate) served_id: String,
+    /// Its library id, for the usage ledger.
+    pub(crate) model_id: String,
+    /// The endpoints it is shared for.
+    pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
+    /// A cloud provider runs it. Then `served_id` and `model_id` are both its
+    /// cloud model id, and whether it is offered is asked with each use.
+    pub(crate) is_cloud: bool,
 }
 
 /// What one listener serves. The key is generated per launch
@@ -128,15 +144,18 @@ pub(crate) struct ConnectorListenerConfig {
     pub(crate) key: Secret,
     /// Picked models a profile serves now.
     pub(crate) shared_models: Vec<SharedModel>,
-    /// The aliases of picked models no profile serves now. A call naming one
+    /// The aliases of picked models no profile serves now, with the library
+    /// id of each for the usage ledger. A call naming one
     /// is refused 503 `model_unavailable` (shared here, back once it is
     /// served again), not 404 `model_not_shared`, which is for a name the
     /// owner never picked. `/v1/models` does not list them.
-    pub(crate) unserved_aliases: BTreeSet<String>,
+    pub(crate) unserved_aliases: BTreeMap<String, String>,
     /// The allowed endpoints; never empty.
     pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
     /// Whether requests may carry tool-calling fields.
     pub(crate) allow_tools: bool,
+    /// Calls to cloud models that run at once, whichever models they are.
+    pub(crate) cloud_calls: usize,
 }
 
 impl ConnectorListenerConfig {
@@ -172,7 +191,7 @@ impl ConnectorListenerConfig {
                 )));
             }
         }
-        for alias in &self.unserved_aliases {
+        for alias in self.unserved_aliases.keys() {
             if alias.trim().is_empty() {
                 return Err(ConnectorListenerError::new(
                     "every picked model needs a non-empty alias",
@@ -220,6 +239,7 @@ impl std::error::Error for ConnectorListenerError {}
 pub(crate) struct ConnectorListenerDeps {
     pub(crate) serving: Arc<dyn ConnectorServingPath>,
     pub(crate) owner_activity: OwnerActivity,
+    pub(crate) cloud: Arc<dyn CloudSharing>,
 }
 
 impl ConnectorListenerDeps {
@@ -228,6 +248,7 @@ impl ConnectorListenerDeps {
         Self {
             serving: Arc::new(GatewayServingPath::new(state.clone())),
             owner_activity: state.owner_activity.clone(),
+            cloud: Arc::new(crate::handlers::cloud_sharing::AppCloudSharing::new(state)),
         }
     }
 }
@@ -260,22 +281,21 @@ pub(crate) struct ConnectorListenerStatus {
     pub(crate) state: ListenerState,
     /// Shared calls admitted and not yet finished.
     pub(crate) in_flight: usize,
-    /// Shared calls this session, by endpoint and outcome.
-    pub(crate) calls: Vec<EndpointCallCount>,
-    /// Tokens the pipeline reported in `usage`; never estimated.
-    pub(crate) tokens_in: u64,
-    pub(crate) tokens_out: u64,
 }
 
 /// State shared by the listener's request tasks and its handle.
 pub(super) struct Shared {
     pub(super) config: RwLock<Arc<ConnectorListenerConfig>>,
     pub(super) admission_open: watch::Sender<bool>,
+    /// The owner turned sharing off: calls to cloud models end now.
+    pub(super) cloud_ended: watch::Sender<bool>,
     pub(super) deps: ConnectorListenerDeps,
     pub(super) in_flight: watch::Sender<usize>,
     /// Shared calls in flight per served model.
     pub(super) per_model: std::sync::Mutex<std::collections::HashMap<String, usize>>,
-    pub(super) usage: usage::UsageTotals,
+    pub(super) usage: ListenerUsage,
+    /// How many calls have ended, each already in the ledger.
+    pub(super) recorded: watch::Sender<u64>,
 }
 
 impl Shared {
@@ -323,6 +343,7 @@ impl ConnectorListener {
     pub(crate) async fn open(
         config: ConnectorListenerConfig,
         deps: ConnectorListenerDeps,
+        usage: ListenerUsage,
     ) -> Result<ConnectorListenerHandle, ConnectorListenerError> {
         config.validate()?;
         let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -340,10 +361,12 @@ impl ConnectorListener {
         let shared = Arc::new(Shared {
             config: RwLock::new(Arc::new(config)),
             admission_open: watch::Sender::new(true),
+            cloud_ended: watch::Sender::new(false),
             deps,
             in_flight: watch::Sender::new(0),
             per_model: Default::default(),
-            usage: usage::UsageTotals::default(),
+            usage,
+            recorded: watch::Sender::new(0),
         });
         let shutdown = ShutdownRequest::default();
         let task = tokio::spawn(crate::http_transport::serve(
@@ -394,6 +417,12 @@ impl ConnectorListenerHandle {
         self.shared.admission_open.send_replace(false);
     }
 
+    /// End the calls to cloud models that run, each of which costs the owner
+    /// more the longer it goes on.
+    pub(crate) fn end_cloud_calls(&self) {
+        self.shared.cloud_ended.send_replace(true);
+    }
+
     /// Shared calls admitted and not yet finished.
     pub(crate) fn in_flight(&self) -> usize {
         *self.shared.in_flight.borrow()
@@ -405,10 +434,10 @@ impl ConnectorListenerHandle {
         self.shared.in_flight.subscribe()
     }
 
-    /// Watch the shared calls recorded (each finished or refused call
-    /// changes it), so usage can be persisted as each call ends.
+    /// Watch the shared calls recorded in the usage ledger: each finished or
+    /// refused call changes it.
     pub(crate) fn watch_usage(&self) -> watch::Receiver<u64> {
-        self.shared.usage.watch()
+        self.shared.recorded.subscribe()
     }
 
     /// Resolves once no shared call is in flight. Callers bound the wait.
@@ -420,14 +449,10 @@ impl ConnectorListenerHandle {
 
     pub(crate) fn status(&self) -> ConnectorListenerStatus {
         let config = self.shared.config();
-        let (calls, tokens_in, tokens_out) = self.shared.usage.snapshot();
         ConnectorListenerStatus {
             connector_id: config.connector_id.clone(),
             state: self.shared.state(),
             in_flight: self.in_flight(),
-            calls,
-            tokens_in,
-            tokens_out,
         }
     }
 

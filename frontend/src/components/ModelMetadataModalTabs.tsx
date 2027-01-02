@@ -1,4 +1,4 @@
-import { ActivitySquare, Database, FileText, PencilLine, Play, ScrollText, Settings } from 'lucide-react';
+import { ActivitySquare, Blocks, Database, FileText, PencilLine, Play, ScrollText, Settings } from 'lucide-react';
 import type { MetadataSource } from './ModelMetadataFieldConfig';
 
 type ModelMetadataModalTabsProps = {
@@ -70,6 +70,15 @@ export function ModelMetadataModalTabs({
         >
           <Play className="w-4 h-4" />
           Serving
+        </button>
+      )}
+      {__FEATURE_INFERENCE_PLUGINS__ && (
+        <button
+          onClick={() => onActiveSourceChange('parts')}
+          className={tabClassName(activeSource === 'parts')}
+        >
+          <Blocks className="w-4 h-4" />
+          Parts
         </button>
       )}
       <button

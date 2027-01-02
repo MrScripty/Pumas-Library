@@ -2,8 +2,13 @@
 //! record their argv and environment. No network, no real toolchain.
 
 use super::*;
+use crate::executable_installs::hex_lower;
+use sha2::{Digest, Sha256};
 use std::os::unix::fs::PermissionsExt;
 
+/// The built program: it answers its version request.
+const AGENT: &str = r##"#!/bin/sh\necho "ct-agent 0.1.30 (dev)"\n"##;
+const AGENT_BYTES: &[u8] = b"#!/bin/sh\necho \"ct-agent 0.1.30 (dev)\"\n";
 const COMMIT: &str = "5fac9d5e1e7634965a0c94bc5128f2ec8a0e24a9";
 
 fn spec() -> GoSourceSpec {
@@ -13,6 +18,7 @@ fn spec() -> GoSourceSpec {
         package: "./cmd/ct-agent".into(),
         module_proxy: "https://proxy.golang.org".into(),
         entry: "ct-agent".into(),
+        version_args: vec!["version".into()],
     }
 }
 
@@ -59,7 +65,7 @@ esac
 env | sort | sed 's/^/  go-env /' >> {log}
 case "$1" in
   env) echo {go_version} ;;
-  build) printf 'ELF-ct-agent' > "$4" ;;
+  build) printf '{AGENT}' > "$4" ;;
 esac
 "#,
             log = log.display()
@@ -97,9 +103,10 @@ fn a_head_is_resolved_fetched_by_commit_built_and_recorded_as_development() {
     let receipt = build(&fakes).unwrap();
     assert_eq!(receipt.source, "development");
     assert_eq!(receipt.commit, COMMIT);
+    assert_eq!(receipt.version.as_deref(), Some("ct-agent 0.1.30 (dev)"));
     assert_eq!(receipt.go_version, "go1.27.5");
     assert_eq!(receipt.go_mod_go.as_deref(), Some("1.27.0"));
-    assert_eq!(receipt.sha256, hex_lower(&Sha256::digest(b"ELF-ct-agent")));
+    assert_eq!(receipt.sha256, hex_lower(&Sha256::digest(AGENT_BYTES)));
     assert_eq!(
         installed(&fakes.root.join("installs")).unwrap(),
         Some(receipt)
@@ -162,22 +169,74 @@ fn an_older_go_is_refused_with_the_floor_and_never_installed() {
     let error = build(&fakes).unwrap_err();
     assert_eq!(error.stage, BuildStage::CheckGo);
     assert!(error.reason.contains("needs Go 1.27.0"), "{}", error.reason);
-    assert!(
-        error.reason.contains("never installs Go"),
-        "{}",
-        error.reason
-    );
+    for part in [
+        "the Go on your PATH is go1.26.9",
+        "https://go.dev/dl/",
+        "never installs Go",
+    ] {
+        assert!(error.reason.contains(part), "{}", error.reason);
+    }
     assert!(!log(&fakes).contains("go build"));
 }
 
 #[test]
-fn a_missing_go_is_refused_before_anything_is_fetched() {
+fn a_missing_go_is_refused_with_the_version_the_source_needs() {
     let mut fakes = fakes("1.27.0", "go1.27.5");
     fakes.tools.go = None;
     let error = build(&fakes).unwrap_err();
+    assert_eq!(error.stage, BuildStage::CheckGo);
+    assert_eq!(
+        error.reason,
+        "Go is not installed. Building this connector needs Go 1.27.0 or newer (its go.mod says \
+         so). Get it from https://go.dev/dl/ and restart Pumas; the one your system's package \
+         manager has may be older. Pumas never installs Go"
+    );
+    assert!(!fakes.root.join("scratch").exists());
+}
+
+#[test]
+fn a_missing_go_is_refused_without_a_version_when_the_source_cannot_be_read() {
+    let mut fakes = fakes("1.27.0", "go1.27.5");
+    fakes.tools.go = None;
+    script(fakes.tools.git.as_ref().unwrap(), "exit 1\n");
+    let error = build(&fakes).unwrap_err();
     assert_eq!(error.stage, BuildStage::DetectTools);
-    assert!(error.reason.contains("Go is not installed"));
-    assert!(!fakes.root.join("log").exists());
+    assert!(
+        error
+            .reason
+            .starts_with("Go is not installed, and building this connector needs it. Get it from https://go.dev/dl/"),
+        "{}",
+        error.reason
+    );
+}
+
+#[test]
+fn a_build_that_does_not_start_replaces_nothing() {
+    let fakes = fakes("1.27.0", "go1.27.5");
+    let first = build(&fakes).unwrap();
+    let git = fakes.tools.git.as_ref().unwrap();
+    let next = std::fs::read_to_string(git)
+        .unwrap()
+        .replace(COMMIT, &"b".repeat(40));
+    std::fs::write(git, next).unwrap();
+    let go = fakes.tools.go.as_ref().unwrap();
+    let broken = std::fs::read_to_string(go)
+        .unwrap()
+        .replace(r#"echo "ct-agent 0.1.30 (dev)""#, "exit 3");
+    assert!(broken.contains("exit 3"), "{broken}");
+    std::fs::write(go, broken).unwrap();
+    let error = build(&fakes).unwrap_err();
+    assert_eq!(error.stage, BuildStage::Install);
+    assert!(
+        error
+            .reason
+            .contains("the new ct-agent was not installed: its version request failed"),
+        "{}",
+        error.reason
+    );
+    let root = fakes.root.join("installs");
+    assert_eq!(installed(&root).unwrap(), Some(first));
+    assert_eq!(previous(&root), None);
 }
 
 #[test]
@@ -187,6 +246,20 @@ fn a_rebuild_of_the_same_head_reuses_the_install() {
     std::fs::remove_file(fakes.root.join("log")).unwrap();
     assert_eq!(build(&fakes).unwrap(), first);
     assert!(!log(&fakes).contains("git -c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false -c transfer.fsckObjects=true -c core.hooksPath=/dev/null -C"));
+}
+
+#[test]
+fn a_release_of_the_same_commit_is_not_taken_for_its_build() {
+    let fakes = fakes("1.27.0", "go1.27.5");
+    let built = build(&fakes).unwrap();
+    let mut release = built.clone();
+    release.source = "release".into();
+    std::fs::write(
+        built.executable.with_file_name("receipt.json"),
+        serde_json::to_vec(&release).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(build(&fakes).unwrap().source, "development");
 }
 
 #[test]
@@ -243,10 +316,10 @@ fn real_build_of_the_shipped_connector_source() {
         "../../../../launcher-data/plugins/community-tokens.json"
     ))
     .unwrap();
-    let source: pumas_library::plugins::manifest::ReleaseSource =
-        serde_json::from_value(manifest["release"]["sources"][0].clone()).unwrap();
+    let release: Release = serde_json::from_value(manifest["release"].clone()).unwrap();
+    let source = &release.sources[0];
     let entry = manifest["release"]["entry"]["linux"].as_str().unwrap();
-    let spec = GoSourceSpec::from_source(&source, entry).unwrap();
+    let spec = GoSourceSpec::from_source(&release, source, entry).unwrap();
     let receipt = build_and_install(
         &spec,
         &HostTools::detect(),

@@ -277,6 +277,42 @@ test('model run options send the model id and reject malformed verdicts', async 
   });
 });
 
+test('model parts carry the recipe asked for, and a choice is sent as it is saved', async () => {
+  const harness = loadCompiledPreload();
+  const parts = {
+    success: true,
+    parts: {
+      model_id: 'diffusion/flux', reason: null,
+      files: [{ model_id: null, model_name: 'Flux', file: 'flux.gguf', bytes: 7 }],
+      runtimes: [{
+        runtime: 'sd-cpp', provider: 'sd_cpp', label: 'stable-diffusion.cpp', state: 'incomplete',
+        reason: 'To connect: VAE.', has_recipes: true, recipe: 'flux', connected: null, replaces: null,
+        recipes: [{ id: 'flux', name: 'Flux', description: null, confirmed: true, reason: 'Named.' }],
+        parts: [{
+          slot: 'diffusion_model', label: 'Diffusion model', need: 'required', alternatives: [], note: null,
+          connected: null, candidates: [{ file: 0, fit: 'confirmed', reason: 'Its own.' }], proposed: 0, missing: null,
+        }],
+      }],
+    },
+  };
+  harness.respondWith(parts);
+  assert.deepEqual(toPlainValue(await harness.api.get_model_parts('diffusion/flux', { recipe: 'flux', profile_id: undefined })), parts);
+  assert.equal(harness.invocations.at(-1)?.[1], 'get_model_parts');
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'diffusion/flux', recipe: 'flux' });
+  harness.respondWith({ ...parts, parts: { ...parts.parts, runtimes: [{ ...parts.parts.runtimes[0], state: 'maybe' }] } });
+  await assert.rejects(harness.api.get_model_parts('diffusion/flux'), { name: 'DesktopContractError', status: 'invalid' });
+
+  const components = {
+    runtime: 'sd-cpp', recipe: 'flux',
+    slots: [{ slot: 'diffusion_model', file: 'flux.gguf' }, { slot: 'vae', model_id: 'diffusion/vae', file: 'vae.safetensors' }],
+  };
+  harness.respondWith({ success: true, components });
+  assert.deepEqual(toPlainValue(await harness.api.set_model_components('diffusion/flux', components)), { success: true, components });
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'diffusion/flux', components });
+  harness.respondWith({ success: true, cleared: true });
+  assert.deepEqual(toPlainValue(await harness.api.clear_model_components('diffusion/flux')), { success: true, cleared: true });
+});
+
 test('Torch preview decodes ready and all typed rejection outcomes without reading message wording', async () => {
   const harness = loadCompiledPreload();
   const request = { tag: 'v2.10.0', build: 'cpu', python: 'python3.12', extras: [] };
@@ -339,23 +375,23 @@ test('installation start validates exact requests and discriminated outcomes wit
   const harness = loadCompiledPreload();
   for (const tag of [null, false, 42, [], {}]) {
     const before = harness.invocations.length;
-    assert.throws(() => harness.api.install_version(tag, 'ollama'), { name: 'DesktopContractError' });
+    assert.throws(() => harness.api.install_version(tag, 'llama-cpp'), { name: 'DesktopContractError' });
     assert.equal(harness.invocations.length, before);
   }
   for (const [tag, response] of [
     [' exact λ ', { success: true, message: 'Installation of  exact λ  started' }],
-    ['', { success: false, error: 'Version manager not initialized for app: ollama' }],
+    ['', { success: false, error: 'Version manager not initialized for app: llama-cpp' }],
   ]) {
     harness.respondWith(response);
-    assert.deepEqual(toPlainValue(await harness.api.install_version(tag, 'ollama')), response);
-    assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { tag, app_id: 'ollama' });
+    assert.deepEqual(toPlainValue(await harness.api.install_version(tag, 'llama-cpp')), response);
+    assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { tag, app_id: 'llama-cpp' });
   }
   for (const response of [null, true, false, {}, { success: true }, { success: false },
     { success: true, error: 'wrong branch' }, { success: false, message: 'wrong branch' },
     { success: 'true', message: 'started' }, { success: true, message: 42 },
     { success: false, error: 42 }, { success: true, message: 'started', result: true }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.install_version('v1', 'ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.install_version('v1', 'llama-cpp'), { name: 'DesktopContractError' });
   }
   assert.equal(harness.invocations.filter(invocation => invocation[1] === 'install_version').length, 14);
 });
@@ -364,13 +400,13 @@ test('default selection validates nullable requests and exact confirmations with
   const harness = loadCompiledPreload();
   for (const tag of [false, 42, [], {}]) {
     const before = harness.invocations.length;
-    assert.throws(() => harness.api.set_default_version(tag, 'ollama'), { name: 'DesktopContractError' });
+    assert.throws(() => harness.api.set_default_version(tag, 'llama-cpp'), { name: 'DesktopContractError' });
     assert.equal(harness.invocations.length, before);
   }
   for (const [args, expectedParams] of [
-    [[undefined, 'ollama'], { app_id: 'ollama' }],
-    [[null, 'ollama'], { tag: null, app_id: 'ollama' }],
-    [[' exact λ ', 'ollama'], { tag: ' exact λ ', app_id: 'ollama' }],
+    [[undefined, 'llama-cpp'], { app_id: 'llama-cpp' }],
+    [[null, 'llama-cpp'], { tag: null, app_id: 'llama-cpp' }],
+    [[' exact λ ', 'llama-cpp'], { tag: ' exact λ ', app_id: 'llama-cpp' }],
   ]) {
     harness.respondWith({ success: true });
     assert.deepEqual(toPlainValue(await harness.api.set_default_version(...args)), { success: true });
@@ -379,17 +415,17 @@ test('default selection validates nullable requests and exact confirmations with
   for (const response of [null, true, false, {}, { success: null }, { success: 'true' },
     { success: true, error: 'invented' }, { success: false, result: false }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.set_default_version(null, 'ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.set_default_version(null, 'llama-cpp'), { name: 'DesktopContractError' });
   }
   harness.respondWith({ success: false });
-  assert.deepEqual(toPlainValue(await harness.api.set_default_version(null, 'ollama')), { success: false });
+  assert.deepEqual(toPlainValue(await harness.api.set_default_version(null, 'llama-cpp')), { success: false });
   assert.equal(harness.invocations.filter(invocation => invocation[1] === 'set_default_version').length, 12);
 });
 
 test('runtime switching rejects malformed confirmation without retry', async () => {
   const harness = loadCompiledPreload();
-  for (const [tag, appId] of [[null, 'ollama'], ['v1', undefined], ['v1', null],
-    [42, 'ollama'], ['v1', 42]]) {
+  for (const [tag, appId] of [[null, 'llama-cpp'], ['v1', undefined], ['v1', null],
+    [42, 'llama-cpp'], ['v1', 42]]) {
     const before = harness.invocations.length;
     assert.throws(() => harness.api.switch_version(tag, appId), { name: 'DesktopContractError' });
     assert.equal(harness.invocations.length, before);
@@ -397,19 +433,19 @@ test('runtime switching rejects malformed confirmation without retry', async () 
   for (const response of [null, true, false, {}, { success: null }, { success: 'true' },
     { success: true, error: 'invented' }, { success: false, result: false }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.switch_version('v1.2.3', 'ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.switch_version('v1.2.3', 'llama-cpp'), { name: 'DesktopContractError' });
   }
   for (const success of [true, false]) {
     const response = { success };
     harness.respondWith(response);
-    assert.deepEqual(toPlainValue(await harness.api.switch_version('v1.2.3', 'ollama')), response);
+    assert.deepEqual(toPlainValue(await harness.api.switch_version('v1.2.3', 'llama-cpp')), response);
   }
   assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 10);
 });
 
 test('direct runtime launches decode exact outcomes without retry', async () => {
   const harness = loadCompiledPreload();
-  for (const method of ['launch_ollama', 'launch_torch']) {
+  for (const method of ['launch_torch']) {
     for (const response of [
       { success: true },
       { success: true, log_path: ' fixture/λ.log ', ready: false },
@@ -433,7 +469,7 @@ test('direct runtime launches decode exact outcomes without retry', async () => 
 
 test('direct and composed runtime stops decode exact outcomes without retry', async () => {
   const harness = loadCompiledPreload();
-  for (const method of ['stop_ollama', 'stop_torch']) {
+  for (const method of ['stop_torch']) {
     for (const success of [true, false]) {
       const response = { success };
       harness.respondWith(response);
@@ -457,12 +493,12 @@ test('runtime removal rejects malformed confirmation without retry', async () =>
   for (const response of [null, true, false, {}, { success: null }, { success: 'true' },
     { success: true, error: 'invented' }, { success: false, result: false }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.remove_version('v1.2.3', 'ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.remove_version('v1.2.3', 'llama-cpp'), { name: 'DesktopContractError' });
   }
   for (const success of [true, false]) {
     const response = { success };
     harness.respondWith(response);
-    assert.deepEqual(toPlainValue(await harness.api.remove_version('v1.2.3', 'ollama')), response);
+    assert.deepEqual(toPlainValue(await harness.api.remove_version('v1.2.3', 'llama-cpp')), response);
   }
   assert.equal(harness.invocations.filter(invocation => invocation[1] === 'remove_version').length, 10);
 });
@@ -472,12 +508,12 @@ test('installation cancellation rejects malformed confirmation without retry', a
   for (const response of [null, true, false, {}, { success: null }, { success: 'true' },
     { success: true, error: 'invented' }, { success: false, result: false }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.cancel_installation('ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.cancel_installation('llama-cpp'), { name: 'DesktopContractError' });
   }
   for (const success of [true, false]) {
     const response = { success };
     harness.respondWith(response);
-    assert.deepEqual(toPlainValue(await harness.api.cancel_installation('ollama')), response);
+    assert.deepEqual(toPlainValue(await harness.api.cancel_installation('llama-cpp')), response);
   }
   assert.equal(harness.invocations.filter(invocation => invocation[1] === 'cancel_installation').length, 10);
 });
@@ -502,11 +538,11 @@ test('installation progress rejects malformed replies and preserves nullable cam
     { ...valid, completedItems: [{ name: 'torch', type: 'package', size: null }] },
     { ...valid, completed_at: 'old-wire' }, { ...valid, extra: true }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.get_installation_progress('ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.get_installation_progress('llama-cpp'), { name: 'DesktopContractError' });
   }
   for (const response of [null, valid]) {
     harness.respondWith(response);
-    assert.deepEqual(toPlainValue(await harness.api.get_installation_progress('ollama')), response);
+    assert.deepEqual(toPlainValue(await harness.api.get_installation_progress('llama-cpp')), response);
   }
 });
 
@@ -522,12 +558,12 @@ test('comprehensive version status rejects malformed nested facts before exposur
     { success: true, status: { ...status, installedCount: -1 } },
     { success: true, status: { ...status, versions: { v1: { isActive: true, dependencies: { installed: ['ok', 42], missing: [] } } } } }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.get_version_status('ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.get_version_status('llama-cpp'), { name: 'DesktopContractError' });
   }
   for (const value of [status, { installedCount: 0, activeVersion: null, defaultVersion: null, versions: {} }]) {
     const response = { success: true, status: value };
     harness.respondWith(response);
-    assert.deepEqual(toPlainValue(await harness.api.get_version_status('ollama')), response);
+    assert.deepEqual(toPlainValue(await harness.api.get_version_status('llama-cpp')), response);
   }
 });
 
@@ -541,10 +577,10 @@ test('version info rejects invented metadata and preserves exact producer facts'
     { success: true, info: { ...valid.info, path: '/invented' } },
     { ...valid, error: 'contradiction' }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.get_version_info(' vλ.1 ', 'ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.get_version_info(' vλ.1 ', 'llama-cpp'), { name: 'DesktopContractError' });
   }
   harness.respondWith(valid);
-  assert.deepEqual(toPlainValue(await harness.api.get_version_info(' vλ.1 ', 'ollama')), valid);
+  assert.deepEqual(toPlainValue(await harness.api.get_version_info(' vλ.1 ', 'llama-cpp')), valid);
 });
 
 test('selected versions reject malformed values and preserve empty-string absence', async () => {
@@ -554,11 +590,11 @@ test('selected versions reject malformed values and preserve empty-string absenc
       { success: true, version: 42 }, { success: true, version: [] },
       { success: false, version: '' }, { success: true, version: '', error: 'bad' }]) {
       harness.respondWith(response);
-      await assert.rejects(harness.api[method]('ollama'), { name: 'DesktopContractError' });
+      await assert.rejects(harness.api[method]('llama-cpp'), { name: 'DesktopContractError' });
     }
     for (const version of ['', ' vλ.1 ']) {
       harness.respondWith({ success: true, version });
-      assert.deepEqual(toPlainValue(await harness.api[method]('ollama')), { success: true, version });
+      assert.deepEqual(toPlainValue(await harness.api[method]('llama-cpp')), { success: true, version });
     }
   }
 });
@@ -569,11 +605,11 @@ test('installed versions reject malformed lists and preserve exact tags', async 
     { success: true, versions: ['valid', 42] }, { success: false, versions: [] },
     { success: true, versions: [], error: 'contradiction' }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.get_installed_versions('ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.get_installed_versions('llama-cpp'), { name: 'DesktopContractError' });
   }
   for (const versions of [[], [' vλ.1 ', 'v2', 'v2', '']]) {
     harness.respondWith({ success: true, versions });
-    assert.deepEqual(toPlainValue(await harness.api.get_installed_versions('ollama')), { success: true, versions });
+    assert.deepEqual(toPlainValue(await harness.api.get_installed_versions('llama-cpp')), { success: true, versions });
   }
 });
 
@@ -585,12 +621,12 @@ test('GitHub cache status rejects malformed snapshots and preserves null versus 
     { ...empty, age_seconds: -1, last_fetched: null, releases_count: null },
     { ...empty, age_seconds: null, last_fetched: null, releases_count: 4294967296 }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.get_github_cache_status('ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.get_github_cache_status('llama-cpp'), { name: 'DesktopContractError' });
   }
   for (const response of [empty, { ...empty, age_seconds: null, last_fetched: null, releases_count: null, refresh_error: null },
     { ...empty, age_seconds: null, last_fetched: null, releases_count: null, refresh_error: 'GitHub stopped sending the list' }]) {
     harness.respondWith(response);
-    assert.deepEqual(toPlainValue(await harness.api.get_github_cache_status('ollama')), response);
+    assert.deepEqual(toPlainValue(await harness.api.get_github_cache_status('llama-cpp')), response);
   }
 });
 
@@ -599,14 +635,14 @@ test('available versions decode rate limits without invented rows and reject mal
   for (const retry_after_secs of [null, 120]) {
     const response = { success: false, rate_limited: true, error: 'Rate limited', retry_after_secs };
     harness.respondWith(response);
-    assert.deepEqual(toPlainValue(await harness.api.get_available_versions(false, 'ollama')), response);
+    assert.deepEqual(toPlainValue(await harness.api.get_available_versions(false, 'llama-cpp')), response);
   }
   for (const response of [null, { success: true }, { success: true, versions: [{}] },
     { success: true, versions: [], rate_limited: true },
     { success: false, rate_limited: true, error: 'Rate limited' },
     { success: false, rate_limited: true, error: 'Rate limited', retry_after_secs: -1 }]) {
     harness.respondWith(response);
-    await assert.rejects(harness.api.get_available_versions(false, 'ollama'), { name: 'DesktopContractError' });
+    await assert.rejects(harness.api.get_available_versions(false, 'llama-cpp'), { name: 'DesktopContractError' });
   }
 });
 
@@ -1553,9 +1589,10 @@ test('main composes one selection owner and requests relaunch before delayed qui
   assert.ok(handlerStart > ownerStart);
 
   const ownerSource = MAIN_SOURCE.slice(ownerStart, handlerStart);
-  const relaunchCall = ownerSource.indexOf('app.relaunch();');
+  const relaunchCall = ownerSource.indexOf('app.relaunch(');
   const delayedQuit = ownerSource.indexOf('setTimeout(');
   assert.ok(relaunchCall >= 0);
+  assert.match(ownerSource, /requestRestart: \(\) => restartWithLibraryVolume\(null\)/);
   assert.ok(delayedQuit > relaunchCall);
   assert.match(
     MAIN_SOURCE.slice(handlerStart),
@@ -1566,7 +1603,7 @@ test('main composes one selection owner and requests relaunch before delayed qui
 test('main delegates first visibility to one current-document presentation owner', () => {
   assert.match(
     MAIN_SOURCE,
-    /const WINDOW_PRESENTATION_DEADLINE_MS =\s*BACKEND_READINESS_TIMEOUT_MS \+ PRESENTATION_COMMIT_GRACE_MS;[\s\S]*?const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;/
+    /const WINDOW_PRESENTATION_DEADLINE_MS =\s*startupLimitMs\(requestedLibraryVolume\(process\.argv\)\) \+ PRESENTATION_COMMIT_GRACE_MS;[\s\S]*?const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;/
   );
   assert.match(
     MAIN_SOURCE,
@@ -1750,6 +1787,7 @@ test('every update stream reports transport loss and refused subscribe or unsubs
     ['serving-status', 'onServingStatusUpdate'],
     ['status-telemetry', 'onStatusTelemetryUpdate'],
     ['connector', 'onConnectorUpdate'],
+    ['remote-provider', 'onRemoteProviderUpdate'],
   ];
   for (const [stream, subscribe] of streams) {
     const harness = loadCompiledPreload();

@@ -460,8 +460,11 @@ acquisition elapsed budget and a 30-second source-operation timeout. Existing
 native retry and verification policies are unchanged. Staging is reserved under
 `launcher-data/.s3-import-<UUID>` through held directory identities, outside model
 discovery. Broad custom model-library layouts containing launcher-data are
-refused before allocation. Failed/cancelled stages are retained for exact
-reconciliation; the dialog does not offer an unsafe reset or implicit replay.
+refused before allocation. Failed/cancelled stages are kept, also after a
+restart, until someone discards them: `list_s3_import_leftovers` shows each with
+its size and state, and `discard_s3_import {operation_id}` removes one, releases
+its custody and frees the import slot. Nothing is discarded or replayed without a
+request.
 
 Rust owns the wire schemas; generated Electron/frontend decoders enforce closed
 request/response shapes. The renderer polls serially every 500 ms only while
@@ -482,7 +485,8 @@ Authenticated retry requires fresh credentials; saved work never stores them.
 Prefix discovery (`start_s3_prefix_discovery`,
 `start_authenticated_s3_prefix_discovery`, `get_s3_prefix_discovery`,
 `cancel_s3_prefix_discovery`), same-process retained-transfer retry
-(`get_s3_transfer_retry`, `retry_s3_model_transfer`) and the read-only
+(`get_s3_transfer_retry`, `retry_s3_model_transfer`), leftover files
+(`list_s3_import_leftovers`, `discard_s3_import`) and the read-only
 `inspect_persisted_s3_imports` are specified in the
 [artifact acquisition contract](../../../docs/contracts/artifact-acquisition.md#6-s3-and-other-source-readers).
 Discovery pins objects but never imports them.

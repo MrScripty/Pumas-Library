@@ -28,6 +28,7 @@ import type { LibraryUpgradeConfirmation, LibraryUpgradeResult } from './library
 import type { LibraryVolumeOpenResult, StaleInstanceReleaseConfirmation, StaleInstanceReleaseResult } from './desktop-contract';
 import {
   decodeS3TransferRetryParams, type S3TransferRetryParams,
+  decodeS3DiscardParams,
   decodeS3DiscoveryParams, decodeS3AuthenticatedDiscoveryParams,
   type S3DiscoveryParams, type S3AuthenticatedDiscoveryParams,
   decodeS3ImportParams,
@@ -603,6 +604,8 @@ const electronAPI = {
   get_s3_transfer_retry: (operationId?: string) => apiCall('get_s3_transfer_retry', requireDecoded(decodeS3ImportStatusParams({operation_id:operationId ?? null}), 'get_s3_transfer_retry')),
   retry_s3_model_transfer: (request: S3TransferRetryParams) => apiCall('retry_s3_model_transfer', requireDecoded(decodeS3TransferRetryParams(request), 'retry_s3_model_transfer')),
   inspect_persisted_s3_imports: () => apiCall('inspect_persisted_s3_imports', {}),
+  list_s3_import_leftovers: () => apiCall('list_s3_import_leftovers', {}),
+  discard_s3_import: (operationId: string) => apiCall('discard_s3_import', requireDecoded(decodeS3DiscardParams({operation_id: operationId}), 'discard_s3_import')),
   start_s3_prefix_discovery: (request: S3DiscoveryParams) =>
     apiCall('start_s3_prefix_discovery', requireDecoded(decodeS3DiscoveryParams(request), 'start_s3_prefix_discovery')),
   start_authenticated_s3_prefix_discovery: (request: S3AuthenticatedDiscoveryParams) =>

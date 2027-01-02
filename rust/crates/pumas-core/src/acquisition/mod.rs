@@ -27,6 +27,8 @@ pub use s3::{
     S3ReaderError, S3ReaderOptions, S3RefusalReason, S3TransferParallelism, S3Uri,
 };
 #[cfg(feature = "s3")]
+pub(crate) use service::DiscardEnding;
+#[cfg(feature = "s3")]
 pub use service::{AcquisitionS3ManifestRequest, AcquisitionS3Request};
 pub use task_custody::AcquisitionCapacity;
 

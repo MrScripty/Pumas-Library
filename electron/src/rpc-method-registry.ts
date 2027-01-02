@@ -223,6 +223,9 @@ import {
   decodeS3ImportParams,
   decodeS3ImportStatusParams,
   decodeS3PersistedImportsWire,
+  decodeS3DiscardParams,
+  decodeS3LeftoversOutcome,
+  decodeS3DiscardOutcomeWire,
   decodeS3TransferRetryParams,
   decodeS3TransferRetryState,
   decodeSearchCatalogParams,
@@ -543,6 +546,8 @@ export const RPC_METHOD_CONTRACTS = {
 
   // S3 acquisition
   inspect_persisted_s3_imports: contract(decodeEmptyParams, decodeS3PersistedImportsWire),
+  list_s3_import_leftovers: contract(decodeEmptyParams, decodeS3LeftoversOutcome),
+  discard_s3_import: contract(decodeS3DiscardParams, decodeS3DiscardOutcomeWire),
   get_s3_transfer_retry: contract(decodeS3ImportStatusParams, decodeS3TransferRetryState),
   retry_s3_model_transfer: contract(decodeS3TransferRetryParams, decodeS3ImportOutcome),
   start_s3_prefix_discovery: contract(decodeS3DiscoveryParams, decodeS3DiscoveryOutcome),

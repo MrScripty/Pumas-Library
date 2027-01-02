@@ -920,6 +920,9 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
     export!(
         StartupFailureFrame,
         S3PersistedImportsWire,
+        S3DiscardParams,
+        S3LeftoversOutcome,
+        S3DiscardOutcomeWire,
         S3TransferRetryParams,
         S3TransferRetryState,
         S3DiscoveryParams,

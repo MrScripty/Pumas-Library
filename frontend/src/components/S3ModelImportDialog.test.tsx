@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { S3ModelImportDialog } from './S3ModelImportDialog';
 import type { S3BundleProgressWire, S3ImportOutcome } from '@pumas/desktop-contract';
@@ -65,7 +65,7 @@ describe('S3 import dialog content and commands (DOM fixture)', () => {
     hook.snapshot = { status: 'finished', operation_id: 'fixture-id', result: { status: 'cancelled', retained_work: true } };
     const view = render(<S3ModelImportDialog onClose={vi.fn()} />);
     expect(screen.getByRole('button', { name: 'Import pinned object' })).toBeDisabled();
-    expect(screen.getByText(/other retained work requires reconciliation/)).toBeInTheDocument();
+    expect(screen.getByText(/no other import can start until you retry this one or discard its files/)).toBeInTheDocument();
     hook.snapshot = { status: 'unavailable' };
     view.rerender(<S3ModelImportDialog onClose={vi.fn()} />);
     expect(screen.getByText(/backend built with the S3 feature/)).toBeInTheDocument();
@@ -103,5 +103,10 @@ describe('S3 explicit bundle inputs (DOM fixture)', () => {
     expect(screen.getByText(/Publication may exist for fixture\/possible-model/)).toBeInTheDocument();
     expect(screen.getByRole('button',{name:'Import pinned object'})).toBeDisabled();
     hook.bundleProgress=null;
+  });
+  it('opens at its start, where leftover files are shown', async () => {
+    hook.snapshot = { status: 'idle' };
+    render(<S3ModelImportDialog onClose={vi.fn()} />);
+    await waitFor(() => { expect(screen.getByRole('heading', { name: 'Import from S3' })).toHaveFocus(); });
   });
 });

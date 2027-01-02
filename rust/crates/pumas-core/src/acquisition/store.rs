@@ -843,6 +843,27 @@ impl AcquisitionStore {
         require_durable(transaction.publish_document(&document))
     }
 
+    /// Release an acquisition whose bytes its owner is about to discard, in any
+    /// phase but the withdrawn one. Its completion receipt goes with it: that
+    /// bound the discarded bytes, and a withdrawn record holds none.
+    #[cfg(feature = "s3")]
+    pub(crate) fn withdraw_discarded(&self, expected: &AcquisitionRecord) -> Result<()> {
+        let transaction = self.transaction(false)?;
+        let mut document = transaction.document()?;
+        if document.acquisitions.get(&expected.id) != Some(expected) {
+            return Err(invalid_receipt(
+                "The acquisition changed since its discard was decided",
+            ));
+        }
+        let record = document.acquisitions.get_mut(&expected.id).unwrap();
+        record.phase = super::service::AcquisitionPhase::Withdrawn;
+        record.files.clear();
+        document.consumer_receipts.remove(&expected.id);
+        document.prune_published_files();
+        document.validate()?;
+        require_durable(transaction.publish_document(&document))
+    }
+
     pub fn acquisitions(&self) -> Result<BTreeMap<Uuid, AcquisitionRecord>> {
         let transaction = self.transaction(true)?;
         if transaction.legacy_read_only {

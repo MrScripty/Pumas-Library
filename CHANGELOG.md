@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Installing a version's Python packages no longer hangs when pip prints many
+  errors or warnings, and a failed install says what pip said last instead of only
+  its exit status.
+  ([#554](https://github.com/MrScripty/Pumas-Library/issues/554))
+
 ## [0.10.0] - 2027-01-02
 
 ### Added

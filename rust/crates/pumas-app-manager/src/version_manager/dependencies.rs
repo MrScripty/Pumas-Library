@@ -13,7 +13,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::fs;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -21,6 +21,57 @@ async fn path_exists(path: &Path) -> Result<bool> {
     fs::try_exists(path)
         .await
         .map_err(|err| PumasError::io_with_path(err, path))
+}
+
+/// How many bytes of pip's last output a failure repeats.
+const PIP_OUTPUT_TAIL_BYTES: usize = 4096;
+
+/// One of pip's outputs, read line by line, with its end kept.
+struct PipOutput<R> {
+    reader: BufReader<R>,
+    line: Vec<u8>,
+    tail: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> PipOutput<R> {
+    fn new(output: R) -> Self {
+        Self {
+            reader: BufReader::new(output),
+            line: Vec::new(),
+            tail: Vec::new(),
+        }
+    }
+
+    /// The next line, or `None` at the end. pip writes paths and package
+    /// messages in any encoding, so what is not UTF-8 is replaced: a line that
+    /// cannot be decoded must not end the reading while pip still writes.
+    async fn next_line(&mut self) -> Option<String> {
+        self.line.clear();
+        match self.reader.read_until(b'\n', &mut self.line).await {
+            Ok(0) => return None,
+            Ok(_) => {}
+            Err(error) => {
+                warn!("Failed to read pip's output: {error}");
+                return None;
+            }
+        }
+        self.tail.extend_from_slice(&self.line);
+        if let Some(excess) = self.tail.len().checked_sub(PIP_OUTPUT_TAIL_BYTES) {
+            self.tail.drain(..excess);
+        }
+        Some(String::from_utf8_lossy(&self.line).trim_end().to_string())
+    }
+
+    /// The last lines read, whole unless the last one alone is longer than
+    /// what is kept.
+    fn into_tail(self) -> String {
+        let text = String::from_utf8_lossy(&self.tail);
+        let text = text.trim();
+        let whole_lines = (self.tail.len() == PIP_OUTPUT_TAIL_BYTES)
+            .then(|| text.split_once('\n'))
+            .flatten();
+        whole_lines.map_or(text, |(_, rest)| rest).to_string()
+    }
 }
 
 /// Manages Python dependencies for versions.
@@ -329,23 +380,18 @@ impl DependencyManager {
             message: format!("Failed to start pip: {}", e),
         })?;
 
-        // Track progress by parsing output
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = child.stderr.take().expect("stderr is piped");
 
         let collecting_re = Regex::new(r"(?i)collecting\s+([a-zA-Z0-9_-]+)").unwrap();
-        let downloading_re = Regex::new(r"(?i)downloading\s+([^\s]+)\s*\(([^)]+)\)").unwrap();
         let installed_re = Regex::new(r"(?i)successfully installed").unwrap();
 
-        let mut completed_count = 0u32;
-        let total_count = packages.len() as u32;
-
-        // Process stdout
-        if let Some(stdout) = stdout {
-            let reader = BufReader::new(stdout);
-            let mut lines = reader.lines();
-
-            while let Ok(Some(line)) = lines.next_line().await {
+        // Track progress by parsing output
+        let read_stdout = async {
+            let mut output = PipOutput::new(stdout);
+            let mut completed_count = 0u32;
+            let total_count = packages.len() as u32;
+            while let Some(line) = output.next_line().await {
                 debug!("pip: {}", line);
 
                 // Check for package being collected
@@ -363,42 +409,43 @@ impl DependencyManager {
                     }
                 }
 
-                // Check for download with size
-                if let Some(caps) = downloading_re.captures(&line) {
-                    let _url = caps.get(1).unwrap().as_str();
-                    let _size = caps.get(2).unwrap().as_str();
-                }
-
                 // Check for completion
                 if installed_re.is_match(&line) {
                     completed_count = total_count;
                 }
             }
-        }
-
-        // Wait for process
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| PumasError::InstallationFailed {
-                message: format!("Failed to wait for pip: {}", e),
-            })?;
-
-        // Read any remaining stderr
-        if let Some(stderr) = stderr {
-            let reader = BufReader::new(stderr);
-            let mut lines = reader.lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            output.into_tail()
+        };
+        let read_stderr = async {
+            let mut output = PipOutput::new(stderr);
+            while let Some(line) = output.next_line().await {
                 if line.contains("ERROR") || line.contains("error") {
                     warn!("pip stderr: {}", line);
                 }
             }
-        }
+            output.into_tail()
+        };
+
+        // Both outputs are read while pip runs: it stops at a full pipe that
+        // nobody empties, and would never exit.
+        let (stdout_tail, stderr_tail, status) =
+            tokio::join!(read_stdout, read_stderr, child.wait());
+        let status = status.map_err(|e| PumasError::InstallationFailed {
+            message: format!("Failed to wait for pip: {}", e),
+        })?;
 
         if !status.success() {
-            return Err(PumasError::DependencyFailed {
-                message: format!("pip install failed with status {}", status),
-            });
+            let said = if stderr_tail.is_empty() {
+                stdout_tail
+            } else {
+                stderr_tail
+            };
+            let message = if said.is_empty() {
+                format!("pip install failed with status {status} and said nothing")
+            } else {
+                format!("pip install failed with status {status}. pip's last output:\n{said}")
+            };
+            return Err(PumasError::DependencyFailed { message });
         }
 
         info!("Dependencies installed successfully for {}", tag);
@@ -601,5 +648,88 @@ optional-package
             "{error}"
         );
         assert!(!version.join("venv").exists());
+    }
+
+    /// A version whose `python` is a shell script that stands in for pip.
+    #[cfg(unix)]
+    async fn install_with_stand_in_pip(script: &str) -> Result<bool> {
+        let temp = TempDir::new().unwrap();
+        let manager = native_manager(&temp);
+        let version = manager.version_path("v0.5.1").unwrap();
+        let python = manager.venv_python("v0.5.1").unwrap();
+        fs::create_dir_all(python.parent().unwrap()).await.unwrap();
+        fs::write(version.join("requirements.txt"), "requests\n")
+            .await
+            .unwrap();
+        // Written by a child: a parallel test's fork could otherwise inherit
+        // the writable descriptor and make this file "busy" when it is run.
+        let written = tokio::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s' \"$2\" > \"$1\" && chmod 700 \"$1\"",
+                "sh",
+            ])
+            .arg(&python)
+            .arg(script)
+            .status()
+            .await
+            .unwrap();
+        assert!(written.success());
+        let constraints = ConstraintsManager::new(temp.path().join("constraints"));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            manager.install_dependencies("v0.5.1", &constraints, None),
+        )
+        .await
+        .expect("the install ends")
+    }
+
+    /// 20,000 lines are about 1 MB, far more than a pipe holds.
+    #[cfg(unix)]
+    const MANY_ERRORS: &str = "#!/bin/sh
+i=0
+while [ $i -lt 20000 ]; do
+  echo \"ERROR: line $i about something that went wrong\" >&2
+  i=$((i + 1))
+done
+";
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_install_ends_however_much_pip_writes_to_its_error_output() {
+        assert!(install_with_stand_in_pip(MANY_ERRORS).await.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_install_says_what_pip_said_last() {
+        let script = format!(
+            "{MANY_ERRORS}echo Collecting requests\nprintf 'ERROR: caf\\351 not found\\nERROR: No matching distribution' >&2\nexit 3\n"
+        );
+        let error = install_with_stand_in_pip(&script)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("exit status: 3"), "{error}");
+        assert!(
+            error.ends_with("caf\u{fffd} not found\nERROR: No matching distribution"),
+            "{error}"
+        );
+        // The end only, in whole lines.
+        assert!(error.len() < PIP_OUTPUT_TAIL_BYTES + 200, "{}", error.len());
+        let (_, said) = error.split_once("last output:\n").unwrap();
+        assert!(said.starts_with("ERROR: line "), "{said}");
+
+        // Some failures are told on the normal output only, or nowhere.
+        let error = install_with_stand_in_pip("#!/bin/sh\necho no space left\nexit 1\n")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.ends_with("no space left"), "{error}");
+        let error = install_with_stand_in_pip("#!/bin/sh\nexit 1\n")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.ends_with("said nothing"), "{error}");
     }
 }

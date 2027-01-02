@@ -1019,11 +1019,11 @@ impl ModelLibrary {
                 Some((volume.volume_id.clone(), refusal))
             })
             .collect();
-        let homes: HashMap<String, String> = self
+        let homes: HashSet<String> = self
             .index
             .homes()?
             .into_iter()
-            .map(|home| (home.model_id, home.volume_id))
+            .map(|home| home.model_id)
             .collect();
         let mut placements = Vec::new();
         let mut referenced = HashSet::new();
@@ -1031,12 +1031,20 @@ impl ModelLibrary {
         for record in self.index.list_all()? {
             let model_dir = self.library_root.join(&record.id);
             let links = placed_links(&model_dir);
+            // Asked after the links were read: a model leaves its home after
+            // the last of them, when its volume is forgotten.
+            let home = match homes.contains(&record.id) {
+                true => self.index.home_of(&record.id)?,
+                false => None,
+            };
+            let home_refuses = home.and_then(|home| {
+                let volume = registered
+                    .iter()
+                    .find(|volume| volume.volume_id == home.volume_id)?;
+                Some((volume.label.as_str(), refusals.get(&home.volume_id)?))
+            });
             if links.is_empty() {
                 local_models += 1;
-                let home_refuses = homes.get(&record.id).and_then(|home| {
-                    let volume = registered.iter().find(|volume| volume.volume_id == *home)?;
-                    Some((volume.label.as_str(), refusals.get(home)?))
-                });
                 placements.extend(self.placement_without_links(
                     record.id,
                     home_refuses,
@@ -1063,16 +1071,18 @@ impl ModelLibrary {
             let refusal = match placement.state {
                 ModelPlacementState::Moving => None,
                 ModelPlacementState::Interrupted => Some(volume_homes::being_switched(&record.id)),
-                ModelPlacementState::Online | ModelPlacementState::Offline => {
-                    refusals.get(&placement.volume_id).cloned()
-                }
+                ModelPlacementState::Online | ModelPlacementState::Offline => home_refuses
+                    .map(|(_, refusal)| refusal)
+                    .or_else(|| refusals.get(&placement.volume_id))
+                    .cloned(),
             };
             if let Some(refusal) = refusal {
                 // What is there of a model that v0.9.0 moved is its weights.
                 // Its records are here, so it can be deleted while the volume
                 // is away.
                 let (link, target) = &links[0];
-                let homed = matches!(target.copy(link), PlacedCopy::Home(_));
+                let homed =
+                    home_refuses.is_some() || matches!(target.copy(link), PlacedCopy::Home(_));
                 if homed || refusal.code == VolumeRefusalCode::MoveInProgress {
                     placement.deletion_refused = Some(refusal.clone());
                     placement.changes_refused = Some(refusal);
@@ -1312,10 +1322,14 @@ impl ModelLibrary {
             // Forgetting the volume stopped between cutting the links of the
             // model and taking it from its home.
             return Ok(home_refuses.map(|(label, refusal)| ModelPlacement {
-                reason: Some(format!(
-                    "its files are here, but it still belongs to {label}. Forgetting that drive \
-                     may have stopped part way. Forget it again, or connect it"
-                )),
+                reason: Some(if refusal.code == VolumeRefusalCode::VolumeOffline {
+                    format!(
+                        "its files are here, but it still belongs to {label}. Forgetting that \
+                         drive may have stopped part way. Forget it again, or connect it"
+                    )
+                } else {
+                    format!("its files are here, but it still belongs to {label}")
+                }),
                 model_id,
                 volume_id: PRIMARY_VOLUME_ID.to_string(),
                 state: ModelPlacementState::Online,

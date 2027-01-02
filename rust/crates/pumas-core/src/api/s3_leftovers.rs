@@ -188,16 +188,16 @@ struct Found {
 }
 
 impl Found {
-    /// Files on the disk, or a record that keeps new imports from starting.
+    /// Files on the disk, or an unsettled record: that one can keep other
+    /// imports from starting even when none of its bytes are left.
     fn is_listed(&self) -> bool {
-        self.leftover.file_count > 0 || self.holds_import_slot()
-    }
-
-    fn holds_import_slot(&self) -> bool {
-        matches!(
-            self.record.as_ref().map(|record| &record.phase),
-            Some(AcquisitionPhase::Using { .. })
-        )
+        self.leftover.file_count > 0
+            || self.record.as_ref().is_some_and(|record| {
+                !matches!(
+                    record.phase,
+                    AcquisitionPhase::Adopted { .. } | AcquisitionPhase::Withdrawn
+                )
+            })
     }
 }
 

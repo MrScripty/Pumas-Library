@@ -44,7 +44,7 @@ function explanation(leftover: S3Leftover): string {
 function confirmation(leftover: S3Leftover): string {
   const bytes = Number(leftover.bytes);
   if (bytes === 0) {
-    return 'No files are left, only the record of this import, which keeps new imports from starting. Models in your library are not changed.';
+    return 'No files are left, only the record of this import. Models in your library are not changed.';
   }
   const lost = leftover.state === 'published' ? '' : ' To get this model, you have to import it again from the start.';
   return `This frees ${formatBytes(bytes)}. The files cannot be brought back.${lost} Models in your library are not changed.`;

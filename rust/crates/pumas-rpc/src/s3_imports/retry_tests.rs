@@ -964,6 +964,17 @@ async fn discarding_a_failed_import_frees_its_files_and_the_import_slot() {
     let server = open_server(root.path()).await;
     rpc(&server, "start_s3_model_import", params(&source.endpoint)).await;
     source.stalled(1).await;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let observed = rpc(&server, "get_s3_model_import", id.clone()).await;
+            if observed["result"]["progress"]["downloaded_for_current_file"] == "1" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
     let refused = rpc(&server, "discard_s3_import", id.clone()).await;
     assert_eq!(refused["result"]["status"], "refused", "{refused}");
     assert_eq!(refused["result"]["refusal"]["reason"], "running");

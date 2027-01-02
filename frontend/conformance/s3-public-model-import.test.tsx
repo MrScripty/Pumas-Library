@@ -3,7 +3,7 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -334,7 +334,7 @@ describe('public non-GGUF registration through actual desktop layers', () => {
     const files = make(); const env = await fixture(files); const imported = vi.fn();
     render(<S3ModelImportDialog onClose={vi.fn()} onImported={imported} />);
     await select(files, primary, env.endpoint);
-    await screen.findByText(/other retained work requires reconciliation/, {}, { timeout: 15000 });
+    await screen.findByText(/retry this one or discard its files/, {}, { timeout: 15000 });
     expect(screen.queryByText(/^Model registered:/)).not.toBeInTheDocument(); expect(imported).not.toHaveBeenCalled();
     expect(env.traffic.filter(call => call.method === 'GET')).toHaveLength(files.size);
     const outcome = record(await env.rpc('get_s3_model_import', {}));
@@ -345,6 +345,16 @@ describe('public non-GGUF registration through actual desktop layers', () => {
     expect(records[0]?.phase).toBe('using'); expect(records[0]?.receipt_present).toBe(true);
     expect(records[0]?.model_binding).toBeNull();
     expect(screen.getByRole('button', { name: 'Import pinned object' })).toBeDisabled();
+
+    // Discarding the files frees them and lets the next import start.
+    const working = () => readdirSync(resolve(env.root, 'launcher-data')).filter(entry => entry.startsWith('.s3-import-'));
+    expect(working()).toHaveLength(1);
+    fireEvent.click(await screen.findByRole('button', { name: /^Discard / }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard files' }));
+    await screen.findByText(/^Files discarded\./, {}, { timeout: 10000 });
+    expect(working()).toHaveLength(0);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Import pinned object' })).toBeEnabled());
+    expect((await env.persisted())[0]?.phase).toBe('withdrawn');
   }, 30000);
 
   it('cancels a non-GGUF transfer through the public UI and drains it before publication', async () => {

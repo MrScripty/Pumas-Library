@@ -844,10 +844,15 @@ impl RequestScheduler {
                         WaitingFor::NoAnswer => {
                             format!("whether its model can be loaded gets no answer; {NO_ANSWER}")
                         }
-                        WaitingFor::ProviderOpens { provider, left } => format!(
-                            "{} asked Pumas to wait for {} s more",
+                        WaitingFor::ProviderOpens {
+                            provider,
+                            of_model,
+                            left,
+                        } => format!(
+                            "{} asked Pumas to wait for {} s more{}",
                             provider_name(provider),
-                            left.div_ceil(1000)
+                            left.div_ceil(1000),
+                            if of_model { " with this model" } else { "" }
                         ),
                         WaitingFor::ProviderLimit { provider, limit } => {
                             // How much is asked of it is the owner's to know.

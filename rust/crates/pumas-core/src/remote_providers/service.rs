@@ -334,7 +334,11 @@ pub struct RemoteCatalogView {
 pub struct DiscoveredRemoteModel {
     pub provider_id: String,
     pub provider_name: String,
+    /// What holds for this model: its provider's state, or that the provider
+    /// asked to leave this model alone for longer.
     pub status: ProviderStatus,
+    /// Until when the provider asked to be left alone altogether. RFC 3339.
+    pub provider_retry_at: Option<String>,
     /// When the model list was read, and from where.
     pub observed_at: String,
     pub source: String,
@@ -344,6 +348,12 @@ pub struct DiscoveredRemoteModel {
 }
 
 impl DiscoveredRemoteModel {
+    /// Whether the provider asked to leave this model alone for longer than its
+    /// others.
+    pub fn waits_alone(&self) -> bool {
+        self.status.retry_at != self.provider_retry_at
+    }
+
     /// Why no request can be sent to the model now, as a code and a reason.
     /// `provider_error` does not count: only the provider can say it has
     /// recovered.
@@ -444,15 +454,28 @@ pub(super) struct Provider {
     /// One change of its settings at a time.
     changing: Arc<tokio::sync::Mutex<()>>,
     /// Wakes the scheduler after a change or a read.
-    wake: Notify,
+    pub(super) wake: Notify,
     /// Makes the next save fail once its file is in place.
     #[cfg(test)]
     fail_next_save: Arc<AtomicBool>,
 }
 
+/// The scheduler looks at the time at least this often, so a clock that jumps is
+/// noticed.
+const LONGEST_SLEEP: Duration = Duration::from_secs(3600);
+
+/// A rate limit of one model that was reached.
+pub(super) struct ModelWait {
+    pub(super) until: DateTime<Utc>,
+    pub(super) reason: String,
+}
+
 pub(super) struct Runtime {
     pub(super) settings: Result<ProviderSettings, String>,
     pub(super) catalog: StoredCatalog,
+    /// The models the provider asked to leave alone for a while, by its id for
+    /// them. Kept in memory only: they are short.
+    pub(super) model_waits: BTreeMap<String, ModelWait>,
     /// Changes with every setting a read depends on. A read that started
     /// under an older one stops there and begins again.
     generation: watch::Sender<u64>,
@@ -723,6 +746,7 @@ impl RemoteProviders {
             if moved || new_key {
                 state.credential = None;
                 // Another key or gateway has no such wait.
+                state.model_waits.clear();
                 let status = state.catalog.status.as_mut();
                 if status.is_some_and(|status| status.retry_at.take().is_some()) {
                     without_wait = Some(state.catalog.clone());
@@ -914,21 +938,50 @@ impl RemoteProviders {
             self.look_up_credential(provider).await;
         }
         loop {
+            let opens_in = self.end_model_waits(provider);
             let now = Utc::now();
             let wait = match provider.due() {
                 Some(at) if at <= now => {
-                    self.read(provider, Because::Due).await;
+                    self.read_when_due(provider).await;
                     continue;
                 }
                 Some(at) => (at - now).to_std().unwrap_or_default(),
-                None => Duration::MAX,
+                None => LONGEST_SLEEP,
             };
             tokio::select! {
-                // An hour at most, so a clock that jumps is noticed.
-                () = tokio::time::sleep(wait.min(Duration::from_secs(3600))) => {}
+                () = tokio::time::sleep(wait.min(opens_in)) => {}
                 () = provider.wake.notified() => {}
             }
         }
+    }
+
+    /// Reads the provider's list, and meanwhile tells when a model's wait ends:
+    /// a slow provider can take minutes.
+    async fn read_when_due(&self, provider: &Arc<Provider>) {
+        let mut read = std::pin::pin!(self.read(provider, Because::Due));
+        loop {
+            let opens_in = self.end_model_waits(provider);
+            tokio::select! {
+                () = &mut read => return,
+                () = tokio::time::sleep(opens_in) => {}
+                // Whatever else changed is looked at after the read.
+                () = provider.wake.notified() => {}
+            }
+        }
+    }
+
+    /// Tells it if the waits of models are over, and returns how long to sleep
+    /// at most until the next one is.
+    fn end_model_waits(&self, provider: &Provider) -> Duration {
+        let now = Utc::now();
+        let (ended, next) = provider.end_model_waits(now);
+        if ended {
+            self.changed();
+        }
+        next.map_or(LONGEST_SLEEP, |at| {
+            let left = (at - now).to_std().unwrap_or_default();
+            left.min(LONGEST_SLEEP)
+        })
     }
 
     pub(super) fn transport(&self) -> Result<&Transport, String> {
@@ -1184,6 +1237,7 @@ impl Provider {
             state: Mutex::new(Runtime {
                 settings,
                 catalog,
+                model_waits: BTreeMap::new(),
                 generation: watch::channel(0).0,
                 read_generation: None,
                 refreshing: false,
@@ -1376,6 +1430,35 @@ impl Provider {
         }
     }
 
+    /// Forgets the waits of models that are over. Whether there were any, and
+    /// when the next one ends.
+    fn end_model_waits(&self, now: DateTime<Utc>) -> (bool, Option<DateTime<Utc>>) {
+        let mut state = self.lock();
+        let before = state.model_waits.len();
+        state.model_waits.retain(|_, wait| wait.until > now);
+        let next = state.model_waits.values().map(|wait| wait.until).min();
+        (state.model_waits.len() < before, next)
+    }
+
+    /// What holds for one model, when `status` is its provider's.
+    fn status_for(status: &ProviderStatus, wait: Option<&ModelWait>) -> ProviderStatus {
+        let now = Utc::now();
+        let Some(wait) = wait.filter(|wait| {
+            wait.until > now
+                // Waiting does not help without a key.
+                && status.state != ProviderState::MissingCredential
+                && still_ahead(status.retry_at.as_deref()).is_none_or(|until| until < wait.until)
+        }) else {
+            return status.clone();
+        };
+        ProviderStatus {
+            state: ProviderState::RateLimited,
+            reason: Some(wait.reason.clone()),
+            retry_at: Some(retry_text(wait.until)),
+            observed_at: status.observed_at.clone(),
+        }
+    }
+
     fn entry(&self, settings: &ProviderSettings, model: &RemoteModel) -> RemoteCatalogEntry {
         let owner = settings.owner_prices.get(&model.provider_model_id);
         let pricing = effective_pricing(model, owner, &self.manifest.remote.currency);
@@ -1430,7 +1513,8 @@ impl Provider {
             .map(|model| DiscoveredRemoteModel {
                 provider_id: self.manifest.id.clone(),
                 provider_name: self.manifest.display_name.clone(),
-                status: status.clone(),
+                status: Self::status_for(&status, state.model_waits.get(&model.provider_model_id)),
+                provider_retry_at: status.retry_at.clone(),
                 observed_at: observed_at.clone(),
                 source: self.catalog_source(settings),
                 data_controls: settings.data_controls.clone(),

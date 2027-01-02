@@ -364,6 +364,39 @@ async fn a_cloud_model_is_shared_only_under_the_connectors_own_budget_and_report
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn no_thinking_is_sent_as_openrouter_wants_it_to_models_that_take_it() {
+    if !on_this_host() {
+        return;
+    }
+    let sharing = Sharing::sharing("1").await;
+    let (path, list) = case("openrouter").list;
+    for (facts, sent) in [
+        (json!({}), Value::Null),
+        (
+            json!({"supported_parameters": ["reasoning"], "reasoning": {"mandatory": true}}),
+            Value::Null,
+        ),
+        (
+            json!({"supported_parameters": ["reasoning"], "reasoning": {"mandatory": false}}),
+            json!({"enabled": false}),
+        ),
+    ] {
+        let mut list = list.clone();
+        let entry = list["data"][0].as_object_mut().unwrap();
+        entry.extend(facts.as_object().unwrap().clone());
+        sharing.pumas.lists(path, list).await;
+        sharing.pumas.api.posted();
+        let (status, body) = sharing.call(json!({"think": false, "user": "me"})).await;
+        assert_eq!(status, 200, "{facts}: {body}");
+        let posted = sharing.pumas.api.posted();
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0].body["reasoning"], sent, "{facts}");
+        assert!(posted[0].body.get("user").is_none());
+    }
+    sharing.supervisor.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_model_leaves_the_network_before_its_budget_refuses_and_returns_with_room() {
     if !on_this_host() {
         return;

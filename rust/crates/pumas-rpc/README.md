@@ -161,9 +161,13 @@ its clients are unchanged.
   granted, its provider and notice allow it, and the connector's own budget has
   room for its longest request. Otherwise a call gets 503 `model_unavailable`.
   It takes chats with text only. The request is written anew from a closed list
-  of fields (`field_not_allowed` names them), with an answer no longer than the
+  of fields (`field_not_allowed` names them, and the refused one when Pumas knows
+  it; the ledger keeps only which of five kinds it was), with an answer no longer than the
   one that was counted, and the answer too, without the provider, its ids or
-  the cost. These calls do not wait for the owner's generations; as many run at
+  the cost. Fields that change neither the cost nor the model are left out, and
+  so are those that name the caller. "No thinking" is sent in the provider's own
+  form (`pipeline.request.chat.noThinking` of its manifest) to models whose
+  entry in its list says that they can do without. These calls do not wait for the owner's generations; as many run at
   once as the connector's `concurrency` control allows. One that runs ends when
   the owner takes back anything it needs, or turns sharing off.
 - Results are returned inline only; nothing is persisted. Answers name the

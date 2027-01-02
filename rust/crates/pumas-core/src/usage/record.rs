@@ -50,6 +50,32 @@ impl Outcome {
     }
 }
 
+/// What a refused request had asked a shared cloud model for. Only these are
+/// kept: the caller is a stranger, and what it wrote is not the owner's to
+/// read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AskedFor {
+    Image,
+    /// More than the model does by itself.
+    MoreThinking,
+    Tools,
+    /// Another field that Pumas knows.
+    KnownField,
+    UnknownField,
+}
+
+impl AskedFor {
+    pub const ALL: [Self; 5] = [
+        Self::Image,
+        Self::MoreThinking,
+        Self::Tools,
+        Self::KnownField,
+        Self::UnknownField,
+    ];
+}
+
 /// A unit that a response reports usage in. The number of requests is each
 /// report's own count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

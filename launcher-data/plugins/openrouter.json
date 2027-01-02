@@ -68,7 +68,12 @@
         },
         "expiresAt": "/expiration_date",
         "weightsRepo": "/hugging_face_id",
-        "aliasTarget": "/alias_target/slug"
+        "aliasTarget": "/alias_target/slug",
+        "thinking": {
+          "list": "/supported_parameters",
+          "value": "reasoning",
+          "always": "/reasoning/mandatory"
+        }
       }
     },
     "availabilityProbe": {
@@ -301,6 +306,14 @@
         "reason": "the provider refused this request"
       }
     ],
+    "modelLimit": {
+      "source": "/error/metadata/limit_source",
+      "ofModel": [
+        "openrouter_guardrail_rate_limit",
+        "openrouter_new_account"
+      ],
+      "upstream": "/error/metadata/provider_code"
+    },
     "usage": {
       "cost": "/cost",
       "ownAccount": {
@@ -333,7 +346,12 @@
           "transforms",
           "structured_outputs",
           "cache_control"
-        ]
+        ],
+        "noThinking": {
+          "reasoning": {
+            "enabled": false
+          }
+        }
       },
       "completion": {
         "defaults": {

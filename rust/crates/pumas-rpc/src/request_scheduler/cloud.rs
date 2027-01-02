@@ -10,7 +10,7 @@ use crate::contract::model_operations::ErrorCode;
 use crate::handlers::remote_models;
 use crate::request_record::RequestRecord;
 use crate::server::AppState;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use pumas_library::access::OperationName;
 use pumas_library::remote_providers::DiscoveredRemoteModel;
 use pumas_scheduler::{
@@ -27,11 +27,11 @@ pub(super) struct CloudWaiter {
     pub(super) answer: oneshot::Sender<Answer>,
 }
 
-/// Until when the provider asked to be left alone, if that is still ahead.
-fn closed_until(model: &DiscoveredRemoteModel) -> Option<DateTime<Utc>> {
-    let at = model.status.retry_at.as_deref()?;
-    let at = DateTime::parse_from_rfc3339(at).ok()?.to_utc();
-    (at > Utc::now()).then_some(at)
+/// How long it is until then, if that is still ahead.
+fn left_until(time: Option<&str>) -> Option<Millis> {
+    let left = DateTime::parse_from_rfc3339(time?).ok()?.to_utc() - Utc::now();
+    // Both clocks are read in whole milliseconds, and it must not end early.
+    (left > TimeDelta::zero()).then(|| left.num_milliseconds() as Millis + 2)
 }
 
 /// Why the caller may no longer use the model, once that is so.
@@ -56,15 +56,21 @@ async fn loses_access(
 }
 
 impl Core {
-    /// Take over whether the provider asked to be left alone.
+    /// Take over whether the provider asked to be left alone, or to leave the
+    /// model alone for longer.
     fn look_at_provider(&mut self, now: Millis, model: &DiscoveredRemoteModel) {
         let provider = &model.provider_id;
         let name = model.provider_name.clone();
         self.provider_names.insert(provider.clone(), name);
-        match RequestScheduler::provider_wait(model) {
+        let whole = model.provider_retry_at.as_deref();
+        match left_until(whole) {
             Some(left) => self.rules.provider_closed(provider, now + left),
             None => self.rules.provider_open(provider),
         }
+        let its_own = (model.status.retry_at.as_deref()).filter(|at| Some(*at) != whole);
+        let key = ServingKey::new(&model.entry.model.id, provider);
+        let until = left_until(its_own).map(|left| now + left);
+        self.rules.model_closed(&key, until);
     }
 
     /// Send the cloud requests whose turn it is, and refuse those that waited
@@ -364,10 +370,9 @@ impl RequestScheduler {
         waiting.count() as u32
     }
 
-    /// How long a provider asked to be left alone, for a preview.
-    pub(super) fn provider_wait(model: &DiscoveredRemoteModel) -> Option<Millis> {
-        let at = closed_until(model)?;
-        // Both clocks are read in whole milliseconds, and it must not end early.
-        Some((at - Utc::now()).num_milliseconds().max(0) as Millis + 2)
+    /// How long the provider asked that nothing is sent to the model, for a
+    /// preview.
+    pub(super) fn model_wait(model: &DiscoveredRemoteModel) -> Option<Millis> {
+        left_until(model.status.retry_at.as_deref())
     }
 }

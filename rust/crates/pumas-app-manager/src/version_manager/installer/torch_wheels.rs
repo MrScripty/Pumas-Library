@@ -603,8 +603,9 @@ impl TorchWheelAcquisition {
     }
 
     /// The sizes of `wheels`. Those their index did not name are asked of the
-    /// servers, within one fetch timeout. They only measure progress: a wheel without one still
-    /// downloads, and a cancelled or stopping install asks no further.
+    /// servers, within one fetch timeout. They only measure progress: a wheel
+    /// without one still downloads, and a cancelled or stopping install asks
+    /// no further.
     async fn wheel_sizes(&self, wheels: &[LockedWheel]) -> Vec<Option<u64>> {
         let deadline = tokio::time::Instant::now() + InstallationConfig::URL_FETCH_TIMEOUT;
         let requests: Vec<_> = wheels

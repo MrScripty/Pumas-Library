@@ -624,8 +624,9 @@ impl InstallationProgressTracker {
     ///
     /// pip names the size of the file it is on, never how much it will fetch
     /// in all, so the install's total size and time left are unknown here.
-    /// What it fetches only to resolve is no part of the install's downloads:
-    /// older versions read whole wheels for their metadata.
+    /// What it fetches to resolve shows as activity and speed but is not
+    /// counted: older versions read whole wheels for their metadata, and the
+    /// shared download then fetches the chosen ones.
     pub fn update_network_transfer(
         &mut self,
         source_url: Option<&str>,

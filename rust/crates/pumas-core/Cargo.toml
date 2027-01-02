@@ -112,12 +112,12 @@ pulldown-cmark = { version = "0.13", default-features = false }
 html5gum = { version = "0.9", default-features = false }
 
 # Explicit S3 SDK protocol owner; transport stays on the existing reqwest pool.
-aws-sdk-s3 = { version = "=1.167.0", default-features = false, features = ["rt-tokio", "http-1x"], optional = true }
+aws-sdk-s3 = { version = "=1.168.0", default-features = false, features = ["rt-tokio", "http-1x"], optional = true }
 aws-credential-types = { version = "=1.4.0", optional = true }
 # Standard AWS credential chain (env, shared profile, SSO, process, IMDS/ECS)
 # for explicitly selected ambient/profile S3 sources. No default HTTPS client:
 # credential providers use Pumas' own reqwest transport.
-aws-config = { version = "=1.15.0", default-features = false, features = ["rt-tokio", "sso", "credentials-process"], optional = true }
+aws-config = { version = "=1.15.1", default-features = false, features = ["rt-tokio", "sso", "credentials-process"], optional = true }
 aws-smithy-runtime-api = { version = "=1.23.1", features = ["client", "http-1x"], optional = true }
 aws-smithy-types = { version = "=1.10.1", features = ["http-body-1-x"], optional = true }
 http = { version = "=1.6.0", optional = true }

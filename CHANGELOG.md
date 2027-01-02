@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An older copy of a model can get its missing small files (model card, license,
+  configuration, code) after the publisher replaced the weights. When the newest
+  commit has other weights, Pumas goes back through the repository's history and
+  takes the files from the newest commit whose weight files have the size and
+  SHA-256 of every weight file the copy has. Weight files without a recorded
+  SHA-256 are read from the disk first, also when the newest commit seems to match.
+  The search skips commits that left the weights alone, sends at most 50 requests
+  per model and stops when Hugging Face asks for a pause. When no commit matches,
+  the reason says how far back Pumas looked.
+  ([#531](https://github.com/MrScripty/Pumas-Library/issues/531))
+
 ## [0.10.0] - 2027-01-02
 
 ### Added

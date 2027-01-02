@@ -1928,6 +1928,8 @@ async fn a_refusal_names_a_known_field_and_the_owner_sees_what_was_asked_for() {
         ),
         // What only the models on this computer, or some providers, take.
         (json!({"mirostat": 2}), KnownField, "\"mirostat\""),
+        (json!({"best_of": 4}), KnownField, "\"best_of\""),
+        (json!({"echo": true}), KnownField, "\"echo\""),
         (json!({"usage": {"include": true}}), KnownField, "\"usage\""),
         (
             json!({"messages": audio}),

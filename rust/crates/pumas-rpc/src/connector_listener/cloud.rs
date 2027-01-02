@@ -11,7 +11,7 @@
 use super::routes::TOOL_FIELDS;
 use crate::contract::CloudSharingRefusal;
 use crate::handlers::cloud_sharing::Changes;
-use crate::plugins::remote::{chat_fields, is_neutral, likely_tokens, OTHER_MODELS};
+use crate::plugins::remote::{is_neutral, likely_tokens, text_fields, OTHER_MODELS};
 use crate::request_rules::chat_names;
 use futures::future::BoxFuture;
 use pumas_library::usage::AskedFor;
@@ -93,7 +93,7 @@ const OTHER_FIELDS: &[&str] = &[
 impl Refusal {
     /// `name` and `value` are the field that was `unfit`.
     fn of(unfit: Unfit, name: &str, value: &Value) -> Self {
-        let field = (chat_fields().chain(chat_names()))
+        let field = (text_fields().chain(chat_names()))
             .chain(OTHER_MODELS.iter().copied())
             .chain(OTHER_FIELDS.iter().copied())
             .find(|known| *known == name);

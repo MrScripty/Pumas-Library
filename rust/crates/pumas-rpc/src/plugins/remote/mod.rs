@@ -8,7 +8,7 @@
 
 mod openai;
 
-pub(crate) use openai::{chat_fields, likely_tokens};
+pub(crate) use openai::{likely_tokens, text_fields};
 
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{

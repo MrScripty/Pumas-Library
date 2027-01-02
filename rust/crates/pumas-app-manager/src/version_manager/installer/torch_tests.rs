@@ -456,6 +456,7 @@ async fn cancelling_a_runtime_command_reaps_its_process_group() {
         installer.run_runtime_command(
             command,
             &root.path().join("child.log"),
+            PythonInstallStep::Check,
             "test child",
             &tx,
             None,

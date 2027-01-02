@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { RuntimeInstallationProgress } from '@pumas/desktop-contract';
+import type { VersionRelease } from '../types/versions';
 import { createNetworkStatusState } from '../utils/networkStatusMonitor';
 import { normalizeInstallationProgress, projectInstallationProgress } from './installationProgressTracking';
 
@@ -108,5 +109,14 @@ describe('projectInstallationProgress', () => {
       { ...progress, download_active: false, downloaded_bytes: 2048 }, [], trackerState, 3000,
     );
     expect(afterTransfer.adjustedProgress.download_speed).toBeNull();
+
+    // What is still to come is the backend's to know, not the release list's.
+    const release = { tagName: 'v2.14.0', totalSize: 9000, archiveSize: 1000 } as VersionRelease;
+    const unknown = normalizeInstallationProgress(progress, [release], trackerState, 4000);
+    expect(unknown.adjustedProgress).toMatchObject({ total_size: null, eta_seconds: null });
+    const known = normalizeInstallationProgress(
+      { ...progress, total_size: 4096, eta_seconds: 12.5 }, [release], trackerState, 5000,
+    );
+    expect(known.adjustedProgress).toMatchObject({ total_size: 4096, eta_seconds: 12.5 });
   });
 });

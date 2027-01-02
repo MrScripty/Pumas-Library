@@ -158,7 +158,6 @@ export function VersionManagementPanel({
         onRepaired={() => void versions.refreshAll(false).catch(() => undefined)}
       />
       <VersionSelector
-        appId={versions.appId}
         installedVersions={versions.installedVersions}
         activeVersion={versions.activeVersion}
         isLoading={versions.isLoading}

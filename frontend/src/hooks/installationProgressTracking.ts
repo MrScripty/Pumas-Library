@@ -66,18 +66,10 @@ function computeExpectedTotal(
 ): number | null {
   const release = availableVersions.find((candidate) => candidate.tagName === progress.tag);
   const archiveEstimate = release?.archiveSize ?? null;
-  const dependencyEstimate =
-    release?.totalSize && release.archiveSize
-      ? Math.max(release.totalSize - release.archiveSize, 0)
-      : null;
 
   if (progress.stage === 'download') {
     return progress.total_size ?? archiveEstimate ?? release?.totalSize ?? null;
   }
-  if (progress.stage === 'dependencies') {
-    return dependencyEstimate ?? release?.totalSize ?? null;
-  }
-
   return null;
 }
 
@@ -89,11 +81,11 @@ function computeEtaSeconds(
   const fallbackSpeed = progress.download_speed || 0;
   const etaSpeed = averageSpeed > 0 ? averageSpeed : fallbackSpeed;
 
-  if (
-    (progress.stage !== 'download' && progress.stage !== 'dependencies')
-    || !expectedTotal
-    || etaSpeed <= 0
-  ) {
+  // Outside an archive download only the backend knows what is still to come.
+  if (progress.stage !== 'download') {
+    return progress.eta_seconds;
+  }
+  if (!expectedTotal || etaSpeed <= 0) {
     return null;
   }
 

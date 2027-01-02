@@ -7,13 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- The tools that build the installers use js-yaml 4.4.1, which fixes
+  GHSA-2xrw-5p2q-h55j. The installed app does not contain js-yaml.
+
 ### Fixed
 
 - Text answers from the Torch server report how many tokens the prompt and the
   answer have, and `finish_reason` is `length` when the token limit cut the answer
-  off. Until now they always said 0 tokens and `stop`. Installed Torch runtimes get
-  this with the Pumas update, without a reinstall.
+  off. Until now they always said 0 tokens and `stop`. This is for apps that ask the
+  Torch server itself: Pumas's endpoint does not offer Torch text yet. Installed Torch
+  runtimes get this with the Pumas update, without a reinstall.
   ([#552](https://github.com/MrScripty/Pumas-Library/issues/552))
+- Installing a version's Python packages no longer hangs when pip prints many
+  errors or warnings, and a failed install says what pip said last instead of only
+  its exit status.
+  ([#554](https://github.com/MrScripty/Pumas-Library/issues/554))
 - An older copy of a model can get its missing small files (model card, license,
   configuration, code) after the publisher replaced the weights. When the newest
   commit has other weights, Pumas goes back through the repository's history and
@@ -24,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   per model and stops when Hugging Face asks for a pause. When no commit matches,
   the reason says how far back Pumas looked.
   ([#531](https://github.com/MrScripty/Pumas-Library/issues/531))
+- Installing Torch, vLLM or SGLang shows how far it is. The overall progress
+  follows the downloaded bytes and then the steps of the install; until now it
+  stayed at 25 % almost to the end. The app also shows the downloaded and total size
+  and the time left, or that the total is unknown, as it is until all packages are
+  chosen. Progress no longer goes back, and reaches 100 % only when the install is
+  done. ([#529](https://github.com/MrScripty/Pumas-Library/issues/529))
 - The files of a failed, cancelled or interrupted S3 import can be discarded. They
   stayed on the disk, unmentioned after a restart, and could keep every other S3
   import from starting. The S3 import dialog, the saved S3 sources and a notice in
@@ -33,10 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `list_s3_import_leftovers` and `discard_s3_import`.
   ([#553](https://github.com/MrScripty/Pumas-Library/issues/553))
 
-### Security
+### Fixed
 
-- The tools that build the installers use js-yaml 4.4.1, which fixes
-  GHSA-2xrw-5p2q-h55j. The installed app does not contain js-yaml.
+- A new library no longer counts as the owner of the drives of a deleted one
+  whose folder number the filesystem gave it. Such a drive is now looked through
+  before it is added, as the drive of any other library is, and Pumas asks first
+  unless the new library is at the same place as the deleted one. To tell the two
+  apart, Pumas notes the ID of the library on each of its drives when it next
+  sees them. Pumas 0.10.0 reads these drives as before.
+  ([#532](https://github.com/MrScripty/Pumas-Library/issues/532))
 
 ## [0.10.0] - 2027-01-02
 

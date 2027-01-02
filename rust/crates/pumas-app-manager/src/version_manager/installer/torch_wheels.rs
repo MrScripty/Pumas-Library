@@ -19,6 +19,8 @@
 //! wheel closure, it removes settled workspaces it does not use.
 
 use super::*;
+use crate::version_manager::progress::WheelSetTransfer;
+use futures::StreamExt;
 use pumas_library::acquisition::{
     AcquiredArtifactUse, AcquisitionHost, AcquisitionPhase, AcquisitionRecord, ArtifactFile,
     ArtifactManifest, ArtifactRevisionEvidence, ArtifactSourceIdentity,
@@ -44,6 +46,8 @@ const WHEEL_SET_PREFIX: &str = "set-";
 const WHEEL_SET_DIGEST_CHARS: usize = 32;
 const DEMAND_PREFIX: &str = "wheels";
 const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+/// How many wheel sizes are asked for at once.
+const SIZE_REQUESTS: usize = 8;
 
 /// A wheel connection that delivers no bytes for this long is treated as
 /// lost, so the acquisition retries and resumes from the bytes it has. It
@@ -68,6 +72,8 @@ pub(super) struct LockedWheel {
     pub(super) url: String,
     pub(super) sha256: String,
     pub(super) filename: String,
+    /// The wheel's size, where its index already named it.
+    pub(super) size: Option<u64>,
 }
 
 impl LockedWheel {
@@ -85,7 +91,112 @@ impl LockedWheel {
             url: url.to_owned(),
             sha256: sha256.to_ascii_lowercase(),
             filename,
+            size: None,
         })
+    }
+
+    pub(super) fn with_size(self, size: Option<u64>) -> Self {
+        Self { size, ..self }
+    }
+}
+
+/// The size `url`'s server names for the wheel, or `None` when it names none.
+async fn wheel_size(client: reqwest::Client, url: String) -> Option<u64> {
+    let response = client
+        .head(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .parse()
+        .ok()
+}
+
+/// How far a wheel set is, shared by its transfer and the installer.
+#[derive(Debug)]
+struct WheelSetProgress {
+    /// Each wheel's size, once known: from its server, then from its bytes.
+    sizes: Vec<Option<u64>>,
+    /// No wheel set follows, so this set's size completes the install's total.
+    closes_downloads: bool,
+    finished: usize,
+    finished_bytes: u64,
+    current_bytes: u64,
+    /// Bytes that arrived in this attempt, without those it resumed.
+    received: u64,
+    receiving_since: Option<Instant>,
+}
+
+impl WheelSetProgress {
+    fn new(sizes: Vec<Option<u64>>, closes_downloads: bool) -> Self {
+        Self {
+            sizes,
+            closes_downloads,
+            finished: 0,
+            finished_bytes: 0,
+            current_bytes: 0,
+            received: 0,
+            receiving_since: None,
+        }
+    }
+
+    fn body_started(&mut self, position: u64) {
+        self.current_bytes = position;
+        self.receiving_since.get_or_insert_with(Instant::now);
+    }
+
+    fn received(&mut self, downloaded_for_file: u64) {
+        self.received += downloaded_for_file.saturating_sub(self.current_bytes);
+        self.current_bytes = downloaded_for_file;
+    }
+
+    fn acquired(&mut self, index: usize, bytes: u64) {
+        self.finished += 1;
+        self.finished_bytes += bytes;
+        self.current_bytes = 0;
+        if let Some(size) = self.sizes.get_mut(index) {
+            *size = Some(bytes);
+        }
+    }
+
+    fn transfer<'a>(&self, source_url: Option<&'a str>, active: bool) -> WheelSetTransfer<'a> {
+        let set_bytes = self.finished_bytes + self.current_bytes;
+        let size = self
+            .sizes
+            .iter()
+            .copied()
+            .sum::<Option<u64>>()
+            .filter(|size| *size >= set_bytes);
+        let share = match size {
+            Some(0) => 1.0,
+            Some(size) => set_bytes as f64 / size as f64,
+            // Without every size, the finished wheels are what is known.
+            None => self.finished as f64 / self.sizes.len().max(1) as f64,
+        };
+        let total_bytes = size.filter(|_| self.closes_downloads);
+        let eta_seconds = total_bytes
+            .zip(self.receiving_since)
+            .filter(|(total, _)| self.received > 0 && *total > set_bytes)
+            .map(|(total, since)| {
+                (total - set_bytes) as f64 * since.elapsed().as_secs_f64() / self.received as f64
+            });
+        WheelSetTransfer {
+            source_url,
+            active,
+            file_bytes: self.current_bytes,
+            set_bytes,
+            share: share as f32,
+            total_bytes,
+            eta_seconds,
+        }
     }
 }
 
@@ -250,7 +361,8 @@ impl TorchWheelAcquisition {
     ///
     /// With `collect_settled`, settled workspaces of other sets are removed
     /// first. Pass it only once the attempt's whole wheel closure is known, so
-    /// a set the attempt is about to reuse is never removed.
+    /// a set the attempt is about to reuse is never removed. The closure's
+    /// size then completes the install's download total.
     pub(super) async fn hold(
         &self,
         selection: &str,
@@ -360,6 +472,18 @@ impl TorchWheelAcquisition {
                 }
             }
         };
+        // Wheels that are all here already need no network, nor their sizes.
+        let sizes = if resumable
+            .is_some_and(|record| matches!(record.phase, AcquisitionPhase::FilesReady))
+        {
+            wheels.iter().map(|wheel| wheel.size).collect()
+        } else {
+            self.wheel_sizes(&wheels).await
+        };
+        let set = Arc::new(std::sync::Mutex::new(WheelSetProgress::new(
+            sizes,
+            collect_settled,
+        )));
         let workspace = grant.acquisition_workspace()?;
         let directory = self.root.join(&key);
         let host = TorchWheelHost {
@@ -368,6 +492,7 @@ impl TorchWheelAcquisition {
             cancel_flag: self.cancel_flag.clone(),
             shutdown_flag: self.shutdown_flag.clone(),
             progress: self.progress.clone(),
+            set: set.clone(),
             log_path: self.log_path.clone(),
             cancelled_grant: Some(grant.clone()),
             last_report: None,
@@ -429,15 +554,19 @@ impl TorchWheelAcquisition {
                 .await
         });
         match ready_rx.await {
-            Ok(()) => Ok(Ok(HeldWheels {
-                label: self.label.clone(),
-                directory,
-                grant: Some(grant),
-                consumer: self.consumer.clone(),
-                done: Some(done_tx),
-                released,
-                task: Some(task),
-            })),
+            Ok(()) => {
+                let settled = lock_set(&set).transfer(None, false);
+                self.progress.write().await.settle_wheel_set(&settled);
+                Ok(Ok(HeldWheels {
+                    label: self.label.clone(),
+                    directory,
+                    grant: Some(grant),
+                    consumer: self.consumer.clone(),
+                    done: Some(done_tx),
+                    released,
+                    task: Some(task),
+                }))
+            }
             Err(_) => {
                 let outcome = task.await.map_err(|error| {
                     PumasError::Other(format!(
@@ -471,6 +600,54 @@ impl TorchWheelAcquisition {
                 })
             }
         }
+    }
+
+    /// The sizes of `wheels`. Those their index did not name are asked of the
+    /// servers, within one fetch timeout. They only measure progress: a wheel
+    /// without one still downloads, and a cancelled or stopping install asks
+    /// no further.
+    async fn wheel_sizes(&self, wheels: &[LockedWheel]) -> Vec<Option<u64>> {
+        let deadline = tokio::time::Instant::now() + InstallationConfig::URL_FETCH_TIMEOUT;
+        let requests: Vec<_> = wheels
+            .iter()
+            .map(|wheel| {
+                let (client, url, known) = (self.client.clone(), wheel.url.clone(), wheel.size);
+                tokio::time::timeout_at(deadline, async move {
+                    match known {
+                        Some(size) => Some(size),
+                        None => wheel_size(client, url).await,
+                    }
+                })
+            })
+            .collect();
+        let sizes = futures::stream::iter(requests)
+            .buffered(SIZE_REQUESTS)
+            .map(|size| size.ok().flatten())
+            .collect::<Vec<_>>();
+        let stopped = async {
+            while !self.cancel_flag.load(Ordering::SeqCst)
+                && !self.shutdown_flag.load(Ordering::SeqCst)
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
+        let sizes = tokio::select! {
+            biased;
+            () = stopped => return vec![None; wheels.len()],
+            sizes = sizes => sizes,
+        };
+        let unknown = sizes.iter().filter(|size| size.is_none()).count();
+        if unknown > 0 {
+            let note = format!(
+                "The server named no size for {unknown} of {} wheels; the total size and time \
+                 left stay unknown until those are downloaded\n",
+                wheels.len()
+            );
+            if let Err(error) = append_install_log_line(&self.log_path, &note) {
+                warn!(%error, "Wheel size note was not written to the install log");
+            }
+        }
+        sizes
     }
 
     /// Withdraw an unfinished set its selection no longer names and remove its
@@ -703,12 +880,20 @@ impl HeldWheels {
     }
 }
 
+fn lock_set(
+    set: &std::sync::Mutex<WheelSetProgress>,
+) -> std::sync::MutexGuard<'_, WheelSetProgress> {
+    set.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 struct TorchWheelHost {
     sources: Vec<String>,
     current: usize,
     cancel_flag: Arc<AtomicBool>,
     shutdown_flag: Arc<AtomicBool>,
     progress: Arc<RwLock<InstallationProgressTracker>>,
+    set: Arc<std::sync::Mutex<WheelSetProgress>>,
     log_path: PathBuf,
     cancelled_grant: Option<ReservedDirectory>,
     last_report: Option<Instant>,
@@ -753,7 +938,12 @@ impl HttpAttemptHost for TorchWheelHost {
         self.cancel_flag.load(Ordering::SeqCst) && !self.shutdown_flag.load(Ordering::SeqCst)
     }
 
+    fn body_started(&mut self, position: u64) {
+        lock_set(&self.set).body_started(position);
+    }
+
     async fn record_progress(&mut self, downloaded_for_file: u64) -> Result<()> {
+        lock_set(&self.set).received(downloaded_for_file);
         if self
             .last_report
             .is_some_and(|reported| reported.elapsed() < PROGRESS_INTERVAL)
@@ -761,15 +951,8 @@ impl HttpAttemptHost for TorchWheelHost {
             return Ok(());
         }
         self.last_report = Some(Instant::now());
-        let source = self.source().map(str::to_owned);
-        self.progress.write().await.update_network_transfer(
-            source.as_deref(),
-            true,
-            downloaded_for_file,
-            None,
-            None,
-            true,
-        );
+        let transfer = lock_set(&self.set).transfer(self.source(), true);
+        self.progress.write().await.update_wheel_set(&transfer);
         Ok(())
     }
 }
@@ -794,17 +977,14 @@ impl AcquisitionHost for TorchWheelHost {
         self.last_report = None;
     }
 
-    fn file_acquired(&mut self, _index: usize, bytes: u64) {
-        let source = self.source().map(str::to_owned);
+    fn file_acquired(&mut self, index: usize, bytes: u64) {
+        let transfer = {
+            let mut set = lock_set(&self.set);
+            set.acquired(index, bytes);
+            set.transfer(self.source(), false)
+        };
         if let Ok(mut progress) = self.progress.try_write() {
-            progress.update_network_transfer(
-                source.as_deref(),
-                false,
-                bytes,
-                Some(bytes),
-                None,
-                true,
-            );
+            progress.update_wheel_set(&transfer);
         }
     }
 

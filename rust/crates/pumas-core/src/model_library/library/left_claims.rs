@@ -164,8 +164,8 @@ impl ModelLibrary {
         let [(one, _), (two, _)] = claims.as_slice() else {
             return Ok(Err(if claims.len() == 1 {
                 format!(
-                    "the unfinished change is of {model_id} alone, so it was no move. It can be a \
-                     deletion that stopped part way"
+                    "only {model_id} has an unfinished change, and no other place of a move. It \
+                     can be a deletion that stopped part way"
                 )
             } else {
                 let ids: Vec<&str> = claims.iter().map(|(id, _)| id.as_str()).collect();
@@ -321,20 +321,27 @@ impl ModelLibrary {
                 }
                 None => false,
             };
-            return Ok((!left_over).then(|| {
+            if !left_over {
                 let without = if self.holds_model_files(folder) {
                     ""
                 } else {
                     ", without a model file"
                 };
-                format!("{} is there{without}", folder.display())
-            }));
+                return Ok(Some(format!("{} is there{without}", folder.display())));
+            }
         }
-        let gone = home.is_some()
-            || self
-                .index
-                .get(model_id)?
-                .is_none_or(|record| record.files_missing());
+        let Some(record) = self.index.get(model_id)? else {
+            return Ok(None);
+        };
+        // A move takes them along. Deleting the entry would lose them.
+        if self.keeps_records(&record)? {
+            return Ok(Some(
+                "its files are gone, but its entry still has what a person recorded about the \
+                 model, such as edits. That would be lost with the entry"
+                    .into(),
+            ));
+        }
+        let gone = home.is_some() || record.files_missing();
         Ok((!gone).then(|| {
             "its folder is gone, but its entry does not say so yet. Scan the library, then check \
              again"
@@ -417,10 +424,19 @@ impl ModelLibrary {
                 || files.placed.contains_key(relative);
             has_weights |= weight;
             // A person may edit a small file.
-            if let Some(size) = size.filter(|size| weight && *size != now) {
-                return Ok(Some(format!(
-                    "{name} has {now} bytes, and {size} were recorded"
-                )));
+            match size {
+                Some(size) if weight && size != now => {
+                    return Ok(Some(format!(
+                        "{name} has {now} bytes, and {size} were recorded"
+                    )));
+                }
+                None if weight => {
+                    return Ok(Some(format!(
+                        "the size of {name} was not recorded, so Pumas cannot tell whether it is \
+                         whole"
+                    )));
+                }
+                _ => {}
             }
         }
         if has_weights {

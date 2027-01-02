@@ -351,6 +351,8 @@ pub struct LibraryVolumesReport {
     pub opened_alone: Option<String>,
     /// Models that cannot be moved or deleted, because an earlier change of
     /// them did not finish. `check_unfinished_change` looks whether it is over.
+    /// Empty while a change or a download uses the library, since a change that
+    /// runs cannot be told from one that stopped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unfinished_changes: Vec<UnfinishedChange>,
 }

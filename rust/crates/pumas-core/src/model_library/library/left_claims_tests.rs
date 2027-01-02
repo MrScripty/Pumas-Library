@@ -3,6 +3,7 @@
 use super::volume_alone_tests::open_alone;
 use super::volume_test_fixture::*;
 use super::*;
+use crate::model_library::volumes::filesystem::{FilesystemFacts, FilesystemProbe};
 use crate::model_library::volumes::UnfinishedChangeOutcome;
 use crate::models::ModelFileInfo;
 
@@ -48,6 +49,14 @@ async fn move_by_hand(library: &ModelLibrary) {
     std::fs::create_dir_all(to.parent().unwrap()).unwrap();
     std::fs::rename(library.library_root().join(MODEL), to).unwrap();
     library.rebuild_index().await.unwrap();
+}
+
+/// Write the record alone, without what follows when Pumas saves one.
+fn change_record(dir: &Path, change: impl FnOnce(&mut Value)) {
+    let path = dir.join(METADATA_FILENAME);
+    let mut record = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut record);
+    std::fs::write(path, record.to_string()).unwrap();
 }
 
 async fn check(library: &ModelLibrary, model_id: &str) -> UnfinishedChangeOutcome {
@@ -196,6 +205,85 @@ async fn a_model_that_came_with_a_drive_is_not_held_by_an_old_claim() {
     library.delete_model(MODEL, false).await.unwrap();
 }
 
+/// The move stopped after it wrote the new ID into the record. What a person
+/// recorded is still with the old entry, which nobody can delete by mistake.
+#[tokio::test]
+async fn a_claim_stays_while_the_old_entry_has_a_persons_records() {
+    let fixture = fixture().await;
+    let library = &fixture.library;
+    add_listed_model(library).await;
+    library.index().give_person_records(MODEL);
+    claim(library, &[MODEL, WANTED]);
+    let to = library.library_root().join(WANTED);
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::rename(library.library_root().join(MODEL), &to).unwrap();
+    change_record(&to, |record| record["model_id"] = WANTED.into());
+    library.rebuild_index().await.unwrap();
+
+    assert_eq!(library.settle_unfinished_changes().unwrap().len(), 2);
+    for asked in [MODEL, WANTED] {
+        let reason = kept(library, asked).await;
+        assert!(reason.contains("what a person recorded"), "{reason}");
+    }
+    assert!(library.delete_model(MODEL, false).await.is_err());
+    assert!(library.index().holds_person_records(MODEL).unwrap());
+    assert_eq!(claimed(library), [MODEL, WANTED]);
+}
+
+/// Something of the model can be on a drive, under the ID that it left.
+#[tokio::test]
+async fn a_claim_stays_while_a_drive_has_something_of_the_model() {
+    fn read_only(_: &Path) -> FilesystemFacts {
+        FilesystemFacts {
+            read_only: true,
+            ..FilesystemFacts::default()
+        }
+    }
+    let fixture = fixture().await;
+    let library = &fixture.library;
+    let volume = register(&fixture).await;
+    add_listed_model(library).await;
+    claim(library, &[MODEL, WANTED]);
+    move_by_hand(library).await;
+    let root = library.volumes.changeable_root(&volume).unwrap();
+
+    let home = home_dir(&root, MODEL);
+    std::fs::create_dir_all(&home).unwrap();
+    assert_eq!(library.settle_unfinished_changes().unwrap().len(), 2);
+    let reason = kept(library, WANTED).await;
+    assert!(reason.contains("something of it is on"), "{reason}");
+    std::fs::remove_dir(&home).unwrap();
+
+    for model_id in [MODEL, WANTED] {
+        let journal = new_journal(
+            JournalKind::ToVolume,
+            model_id,
+            &library.library_root().join(model_id),
+            &volume,
+            &root,
+            "0b0c9a52-3b2f-4b5e-9a55-0d6b0b0a7c11",
+            0,
+        );
+        library.volumes.journals.write(&journal).unwrap();
+        assert_eq!(library.settle_unfinished_changes().unwrap().len(), 2);
+        let reason = kept(library, WANTED).await;
+        assert!(reason.contains("another drive is not finished"), "{reason}");
+        library.volumes.journals.remove(&journal.move_id).unwrap();
+    }
+
+    library.set_filesystem_probe(FilesystemProbe {
+        facts: read_only,
+        ..FilesystemProbe::SYSTEM
+    });
+    assert_eq!(library.settle_unfinished_changes().unwrap().len(), 2);
+    let reason = kept(library, WANTED).await;
+    assert!(reason.contains("cannot look whether"), "{reason}");
+    library.set_filesystem_probe(FilesystemProbe::SYSTEM);
+
+    assert_eq!(claimed(library), [MODEL, WANTED]);
+    assert!(library.settle_unfinished_changes().unwrap().is_empty());
+}
+
 /// What is not proven to be over stays as it is.
 #[tokio::test]
 async fn every_other_claim_stays() {
@@ -206,14 +294,8 @@ async fn every_other_claim_stays() {
         fn(&ModelLibrary, &Path),
         &'static str,
     );
-    fn record(dir: &Path, change: impl FnOnce(&mut Value)) {
-        let path = dir.join(METADATA_FILENAME);
-        let mut record = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        change(&mut record);
-        std::fs::write(path, record.to_string()).unwrap();
-    }
     let cases: &[Case] = &[
-        ("a deletion", &[WANTED], |_, _| {}, "no move"),
+        ("a deletion", &[WANTED], |_, _| {}, "no other place"),
         (
             "three places",
             &[MODEL, WANTED, "audio/other/tiny"],
@@ -247,20 +329,26 @@ async fn every_other_claim_stays() {
         (
             "the record has no list of files",
             BOTH,
-            |_, dir| record(dir, |record| record["files"] = Value::Null),
+            |_, dir| change_record(dir, |record| record["files"] = Value::Null),
             "no list of its files",
+        ),
+        (
+            "the record has no size of the weights",
+            BOTH,
+            |_, dir| change_record(dir, |record| record["files"][0]["size"] = Value::Null),
+            "was not recorded",
         ),
         (
             "the record has the old ID",
             BOTH,
-            |_, dir| record(dir, |record| record["model_id"] = MODEL.into()),
+            |_, dir| change_record(dir, |record| record["model_id"] = MODEL.into()),
             "its record names",
         ),
         (
             "the record names a file elsewhere",
             BOTH,
             |_, dir| {
-                record(dir, |record| {
+                change_record(dir, |record| {
                     record["files"][0]["name"] = "../elsewhere.gguf".into();
                 })
             },

@@ -793,7 +793,7 @@ mod linux_hosts {
     /// driver an NPU looks like any other signal processor.
     #[test]
     fn an_npu_without_its_driver_is_still_an_npu() {
-        let unbound = |address, class, vendor: &str, device: &str| Pci {
+        let unbound = |address, class: &str, vendor: &str, device: &str| Pci {
             drm: Vec::new(),
             modalias: Some(format!(
                 "pci:v0000{vendor}d0000{device}sv00001043sd00001234bc{}sc{}i00",

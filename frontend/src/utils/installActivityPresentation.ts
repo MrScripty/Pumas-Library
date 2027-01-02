@@ -19,11 +19,9 @@ export interface InstallActivityPresentation {
 }
 
 export function getInstallActivityPresentation({
-  appId,
   installingTag,
   progress,
 }: {
-  appId?: string | null;
   installingTag?: string | null;
   progress?: InstallationProgress | null;
 }): InstallActivityPresentation {
@@ -31,7 +29,7 @@ export function getInstallActivityPresentation({
   const terminal = Boolean(currentProgress?.completed_at || currentProgress?.error);
   const active = Boolean((installingTag || currentProgress?.tag) && !terminal);
   const stageIndeterminate = active && (!currentProgress || (
-    appId === 'torch' && currentProgress.stage !== 'download' && currentProgress.stage_progress <= 0
+    currentProgress.stage !== 'download' && currentProgress.stage_progress <= 0
   ));
   const indeterminate = stageIndeterminate && !(currentProgress && currentProgress.overall_progress > 0);
   const stageLabel = currentProgress ? STAGE_LABELS[currentProgress.stage] : null;

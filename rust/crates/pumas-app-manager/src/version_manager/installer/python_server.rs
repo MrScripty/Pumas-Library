@@ -838,7 +838,11 @@ impl VersionInstaller {
                     self.run_runtime_command(
                         install.command(),
                         log_path,
-                        PythonInstallStep::Install,
+                        if held.is_some() {
+                            PythonInstallStep::Install
+                        } else {
+                            PythonInstallStep::DownloadAndInstall
+                        },
                         &format!("Installing {name} {version} ({})", build.id),
                         progress_tx,
                         Some(staging.clone()),

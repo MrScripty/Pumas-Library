@@ -120,6 +120,9 @@ pub(crate) enum PythonInstallStep {
     Wheels,
     /// Install the downloaded wheels.
     Install,
+    /// Let pip download the wheels and install them, where the shared
+    /// download could not.
+    DownloadAndInstall,
     /// Check the installed runtime.
     Check,
 }
@@ -128,9 +131,12 @@ impl PythonInstallStep {
     pub(crate) fn stage(self) -> InstallationStage {
         match self {
             Self::Environment => InstallationStage::Venv,
-            Self::SelectWheel | Self::LeadWheel | Self::Resolve | Self::Wheels | Self::Install => {
-                InstallationStage::Dependencies
-            }
+            Self::SelectWheel
+            | Self::LeadWheel
+            | Self::Resolve
+            | Self::Wheels
+            | Self::Install
+            | Self::DownloadAndInstall => InstallationStage::Dependencies,
             Self::Check => InstallationStage::Setup,
         }
     }
@@ -144,6 +150,7 @@ impl PythonInstallStep {
             Self::Resolve => (25.0, 30.0),
             Self::Wheels => (30.0, 75.0),
             Self::Install => (75.0, 95.0),
+            Self::DownloadAndInstall => (30.0, 95.0),
             Self::Check => (95.0, 99.0),
         }
     }
@@ -617,6 +624,8 @@ impl InstallationProgressTracker {
     ///
     /// pip names the size of the file it is on, never how much it will fetch
     /// in all, so the install's total size and time left are unknown here.
+    /// What it fetches only to resolve is no part of the install's downloads:
+    /// older versions read whole wheels for their metadata.
     pub fn update_network_transfer(
         &mut self,
         source_url: Option<&str>,
@@ -626,6 +635,16 @@ impl InstallationProgressTracker {
         speed_bytes_per_sec: Option<f64>,
         measurement_available: bool,
     ) {
+        if !active && downloaded_bytes == 0 && source_url.is_none() {
+            // pip is ready, or cannot be measured: nothing moved.
+            if let Some(ref mut state) = *self.state.lock().unwrap() {
+                state.download_active = false;
+                state.download_speed = None;
+                state.download_measurement_available = Some(measurement_available);
+            }
+            self.persist_transfer_state(false);
+            return;
+        }
         let transfer_key = source_url.map_or_else(
             || "torch-pip-download".to_owned(),
             |source| format!("torch-wheel:{source}"),
@@ -641,22 +660,24 @@ impl InstallationProgressTracker {
             .or(speed_bytes_per_sec);
         let mut guard = self.state.lock().unwrap();
         if let Some(ref mut state) = *guard {
-            // pip is sampled, so the end of a short file can go unseen: another
-            // source or a smaller count means the last file is done.
-            if state.download_source_url.as_deref() != source_url
-                || downloaded_bytes < state.pip_file_bytes
-            {
-                state.settled_bytes = state.settled_bytes.saturating_add(state.pip_file_bytes);
+            if state.step != Some(PythonInstallStep::Resolve) {
+                // pip is sampled, so the end of a short file can go unseen:
+                // another source or a smaller count means the last file is done.
+                if state.download_source_url.as_deref() != source_url
+                    || downloaded_bytes < state.pip_file_bytes
+                {
+                    state.settled_bytes = state.settled_bytes.saturating_add(state.pip_file_bytes);
+                }
+                state.downloaded_bytes = state.settled_bytes.saturating_add(downloaded_bytes);
+                state.pip_file_bytes = downloaded_bytes;
+                if !active {
+                    state.settled_bytes = state.downloaded_bytes;
+                    state.pip_file_bytes = 0;
+                }
             }
             state.download_source_url = source_url.map(str::to_owned);
             state.download_active = active;
             state.download_measurement_available = Some(measurement_available);
-            state.downloaded_bytes = state.settled_bytes.saturating_add(downloaded_bytes);
-            state.pip_file_bytes = downloaded_bytes;
-            if !active {
-                state.settled_bytes = state.downloaded_bytes;
-                state.pip_file_bytes = 0;
-            }
             state.total_size = None;
             state.eta_seconds = None;
             state.download_speed = active
@@ -990,7 +1011,6 @@ impl InstallationProgressTracker {
         }
     }
 
-    /// Calculate overall progress based on stage weights.
     /// The share of the whole install that is done. It never falls below what
     /// this install already reported (an attempt with another build starts its
     /// steps again), and only [`Self::complete_installation`] reports 100 %.
@@ -1562,7 +1582,7 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let mut tracker = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
         tracker.start_installation("v2.15.0", None, None, None);
-        tracker.start_step(PythonInstallStep::Install, "Installing");
+        tracker.start_step(PythonInstallStep::DownloadAndInstall, "Installing");
         let mut shown = Vec::new();
         for (file, active, bytes) in [
             ("a", true, 50),
@@ -1583,6 +1603,43 @@ mod tests {
             );
         }
         assert_eq!(shown, [50, 100, 140, 210, 220]);
+    }
+
+    #[test]
+    fn what_pip_says_around_the_shared_download_leaves_its_bytes_alone() {
+        let temp_dir = TempDir::new().unwrap();
+        let mut tracker = InstallationProgressTracker::new(temp_dir.path().to_path_buf());
+        tracker.start_installation("v2.15.0", None, None, None);
+        let set = |bytes, total| WheelSetTransfer {
+            set_bytes: bytes,
+            share: 1.0,
+            total_bytes: total,
+            ..WheelSetTransfer::default()
+        };
+        let shown = |tracker: &InstallationProgressTracker| {
+            let state = tracker.get_current_state().unwrap();
+            (state.downloaded_bytes, state.total_size)
+        };
+        tracker.start_step(PythonInstallStep::LeadWheel, "Downloading Torch");
+        tracker.settle_wheel_set(&set(400, None));
+        // An older pip reads whole wheels to resolve.
+        tracker.start_step(PythonInstallStep::Resolve, "Resolving");
+        tracker.update_network_transfer(None, false, 0, None, None, true);
+        let source = Some("https://files.pythonhosted.org/a.whl");
+        tracker.update_network_transfer(source, true, 700, Some(900), None, true);
+        assert!(tracker.get_current_state().unwrap().download_active);
+        tracker.update_network_transfer(source, false, 900, Some(900), None, true);
+        assert_eq!(shown(&tracker), (Some(400), None));
+        tracker.start_step(PythonInstallStep::Wheels, "Downloading the rest");
+        tracker.settle_wheel_set(&set(1_200, Some(1_200)));
+        assert_eq!(shown(&tracker), (Some(1_600), Some(1_600)));
+        // pip reports that it is ready before it installs the local wheels.
+        tracker.start_step(PythonInstallStep::Install, "Installing");
+        tracker.update_network_transfer(None, false, 0, None, None, true);
+        assert_eq!(shown(&tracker), (Some(1_600), Some(1_600)));
+        let state = tracker.get_current_state().unwrap();
+        assert_eq!(state.overall_progress, Some(75.0));
+        assert_eq!(state.download_measurement_available, Some(true));
     }
 
     #[test]

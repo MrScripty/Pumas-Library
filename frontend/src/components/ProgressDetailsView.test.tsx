@@ -83,6 +83,18 @@ describe('ProgressDetailsView', () => {
     expect(screen.getByText('1.50 GB of 3.00 GB · 12m 48s left')).toBeInTheDocument();
   });
 
+  it('does not call an unmeasured step of another runtime 0 %', () => {
+    render(<ProgressDetailsView
+      appId="vllm"
+      progress={{ ...dependencyProgress, stage_progress: 0, overall_progress: 75, current_item: 'Installing vLLM', error: null }}
+      installingVersion="v1.2.3" showCompletedItems={false}
+      onToggleCompletedItems={vi.fn()} onBackToList={vi.fn()} onOpenLogPath={vi.fn()}
+    />);
+    expect(screen.getByText('75%')).toBeInTheDocument();
+    expect(screen.getByText('In progress')).toBeInTheDocument();
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+  });
+
   it('says that the total is unknown before the other Torch wheels are chosen', () => {
     render(<ProgressDetailsView
       appId="torch"

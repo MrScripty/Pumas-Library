@@ -13,7 +13,7 @@ const torchSetupProgress: InstallationProgress = {
 describe('VersionSelector popup', () => {
   it('shows the overall progress of a Torch install once there is any', () => {
     const { container, rerender } = render(<VersionSelector
-      appId="torch" activeVersion={null} installedVersions={['v2.9.1']}
+      activeVersion={null} installedVersions={['v2.9.1']}
       isLoading={false} onOpenVersionManager={vi.fn()}
       openActiveInstall={vi.fn().mockResolvedValue(true)} switchVersion={vi.fn().mockResolvedValue(true)}
       installingVersion="v2.14.0" installationProgress={{ ...torchSetupProgress, overall_progress: 0 }}
@@ -23,7 +23,7 @@ describe('VersionSelector popup', () => {
     expect(ring).toHaveStyle({ '--progress': '60deg' });
 
     rerender(<VersionSelector
-      appId="torch" activeVersion={null} installedVersions={['v2.9.1']}
+      activeVersion={null} installedVersions={['v2.9.1']}
       isLoading={false} onOpenVersionManager={vi.fn()}
       openActiveInstall={vi.fn().mockResolvedValue(true)} switchVersion={vi.fn().mockResolvedValue(true)}
       installingVersion="v2.14.0" installationProgress={torchSetupProgress}

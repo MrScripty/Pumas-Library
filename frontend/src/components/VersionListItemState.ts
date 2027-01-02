@@ -107,7 +107,6 @@ function getDisplayTag(release: VersionRelease): string {
 }
 
 export function getVersionInstallDisplayState({
-  appId,
   installNetworkStatus,
   isHovered,
   isInstalled,
@@ -115,7 +114,6 @@ export function getVersionInstallDisplayState({
   progress,
   release,
 }: {
-  appId?: string;
   installNetworkStatus: InstallNetworkStatus;
   isHovered: boolean;
   isInstalled: boolean;
@@ -125,7 +123,6 @@ export function getVersionInstallDisplayState({
 }): VersionInstallDisplayState {
   const isInstallFailed = installNetworkStatus === 'failed' || Boolean(progress?.error);
   const activity = getInstallActivityPresentation({
-    appId,
     installingTag: isInstalling ? release.tagName : null,
     progress,
   });

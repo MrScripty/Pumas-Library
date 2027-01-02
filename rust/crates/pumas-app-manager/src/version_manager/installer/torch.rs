@@ -2600,6 +2600,11 @@ impl VersionInstaller {
             // Phase 2: install exactly the accepted lock with
             // `--require-hashes --no-deps --no-index`, from the acquired
             // local wheels where they exist.
+            let install_step = if local_files.len() == resolution.artifacts.len() {
+                PythonInstallStep::Install
+            } else {
+                PythonInstallStep::DownloadAndInstall
+            };
             let installed = async {
                 let mut install = resolver_command(&["--install"]);
                 install.arg("--target").arg(&packages);
@@ -2610,7 +2615,7 @@ impl VersionInstaller {
                     .run_runtime_command_status_with_download_progress(
                         install,
                         log_path,
-                        PythonInstallStep::Install,
+                        install_step,
                         &format!("Installing locked Torch {build} wheels for Python {minor}"),
                         progress_tx,
                         Some(staging.clone()),

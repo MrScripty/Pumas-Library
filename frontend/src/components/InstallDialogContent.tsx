@@ -86,7 +86,7 @@ export function InstallDialogContent({
   onInspectTorchProbe,
   onReportRemoveError,
 }: InstallDialogContentProps) {
-  const activity = getInstallActivityPresentation({ appId, installingTag: installingVersion, progress });
+  const activity = getInstallActivityPresentation({ installingTag: installingVersion, progress });
   const torchTag = installingVersion ?? progress?.tag;
   const downloadPresentation = getInstallationDownloadPresentation(appId, progress);
   const downloadAmount = getInstallationDownloadAmount(progress);

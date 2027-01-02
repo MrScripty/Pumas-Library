@@ -72,6 +72,8 @@ pub(super) struct LockedWheel {
     pub(super) url: String,
     pub(super) sha256: String,
     pub(super) filename: String,
+    /// The wheel's size, where its index already named it.
+    pub(super) size: Option<u64>,
 }
 
 impl LockedWheel {
@@ -89,7 +91,12 @@ impl LockedWheel {
             url: url.to_owned(),
             sha256: sha256.to_ascii_lowercase(),
             filename,
+            size: None,
         })
+    }
+
+    pub(super) fn with_size(self, size: Option<u64>) -> Self {
+        Self { size, ..self }
     }
 }
 
@@ -469,7 +476,7 @@ impl TorchWheelAcquisition {
         let sizes = if resumable
             .is_some_and(|record| matches!(record.phase, AcquisitionPhase::FilesReady))
         {
-            vec![None; wheels.len()]
+            wheels.iter().map(|wheel| wheel.size).collect()
         } else {
             self.wheel_sizes(&wheels).await
         };
@@ -595,16 +602,21 @@ impl TorchWheelAcquisition {
         }
     }
 
-    /// The sizes the servers name for `wheels`, asked for within one fetch
-    /// timeout. They only measure progress: a wheel without one still
+    /// The sizes of `wheels`. Those their index did not name are asked of the
+    /// servers, within one fetch timeout. They only measure progress: a wheel without one still
     /// downloads, and a cancelled or stopping install asks no further.
     async fn wheel_sizes(&self, wheels: &[LockedWheel]) -> Vec<Option<u64>> {
         let deadline = tokio::time::Instant::now() + InstallationConfig::URL_FETCH_TIMEOUT;
         let requests: Vec<_> = wheels
             .iter()
             .map(|wheel| {
-                let size = wheel_size(self.client.clone(), wheel.url.clone());
-                tokio::time::timeout_at(deadline, size)
+                let (client, url, known) = (self.client.clone(), wheel.url.clone(), wheel.size);
+                tokio::time::timeout_at(deadline, async move {
+                    match known {
+                        Some(size) => Some(size),
+                        None => wheel_size(client, url).await,
+                    }
+                })
             })
             .collect();
         let sizes = futures::stream::iter(requests)

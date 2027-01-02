@@ -1127,6 +1127,21 @@ async fn a_size_no_server_names_stays_unknown_until_the_wheels_are_here() {
         .any(|s| s.stage_progress == Some(50.0) && s.total_size.is_none()));
 }
 
+/// A size the package index named is used without asking the server again.
+#[tokio::test]
+async fn a_size_from_the_index_needs_no_server() {
+    let root = tempfile::TempDir::new().unwrap();
+    let owner = Owner::open(root.path(), 1);
+    let unreachable = "http://127.0.0.1:9/a-1-py3-none-any.whl";
+    let wheel = LockedWheel::new("a", unreachable, &"a".repeat(64)).unwrap();
+    let wheels = [wheel.clone().with_size(Some(7)), wheel];
+    assert_eq!(
+        owner.acquisition.wheel_sizes(&wheels).await,
+        [Some(7), None]
+    );
+    owner.close().await;
+}
+
 #[test]
 fn a_time_left_counts_only_the_bytes_that_arrived() {
     let mut set = WheelSetProgress::new(vec![Some(1_000), Some(1_000)], true);

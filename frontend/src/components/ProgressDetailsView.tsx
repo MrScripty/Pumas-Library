@@ -161,7 +161,7 @@ export function ProgressDetailsView({
   const CurrentStageIcon = STAGE_ICONS[progress.stage];
   const overallProgress = clampProgress(progress.overall_progress);
   const stageProgress = clampProgress(progress.stage_progress);
-  const activity = getInstallActivityPresentation({ appId, installingTag: installingVersion, progress });
+  const activity = getInstallActivityPresentation({ installingTag: installingVersion, progress });
   const outcome = getInstallationOutcome(progress, installingVersion);
   const OutcomeIcon = outcome?.kind === 'succeeded' ? CheckCircle2 : AlertCircle;
   const outcomeContainerClass = outcome?.kind === 'succeeded'

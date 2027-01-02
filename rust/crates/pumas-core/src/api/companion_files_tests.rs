@@ -12,6 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[path = "card_media_tests.rs"]
 mod card_media;
+#[path = "companion_history_tests.rs"]
+mod history;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const LATEST: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -59,6 +61,15 @@ impl Hub {
                         Err(_) => break,
                     }
                 }
+                // Read a request body too: closing a socket with unread bytes
+                // can reset it before the answer arrives.
+                let body_length = String::from_utf8_lossy(&header)
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .and_then(|(_, length)| length.trim().parse().ok())
+                    .unwrap_or(0_usize);
+                let _ = socket.read_exact(&mut vec![0; body_length]).await;
                 let line = String::from_utf8_lossy(&header)
                     .lines()
                     .next()
@@ -478,6 +489,13 @@ async fn backfill_skips_with_reasons() {
         LATEST,
         &[("README.md", model_card())],
         &[("model.safetensors", b"retrained weights, same name")],
+    );
+    history::publish_commits(&hub, "acme/model", &[LATEST]);
+    history::publish_weights(
+        &hub,
+        "acme/model",
+        LATEST,
+        &[("model.safetensors", b"retrained weights, same name", LATEST)],
     );
     let root = tempfile::TempDir::new().unwrap();
     let api = recovery_api_fixture(root.path(), Some(hub.base.clone())).await;

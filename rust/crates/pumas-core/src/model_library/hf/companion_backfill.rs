@@ -7,6 +7,7 @@
 //! size at the immutable commit and then their Git blob id. Weights are never
 //! selected, and nothing here touches model identity.
 
+use super::companion_history::{HistorySearch, PublishedWeight, StoredWeights};
 use super::companions::{select_companion_files, CompanionMode};
 use super::types::FileToDownload;
 use super::HuggingFaceClient;
@@ -49,6 +50,8 @@ pub(crate) struct CompanionBackfillTarget {
     /// The model selected the whole repository (a full-repo or bundle download).
     pub whole_repository: bool,
     pub weights: Vec<LocalWeight>,
+    /// Where the stored files are, to hash a weight without a recorded digest.
+    pub model_dir: PathBuf,
     /// Paths that already exist in the model directory.
     pub present: BTreeSet<String>,
 }
@@ -159,7 +162,7 @@ fn repository_in_revision_path(path: &str) -> Option<String> {
 /// server error, rate limit or any other status is not a refusal: it is
 /// returned as a network error, so the model is reported as failed with
 /// `hub_unavailable` and can be retried.
-fn classify_refusal(
+pub(super) fn classify_refusal(
     status: reqwest::StatusCode,
     error_code: Option<&str>,
     error_message: Option<&str>,
@@ -215,46 +218,67 @@ fn classify_refusal(
     Ok(refusal)
 }
 
-/// Bind stored weights to the current upstream commit by digest: every
-/// weight must exist there with the same size, every recorded digest must
-/// match, and at least one digest must be recorded.
-fn weights_match_tree(
-    weights: &[LocalWeight],
+/// The weights a commit publishes: its LFS files, which carry a SHA-256.
+fn published_weights(tree: &crate::model_library::RepoFileTree) -> Vec<PublishedWeight> {
+    tree.lfs_files
+        .iter()
+        .map(|file| PublishedWeight {
+            path: file.filename.clone(),
+            size: file.size,
+            sha256: Some(file.sha256.clone()),
+        })
+        .collect()
+}
+
+/// The in-scope companions that `tree` publishes and the model lacks.
+fn missing_companions(
+    target: &CompanionBackfillTarget,
     tree: &crate::model_library::RepoFileTree,
-) -> std::result::Result<(), String> {
-    let mut matched_digest = false;
-    for weight in weights {
-        let Some(remote) = tree
-            .lfs_files
-            .iter()
-            .find(|file| file.filename == weight.path)
-        else {
-            return Err(format!(
-                "{} is not published at the current upstream commit",
-                weight.path
-            ));
-        };
-        if remote.size != weight.size {
-            return Err(format!(
-                "{} differs in size from the current upstream commit",
-                weight.path
-            ));
-        }
-        if let Some(sha256) = &weight.sha256 {
-            if !remote.sha256.eq_ignore_ascii_case(sha256) {
-                return Err(format!(
-                    "{} differs in digest from the current upstream commit",
-                    weight.path
-                ));
-            }
-            matched_digest = true;
-        }
-    }
-    if matched_digest {
-        Ok(())
+) -> Vec<PlannedCompanion> {
+    let payload = target
+        .weights
+        .iter()
+        .map(|weight| FileToDownload {
+            filename: weight.path.clone(),
+            size: Some(weight.size),
+            sha256: weight.sha256.clone(),
+            git_oid: None,
+        })
+        .collect::<Vec<_>>();
+    let mode = if target.whole_repository {
+        CompanionMode::WholeRepository
     } else {
-        Err("no stored weight has a recorded SHA-256 to compare with upstream".into())
+        CompanionMode::Scoped
+    };
+    let mut files = Vec::new();
+    for companion in select_companion_files(tree, &payload, mode) {
+        if target.present.contains(&companion.filename) {
+            continue;
+        }
+        let planned = match (companion.size, companion.sha256) {
+            (Some(size), Some(sha256)) => Some((size, CompanionDigest::LfsSha256(sha256))),
+            _ => tree.regular_file_detail(&companion.filename).map(|detail| {
+                (
+                    detail.size,
+                    CompanionDigest::GitBlob(detail.git_oid.clone()),
+                )
+            }),
+        };
+        match planned {
+            Some((size, digest)) => files.push(PlannedCompanion {
+                kind: classify(&companion.filename),
+                path: companion.filename,
+                size,
+                digest,
+            }),
+            None => warn!(
+                "Hub published no hash for {} in {}; it is not backfilled",
+                companion.filename, tree.repo_id
+            ),
+        }
     }
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    files
 }
 
 impl HuggingFaceClient {
@@ -359,12 +383,37 @@ impl HuggingFaceClient {
         })
     }
 
+    /// The files a commit publishes, with the hashes that companions are
+    /// verified against. `None` when the Hub no longer has the commit.
+    async fn companion_tree(
+        &self,
+        repo_id: &str,
+        revision: &DownloadRevision,
+    ) -> Result<Option<crate::model_library::RepoFileTree>> {
+        let tree = match self.get_repo_files_at_revision(repo_id, revision).await {
+            // A tree cached before regular-file hashes were recorded is
+            // refetched: regular companions are verified against their Git
+            // blob ids.
+            Ok(tree) if tree.regular_file_details.is_none() => {
+                self.refresh_repo_files_at_revision(repo_id, revision).await
+            }
+            other => other,
+        };
+        match tree {
+            Ok(tree) => Ok(Some(tree)),
+            Err(PumasError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Plan the companion files a model is missing. A recorded commit is used
-    /// as is; without one, the current commit is used only when it publishes
-    /// the stored weights' digest. A renamed or moved repository is followed
-    /// only when that identity holds in it. A Hub refusal (not found, gated,
-    /// unauthorized, missing revision) is a skip with its reason; network
-    /// failures, rate limits and server errors are returned as errors.
+    /// as is; without one, the newest commit that publishes the size and
+    /// SHA-256 of every stored weight is used: the current one, or an earlier
+    /// one when the publisher has replaced the weights since. A renamed or
+    /// moved repository is followed only when that identity holds in it. A Hub
+    /// refusal (not found, gated, unauthorized, missing revision) is a skip
+    /// with its reason; network failures, rate limits and server errors are
+    /// returned as errors.
     pub(crate) async fn plan_companion_backfill(
         &self,
         target: &CompanionBackfillTarget,
@@ -400,85 +449,62 @@ impl HuggingFaceClient {
         // A recorded commit found in the moved repository confirms identity;
         // an unrecorded one is confirmed below by the weight digests.
         let moved_to = (repo_id != target.repo_id).then(|| repo_id.clone());
-        let cached = self.get_repo_files_at_revision(&repo_id, &revision).await;
-        // A tree cached before regular-file hashes were recorded is refetched:
-        // regular companions are verified against their Git blob ids.
-        let tree = match cached {
-            Ok(tree) if tree.regular_file_details.is_none() => {
-                self.refresh_repo_files_at_revision(&repo_id, &revision)
-                    .await
-            }
-            other => other,
+        let gone = |revision: &DownloadRevision| {
+            skipped_after_move(
+                moved_to.as_deref(),
+                CompanionBackfillReason::RevisionUnavailable,
+                format!(
+                    "Revision {} of {repo_id} no longer exists on Hugging Face",
+                    revision.as_str(),
+                ),
+            )
         };
-        let tree = match tree {
-            Ok(tree) => tree,
-            Err(PumasError::NotFound { .. }) => {
-                return Ok(skipped_after_move(
-                    moved_to.as_deref(),
-                    CompanionBackfillReason::RevisionUnavailable,
-                    format!(
-                        "Revision {} of {repo_id} no longer exists on Hugging Face",
-                        revision.as_str(),
-                    ),
-                ))
-            }
-            Err(error) => return Err(error),
+        let Some(tree) = self.companion_tree(&repo_id, &revision).await? else {
+            return Ok(gone(&revision));
         };
+        let mut files = missing_companions(target, &tree);
+        let mut revision = revision;
         if binding == CompanionRevisionBinding::MatchedWeightDigest {
-            if let Err(mismatch) = weights_match_tree(&target.weights, &tree) {
-                return Ok(skipped_after_move(
-                    moved_to.as_deref(),
-                    CompanionBackfillReason::RevisionUnbound,
-                    format!(
-                        "The model records no immutable revision, and its weights cannot be bound to the current commit: {mismatch}"
-                    ),
-                ));
+            let mut stored = StoredWeights::new(target.model_dir.clone(), &target.weights);
+            let published = published_weights(&tree);
+            let differences = if files.is_empty() && moved_to.is_none() && stored.any_digest() {
+                // Nothing would be fetched or recorded, so no weight is read
+                // from disk to confirm what its recorded facts already say.
+                stored.known_differences(&published)
+            } else {
+                stored.differences(&published).await?
+            };
+            if let Some(difference) = differences.first() {
+                let search = self
+                    .find_weights_in_history(
+                        &repo_id,
+                        &revision,
+                        &mut stored,
+                        crate::config::NetworkConfig::HF_HISTORY_REQUESTS_PER_MODEL,
+                    )
+                    .await?;
+                revision = match search {
+                    HistorySearch::Found(commit) => commit,
+                    HistorySearch::NotFound(looked) => {
+                        return Ok(skipped_after_move(
+                            moved_to.as_deref(),
+                            CompanionBackfillReason::RevisionUnbound,
+                            format!(
+                                "The model records no immutable revision, and no commit with its weights was found. {looked}. Compared with the newest commit: {difference}"
+                            ),
+                        ))
+                    }
+                    HistorySearch::Refused { reason, message } => {
+                        return Ok(skipped_after_move(moved_to.as_deref(), reason, message))
+                    }
+                };
+                let Some(tree) = self.companion_tree(&repo_id, &revision).await? else {
+                    return Ok(gone(&revision));
+                };
+                files = missing_companions(target, &tree);
             }
         }
 
-        let payload = target
-            .weights
-            .iter()
-            .map(|weight| FileToDownload {
-                filename: weight.path.clone(),
-                size: Some(weight.size),
-                sha256: weight.sha256.clone(),
-                git_oid: None,
-            })
-            .collect::<Vec<_>>();
-        let mode = if target.whole_repository {
-            CompanionMode::WholeRepository
-        } else {
-            CompanionMode::Scoped
-        };
-        let mut files = Vec::new();
-        for companion in select_companion_files(&tree, &payload, mode) {
-            if target.present.contains(&companion.filename) {
-                continue;
-            }
-            let planned = match (companion.size, companion.sha256) {
-                (Some(size), Some(sha256)) => Some((size, CompanionDigest::LfsSha256(sha256))),
-                _ => tree.regular_file_detail(&companion.filename).map(|detail| {
-                    (
-                        detail.size,
-                        CompanionDigest::GitBlob(detail.git_oid.clone()),
-                    )
-                }),
-            };
-            match planned {
-                Some((size, digest)) => files.push(PlannedCompanion {
-                    kind: classify(&companion.filename),
-                    path: companion.filename,
-                    size,
-                    digest,
-                }),
-                None => warn!(
-                    "Hub published no hash for {} in {repo_id}; it is not backfilled",
-                    companion.filename
-                ),
-            }
-        }
-        files.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(CompanionPlanOutcome::Ready(CompanionFetchPlan {
             repo_id,
             moved_to,
@@ -1153,37 +1179,6 @@ pub(crate) fn place_companions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model_library::types::LfsFileInfo;
-
-    fn tree(lfs: Vec<LfsFileInfo>) -> crate::model_library::RepoFileTree {
-        crate::model_library::RepoFileTree {
-            repo_id: "acme/model".into(),
-            lfs_files: lfs,
-            regular_files: Vec::new(),
-            regular_file_details: None,
-            cached_at: String::new(),
-            last_modified: None,
-            cache_version: crate::model_library::REPO_FILE_TREE_VERSION,
-        }
-    }
-
-    #[test]
-    fn unrecorded_revisions_bind_only_on_matching_digest_and_size() {
-        let remote = tree(vec![LfsFileInfo {
-            filename: "model.safetensors".into(),
-            size: 10,
-            sha256: "a".repeat(64),
-        }]);
-        let weight = |size, sha256: Option<String>| LocalWeight {
-            path: "model.safetensors".into(),
-            size,
-            sha256,
-        };
-        assert!(weights_match_tree(&[weight(10, Some("A".repeat(64)))], &remote).is_ok());
-        assert!(weights_match_tree(&[weight(10, None)], &remote).is_err());
-        assert!(weights_match_tree(&[weight(11, Some("a".repeat(64)))], &remote).is_err());
-        assert!(weights_match_tree(&[weight(10, Some("b".repeat(64)))], &remote).is_err());
-    }
 
     fn planned(path: &str, body: &[u8]) -> PlannedCompanion {
         use sha1::Digest as _;

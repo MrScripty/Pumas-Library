@@ -34,8 +34,9 @@ pub enum CompanionBackfillReason {
     /// the Hub reported a missing resource without saying whether the
     /// repository or the revision is gone.
     RevisionUnavailable,
-    /// The model records no immutable revision, and its local weights could
-    /// not be matched to the current upstream commit by digest.
+    /// The model records no immutable revision, and no upstream commit that
+    /// Pumas looked at publishes the size and SHA-256 of all its weights. The
+    /// message says how far back it looked.
     RevisionUnbound,
     /// No weight files could be identified to scope the backfill.
     NoSelectedWeights,
@@ -75,8 +76,9 @@ pub enum CompanionBackfillReason {
 pub enum CompanionRevisionBinding {
     /// The model records this immutable commit.
     RecordedCommit,
-    /// The model records no commit, but the current upstream commit publishes
-    /// the same weight digest and sizes as the stored weights.
+    /// The model records no commit, and this is the newest upstream commit
+    /// that publishes the stored weights, by size and SHA-256. It is an older
+    /// one when the publisher has replaced the weights since.
     MatchedWeightDigest,
 }
 

@@ -342,9 +342,11 @@ class TorchValidationTests(unittest.TestCase):
                     message=self.openai_api.AssistantMessage(
                         role="assistant",
                         content="",
-                    )
+                    ),
+                    finish_reason="stop",
                 )
             ],
+            usage=self.openai_api.UsageInfo(prompt_tokens=3, completion_tokens=1, total_tokens=4),
         )
 
         self.assertEqual(response.choices[0].message.content, "")

@@ -237,7 +237,7 @@ export function getHeaderStatusInfo({
   modelLibraryLoaded?: boolean | null;
   networkAvailable?: boolean | null;
 }): HeaderStatusInfo {
-  const activity = getInstallActivityPresentation({ appId, installingTag, progress: installationProgress });
+  const activity = getInstallActivityPresentation({ installingTag, progress: installationProgress });
   const combinedDownloadStatus = getCombinedDownloadStatus({
     appId,
     activeModelDownload,

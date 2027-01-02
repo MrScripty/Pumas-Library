@@ -109,7 +109,8 @@ pub(crate) struct VolumeMarker {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) library_identity: Option<LibraryIdentity>,
     /// The ID of the main library (its `.pumas-library-id.json`), in markers
-    /// written from v0.10.0 on.
+    /// at the top of its drive written from v0.10.0 on, and in those of its
+    /// other volumes written from v0.10.1 on. v0.10.0 reads and keeps it there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) set_id: Option<String>,
     /// In a marker at the top of a drive that points to a library or volume
@@ -336,12 +337,32 @@ impl VolumeRegistry {
     /// written before owners were recorded belongs to whoever holds it.
     pub(crate) fn owns(&self, marker: &VolumeMarker) -> bool {
         match (marker.library_identity, self.identity) {
-            (Some(owner), Some(here)) => owner == here && !self.is_a_copy(marker),
+            (Some(owner), Some(here)) => {
+                owner == here && !self.is_a_copy(marker) && !self.only_has_its_number(marker)
+            }
             _ => marker
                 .library_root
                 .as_deref()
                 .is_none_or(|owner| owner == self.library_root),
         }
+    }
+
+    /// Whether this library's folder got the number of a deleted library, which
+    /// `marker` names. ext4, for one, gives a number out again. A library that
+    /// has the volume in its records is the one that `marker` means, whatever
+    /// became of its ID.
+    fn only_has_its_number(&self, marker: &VolumeMarker) -> bool {
+        let Some(owner) = marker.set_id.as_deref() else {
+            return false;
+        };
+        self.library_id().as_deref() != Some(owner)
+            && self.find(&marker.volume_id).is_ok_and(|it| it.is_none())
+            && !self.knows_volume(&marker.volume_id)
+    }
+
+    /// The ID this library has now. One that is new may have none yet.
+    fn library_id(&self) -> Option<String> {
+        crate::model_library::library_id_at(&self.library_root).map(|id| id.to_string())
     }
 
     /// Whether the library that `marker` names is still where it was, and this
@@ -432,7 +453,8 @@ impl VolumeRegistry {
     }
 
     /// Bring an online volume's marker up to date: record this library's
-    /// identity where an older marker has none, and its current root path.
+    /// identity and ID where an older marker has none, and its current root
+    /// path.
     pub(crate) fn refresh_marker(&self, volume: &RegisteredVolume, root: &Path) {
         // Never downgrade a marker: without this library's identity, ownership
         // could not be recorded, only guessed by path.
@@ -453,7 +475,7 @@ impl VolumeRegistry {
         }
         let current = marker.library_identity == self.identity
             && marker.library_root.as_deref() == Some(self.library_root.as_path());
-        if current {
+        if current && self.library_id().is_none_or(|id| marker.set_id == Some(id)) {
             return;
         }
         let _guard = lock_registry();
@@ -464,8 +486,15 @@ impl VolumeRegistry {
         if !matches!(read_marker(&marker_path(root)), Ok(Some(now)) if now == marker) {
             return;
         }
-        if let Err(error) = write_marker(root, &volume.volume_id, self) {
-            tracing::warn!(%error, root = %root.display(), "Could not update a library volume marker");
+        match write_marker(root, &volume.volume_id, self) {
+            Ok(()) => {}
+            // A drive that takes no writes works without the ID.
+            Err(error) if current => {
+                tracing::debug!(%error, root = %root.display(), "A library volume marker stays without the ID of its library");
+            }
+            Err(error) => {
+                tracing::warn!(%error, root = %root.display(), "Could not update a library volume marker");
+            }
         }
     }
 
@@ -1311,7 +1340,7 @@ fn write_marker(root: &Path, volume_id: &str, owner: &VolumeRegistry) -> Result<
             volume_id: volume_id.to_string(),
             library_root: Some(owner.library_root.clone()),
             library_identity: owner.identity,
-            set_id: None,
+            set_id: owner.library_id(),
             library_path: None,
         },
         false,
@@ -1760,6 +1789,106 @@ mod tests {
         // The library itself at another place has left the old one.
         std::fs::rename(&library, temp.path().join("moved")).unwrap();
         assert!(on_copy.owns(&marker));
+    }
+
+    fn give_id(library: &Path) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        std::fs::write(
+            library.join(".pumas-library-id.json"),
+            serde_json::json!({ "schema_version": 1, "library_id": id }).to_string(),
+        )
+        .unwrap();
+        id
+    }
+
+    /// A filesystem can give a new library the number of a deleted one. Its
+    /// drives are another library's then, for the new library as for any other.
+    #[test]
+    fn a_library_with_the_number_of_a_deleted_one_does_not_own_its_volumes() {
+        for new_has_an_id in [true, false] {
+            for same_place in [true, false] {
+                let temp = tempfile::tempdir().unwrap();
+                let (registry, library) = registry(temp.path());
+                let Some(identity) = registry.identity else {
+                    eprintln!("the temp filesystem has no stable identity; skipping");
+                    return;
+                };
+                give_id(&library);
+                let drive = temp.path().join("drive");
+                std::fs::create_dir(&drive).unwrap();
+                registry.register(&drive, None, false).unwrap().unwrap();
+                let marker = read_marker(&marker_path(&drive)).unwrap().unwrap();
+                assert!(registry.owns(&marker));
+                std::fs::remove_dir_all(&library).unwrap();
+
+                let place = if same_place { "library" } else { "new" };
+                let place = temp.path().join(place);
+                std::fs::create_dir(&place).unwrap();
+                let place = place.canonicalize().unwrap();
+                // The number that ext4 mostly gives it by itself.
+                let new = VolumeRegistry::with_identity(&place, true, Some(identity));
+                if new_has_an_id {
+                    give_id(&place);
+                }
+                let case = format!("with an ID: {new_has_an_id}, same place: {same_place}");
+                assert!(!new.owns(&marker), "{case}");
+                let refused = new.register(&drive, None, false).unwrap().unwrap_err();
+                assert_eq!(refused.code, VolumeRefusalCode::MarkerConflict, "{case}");
+                // Nothing of the drive was changed.
+                let now = read_marker(&marker_path(&drive)).unwrap().unwrap();
+                assert_eq!(now, marker, "{case}");
+            }
+        }
+    }
+
+    /// Only a library that has no record of a volume is told from its owner by
+    /// the ID. One that lost its ID, and then got another, keeps its volumes,
+    /// and so does one whose marker was written before it held an ID.
+    #[test]
+    fn a_library_keeps_its_volumes_whatever_became_of_its_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, library) = registry(temp.path());
+        if registry.identity.is_none() {
+            eprintln!("the temp filesystem has no stable identity; skipping");
+            return;
+        }
+        let drive = temp.path().join("drive");
+        std::fs::create_dir(&drive).unwrap();
+        let drive = drive.canonicalize().unwrap();
+        let marker = || read_marker(&marker_path(&drive)).unwrap().unwrap();
+        let online = |volume: &RegisteredVolume| registry.resolve(volume).online_root().is_some();
+        // As v0.10.0 writes it.
+        let volume = registry.register(&drive, None, false).unwrap().unwrap();
+        assert_eq!(marker().set_id, None);
+        assert!(online(&volume));
+        let first = give_id(&library);
+        assert!(online(&volume));
+        registry.refresh_marker(&volume, &drive);
+        assert_eq!(marker().set_id, Some(first.clone()));
+        assert!(online(&volume));
+
+        std::fs::remove_file(library.join(".pumas-library-id.json")).unwrap();
+        assert!(online(&volume));
+        registry.refresh_marker(&volume, &drive);
+        assert_eq!(marker().set_id, Some(first));
+        let second = give_id(&library);
+        assert!(online(&volume));
+        // Its list was lost, but it still records a model there.
+        let list = std::fs::read(registry.registry_path()).unwrap();
+        std::fs::remove_file(registry.registry_path()).unwrap();
+        assert!(!registry.owns(&marker()));
+        let payloads = registry.state_dir().join(super::super::PAYLOADS_DIR);
+        std::fs::create_dir_all(&payloads).unwrap();
+        std::fs::write(
+            payloads.join("p.json"),
+            serde_json::json!({ "volume_id": volume.volume_id }).to_string(),
+        )
+        .unwrap();
+        assert!(registry.owns(&marker()));
+        std::fs::write(registry.registry_path(), list).unwrap();
+        registry.refresh_marker(&volume, &drive);
+        assert_eq!(marker().set_id, Some(second));
+        assert!(online(&volume));
     }
 
     /// Drives can be changed between finding a volume and recording where.

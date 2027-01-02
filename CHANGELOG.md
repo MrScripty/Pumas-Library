@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A new library no longer counts as the owner of the drives of a deleted one
+  whose folder number the filesystem gave it. Adding such a drive now asks first
+  and looks through it, as for the drive of any other library. To tell the two
+  apart, Pumas notes the ID of the library on each of its drives when it next
+  sees them. Pumas 0.10.0 reads these drives as before.
+  ([#532](https://github.com/MrScripty/Pumas-Library/issues/532))
+
 ## [0.10.0] - 2027-01-02
 
 ### Added

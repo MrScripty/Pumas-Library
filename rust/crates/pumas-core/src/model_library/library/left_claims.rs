@@ -333,18 +333,17 @@ impl ModelLibrary {
         let Some(record) = self.index.get(model_id)? else {
             return Ok(None);
         };
-        // A move takes them along. Deleting the entry would lose them.
-        if self.keeps_records(&record)? {
+        if home.is_none() && !record.files_missing() {
             return Ok(Some(
-                "its files are gone, but its entry still has what a person recorded about the \
-                 model, such as edits. That would be lost with the entry"
+                "its folder is gone, but its entry does not say so yet. Scan the library, then \
+                 check again"
                     .into(),
             ));
         }
-        let gone = home.is_some() || record.files_missing();
-        Ok((!gone).then(|| {
-            "its folder is gone, but its entry does not say so yet. Scan the library, then check \
-             again"
+        // A move takes them along. Deleting the entry would lose them.
+        Ok(self.keeps_records(&record)?.then(|| {
+            "its files are gone, but its entry still has details that would be lost with it: what \
+             a person recorded, such as edits, or the details of its import"
                 .into()
         }))
     }

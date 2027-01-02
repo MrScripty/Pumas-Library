@@ -3602,14 +3602,10 @@ mod tests {
         assert!(registry.list_instances().unwrap().is_empty());
     }
 
-    /// The record still names the old place when the scan begins.
-    #[tokio::test]
-    async fn a_model_that_was_moved_by_hand_is_released_by_the_first_full_scan() {
-        let (temp, api, registry) = registered_instance().await;
-        let (old, new) = add_misplaced_model(&api);
-        let library = api.primary().model_library.clone();
+    /// List the weights of [`add_misplaced_model`], as an import does.
+    async fn list_weights(library: &crate::model_library::ModelLibrary, folder: &std::path::Path) {
         library
-            .update_metadata(&old, |metadata| {
+            .update_metadata(folder, |metadata| {
                 metadata.files = Some(vec![crate::models::ModelFileInfo {
                     name: "model.safetensors".into(),
                     original_name: None,
@@ -3620,6 +3616,15 @@ mod tests {
             })
             .await
             .unwrap();
+    }
+
+    /// The record still names the old place when the scan begins.
+    #[tokio::test]
+    async fn a_model_that_was_moved_by_hand_is_released_by_the_first_full_scan() {
+        let (temp, api, registry) = registered_instance().await;
+        let (old, new) = add_misplaced_model(&api);
+        let library = api.primary().model_library.clone();
+        list_weights(&library, &old).await;
         library.index_model_dir(&old).await.unwrap();
         library.index().give_person_records("audio/old/whisper");
         for model_id in ["audio/old/whisper", "audio/openai/whisper"] {
@@ -3650,6 +3655,40 @@ mod tests {
         assert!(index.holds_person_records("audio/openai/whisper").unwrap());
         drop(library);
         api.shutdown_instance().await.unwrap();
+    }
+
+    /// The move stopped before it came to the index, which still lists the
+    /// model at its old place. The rebuild of the index in that scan notices.
+    #[tokio::test]
+    async fn a_full_scan_releases_claims_by_what_it_found() {
+        let (_temp, api, _registry) = registered_instance().await;
+        let (old, new) = add_misplaced_model(&api);
+        let library = api.primary().model_library.clone();
+        list_weights(&library, &old).await;
+        library.index_model_dir(&old).await.unwrap();
+        let index = library.index();
+        let (old_id, new_id) = ("audio/old/whisper", "audio/openai/whisper");
+        let before = index.get(old_id).unwrap().unwrap();
+        // Nothing is left to change about the model itself.
+        for _ in 0..2 {
+            let scan = start_scan(&api, ReconcileScope::AllModels).await;
+            scan.await.unwrap().unwrap();
+        }
+        assert!(!old.exists() && new.exists() && index.get(old_id).unwrap().is_none());
+        index.upsert(&before).unwrap();
+        for model_id in [old_id, new_id] {
+            index
+                .claim_intent_model_deletion(model_id, uuid::Uuid::new_v4())
+                .unwrap();
+        }
+        let scan = start_scan(&api, ReconcileScope::AllModels).await;
+        scan.await.unwrap().unwrap();
+        assert!(index.get(old_id).unwrap().unwrap().files_missing());
+        assert!(index
+            .list_intent_model_deletion_claims()
+            .unwrap()
+            .is_empty());
+        assert!(new.join("model.safetensors").exists());
     }
 
     #[cfg(unix)]

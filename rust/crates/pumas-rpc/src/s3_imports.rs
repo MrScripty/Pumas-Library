@@ -1284,8 +1284,10 @@ async fn run_prefix(
     };
     // An unfinished transfer keeps its staged bytes and record for a retry, and
     // so does a finished one whose finalization failed (its files are adopted
-    // and still staged; a retry resumes at finalization).
+    // and still staged; a retry resumes at finalization). Once the stage has
+    // moved into the library, there is nothing left to retry or to discard.
     let operation = request.operation_id.clone();
+    let staged = state.api.s3_prefix_stage_remains(operation_id).await;
     let retained = state
         .api
         .acquisition()
@@ -1296,12 +1298,11 @@ async fn run_prefix(
             records.into_values().find(|record| {
                 record.demand.consumer == "model.s3.workflow"
                     && record.demand.operation == operation
-                    && matches!(
-                        record.phase,
-                        AcquisitionPhase::Transferring
-                            | AcquisitionPhase::FilesReady
-                            | AcquisitionPhase::Adopted { .. }
-                    )
+                    && match record.phase {
+                        AcquisitionPhase::Transferring | AcquisitionPhase::FilesReady => true,
+                        AcquisitionPhase::Adopted { .. } => staged,
+                        _ => false,
+                    }
             })
         })
         .map(|record| RetainedTransfer {

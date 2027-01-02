@@ -412,6 +412,7 @@ async fn files_whose_publication_was_refused_can_be_discarded_and_the_existing_m
     // prefix import's record no longer says that its files were adopted.
     assert_eq!(phase(&api, desktop_id), AcquisitionPhase::Withdrawn);
     assert_eq!(phase(&api, prefix_id), AcquisitionPhase::Withdrawn);
+    assert!(!api.s3_prefix_stage_remains(prefix_id).await);
     assert_eq!(files(&library.join(&existing)), model);
     close(api).await;
     let api = open(root.path()).await;
@@ -527,6 +528,14 @@ async fn folders_without_a_matching_record_are_shown_and_never_removed() {
     };
     assert_eq!(refusal.reason, S3DiscardRefusalReason::RecordMismatch);
     assert_eq!(files(&folder), before);
+    // Once the user has deleted the folder, the record can go.
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(only(&api).await.refusal, None);
+    assert_eq!(
+        api.discard_s3_import(operation).await.unwrap(),
+        S3DiscardOutcome::Discarded { freed_bytes: 0 }
+    );
+    assert_eq!(phase(&api, operation), AcquisitionPhase::Withdrawn);
     close(api).await;
 }
 
@@ -675,5 +684,41 @@ async fn a_folder_that_cannot_be_read_hides_no_other_and_is_not_removed() {
     }
     std::fs::set_permissions(folder.join("inner"), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(folder.join("inner/weights.gguf").exists());
+    close(api).await;
+}
+
+#[tokio::test]
+async fn a_published_model_that_changed_since_is_not_called_a_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::start(COMPLETE).await;
+    let api = open(root.path()).await;
+    let (folder, request) = store.desktop_request(&api, "Changed");
+    let operation = request.operation_id;
+    let model = api
+        .import_s3_model(request, S3ModelImportControl::new())
+        .await
+        .unwrap()
+        .model_id
+        .unwrap();
+    let model_dir = api.model_library().library_root().join(&model);
+    close(api).await;
+    edit_acquisitions(root.path(), |record| {
+        let lease = record["phase"]["lease"].clone();
+        record["phase"] = serde_json::json!({"state": "using", "lease": lease});
+    });
+    let weights = model_dir.join("weights.gguf");
+    std::fs::remove_file(&weights).unwrap();
+    std::fs::write(&weights, b"cut").unwrap();
+    let api = open(root.path()).await;
+    let leftover = only(&api).await;
+    assert_eq!(leftover.state, S3LeftoverState::Unknown);
+    assert_eq!(leftover.model_id.as_deref(), Some(model.as_str()));
+    assert!(matches!(
+        api.discard_s3_import(operation).await.unwrap(),
+        S3DiscardOutcome::Discarded { .. }
+    ));
+    assert!(!folder.exists());
+    assert_eq!(std::fs::read(&weights).unwrap(), b"cut");
+    assert_eq!(phase(&api, operation), AcquisitionPhase::Withdrawn);
     close(api).await;
 }

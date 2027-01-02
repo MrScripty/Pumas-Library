@@ -22,11 +22,13 @@ export function S3LeftoverNotice({ refreshKey, onReview }: S3LeftoverNoticeProps
     let active = true;
     let seenRunning = false;
     const poll = async () => {
-      let running = false;
+      let running: boolean;
       try {
         running = (await importAPI.getS3ModelImport()).status === 'running';
       } catch {
-        // No backend, or one without S3 imports: nothing to wait for.
+        // One missed answer does not end the wait for an import that runs.
+        // Otherwise there is no backend or no S3 support: nothing to wait for.
+        running = seenRunning;
       }
       if (!active) return;
       if (running) {

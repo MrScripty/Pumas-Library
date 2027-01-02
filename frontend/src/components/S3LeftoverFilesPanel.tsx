@@ -38,16 +38,23 @@ function explanation(leftover: S3Leftover): string {
         ? `The library has its own copy of this model: ${leftover.model_id}.`
         : 'The library has its own copy of this model.';
     case 'unknown':
-      return 'Pumas cannot tell whether this import finished.';
+      return leftover.model_id
+        ? `This import was added to the library as ${leftover.model_id}, but that model has changed since. Check it before you discard these files.`
+        : 'Pumas cannot tell whether this model was added to the library.';
   }
 }
 
 function confirmation(leftover: S3Leftover): string {
   const bytes = Number(leftover.bytes);
   if (bytes === 0) {
-    return 'This import has no files left, only an entry that Pumas kept for it. Models in your library are not changed.';
+    return 'Pumas finds no files of this import, only its own entry for it. Models in your library are not changed.';
   }
-  const lost = leftover.state === 'published' ? '' : ' To get this model, you have to import it again from the start.';
+  const lost = {
+    published: '',
+    unknown: ' If the library has no complete copy of this model, you have to import it again from the start.',
+    incomplete: ' To get this model, you have to import it again from the start.',
+    not_published: ' To get this model, you have to import it again from the start.',
+  }[leftover.state];
   return `This frees ${formatBytes(bytes)}. The files cannot be brought back.${lost} Models in your library are not changed.`;
 }
 

@@ -42,7 +42,8 @@ pub struct S3ImportLeftover {
     pub bytes: u64,
     /// The largest file, by its name within the working folder.
     pub largest_file: Option<String>,
-    /// The library model that these files were published as.
+    /// The library model that these files were published as. With the state
+    /// [`S3LeftoverState::Unknown`], that model has changed since.
     pub model_id: Option<String>,
     /// Why the files cannot be discarded now.
     pub refusal: Option<S3DiscardRefusal>,
@@ -56,7 +57,8 @@ pub enum S3LeftoverState {
     NotPublished,
     /// The model is in the library; these are the files it was copied from.
     Published,
-    /// Pumas cannot tell, because it has no usable record of the import.
+    /// Pumas cannot tell, because it has no usable record of the import or the
+    /// library no longer proves what became of it.
     Unknown,
 }
 
@@ -92,7 +94,7 @@ impl S3DiscardRefusalReason {
                 Self::Discarding => "These files are already being discarded.",
                 Self::NoRecord => "Pumas has no record of the import that made this folder, so it does not remove it. If you don't need the files, delete the folder yourself.",
                 Self::Unreadable => "Pumas could not look into these files, so it does not remove them.",
-                Self::RecordMismatch => "Pumas's record of this import names a folder on another drive or in another library, so it does not remove this one.",
+                Self::RecordMismatch => "Pumas's record of this import names a folder on another drive or in another library, so it does not remove this one. If you don't need the files, delete the folder yourself.",
             }
             .into(),
         }
@@ -359,6 +361,20 @@ impl PumasApi {
         })
     }
 
+    /// Whether a prefix import's files are still in its stage. Publishing moves
+    /// them from there, so without the stage no retry can continue.
+    #[doc(hidden)]
+    pub async fn s3_prefix_stage_remains(&self, operation: Uuid) -> bool {
+        let stage = self.model_library().library_root().join(format!(
+            "{TEMP_IMPORT_PREFIX}{}",
+            prefix_stage_name(&operation.to_string())
+        ));
+        !matches!(
+            tokio::fs::symlink_metadata(stage).await,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        )
+    }
+
     async fn look_for_leftovers<T: Send + 'static>(
         &self,
         look: impl FnOnce(&AcquisitionStore, &ModelLibrary, &Path) -> Result<T> + Send + 'static,
@@ -502,7 +518,12 @@ fn examine(
     let mut model_id = None;
     let mut refusal = None;
     match &candidate.record {
-        Some(record) if record.workspace != identity => {
+        // A desktop record without a folder here only holds back other imports.
+        // It may name a drive that the launcher data has since left.
+        Some(record)
+            if record.workspace != identity
+                && !(in_desktop_root && matches!(folder, WorkingFolder::Missing)) =>
+        {
             refusal = Some(S3DiscardRefusalReason::RecordMismatch);
         }
         Some(record) => match &record.phase {
@@ -526,9 +547,8 @@ fn examine(
                         }
                         (S3LeftoverState::Published, Some(model))
                     }
-                    AcquiredPublication::Changed(model) => {
-                        (S3LeftoverState::Published, Some(model))
-                    }
+                    AcquiredPublication::Changed(model) => (S3LeftoverState::Unknown, Some(model)),
+                    AcquiredPublication::Unclear => (S3LeftoverState::Unknown, None),
                     AcquiredPublication::None => (S3LeftoverState::NotPublished, None),
                 };
             }

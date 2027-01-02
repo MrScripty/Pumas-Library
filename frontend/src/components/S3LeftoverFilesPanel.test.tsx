@@ -51,6 +51,14 @@ describe('S3 leftover files', () => {
     expect(screen.queryByText(/model\.safetensors/)).not.toBeInTheDocument();
   });
 
+  it('does not call a model that changed since a copy of the files', async () => {
+    list.mockResolvedValue(listed(leftover({ state: 'unknown', model_id: 'llm/acme/demo' })));
+    render(<S3LeftoverFilesPanel />);
+    expect(await screen.findByText(/added to the library as llm\/acme\/demo, but that model has changed/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Discard model/ }));
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('If the library has no complete copy of this model');
+  });
+
   it('does not call a folder empty that could not be read', async () => {
     list.mockResolvedValue(
       listed(
@@ -116,11 +124,14 @@ describe('S3 leftover files', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       list.mockResolvedValueOnce(listed()).mockResolvedValue(listed(leftover()));
-      status.mockResolvedValueOnce({ status: 'running' }).mockResolvedValue({ status: 'finished' });
+      status
+        .mockResolvedValueOnce({ status: 'running' })
+        .mockRejectedValueOnce(new Error('The backend did not answer'))
+        .mockResolvedValue({ status: 'finished' });
       render(<S3LeftoverNotice refreshKey="a" onReview={vi.fn()} />);
       await waitFor(() => expect(status).toHaveBeenCalledOnce());
       expect(screen.queryByRole('status')).not.toBeInTheDocument();
-      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(10_000);
       expect(await screen.findByRole('status')).toHaveTextContent('An unfinished S3 import left 2.0 MB');
       expect(list).toHaveBeenCalledTimes(2);
     } finally {

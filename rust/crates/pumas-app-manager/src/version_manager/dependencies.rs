@@ -13,7 +13,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::fs;
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -23,8 +23,13 @@ async fn path_exists(path: &Path) -> Result<bool> {
         .map_err(|err| PumasError::io_with_path(err, path))
 }
 
-/// How many bytes of pip's last output a failure repeats.
-const PIP_OUTPUT_TAIL_BYTES: usize = 4096;
+/// How many bytes a failure repeats from the end of each of pip's outputs. A
+/// client gets the first 1024 characters of a failure, so both ends and the
+/// words around them have to fit in that.
+const PIP_OUTPUT_TAIL_BYTES: usize = 400;
+
+/// A longer line is read in pieces, so none has to fit in memory.
+const PIP_LINE_BYTES: u64 = 64 * 1024;
 
 /// One of pip's outputs, read line by line, with its end kept.
 struct PipOutput<R> {
@@ -42,12 +47,13 @@ impl<R: AsyncRead + Unpin> PipOutput<R> {
         }
     }
 
-    /// The next line, or `None` at the end. pip writes paths and package
+    /// The next line (or piece of a long one), or `None` at the end. pip writes paths and package
     /// messages in any encoding, so what is not UTF-8 is replaced: a line that
     /// cannot be decoded must not end the reading while pip still writes.
     async fn next_line(&mut self) -> Option<String> {
         self.line.clear();
-        match self.reader.read_until(b'\n', &mut self.line).await {
+        let mut reader = (&mut self.reader).take(PIP_LINE_BYTES);
+        match reader.read_until(b'\n', &mut self.line).await {
             Ok(0) => return None,
             Ok(_) => {}
             Err(error) => {
@@ -435,16 +441,17 @@ impl DependencyManager {
         })?;
 
         if !status.success() {
-            let said = if stderr_tail.is_empty() {
-                stdout_tail
-            } else {
-                stderr_tail
-            };
-            let message = if said.is_empty() {
-                format!("pip install failed with status {status} and said nothing")
-            } else {
-                format!("pip install failed with status {status}. pip's last output:\n{said}")
-            };
+            // pip explains a dependency conflict on its normal output and
+            // reports it on its error output, so the end of both is needed.
+            let mut message = format!("pip install failed with status {status}");
+            for (name, tail) in [("errors", &stderr_tail), ("output", &stdout_tail)] {
+                if !tail.is_empty() {
+                    message.push_str(&format!(". pip's {name} ended with:\n{tail}"));
+                }
+            }
+            if stderr_tail.is_empty() && stdout_tail.is_empty() {
+                message.push_str(" and said nothing");
+            }
             return Err(PumasError::DependencyFailed { message });
         }
 
@@ -650,6 +657,39 @@ optional-package
         assert!(!version.join("venv").exists());
     }
 
+    #[tokio::test]
+    async fn the_kept_end_of_an_output_is_short_and_in_whole_lines() {
+        async fn tail_of(output: &[u8]) -> (usize, String) {
+            let mut output = PipOutput::new(output);
+            let mut pieces = 0;
+            while output.next_line().await.is_some() {
+                pieces += 1;
+                assert!(output.line.len() as u64 <= PIP_LINE_BYTES);
+            }
+            (pieces, output.into_tail())
+        }
+        assert_eq!(tail_of(b"").await, (0, String::new()));
+        let (lines, tail) = tail_of(b"one\r\ntwo\r\n").await;
+        assert_eq!(
+            (lines, tail.lines().collect::<Vec<_>>()),
+            (2, vec!["one", "two"])
+        );
+
+        let many = "a line\r\n".repeat(1_000) + "the end";
+        let (_, tail) = tail_of(many.as_bytes()).await;
+        assert!(tail.len() <= PIP_OUTPUT_TAIL_BYTES);
+        assert!(
+            tail.starts_with("a line\r\n") && tail.ends_with("the end"),
+            "{tail}"
+        );
+
+        // One endless line comes in pieces, and only its end is kept.
+        let long = "x".repeat(3 * PIP_LINE_BYTES as usize) + "!";
+        let (pieces, tail) = tail_of(long.as_bytes()).await;
+        assert_eq!((pieces, tail.len()), (4, PIP_OUTPUT_TAIL_BYTES));
+        assert!(tail.ends_with("x!"));
+    }
+
     /// A version whose `python` is a shell script that stands in for pip.
     #[cfg(unix)]
     async fn install_with_stand_in_pip(script: &str) -> Result<bool> {
@@ -712,12 +752,18 @@ done
             .to_string();
         assert!(error.contains("exit status: 3"), "{error}");
         assert!(
-            error.ends_with("caf\u{fffd} not found\nERROR: No matching distribution"),
+            error.contains("caf\u{fffd} not found\nERROR: No matching distribution"),
             "{error}"
         );
+        // What explains the error can be on the normal output.
+        assert!(
+            error.ends_with("output ended with:\nCollecting requests"),
+            "{error}"
+        );
+        // A client gets the first 1024 characters.
+        assert!(error.chars().count() < 1024, "{error}");
         // The end only, in whole lines.
-        assert!(error.len() < PIP_OUTPUT_TAIL_BYTES + 200, "{}", error.len());
-        let (_, said) = error.split_once("last output:\n").unwrap();
+        let (_, said) = error.split_once("errors ended with:\n").unwrap();
         assert!(said.starts_with("ERROR: line "), "{said}");
 
         // Some failures are told on the normal output only, or nowhere.

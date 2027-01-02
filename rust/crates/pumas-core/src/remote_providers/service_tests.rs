@@ -1274,6 +1274,76 @@ async fn the_choices_and_the_list_survive_a_restart() {
 }
 
 #[tokio::test]
+async fn a_wait_for_one_model_is_its_own_and_its_end_is_told() {
+    let bench = Bench::new(shipped!("openrouter")).await;
+    bench
+        .api
+        .on("/api/v1/models", ok(openrouter_list()))
+        .on("/api/v1/key", ok(json!({"data": {}})));
+    bench.turned_on().await;
+    let provider = bench.service.provider("openrouter").unwrap();
+    let model = |id: &str| {
+        let model = bench.service.model(&format!("openrouter:example/{id}"));
+        model.unwrap()
+    };
+    let generation = provider.lock().generation();
+    let wait = |millis| ModelWait {
+        until: Utc::now() + chrono::TimeDelta::milliseconds(millis),
+        reason: "the limit of this model".into(),
+    };
+    assert!(!provider.model_waits(generation + 1, "example/one", wait(60_000)));
+    assert!(!provider.model_waits(generation, "example/one", wait(0)));
+    assert!(provider.model_waits(generation, "example/one", wait(60_000)));
+    // Nor is it cut short by what another request was told.
+    assert!(!provider.model_waits(generation, "example/one", wait(1_000)));
+    let limited = model("one");
+    assert_eq!(limited.status.state, ProviderState::RateLimited);
+    assert_eq!(
+        limited.unavailable(),
+        Some(("rate_limited", "OpenRouter: the limit of this model".into()))
+    );
+    assert_eq!(limited.provider_retry_at, None);
+    assert_eq!(model("auto").unavailable(), None);
+    assert_eq!(state(&bench.view().await).0, ProviderState::Reachable);
+    // A list that is read meanwhile does not end it.
+    bench.refreshed().await;
+    assert!(model("one").unavailable().is_some());
+
+    // The longer of both waits holds, and the provider's is for every model.
+    let closed = |seconds| ProviderStatus {
+        state: ProviderState::RateLimited,
+        reason: Some("all of it".into()),
+        retry_at: Some(retry_text(Utc::now() + chrono::TimeDelta::seconds(seconds))),
+        observed_at: now_text(),
+    };
+    for (seconds, reason) in [(20, "the limit of this model"), (600, "all of it")] {
+        assert!(provider.observe(generation, closed(seconds)));
+        assert_eq!(model("one").status.reason.as_deref(), Some(reason));
+        assert!(model("one").provider_retry_at.is_some());
+        assert_eq!(model("auto").status.reason.as_deref(), Some("all of it"));
+    }
+
+    // Another key has no such wait.
+    bench.turned_on().await;
+    assert_eq!(model("one").unavailable(), None);
+
+    let generation = provider.lock().generation();
+    let mut changes = bench.service.subscribe();
+    let ended = async {
+        // It is heard of also when the schedule already sleeps.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(provider.model_waits(generation, "example/one", wait(300)));
+        changes.mark_unchanged();
+        changes.changed().await.unwrap();
+        assert!(provider.lock().model_waits.is_empty());
+    };
+    tokio::time::timeout(Duration::from_secs(20), bench.service.run(ended))
+        .await
+        .unwrap();
+    assert_eq!(model("one").unavailable(), None);
+}
+
+#[tokio::test]
 async fn the_scheduler_reads_a_provider_that_is_due() {
     let bench = anthropic().await;
     bench.turned_on().await;
@@ -1299,6 +1369,42 @@ async fn the_scheduler_reads_a_provider_that_is_due() {
         .await
         .expect("the due provider is read");
     assert!(!bench.api.seen().is_empty());
+}
+
+#[tokio::test]
+async fn the_end_of_a_models_wait_is_told_while_a_list_is_read() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    // As if the last read were long ago, and the next one never ends.
+    let path = (bench.dir.path()).join("remote-providers/anthropic/catalog.json");
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    stored["last_read_at"] = json!("2026-01-01T00:00:00Z");
+    std::fs::write(&path, stored.to_string()).unwrap();
+    bench.api.seen();
+    let held = Answer {
+        hold: Some(Arc::new(Notify::new())),
+        ..ok(anthropic_list())
+    };
+    bench.api.on("/v1/models", held);
+    let again = bench.restarted();
+    let provider = again.provider("anthropic").unwrap();
+    let mut changes = again.subscribe();
+    let ended = async {
+        bench.api.asked().await;
+        let generation = provider.lock().generation();
+        let wait = ModelWait {
+            until: Utc::now() + chrono::TimeDelta::milliseconds(300),
+            reason: "the limit of this model".into(),
+        };
+        assert!(provider.model_waits(generation, "any", wait));
+        while !provider.lock().model_waits.is_empty() {
+            changes.changed().await.unwrap();
+        }
+        assert!(provider.lock().refreshing, "the read still runs");
+    };
+    tokio::time::timeout(Duration::from_secs(20), again.run(ended))
+        .await
+        .expect("the end is told during the read");
 }
 
 #[tokio::test]

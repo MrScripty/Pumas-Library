@@ -86,6 +86,20 @@ describe('UsagePage', () => {
     expect(screen.getByTestId('usage-without')).toHaveTextContent('2 of these requests reported no usage');
   });
 
+  it('says what refused callers of a shared cloud model asked for', async () => {
+    const refused = totals({
+      requests: 9,
+      outcomes: { refused: 9 },
+      refusals: { field_not_allowed: 9 },
+      asked_for: { image: 1, more_thinking: 6, unknown_field: 2 },
+    });
+    const report = { ...FULL, totals: refused, rows: [{ key: { model: 'llm/qwen' }, totals: refused }] };
+    open({ get_usage_report: vi.fn(() => Promise.resolve({ ...REPORT, report })) });
+    expect(await screen.findByRole('row', { name: /^Qwen/ })).toHaveTextContent(
+      'Field not allowed: 9Asked for an image: 1, more thinking: 6, a field Pumas does not know: 2',
+    );
+  });
+
   it('shows what cloud requests cost, where it comes from and what is not in it', async () => {
     const cost = totals({
       requests: 9,

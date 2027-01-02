@@ -67,6 +67,45 @@ fn an_openrouter_entry_gives_every_mapped_fact() {
 }
 
 #[test]
+fn only_the_list_says_that_a_model_can_do_without_thinking() {
+    let provider = shipped!("openrouter");
+    let optional = |facts: Value| {
+        let mut listed = json!({"id": "example/one"});
+        let listed_fields = listed.as_object_mut().unwrap();
+        listed_fields.extend(facts.as_object().unwrap().clone());
+        entry(&provider, listed).thinking_optional
+    };
+    let takes = json!(["max_tokens", "reasoning"]);
+    for (facts, expected) in [
+        (
+            json!({"supported_parameters": takes, "reasoning": {"mandatory": false}}),
+            Some(true),
+        ),
+        (
+            json!({"supported_parameters": takes, "reasoning": {"mandatory": true}}),
+            Some(false),
+        ),
+        // It takes the setting, but may refuse to be turned off.
+        (json!({"supported_parameters": takes}), None),
+        (
+            json!({"supported_parameters": takes, "reasoning": {"default_enabled": true}}),
+            None,
+        ),
+        (
+            json!({"supported_parameters": ["max_tokens"], "reasoning": {"mandatory": false}}),
+            None,
+        ),
+        (json!({}), None),
+    ] {
+        assert_eq!(optional(facts.clone()), expected, "{facts}");
+    }
+    // Another provider's list says nothing about it.
+    let other =
+        json!({"id": "a", "supported_parameters": takes, "reasoning": {"mandatory": false}});
+    assert_eq!(entry(&shipped!("openai"), other).thinking_optional, None);
+}
+
+#[test]
 fn anthropic_and_gemini_and_openai_entries_state_what_their_lists_do() {
     let model = entry(
         &shipped!("anthropic"),

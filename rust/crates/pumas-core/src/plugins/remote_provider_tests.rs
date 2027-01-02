@@ -415,6 +415,17 @@ fn pointers_statuses_and_controls_are_checked() {
             "must be JSON pointers",
         );
     }
+    for (field, value) in [
+        ("source", json!("limit_source")),
+        ("upstream", json!("provider_code")),
+        ("ofModel", json!([])),
+    ] {
+        refused(
+            "openrouter.json",
+            |manifest| manifest["pipeline"]["modelLimit"][field] = value,
+            "pipeline.modelLimit needs JSON pointers",
+        );
+    }
     refused(
         "openai.json",
         |value| value["remote"]["catalog"]["entries"] = json!("data"),
@@ -436,6 +447,30 @@ fn pointers_statuses_and_controls_are_checked() {
             value["remote"]["catalog"]["fields"]["category"]["map"]["rerank"] = json!("nonsense")
         },
         "which is no library category",
+    );
+    refused(
+        "openrouter.json",
+        |value| value["remote"]["catalog"]["fields"]["thinking"]["always"] = json!("mandatory"),
+        "must be a JSON pointer",
+    );
+}
+
+#[test]
+fn asking_for_no_thinking_needs_a_known_field_and_a_list_that_says_who_takes_it() {
+    refused(
+        "openrouter.json",
+        |value| {
+            value["pipeline"]["request"]["chat"]["noThinking"] = json!({"models": ["example/a"]})
+        },
+        "may have only its own fields in noThinking",
+    );
+    refused(
+        "openrouter.json",
+        |value| {
+            let fields = value["remote"]["catalog"]["fields"].as_object_mut();
+            fields.unwrap().remove("thinking");
+        },
+        "must say which models take it",
     );
 }
 

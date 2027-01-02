@@ -47,6 +47,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   apart, Pumas notes the ID of the library on each of its drives when it next
   sees them. Pumas 0.10.0 reads these drives as before.
   ([#532](https://github.com/MrScripty/Pumas-Library/issues/532))
+- A cloud model that you share with a network such as Community Tokens stops
+  thinking when the caller asks for that, if the provider's model list says that
+  the model can do without (OpenRouter's does). Until now the wish was dropped, so
+  callers waited longer and could run out of tokens before the answer began
+  ([#548](https://github.com/MrScripty/Pumas-Library/issues/548)).
+- A shared call to a cloud model is no longer refused for settings that change
+  neither the cost nor which model answers: `top_k`, `min_p`, `repetition_penalty`,
+  `user`, `metadata`, `store: false`, `logprobs: false` or an empty list of tools.
+  They are left out, so the provider does not get `user` or `metadata`
+  ([#548](https://github.com/MrScripty/Pumas-Library/issues/548)).
+- When a shared call to a cloud model is refused, the Usage page says what was asked
+  for: an image, more thinking, tools, another setting, or a field that Pumas does
+  not know. Nothing that the caller wrote is kept. The caller is told which field it
+  was, when Pumas knows it
+  ([#540](https://github.com/MrScripty/Pumas-Library/issues/540)).
+- When one model of OpenRouter reaches its rate limit, only that model is paused,
+  and requests for the others go on. Until now one busy free model held back all of
+  OpenRouter's models. When an answer says how long to wait but not whose limit it
+  was, they all still pause, because the limit may be your account's
+  ([#541](https://github.com/MrScripty/Pumas-Library/issues/541)).
 - When Pumas was killed while it forgot a drive, a model that stays could refuse
   changes without the volumes report saying so. The report now names it, and its
   details say what to do.

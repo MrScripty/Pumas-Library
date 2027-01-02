@@ -48,6 +48,55 @@ fn a_status_means_what_the_manifest_says_and_else_what_http_says() {
     }
 }
 
+/// The forms are those of OpenRouter's documents on limits and errors.
+#[test]
+fn a_rate_limit_is_a_models_own_only_when_the_answer_says_so() {
+    let openrouter = manifest(include_str!(
+        "../../../../../launcher-data/plugins/openrouter.json"
+    ));
+    let of_model = |manifest: &RemoteProviderManifest, status, body: &Value| {
+        refusal_of(manifest, status, None, &body.to_string(), KEY).of_model
+    };
+    let error =
+        |metadata: Value| json!({"error": {"code": 429, "message": "m", "metadata": metadata}});
+    for (body, expected) in [
+        (
+            error(json!({"limit_source": "openrouter_guardrail_rate_limit"})),
+            true,
+        ),
+        (
+            error(json!({"limit_source": "openrouter_new_account"})),
+            true,
+        ),
+        // The companies that run the model refused, and not OpenRouter.
+        (
+            error(json!({"error_type": "rate_limit_exceeded", "provider_code": "rate_limited"})),
+            true,
+        ),
+        // The limits for free models are the account's, and say nothing.
+        (error(json!({"error_type": "rate_limit_exceeded"})), false),
+        (json!({"error": {"code": 429, "message": "m"}}), false),
+        (error(json!({"provider_code": null})), false),
+        // A limit that Pumas does not know may be anyone's.
+        (
+            error(json!({"limit_source": "a_new_one", "provider_code": "rate_limited"})),
+            false,
+        ),
+        (
+            error(json!({"limit_source": 7, "provider_code": "x"})),
+            false,
+        ),
+        (json!("rate_limited"), false),
+    ] {
+        assert_eq!(of_model(&openrouter, 429, &body), expected, "{body}");
+        assert!(!of_model(&openrouter, 503, &body), "{body}");
+        // Nothing says what these words would mean elsewhere.
+        assert!(!of_model(&openai(), 429, &body), "{body}");
+    }
+    let cut_off = refusal_of(&openrouter, 429, None, "{\"error\": {\"met", KEY);
+    assert!(!cut_off.of_model);
+}
+
 #[test]
 fn the_providers_words_are_kept_only_without_a_part_of_the_key() {
     let words = |message: &str| {

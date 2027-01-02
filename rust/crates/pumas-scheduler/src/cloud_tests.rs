@@ -149,6 +149,7 @@ fn a_provider_that_asked_to_wait_is_left_alone_until_then() {
     let waiting = waits(ask(&mut scheduler, 0, &owner()));
     let opens = WaitingFor::ProviderOpens {
         provider: "alpha".into(),
+        of_model: false,
         left: MINUTE,
     };
     assert_eq!(waiting_for(&scheduler, 0), [opens]);
@@ -158,6 +159,60 @@ fn a_provider_that_asked_to_wait_is_left_alone_until_then() {
     scheduler.provider_closed("alpha", 2 * MINUTE);
     assert!(go(&mut scheduler, MINUTE).is_empty());
     assert_eq!(go(&mut scheduler, 2 * MINUTE), [waiting]);
+}
+
+#[test]
+fn a_closed_model_holds_up_only_its_own_requests() {
+    let mut scheduler = limited(1);
+    let small = CloudRequest {
+        key: ServingKey::new("alpha/small", "alpha"),
+        ..cloud(&owner(), "alpha", 0)
+    };
+    let large = cloud(&owner(), "alpha", 0).key;
+    scheduler.model_closed(&large, Some(MINUTE));
+    let waiting = waits(ask(&mut scheduler, 0, &owner()));
+    let opens = WaitingFor::ProviderOpens {
+        provider: "alpha".into(),
+        of_model: true,
+        left: MINUTE,
+    };
+    assert_eq!(waiting_for(&scheduler, 0), [opens]);
+    assert_eq!(scheduler.cloud_wakes_at(0, waiting), Some(MINUTE));
+    assert_eq!(scheduler.status(0).providers, [], "the provider is open");
+    // Others go past it, also one that never waits.
+    let shared = scheduler.run_in_cloud(0, &small.key, true).unwrap();
+    assert_eq!(scheduler.run_in_cloud(0, &large, true), None);
+    scheduler.leave(0, shared);
+    let first = runs(scheduler.arrive_for_cloud(0, small.clone()).unwrap());
+    scheduler.sent(first);
+    // The owner's limit still holds for all models together.
+    let second = waits(scheduler.arrive_for_cloud(0, small.clone()).unwrap());
+    assert!(go(&mut scheduler, 0).is_empty());
+    scheduler.leave(0, first);
+    assert_eq!(go(&mut scheduler, 0), [second]);
+    scheduler.leave(0, second);
+    assert!(go(&mut scheduler, MINUTE - 1).is_empty());
+    assert_eq!(go(&mut scheduler, MINUTE), [waiting]);
+    scheduler.leave(MINUTE, waiting);
+
+    // The provider's own pause holds for every model, and the longer one counts.
+    scheduler.model_closed(&large, Some(3 * MINUTE));
+    scheduler.provider_closed("alpha", 2 * MINUTE);
+    let small = waits(scheduler.arrive_for_cloud(MINUTE, small).unwrap());
+    let large_one = waits(ask(&mut scheduler, MINUTE, &owner()));
+    let of_model = |scheduler: &Scheduler, now| -> Vec<bool> {
+        let waits = waiting_for(scheduler, now).into_iter();
+        waits
+            .map(|waits| matches!(waits, WaitingFor::ProviderOpens { of_model: true, .. }))
+            .collect()
+    };
+    assert_eq!(of_model(&scheduler, MINUTE), [false, true]);
+    assert!(go(&mut scheduler, 2 * MINUTE - 1).is_empty());
+    assert_eq!(go(&mut scheduler, 2 * MINUTE), [small]);
+    scheduler.leave(2 * MINUTE, small);
+    // It can be asked again before that, such as with another key.
+    scheduler.model_closed(&large, None);
+    assert_eq!(go(&mut scheduler, 2 * MINUTE), [large_one]);
 }
 
 #[test]

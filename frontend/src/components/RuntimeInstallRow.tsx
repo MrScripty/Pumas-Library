@@ -44,7 +44,7 @@ export interface RuntimeInstallStatus {
  * shows the whole install's share done, so it never runs backwards between
  * stages; the text says how far the current download is.
  */
-export function runtimeInstallStatus(appId: string, progress: InstallationProgress | null): RuntimeInstallStatus {
+export function runtimeInstallStatus(progress: InstallationProgress | null): RuntimeInstallStatus {
   if (!progress) {
     return { percent: null, text: 'Starting', label: 'Starting installation' };
   }
@@ -63,7 +63,7 @@ export function runtimeInstallStatus(appId: string, progress: InstallationProgre
     const bytes = formatBytes(Math.max(0, progress.downloaded_bytes));
     return { percent, text: bytes, label: `Downloading · ${bytes}; ${overall}% overall` };
   }
-  const phase = getInstallActivityPresentation({ appId, installingTag: progress.tag, progress }).phase;
+  const phase = getInstallActivityPresentation({ installingTag: progress.tag, progress }).phase;
   return percent !== null
     ? { percent, text: `${percent}%`, label: `${phase}, ${percent}%` }
     : { percent: null, text: phase, label: phase };
@@ -78,7 +78,7 @@ interface RuntimeInstallRowProps {
 }
 
 export function RuntimeInstallRow({ install, onOpen, stale = null }: RuntimeInstallRowProps) {
-  const status = runtimeInstallStatus(install.appId, install.progress);
+  const status = runtimeInstallStatus(install.progress);
   const title = `${install.name} ${install.tag}`;
   const total = install.progress?.total_size ?? null;
   const open = onOpen && install.provider ? () => onOpen(install.appId) : undefined;

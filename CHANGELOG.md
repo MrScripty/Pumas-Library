@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   per model and stops when Hugging Face asks for a pause. When no commit matches,
   the reason says how far back Pumas looked.
   ([#531](https://github.com/MrScripty/Pumas-Library/issues/531))
+- Installing Torch, vLLM or SGLang shows how far it is. The overall progress
+  follows the downloaded bytes and then the steps of the install; until now it
+  stayed at 25 % almost to the end. The app also shows the downloaded and total size
+  and the time left, or that the total is unknown, as it is until all packages are
+  chosen. Progress no longer goes back, and reaches 100 % only when the install is
+  done. ([#529](https://github.com/MrScripty/Pumas-Library/issues/529))
 
 ## [0.10.0] - 2027-01-02
 

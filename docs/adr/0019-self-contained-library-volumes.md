@@ -221,6 +221,12 @@ identity, so a library on such a copy does not use the volumes while the origina
 is connected at its place. While the original is away, the two cannot be told
 apart.
 
+A filesystem can give the folder number of a deleted library to a new one. From
+v0.10.1 on, the marker of each volume therefore also holds the ID of its library.
+A library that has no record of a volume, and another ID than its marker names,
+does not own it. A library that has the volume in its records keeps it, whatever
+became of its own ID.
+
 **Without the main drive.** Pumas can open one volume by itself (`pumas-rpc
 --library-volume <folder>`, or **Open by itself** at a found drive). Its
 `library/` is then the library, so an edit, an added model and a deletion commit

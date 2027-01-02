@@ -93,7 +93,7 @@ function renderDownloads(runtimeInstalls: readonly RuntimeInstallView[], onOpen 
 
 describe('runtimeInstallStatus', () => {
   it('says how far a download with a known size is, with the whole install on the bar', () => {
-    expect(runtimeInstallStatus('llama-cpp', downloading)).toEqual({
+    expect(runtimeInstallStatus(downloading)).toEqual({
       percent: 20,
       text: '25%',
       label: 'Downloading, 25% of the download; 20% overall',
@@ -101,19 +101,19 @@ describe('runtimeInstallStatus', () => {
   });
 
   it('never moves the bar back between stages', () => {
-    const extracting = runtimeInstallStatus('llama-cpp', { ...downloading, stage: 'extract', overall_progress: 55 });
-    expect(runtimeInstallStatus('llama-cpp', downloading).percent).toBeLessThanOrEqual(extracting.percent ?? 0);
+    const extracting = runtimeInstallStatus({ ...downloading, stage: 'extract', overall_progress: 55 });
+    expect(runtimeInstallStatus(downloading).percent).toBeLessThanOrEqual(extracting.percent ?? 0);
   });
 
   it('says how much arrived while the size is unknown', () => {
-    const status = runtimeInstallStatus('llama-cpp', { ...downloading, total_size: null });
+    const status = runtimeInstallStatus({ ...downloading, total_size: null });
     expect(status.percent).toBe(20);
     expect(status.label).toMatch(/^Downloading · /);
   });
 
   it('names the phase after the download and before the first step', () => {
-    expect(runtimeInstallStatus('onnx-runtime', null)).toMatchObject({ percent: null, text: 'Starting' });
-    expect(runtimeInstallStatus('onnx-runtime', {
+    expect(runtimeInstallStatus(null)).toMatchObject({ percent: null, text: 'Starting' });
+    expect(runtimeInstallStatus({
       ...downloading,
       stage: 'extract',
       overall_progress: 0,
@@ -136,7 +136,7 @@ describe('runtime installs in the Downloads list', () => {
   });
 
   it('says a cancelled or failing install is stopping while it unwinds', () => {
-    expect(runtimeInstallStatus('llama-cpp', { ...downloading, error: 'Installation cancelled by user' }))
+    expect(runtimeInstallStatus({ ...downloading, error: 'Installation cancelled by user' }))
       .toEqual({ percent: null, text: 'Stopping', label: 'Stopping: Installation cancelled by user' });
   });
 

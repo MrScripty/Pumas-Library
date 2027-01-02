@@ -357,6 +357,7 @@ test('mutating model and credential requests use the Rust-exported request contr
     ['move_model_to_volume', { model_id: 'llm/org/model' }],
     ['move_model_to_volume', { model_id: ' ', volume_id: 'v' }],
     ['cancel_model_move', {}],
+    ['check_unfinished_change', { model_id: ' ' }],
     ['forget_library_volume', { confirmation: 'c' }],
     ['forget_library_volume', { volume_id: 'v', confirmation: ' ' }],
     ['choose_library_volume_records', { volume_id: 'v', keep: 'newest' }],

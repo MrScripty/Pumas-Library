@@ -139,6 +139,8 @@ export function rpcRequestTimeoutMs(method: string): number | null {
   // A slow drive, and a database that must be copied before it is read: the
   // backend gives up after five minutes and says why.
   if (method === 'open_found_library_volume' || method === 'check_library_volume') return 330_000;
+  // It reads drives that have just come back, which may be slow.
+  if (method === 'check_unfinished_change') return 330_000;
   // The same look first, and then every model of the drive is added.
   if (method === 'register_library_volume') return 900_000;
   // It may wait for other work on the library, then read what a stopped move

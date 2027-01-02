@@ -682,6 +682,10 @@ pub(crate) enum RpcCommand {
     CancelModelMove {
         model_id: String,
     },
+    /// Look whether a change that did not finish is over, and release it then.
+    CheckUnfinishedChange {
+        model_id: String,
+    },
     /// Forget a volume whose drive is not coming back.
     ForgetLibraryVolume {
         volume_id: String,
@@ -871,6 +875,7 @@ impl RpcCommand {
             Self::CheckLibraryVolume { .. } => "check_library_volume",
             Self::MoveModelToVolume { .. } => "move_model_to_volume",
             Self::CancelModelMove { .. } => "cancel_model_move",
+            Self::CheckUnfinishedChange { .. } => "check_unfinished_change",
             Self::ForgetLibraryVolume { .. } => "forget_library_volume",
             Self::ChooseLibraryVolumeRecords { .. } => "choose_library_volume_records",
             Self::FindLibraryVolumes => "find_library_volumes",
@@ -1039,6 +1044,7 @@ pub(crate) enum RpcOutcome {
     ForgetLibraryVolume(ForgetLibraryVolumeOutcome),
     ChooseLibraryVolumeRecords(ChooseLibraryVolumeRecordsOutcome),
     ModelMove(Box<ModelMoveRequestOutcome>),
+    CheckUnfinishedChange(CheckUnfinishedChangeOutcome),
     IntentQueryModels(Box<QueryModelsOutcome>),
     IntentGetModel(Box<ObservedModelState>),
     IntentGetModelStatus(Box<ObservedModelState>),
@@ -1193,6 +1199,7 @@ impl RpcOutcome {
             Self::ForgetLibraryVolume(value) => serde_json::to_value(value),
             Self::ChooseLibraryVolumeRecords(value) => serde_json::to_value(value),
             Self::ModelMove(value) => serde_json::to_value(value),
+            Self::CheckUnfinishedChange(value) => serde_json::to_value(value),
             Self::IntentQueryModels(value) => serde_json::to_value(value),
             Self::IntentGetModel(value) => serde_json::to_value(value),
             Self::IntentGetModelStatus(value) => serde_json::to_value(value),
@@ -9105,6 +9112,12 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::CancelModelMove { model_id })
         }),
+        "check_unfinished_change" => {
+            parse_params::<CheckUnfinishedChangeParams>(params).and_then(|params| {
+                validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                    .map(|model_id| RpcCommand::CheckUnfinishedChange { model_id })
+            })
+        }
         "forget_library_volume" => {
             parse_params::<ForgetLibraryVolumeParams>(params).and_then(|params| {
                 let volume_id = validate_bounded_non_empty(
@@ -11183,6 +11196,10 @@ mod tests {
             RpcCommand::CancelModelMove { .. }
         ));
         assert!(matches!(
+            decode("check_unfinished_change", Some(json!({"model_id": "llm/a/b"}))),
+            RpcCommand::CheckUnfinishedChange { model_id } if model_id == "llm/a/b"
+        ));
+        assert!(matches!(
             decode("unregister_library_volume", Some(json!({"volume_id": "v"}))),
             RpcCommand::UnregisterLibraryVolume { .. }
         ));
@@ -11242,6 +11259,7 @@ mod tests {
                 json!({"model_id": " ", "volume_id": "v"}),
             ),
             ("cancel_model_move", json!({})),
+            ("check_unfinished_change", json!({"model_id": " "})),
             ("choose_library_volume_records", json!({"volume_id": "v"})),
             (
                 "choose_library_volume_records",

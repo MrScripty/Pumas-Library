@@ -33,6 +33,7 @@ import { RowAct as Act } from './calm/RowAct';
 import { formatGb } from './calm/format';
 import { formatDownloadedBytes } from '../utils/formatters';
 import { DownloadProgress } from './calm/DownloadProgress';
+import { UnfinishedChange } from './UnfinishedChange';
 import { offlineHeadline, type ModelLocationView } from '../hooks/useLibraryVolumes';
 import { useId, type ReactNode } from 'react';
 
@@ -592,6 +593,11 @@ export function LocalModelRow({
       {!isReadOnly && deletionState?.status === 'error' && (
         <div role="alert" className="row-extra error">
           Could not delete the model: {deletionState.message}
+        </div>
+      )}
+      {!isReadOnly && deletionState?.status === 'error' && (
+        <div className="row-extra">
+          <UnfinishedChange modelId={model.id} modelName={model.name} showReason={false} />
         </div>
       )}
       {!isReadOnly && rowState.canShowRelated && rowState.isExpanded && (

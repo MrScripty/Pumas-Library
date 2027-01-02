@@ -7,8 +7,8 @@
 
 use pumas_library::model_library::{
     CheckVolumeOutcome, DismissFoundVolumeOutcome, ForgetVolumeOutcome, LibraryVolumesReport,
-    ModelMoveOutcome, OpenFoundVolumeOutcome, RegisterVolumeOutcome, UnregisterVolumeOutcome,
-    VolumeRecordsChoice, VolumeRecordsOutcome,
+    ModelMoveOutcome, OpenFoundVolumeOutcome, RegisterVolumeOutcome, UnfinishedChangeOutcome,
+    UnregisterVolumeOutcome, VolumeRecordsChoice, VolumeRecordsOutcome,
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,15 @@ pub(crate) struct MoveModelToVolumeParams {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct CancelModelMoveParams {
+    pub(crate) model_id: String,
+}
+
+/// `check_unfinished_change` request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CheckUnfinishedChangeParams {
+    /// A model of `unfinished_changes` in the volumes report.
     pub(crate) model_id: String,
 }
 
@@ -212,6 +221,24 @@ impl ChooseLibraryVolumeRecordsOutcome {
     }
 }
 
+/// `check_unfinished_change` reply. `success` is true when nothing holds the
+/// model any more.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CheckUnfinishedChangeOutcome {
+    success: bool,
+    result: UnfinishedChangeOutcome,
+}
+
+impl CheckUnfinishedChangeOutcome {
+    pub(crate) fn new(result: UnfinishedChangeOutcome) -> Self {
+        Self {
+            success: !matches!(result, UnfinishedChangeOutcome::Kept { .. }),
+            result,
+        }
+    }
+}
+
 /// `move_model_to_volume` and `cancel_model_move` reply.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -273,9 +300,9 @@ pub(crate) fn library_volumes_fixtures(
         FoundVolumeSearchState, HeldBackModel, LibraryVolume, LibraryVolumeIssue,
         LibraryVolumeIssueCode, LibraryVolumeKind, LibraryVolumeState, MainDriveMarker,
         MainDriveMarkerState, ModelMoveDirection, ModelMovePhase, ModelMoveStatus, ModelPlacement,
-        ModelPlacementState, UncheckedDrive, VolumeCompletion, VolumeOfflineCategory,
-        VolumeOfflineCode, VolumeRefusal, VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION,
-        PRIMARY_VOLUME_ID,
+        ModelPlacementState, UncheckedDrive, UnfinishedChange, VolumeCompletion,
+        VolumeOfflineCategory, VolumeOfflineCode, VolumeRefusal, VolumeRefusalCode,
+        LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
     };
     let volume_id = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
     let travel_id = "0b5c3d1e-2f4a-4b6c-8d9e-0f1a2b3c4d5e";
@@ -440,6 +467,12 @@ pub(crate) fn library_volumes_fixtures(
             reason: Some("Pumas may not write at the top of /: Permission denied".into()),
         }),
         opened_alone: None,
+        unfinished_changes: vec![UnfinishedChange {
+            model_id: "audio/openai/whisper".into(),
+            reason: "An earlier change of audio/openai/whisper did not finish and may be half \
+                     done, so Pumas changes nothing there"
+                .into(),
+        }],
     };
     let status = report.moves[0].clone();
     Ok(vec![
@@ -541,6 +574,33 @@ pub(crate) fn library_volumes_fixtures(
                     code: VolumeRefusalCode::VolumeConnected,
                     reason: "Second drive is connected".into(),
                 },
+            ))?,
+        ),
+        (
+            "check_unfinished_change_released",
+            serde_json::to_value(CheckUnfinishedChangeOutcome::new(
+                UnfinishedChangeOutcome::Released {
+                    model_ids: vec!["audio/old/whisper".into(), "audio/openai/whisper".into()],
+                    found: "audio/openai/whisper is whole, and nothing is left at \
+                            audio/old/whisper"
+                        .into(),
+                },
+            ))?,
+        ),
+        (
+            "check_unfinished_change_kept",
+            serde_json::to_value(CheckUnfinishedChangeOutcome::new(
+                UnfinishedChangeOutcome::Kept {
+                    reason: "audio/old/whisper: nothing of a model is there. \
+                             audio/openai/whisper: model.safetensors is missing"
+                        .into(),
+                },
+            ))?,
+        ),
+        (
+            "check_unfinished_change_none_left",
+            serde_json::to_value(CheckUnfinishedChangeOutcome::new(
+                UnfinishedChangeOutcome::NoneLeft,
             ))?,
         ),
         (

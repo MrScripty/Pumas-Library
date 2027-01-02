@@ -1,7 +1,7 @@
 import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/desktop-contract';
 import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
 import type { CardMediaSettingsOutcome, HfCacheSettingsOutcome } from '@pumas/desktop-contract';
-import type { CheckLibraryVolumeOutcome, ChooseLibraryVolumeRecordsOutcome, DismissFoundLibraryVolumeOutcome, ForgetLibraryVolumeOutcome, LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
+import type { CheckLibraryVolumeOutcome, CheckUnfinishedChangeOutcome, ChooseLibraryVolumeRecordsOutcome, DismissFoundLibraryVolumeOutcome, ForgetLibraryVolumeOutcome, LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
@@ -176,6 +176,12 @@ export interface DesktopBridgeModelAPI {
 
   /** Cancel a running move before it switches. */
   cancel_model_move(modelId: string): Promise<ModelMoveRequestOutcome>;
+
+  /**
+   * Look at both places of a model in the report's `unfinished_changes`. It is
+   * released when the model is whole in one of them and gone from the other.
+   */
+  check_unfinished_change(modelId: string): Promise<CheckUnfinishedChangeOutcome>;
 
   /**
    * Forget a volume whose drive is not coming back. Without the confirmation

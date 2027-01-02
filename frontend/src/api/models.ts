@@ -197,6 +197,11 @@ class ModelsAPI {
     return await this.getAPI().cancel_model_move(modelId);
   }
 
+  /** Look whether an earlier change that did not finish is over, and release it then. */
+  async checkUnfinishedChange(modelId: string) {
+    return await this.getAPI().check_unfinished_change(modelId);
+  }
+
   /** Asks first: only the `confirmation` of its reply makes it forget. */
   async forgetLibraryVolume(volumeId: string, confirmation?: string) {
     return await this.getAPI().forget_library_volume(volumeId, confirmation);

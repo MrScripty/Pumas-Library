@@ -1126,6 +1126,8 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         CheckLibraryVolumeOutcome,
         MoveModelToVolumeParams,
         CancelModelMoveParams,
+        CheckUnfinishedChangeParams,
+        CheckUnfinishedChangeOutcome,
         ForgetLibraryVolumeParams,
         ForgetLibraryVolumeOutcome,
         ChooseLibraryVolumeRecordsParams,

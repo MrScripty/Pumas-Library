@@ -2254,9 +2254,9 @@ async fn run_scope(
                         let report = library.cleanup_duplicate_repo_entries_noting(
                             cleanup_defers_custody.then_some(&mut custody_held),
                         )?;
-                        // While the library is in use, a later scan says it.
-                        for (model_id, reason) in library.unfinished_changes().unwrap_or_default() {
-                            tracing::warn!(model_id, "{reason}");
+                        // While the library is in use, a later scan does it.
+                        for change in library.settle_unfinished_changes().unwrap_or_default() {
+                            tracing::warn!(model_id = %change.model_id, "{}", change.reason);
                         }
                         Ok::<_, PumasError>((report, custody_held))
                     }

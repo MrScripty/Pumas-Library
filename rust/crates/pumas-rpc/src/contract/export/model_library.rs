@@ -118,7 +118,9 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
         "OpenFoundLibraryVolumeParams" | "DismissFoundLibraryVolumeParams" => {
             non_blank_identifier(&mut properties["found_id"]);
         }
-        "CancelModelMoveParams" => non_blank_identifier(&mut properties["model_id"]),
+        "CancelModelMoveParams" | "CheckUnfinishedChangeParams" => {
+            non_blank_identifier(&mut properties["model_id"])
+        }
         "PruneModelMigrationReportsParams" => {
             // The handler refuses a negative count after parsing an i64.
             properties["keep_latest"] =
@@ -796,6 +798,14 @@ fn request_probes(existing_file: &Path) -> Value {
             serde_json::json!({"model_id":"llm/example/model"}),
         ),
         typed("cancel_model_move", serde_json::json!({"model_id":" "})),
+        typed(
+            "check_unfinished_change",
+            serde_json::json!({"model_id":"llm/example/model"}),
+        ),
+        typed(
+            "check_unfinished_change",
+            serde_json::json!({"model_id":" "}),
+        ),
         typed(
             "choose_library_volume_records",
             serde_json::json!({"volume_id":"6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f","keep":"volume"}),

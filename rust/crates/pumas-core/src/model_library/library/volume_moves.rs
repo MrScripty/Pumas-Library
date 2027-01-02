@@ -1236,6 +1236,10 @@ impl ModelLibrary {
             found_search,
             main_drive_marker,
             opened_alone: alone.map(|volume| volume.volume_id().to_string()),
+            unfinished_changes: self.unfinished_changes().unwrap_or_else(|error| {
+                tracing::debug!(%error, "Unfinished changes could not be read");
+                Vec::new()
+            }),
         })
     }
 
@@ -4412,6 +4416,9 @@ mod volume_forget;
 #[path = "volume_migration.rs"]
 mod volume_migration;
 
+#[path = "left_claims.rs"]
+mod left_claims;
+
 #[path = "volume_downloads.rs"]
 mod volume_downloads;
 pub(crate) use volume_downloads::{
@@ -4449,6 +4456,10 @@ mod volume_platform_tests;
 #[cfg(test)]
 #[path = "volume_places_tests.rs"]
 mod volume_places_tests;
+
+#[cfg(test)]
+#[path = "left_claims_tests.rs"]
+mod left_claims_tests;
 
 #[cfg(test)]
 #[path = "volume_forget_tests.rs"]

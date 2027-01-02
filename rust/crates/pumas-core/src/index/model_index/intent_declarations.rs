@@ -477,17 +477,32 @@ impl ModelIndex {
         model_id: &str,
         claim_token: Uuid,
     ) -> Result<bool> {
-        validate_model_id(model_id)?;
+        let released =
+            self.release_intent_model_deletions(&[(model_id.to_string(), claim_token)])?;
+        Ok(released == 1)
+    }
+
+    /// Release several claims at once, so that none of them stays alone.
+    /// Returns how many were there.
+    pub(crate) fn release_intent_model_deletions(
+        &self,
+        claims: &[(String, Uuid)],
+    ) -> Result<usize> {
+        for (model_id, _) in claims {
+            validate_model_id(model_id)?;
+        }
         let mut conn = self.intent_connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let result = (|| {
             require_current_intent_schema(&tx)?;
-            tx.execute(
-                "DELETE FROM intent_deletion_claims WHERE model_id = ?1 AND claim_token = ?2",
-                params![model_id, claim_token.to_string()],
-            )
-            .map(|changed| changed == 1)
-            .map_err(Into::into)
+            let mut released = 0;
+            for (model_id, claim_token) in claims {
+                released += tx.execute(
+                    "DELETE FROM intent_deletion_claims WHERE model_id = ?1 AND claim_token = ?2",
+                    params![model_id, claim_token.to_string()],
+                )?;
+            }
+            Ok(released)
         })();
         finish_immediate(tx, result)
     }

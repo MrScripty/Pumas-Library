@@ -17,6 +17,7 @@ import {
   useLibraryVolumes,
 } from '../hooks/useLibraryVolumes';
 import { formatGb } from './calm/format';
+import { UnfinishedChange } from './UnfinishedChange';
 
 const BUTTON_CLASS =
   'rounded border border-[hsl(var(--border-default))] px-2 py-1 text-[hsl(var(--text-primary))] disabled:opacity-50';
@@ -120,6 +121,8 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
           {location.changesRefused.code === 'records_diverged' && '. Choose under Library maintenance → Library volumes.'}
         </p>
       )}
+
+      <UnfinishedChange modelId={modelId} modelName={modelName} />
 
       {running && (
         <div className="flex flex-wrap items-center gap-2">

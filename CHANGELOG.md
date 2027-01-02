@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-31
+## [0.10.0] - 2027-01-02
 
 ### Added
 
@@ -311,6 +311,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   which and asked first. A server that Pumas does not run is never ended, and you
   are told why the model stayed. Before, an unload could cut off a response, or be
   refused because the model was busy.
+- A cloud model shared through Community Tokens also accepts a request that turns
+  thinking off through the chat template or the `reasoning` field, and the
+  `reasoning_effort` values `minimal` and `low`. Such requests used to be refused.
+  The model may still think when it was asked not to.
 - For API clients: `unserve_model` takes `force` and can answer `force_also_stops`,
   the models that a forced unload ends too. It can now take as long as the running
   responses do. The serving status lists the unloads in progress as `unloads`, each
@@ -506,8 +510,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Documentation
 
-- ADR 0019 records the design for library drives that each open on their own as
-  a complete library. It is not implemented and changes nothing yet.
+- The designs of this release are recorded in ADR 0018 (cloud models, access and
+  budgets), ADR 0019 (library drives that each open as a complete library), ADR
+  0020 (network access) and ADR 0021 (loading on demand and the order of requests).
 
 ### Removed
 

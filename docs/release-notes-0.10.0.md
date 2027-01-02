@@ -125,10 +125,14 @@ Besides those of 0.9.1:
 - Drives formatted with FAT or exFAT keep the layout of 0.9.x.
 - Cloud models of OpenAI and Ollama Cloud can't be shared, because the providers
   don't say how long a request can be.
+- A cloud model that you share takes text chats only, and refuses requests with
+  settings it doesn't know, such as `top_k`. It may think even when the caller asks
+  it not to.
+- When OpenRouter limits one free model, all its models wait for a moment.
 
 ## Downloads
 
-The files are those of 0.9.1, for Linux x86_64, Windows x86_64 and macOS ARM64.
+The set of files is the same as in 0.9.1, for Linux x86_64, Windows x86_64 and macOS ARM64.
 "Inference" builds include the inference plugins. No build includes a runtime.
 The full and no-inference installers share a product name, so install only one of
 them per machine. The release also carries `PumasLibrary_0.10.0_Checksums_SHA256.txt`,

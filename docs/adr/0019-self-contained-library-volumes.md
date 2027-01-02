@@ -1,7 +1,7 @@
 # ADR 0019: Self-contained library volumes
 
 Status: Accepted for v0.10.0 (2026-12-25, [owner decisions](#owner-decisions)).
-Being implemented in [phases](#phases); phases 1 to 4 are in the code.
+All five [phases](#phases) are in v0.10.0.
 Issue: [#374](https://github.com/MrScripty/Pumas-Library/issues/374).
 
 This replaces [ADR 0013](0013-library-volumes.md) §1 (only weight files move)
@@ -483,7 +483,7 @@ unmount at every step.
 | Phase | What a person gets | Done when |
 | --- | --- | --- |
 | 1. Find and look | Pumas marks the top of the main drive and finds unknown drives. A library opens read-only. A v0.9.0 volume lists its models, files and owning library from its manifests | A found drive's files, names and modification times are identical afterwards, with no `-wal` or `-shm`. Hostile fixtures (schema, trigger, path, symlink, oversized, damaged) are refused with a code. Network mounts are never touched |
-| 2. Safe, small index ([#433](https://github.com/MrScripty/Pumas-Library/issues/433), in progress) | Rebuilds keep every record. The database gives back empty space by itself | A test for each rebuild path keeps review edits, history and bindings, including with a model folder missing. Repeated scans without changes do not grow the database. A kill while shrinking leaves it valid |
+| 2. Safe, small index ([#433](https://github.com/MrScripty/Pumas-Library/issues/433)) | Rebuilds keep every record. The database gives back empty space by itself | A test for each rebuild path keeps review edits, history and bindings, including with a model folder missing. Repeated scans without changes do not grow the database. A kill while shrinking leaves it valid |
 | 3. Complete volumes | Automatic migration, whole-folder moves, records decided by the home, and no changes while a volume is away | An interruption at each step of a migration, move or edit loses no weight byte and no confirmed record. Each reason in §9 leaves the model working. The unplugged drive opens read-only on another machine with the same records and files. v0.9.0 refuses the library without writing. Each §4 case gets its answer |
 | 4. Use a volume alone | A volume opened alone can be edited, and a found volume can be added to another library | Edits, additions and deletions made alone appear as §4 says when the main drive is back. Joining twice changes nothing the second time |
 | 5. Everyday use | Downloads to a chosen volume. Stable identity on Windows and macOS. Forget this drive | A download resumes after its drive is pulled, and its files never touch the main drive first. A drive at a new letter or mount point is online without registering again. A drive that is gone for good leaves the list, nothing waits for it any more, and every file and record that is left on the main drive is kept |

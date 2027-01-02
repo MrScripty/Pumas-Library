@@ -38,6 +38,8 @@ mod runtime_tasks;
 #[cfg(feature = "s3")]
 mod s3_inspection;
 #[cfg(feature = "s3")]
+mod s3_leftovers;
+#[cfg(feature = "s3")]
 mod s3_models;
 #[cfg(feature = "s3")]
 mod s3_sources;
@@ -47,6 +49,12 @@ mod volume_download_tests;
 pub use s3_inspection::{
     S3PersistedImport, S3PersistedImports, S3PersistedPhase, S3RecordedModelBinding,
     S3RecordedPublicationState,
+};
+#[cfg(feature = "s3")]
+pub(crate) use s3_leftovers::S3Operations;
+#[cfg(feature = "s3")]
+pub use s3_leftovers::{
+    S3DiscardOutcome, S3DiscardRefusal, S3DiscardRefusalReason, S3ImportLeftover, S3LeftoverState,
 };
 #[cfg(feature = "s3")]
 pub use s3_sources::{

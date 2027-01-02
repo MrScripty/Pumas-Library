@@ -426,6 +426,44 @@ owned records and recorded publication bindings. It cannot recreate physical
 custody, admit retry, reconcile publication or prove that a model is available.
 Cold retry remains unsupported; restart preserves retained work for inspection.
 
+Files of an S3 import that did not finish stay in its working folder
+(`launcher-data/.s3-import-<operation>`, or the prefix import's library stage)
+until someone discards them; nothing removes them on its own, because they may be
+the only copy a retry could continue from. `PumasApi::s3_import_leftovers` and the
+RPC `list_s3_import_leftovers` find them on the disk, also after a restart or a
+killed process, with their size and state. `PumasApi::discard_s3_import(operation)`
+and the RPC `discard_s3_import` remove one of them:
+
+- The request names an operation, never a path. The folder is opened through the
+  authority that made it, its identity has to equal the one in the acquisition
+  record, and links in it are removed, not followed.
+- A running import is refused (`running`; `publishing` once its files are being
+  added to the library), as is a second discard at the same time (`discarding`).
+- A folder with files but no record (`no_record`), or whose record names another
+  drive or library (`record_mismatch`), is listed with its path and the reason,
+  and is never removed. A desktop import's record without a folder can be
+  discarded whatever drive it names, so it does not hold back other imports after
+  `launcher-data` moved.
+- A folder that cannot be read (`unreadable`) is listed and not removed. It does
+  not hide the others.
+- The record is settled before its folder is removed, so it never promises files
+  that are partly gone. It becomes `Withdrawn`, and a receipt that was issued for a
+  refused publication goes with it; it then no longer keeps new imports from
+  starting. When the library proves that the model was published, the use is
+  settled as `Adopted` instead. When the library cannot be read, the request fails
+  and nothing is removed. When it can be read but does not settle the question,
+  because the model changed since or another model's receipt is damaged, the files
+  are listed as `unknown`, with the model when it is known, and can be discarded.
+  The model library is never changed.
+- A prefix import whose files were adopted into its stage but never published also
+  becomes `Withdrawn`: a later request with its operation must not publish them.
+- When a removal fails, the remaining files stay listed and the same request can be
+  repeated.
+- A desktop import that is refused before its folder exists, for example because of
+  an earlier one's files, reports `retained_work: false`. The next one can start as
+  soon as the reason is gone. So does a prefix import that fails after its stage was
+  moved into the library.
+
 ### Prefix model import (`s3://bucket/prefix`)
 
 `PumasApi::import_s3_prefix_model(S3PrefixModelImportRequest, control)` and the

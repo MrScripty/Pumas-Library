@@ -2924,7 +2924,7 @@ fn invalid_capability_path() -> io::Error {
 /// kind of file, rather than the filesystem failing to answer. A no-follow
 /// open of a link fails with `ELOOP` or `ENOTDIR` on Unix and with
 /// `LinkOrKindRefused` on Windows.
-fn is_link_or_kind_refusal(error: &io::Error) -> bool {
+pub(super) fn is_link_or_kind_refusal(error: &io::Error) -> bool {
     if error.get_ref().is_some_and(|inner| {
         inner.is::<OutsideCapabilityAuthority>()
             || inner.is::<crate::platform::capability_fs::LinkOrKindRefused>()

@@ -26,6 +26,7 @@ import { projectServingState } from './modelServingState';
 import type { RowEngineInfo } from './LocalModelRow';
 import { RetainedDownloadFailures } from './RetainedDownloadFailures';
 import { FindModelsList } from './FindModelsList';
+import { S3LeftoverNotice } from './S3LeftoverNotice';
 import { S3ModelImportDialog } from './S3ModelImportDialog';
 import { ModelImportDialog } from './ModelImportDialog';
 import { ModelConversionDialog, formatConversionDirection } from './ModelConversionDialog';
@@ -402,6 +403,7 @@ export function ModelManager({
         </div>
       )}
 
+      <S3LeftoverNotice refreshKey={`${mode} ${String(showS3Import)}`} onReview={() => setShowS3Import(true)} />
       <RetainedDownloadFailures
         downloads={downloadStatusByRepo}
         onResolved={async () => {

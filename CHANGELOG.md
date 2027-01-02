@@ -47,6 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and the time left, or that the total is unknown, as it is until all packages are
   chosen. Progress no longer goes back, and reaches 100 % only when the install is
   done. ([#529](https://github.com/MrScripty/Pumas-Library/issues/529))
+- The files of a failed, cancelled or interrupted S3 import can be discarded. They
+  stayed on the disk, unmentioned after a restart, and could keep every other S3
+  import from starting. The S3 import dialog, the saved S3 sources and a notice in
+  the library now show them with their size, and discarding one says how much space
+  it frees and asks once. Only the import's own working folder is removed, never a
+  running import's and never a model in the library. New RPC methods
+  `list_s3_import_leftovers` and `discard_s3_import`.
+  ([#553](https://github.com/MrScripty/Pumas-Library/issues/553))
 - A new library no longer counts as the owner of the drives of a deleted one
   whose folder number the filesystem gave it. Such a drive is now looked through
   before it is added, as the drive of any other library is, and Pumas asks first

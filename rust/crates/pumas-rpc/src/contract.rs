@@ -90,6 +90,8 @@ mod runtime_installs;
 mod runtime_providers;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
 mod s3_discovery;
+#[cfg_attr(not(feature = "s3"), allow(dead_code))]
+mod s3_leftovers;
 mod s3_persisted;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
 mod s3_prefix;
@@ -104,6 +106,7 @@ pub(crate) use runtime_installs::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use runtime_providers::*;
 pub(crate) use s3_discovery::*;
+pub(crate) use s3_leftovers::*;
 pub(crate) use s3_persisted::*;
 pub(crate) use s3_prefix::*;
 pub(crate) use s3_sources::*;
@@ -341,6 +344,10 @@ pub(crate) struct RpcAdmissionError {
 /// names become method-not-found without reaching a domain handler.
 pub(crate) enum RpcCommand {
     InspectPersistedS3Imports,
+    ListS3ImportLeftovers,
+    DiscardS3Import {
+        request: S3DiscardParams,
+    },
     GetS3TransferRetry {
         operation_id: Option<String>,
     },
@@ -737,6 +744,8 @@ impl RpcCommand {
             Self::DeleteS3Source { .. } => "delete_s3_source",
             Self::StartS3SourceImport { .. } => "start_s3_source_import",
             Self::InspectPersistedS3Imports => "inspect_persisted_s3_imports",
+            Self::ListS3ImportLeftovers => "list_s3_import_leftovers",
+            Self::DiscardS3Import { .. } => "discard_s3_import",
             Self::GetS3TransferRetry { .. } => "get_s3_transfer_retry",
             Self::RetryS3ModelTransfer { .. } => "retry_s3_model_transfer",
             Self::StartAuthenticatedS3PrefixDiscovery { .. } => {
@@ -903,6 +912,8 @@ impl SecretToken {
 /// one domain group at a time as typed commands move into this module.
 pub(crate) enum RpcOutcome {
     S3PersistedImports(S3PersistedImportsWire),
+    S3Leftovers(S3LeftoversOutcome),
+    S3Discard(S3DiscardOutcomeWire),
     S3TransferRetry(S3TransferRetryState),
     S3Discovery(S3DiscoveryOutcome),
     S3Import(S3ImportOutcome),
@@ -1058,6 +1069,8 @@ impl RpcOutcome {
         let result = match self {
             Self::S3Discovery(value) => serde_json::to_value(value),
             Self::S3PersistedImports(value) => serde_json::to_value(value),
+            Self::S3Leftovers(value) => serde_json::to_value(value),
+            Self::S3Discard(value) => serde_json::to_value(value),
             Self::S3TransferRetry(value) => serde_json::to_value(value),
             Self::S3Import(value) => serde_json::to_value(value),
             Self::S3BundleImport(value) => serde_json::to_value(value),
@@ -8419,6 +8432,15 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         "inspect_persisted_s3_imports" => {
             empty()?;
             Ok(RpcCommand::InspectPersistedS3Imports)
+        }
+        "list_s3_import_leftovers" => {
+            empty()?;
+            Ok(RpcCommand::ListS3ImportLeftovers)
+        }
+        "discard_s3_import" => {
+            let request = parse_params::<S3DiscardParams>(params)?;
+            request.validate()?;
+            Ok(RpcCommand::DiscardS3Import { request })
         }
         "list_s3_sources" => {
             empty()?;

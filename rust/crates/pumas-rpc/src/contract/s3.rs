@@ -903,6 +903,26 @@ mod tests {
     }
 
     #[test]
+    fn a_discard_names_an_operation_and_never_a_path() {
+        assert!(decode("list_s3_import_leftovers", json!({})).is_ok());
+        assert!(decode("list_s3_import_leftovers", json!({"path":"/"})).is_err());
+        assert!(decode("discard_s3_import", json!({"operation_id":ID})).is_ok());
+        for input in [
+            json!({}),
+            json!({"operation_id":null}),
+            json!({"operation_id":"../models"}),
+            json!({"operation_id":ID.to_uppercase()}),
+            json!({"operation_id":ID,"path":"/"}),
+            json!({"operation_id":ID,"force":true}),
+        ] {
+            assert_eq!(
+                decode("discard_s3_import", input).err().unwrap().error.code,
+                -32602
+            );
+        }
+    }
+
+    #[test]
     fn source_commands_are_closed_and_reject_secrets_bad_pins_and_origins() {
         assert!(matches!(
             decode("start_s3_model_import", params())

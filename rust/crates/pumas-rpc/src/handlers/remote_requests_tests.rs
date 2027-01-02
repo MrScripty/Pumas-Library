@@ -1559,6 +1559,77 @@ async fn a_request_waits_until_the_provider_can_be_asked_again() {
     assert!(pumas.api.posted().is_empty());
 }
 
+/// Two models of OpenRouter, where the first was told to wait for `seconds`, in
+/// an answer with this `metadata`.
+async fn one_of_two_limited(seconds: &str, metadata: Value, schedules: bool) -> (Pumas, String) {
+    let mut case = case("openrouter");
+    let list = case.list.1["data"].as_array_mut().unwrap();
+    let mut second = list[0].clone();
+    second["id"] = json!("example/two");
+    list.push(second);
+    let pumas = Pumas::granted(&case).await;
+    let two = "openrouter:example/two".to_owned();
+    let model = two.parse().unwrap();
+    pumas.grant(Principal::Owner, ModelSelector::Model { model });
+    if schedules {
+        let scheduler = &pumas.state.request_scheduler;
+        scheduler.set(Some(true), None).unwrap();
+    }
+    let error = json!({"error": {"code": 429, "message": "slow down", "metadata": metadata}});
+    pumas.api.answers_with(ModelAnswer {
+        pieces: vec![error.to_string()],
+        ..asked_to_wait(seconds)
+    });
+    let (status, body) = pumas.ask(chat(&pumas.id)).await;
+    assert_eq!(status, 429, "{body}");
+    pumas.api.answers_with(answered("openrouter"));
+    pumas.api.posted();
+    (pumas, two)
+}
+
+#[tokio::test]
+async fn a_rate_limit_of_one_model_does_not_pause_the_others() {
+    let upstream = || json!({"provider_code": "rate_limited"});
+    for schedules in [false, true] {
+        let (pumas, two) = one_of_two_limited("3000", upstream(), schedules).await;
+        let (status, body) = pumas.ask(chat(&pumas.id)).await;
+        assert_eq!(status, 429, "{schedules}: {body}");
+        assert!(pumas.api.posted().is_empty());
+        let (status, body) = pumas.ask(chat(&two)).await;
+        assert_eq!(status, 200, "{schedules}: {body}");
+        assert_eq!(pumas.api.posted().len(), 1);
+        let (_, served) = pumas.send(None, "/v1/served-models", None).await;
+        let text = served.to_string();
+        assert!(text.contains("the rate limit for this model"), "{text}");
+
+        // Nothing says whose limit it was, so it may be the account's.
+        let (pumas, two) = one_of_two_limited("3000", json!({}), schedules).await;
+        for model in [&pumas.id, &two] {
+            let (status, body) = pumas.ask(chat(model)).await;
+            assert_eq!(status, 429, "{schedules}: {body}");
+        }
+        assert!(pumas.api.posted().is_empty());
+    }
+
+    // One that waits for the first model does not hold up the second.
+    let (pumas, two) = one_of_two_limited("300", upstream(), true).await;
+    let patient = pumas.request(None, &[], CHAT, Some(chat(&pumas.id)));
+    let other = async {
+        let waiting = pumas.until_waiting(1).await;
+        let reason = &waiting[0].reason;
+        assert!(reason.ends_with("s more with this model"), "{reason}");
+        let (status, body) = pumas.ask(chat(&two)).await;
+        assert_eq!(status, 200, "{body}");
+        let queue = pumas.state.request_scheduler.owners_queue();
+        assert_eq!(queue.waiting.len(), 1, "the first still waits");
+    };
+    tokio::select! {
+        answer = patient => panic!("it did not wait: {}", answer.status()),
+        () = other => {}
+    }
+    assert_eq!(pumas.api.posted().len(), 1);
+}
+
 #[tokio::test]
 async fn a_request_waits_while_running_ones_hold_the_money() {
     let pumas = scheduled(|_| ()).await;

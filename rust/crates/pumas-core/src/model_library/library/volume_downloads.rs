@@ -71,6 +71,26 @@ pub(crate) struct PendingVolumeDownload {
     pub(crate) total_bytes: Option<u64>,
 }
 
+/// What a cancelled download left on its volume in this session. Later the
+/// volumes report still names the folder, but not whose it was.
+#[derive(Debug, Clone)]
+pub(super) struct LeftFiles {
+    pub(super) volume: DownloadVolume,
+    why: String,
+}
+
+impl LeftFiles {
+    /// `seen` when its folder is known to be there still.
+    pub(super) fn describe(&self, label: &str, seen: bool) -> String {
+        format!(
+            "files of the cancelled download of {} {} on {label}: {}",
+            self.volume.model_id,
+            if seen { "stay" } else { "may still be" },
+            self.why
+        )
+    }
+}
+
 /// A file that a download brings, with what proves that it is the one.
 #[derive(Debug, Clone)]
 pub(crate) struct ExpectedFile {
@@ -305,7 +325,6 @@ impl ModelLibrary {
                 format!("no registered volume has the id {volume_id}"),
             );
         };
-        let _homes = lock(&self.volumes.homes_lock);
         let root = match self.volumes.changeable_root(volume_id) {
             Ok(root) => root,
             Err(refused) => return Ok(Err(refused)),
@@ -314,30 +333,50 @@ impl ModelLibrary {
         let _drive = self
             .volumes
             .hold_drive_for_download(&root, DRIVE_PATIENCE)?;
+        // A slow drive takes its time here, where work on the other ones goes
+        // on. No other start to this volume is under way, so the space is for
+        // this one.
+        let needed = files
+            .iter()
+            .filter_map(|(_, size)| *size)
+            .fold(DATABASE_BYTES, u64::saturating_add)
+            .saturating_add(self.bytes_still_coming_to(volume_id, &root)?);
+        let no_space = insufficient_space(&root, needed, &volume.label);
+        // The same proofs as before a move: the volume takes writes, and the
+        // library can hold a link into it.
+        let state = self.library_root.join(LIBRARY_STATE_DIR);
+        std::fs::create_dir_all(&state).map_err(|error| PumasError::io_with_path(error, &state))?;
+        let admitted = admit_volume(
+            &self.volumes.probe(),
+            &root.join(VOLUME_STATE_DIR),
+            &state,
+            &volume.label,
+        );
+        let _homes = lock(&self.volumes.homes_lock);
+        // It may have been read since, or opened elsewhere.
+        match self.volumes.changeable_root(volume_id) {
+            Ok(now) if now == root => {}
+            Ok(_) => {
+                return refusal(
+                    VolumeRefusalCode::VolumeOffline,
+                    format!(
+                        "{} has just come back at another place. Try again",
+                        volume.label
+                    ),
+                )
+            }
+            Err(refused) => return Ok(Err(refused)),
+        }
         if let Some(refused) = self.already_somewhere(model_id)? {
             return Ok(Err(refused));
         }
         if let Some(refused) = self.home_is_taken(model_id, &volume.label, &root)? {
             return Ok(Err(refused));
         }
-        let needed = files
-            .iter()
-            .filter_map(|(_, size)| *size)
-            .fold(DATABASE_BYTES, u64::saturating_add)
-            .saturating_add(self.bytes_still_coming_to(volume_id, &root)?);
-        if let Some(refused) = insufficient_space(&root, needed, &volume.label) {
+        if let Some(refused) = no_space {
             return Ok(Err(refused));
         }
-        // The same proofs as before a move: the volume takes writes, and the
-        // library can hold a link into it.
-        let state = self.library_root.join(LIBRARY_STATE_DIR);
-        std::fs::create_dir_all(&state).map_err(|error| PumasError::io_with_path(error, &state))?;
-        let facts = match admit_volume(
-            &self.volumes.probe(),
-            &root.join(VOLUME_STATE_DIR),
-            &state,
-            &volume.label,
-        ) {
+        let facts = match admitted {
             Ok(facts) => facts,
             Err(refused) => return Ok(Err(refused)),
         };
@@ -861,7 +900,12 @@ impl ModelLibrary {
             let main = self.library_root.join(model_id);
             let copy = PlacedCopy::Payload(folder.to_string());
             if homes::exists(&main) {
-                if let Some(other) = self.not_of_download(model_id, &copy, payload)? {
+                let other = match self.not_of_download(model_id, &copy, payload) {
+                    // One on the volume cannot be read, say.
+                    Err(_) if !self.volumes.closing.cancelled() => Some(main.clone()),
+                    other => other?,
+                };
+                if let Some(other) = other {
                     // A small file, or one that somebody put there.
                     let saved = self.save_details(model_id, &volume.volume_id)?;
                     tracing::warn!(
@@ -883,18 +927,19 @@ impl ModelLibrary {
 
     /// Remove the files of a cancelled download from its folder on a volume.
     /// Only those that are proven to be the ones that can be fetched again go,
-    /// so each is read first. The library is not held meanwhile.
+    /// so each is read first. The library is not held meanwhile. Returns why
+    /// files stay, when some do.
     pub(crate) fn remove_download_files(
         &self,
         volume: &DownloadVolume,
         folder: &str,
         expected: &[ExpectedFile],
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         if self.lists_volume_download(volume)?
             || homes::exists(&self.library_root.join(&volume.model_id))
             || self.uses_download(&volume.model_id, folder)
         {
-            return Ok(());
+            return Ok(Some("a model of the library may use them".into()));
         }
         // The one the download holds may be of a connection that ended.
         let root = self.volume_root_now(&volume.volume_id)?;
@@ -903,17 +948,34 @@ impl ModelLibrary {
             .hold_drive_for_download(&root, DRIVE_PATIENCE)?;
         // Where the drive is now.
         let payload = &payloads_root(&root).join(folder);
+        let mut stays = None;
         for file in expected {
             let below = file.relative.parent().unwrap_or(Path::new(""));
             let path = payload.join(&file.relative);
             // A linked folder leads to a place that is not the download's.
             let linked = || homes::require_real_folders(payload, below).is_err();
             if linked() || !file.is_at(&path, &self.volumes.closing)? || linked() {
+                if homes::exists(&path) {
+                    let name = file.relative.display();
+                    if file.sha256.is_some() || file.git_oid.is_some() {
+                        stays = Some(format!(
+                            "{name} cannot be read, or is not as it was downloaded"
+                        ));
+                    } else if stays.is_none() {
+                        stays = Some(format!(
+                            "Pumas has no checksum of {name} to tell whether someone changed it"
+                        ));
+                    }
+                }
                 continue;
             }
             if let Err(error) = std::fs::remove_file(&path) {
-                // The drive was pulled out, say. The volumes report names it.
+                // The drive was pulled out, say.
                 tracing::warn!(path = %path.display(), %error, "A cancelled download left a file");
+                stays = Some(format!(
+                    "{} could not be removed: {error}",
+                    file.relative.display()
+                ));
             }
         }
         // It tells that the files are all there.
@@ -922,7 +984,33 @@ impl ModelLibrary {
                 tracing::warn!(folder, %error, "A cancelled download left its record");
             }
         }
-        Ok(())
+        Ok(stays)
+    }
+
+    /// Remember that a cancelled download may have left files on its volume,
+    /// for the volumes report. What a person is told, or `None` when the volume
+    /// is there and its folder is gone.
+    pub(crate) fn note_files_left(
+        &self,
+        volume: &DownloadVolume,
+        folder: &str,
+        why: Option<String>,
+    ) -> Option<String> {
+        let root = self.volume_root_now(&volume.volume_id).ok();
+        let gone = |root: &PathBuf| !homes::exists(&payloads_root(root).join(folder));
+        if root.as_ref().is_some_and(gone) {
+            return None;
+        }
+        let left = LeftFiles {
+            volume: volume.clone(),
+            why: why.unwrap_or_else(|| "there is something else in its folder".into()),
+        };
+        let registered = self.volumes.registry().find(&volume.volume_id);
+        let label = registered.ok().flatten().map(|volume| volume.label);
+        let told = left.describe(label.as_deref().unwrap_or("another volume"), root.is_some());
+        tracing::warn!("{told}");
+        lock(&self.volumes.left_files).insert(folder.to_string(), left);
+        Some(told)
     }
 
     /// Whether another model has the files of a download by now: a person

@@ -8,7 +8,7 @@
 
 mod openai;
 
-pub(crate) use openai::likely_tokens;
+pub(crate) use openai::{likely_tokens, text_fields};
 
 use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{
@@ -334,7 +334,7 @@ pub(crate) fn wants_usage(body: &Map<String, Value>) -> bool {
 
 /// Fields that ask for another model than the one the request names. Access
 /// and prices are the named model's, so nobody may send them.
-const OTHER_MODELS: &[&str] = &["models", "route", "preset", "fallbacks"];
+pub(crate) const OTHER_MODELS: &[&str] = &["models", "route", "preset", "fallbacks"];
 
 pub(super) fn chooses_other_model(body: &Map<String, Value>) -> Result<(), String> {
     match OTHER_MODELS.iter().find(|name| given(body, name).is_some()) {
@@ -374,9 +374,9 @@ pub(super) fn shown_usage(used: &Used) -> Value {
     })
 }
 
-/// A field no adapter of another family can honour is refused, unless it asks
-/// for nothing: clients often send a parameter at its neutral value.
-pub(super) fn is_neutral(name: &str, value: &Value) -> bool {
+/// Whether a field asks for nothing: clients often send a parameter at its
+/// neutral value. Otherwise one that cannot be honoured is refused.
+pub(crate) fn is_neutral(name: &str, value: &Value) -> bool {
     match name {
         "n" | "best_of" => value.as_u64() == Some(1),
         "store" | "logprobs" | "echo" => value.as_bool() == Some(false),

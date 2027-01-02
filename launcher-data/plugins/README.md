@@ -240,6 +240,9 @@ them. It never holds a model name, a fact about a model or a price.
   (`fields`) of the model list, and whether it needs the key. A field with no
   pointer stays absent. When the list needs no key, `availabilityProbe` names
   an authenticated read that shows whether the key works.
+  `fields.thinking` is for a list that says whether a model can answer without
+  thinking first: the model's `list` of settings must hold `value`, and the flag
+  at `always` must be `false`. Where either is missing, nobody knows.
 - `remote.pricing.source` is `catalog` (fields of the model list),
   `price_list` (a published Markdown or HTML page) or `free` (the provider
   charges nothing for any model, with `termsUrl`, the page where it says so).
@@ -280,6 +283,12 @@ them. It never holds a model name, a fact about a model or a price.
   unavailable. A status neither names is read as HTTP defines it. The
   provider's own message is shown to the owner only, and only when it holds no
   part of the key.
+- `pipeline.modelLimit` is for a provider whose 429 says whose limit was
+  reached. `source` points to the name of the limit in the body, and `ofModel`
+  lists the names that count each model by itself. When no limit is named,
+  something at `upstream` means that a company which runs the model refused, and
+  not the provider. Only such an answer pauses the one model. Any other pauses
+  all of the provider's, so list only what its documents say.
 - `pipeline.usage.cost` is where the `usage` of an answer says what the
   request cost. `pipeline.usage.ownAccount` is for a provider that can use the
   owner's own account with a model's host: where its `flag` is `true`, the
@@ -293,7 +302,10 @@ them. It never holds a model name, a fact about a model or a price.
   the provider takes beyond the family's that cost nothing by themselves and
   select no other model. A field that is in neither list can be sent by the
   owner only, and makes the cost of the request unbounded, so it cannot be
-  paid from a budget.
+  paid from a budget. `noThinking` holds those of the `fields`, with their
+  values, that ask a model not to think. They are sent for a shared caller who
+  wants that, only to models for which `fields.thinking` says that they can do
+  without.
 
 ## Changing a manifest
 

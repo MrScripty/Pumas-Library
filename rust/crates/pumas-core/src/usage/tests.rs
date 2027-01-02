@@ -74,6 +74,38 @@ async fn each_way_a_request_ends_is_reported_once() {
 }
 
 #[tokio::test]
+async fn a_report_says_what_refused_callers_asked_for() {
+    let (_directory, ledger) = ledger();
+    let refused = |asked_for: Option<AskedFor>, code| {
+        let connector = Principal::plugin("sharing").unwrap();
+        let record = ledger.begin(RequestStart::new("connector", connector));
+        if let Some(asked_for) = asked_for {
+            record.set_asked_for(asked_for);
+        }
+        record.finish(Outcome::Refused, Some(code));
+    };
+    refused(Some(AskedFor::MoreThinking), "field_not_allowed");
+    refused(Some(AskedFor::MoreThinking), "field_not_allowed");
+    refused(Some(AskedFor::UnknownField), "field_not_allowed");
+    refused(Some(AskedFor::Tools), "tools_not_allowed");
+    refused(None, "busy");
+    let report = ledger.report(grouped(&[GroupBy::Principal])).await.unwrap();
+    assert_eq!(
+        report.totals.asked_for,
+        [
+            (AskedFor::MoreThinking, 2),
+            (AskedFor::Tools, 1),
+            (AskedFor::UnknownField, 1),
+        ]
+        .into()
+    );
+    assert_eq!(report.rows[0].totals, report.totals);
+    // Codes are counted as before.
+    assert_eq!(report.totals.refusals["field_not_allowed"], 3);
+    assert_eq!(report.totals.requests, 5);
+}
+
+#[tokio::test]
 async fn a_finish_counts_once_and_the_last_figure_of_a_unit_wins() {
     let (_directory, ledger) = ledger();
     let record = ledger.begin(RequestStart::new("rpc", Principal::Owner));

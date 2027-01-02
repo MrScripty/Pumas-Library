@@ -976,7 +976,8 @@ pub struct RemoteModelStatus {
     pub provider_name: String,
     /// The provider's own id for the model.
     pub provider_model_id: String,
-    /// The provider's state. Consumers ignore states they do not know.
+    /// The provider's state, or `rate_limited` when it asked to wait with this
+    /// model alone. Consumers ignore states they do not know.
     pub state: ProviderState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state_reason: Option<String>,

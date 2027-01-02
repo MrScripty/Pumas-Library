@@ -5,17 +5,24 @@
  */
 import { useState } from 'react';
 import { modelsAPI } from '../api/models';
-import { refreshAfterAction, useLibraryVolumes } from '../hooks/useLibraryVolumes';
+import { refreshAfterAction, useLibraryVolumes, type LibraryVolumesReport } from '../hooks/useLibraryVolumes';
 
 interface UnfinishedChangeProps {
   modelId: string;
   modelName: string;
+  report: LibraryVolumesReport | null;
   /** Left out where the reason is shown already. */
   showReason?: boolean;
 }
 
-export function UnfinishedChange({ modelId, modelName, showReason = true }: UnfinishedChangeProps) {
+/** For a model that could not be deleted. The reason is shown there already. */
+export function UnfinishedChangeAfterDeletion(props: Pick<UnfinishedChangeProps, 'modelId' | 'modelName'>) {
+  // Read again: the last report can be older than the refusal.
   const { report } = useLibraryVolumes();
+  return <UnfinishedChange {...props} report={report} showReason={false} />;
+}
+
+export function UnfinishedChange({ modelId, modelName, report, showReason = true }: UnfinishedChangeProps) {
   const [checking, setChecking] = useState(false);
   const [found, setFound] = useState<string | null>(null);
 

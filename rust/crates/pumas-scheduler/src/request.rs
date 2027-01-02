@@ -177,6 +177,8 @@ pub enum Why {
     },
     ProviderClosed {
         provider: String,
+        /// For requests to this model only.
+        of_model: bool,
         left: Millis,
     },
     TooLittleMemory {
@@ -277,9 +279,14 @@ impl Why {
                     false => format!("waited {waited} to send a request to {model}"),
                 }
             }
-            Self::ProviderClosed { provider, left } => format!(
-                "{provider} asked Pumas to wait for {} more, which is longer than this request may wait",
-                words(*left)
+            Self::ProviderClosed {
+                provider,
+                of_model,
+                left,
+            } => format!(
+                "{provider} asked Pumas to wait for {} more{}, which is longer than this request may wait",
+                words(*left),
+                if *of_model { " with this model" } else { "" }
             ),
             Self::TooLittleMemory {
                 model,

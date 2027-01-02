@@ -1033,15 +1033,17 @@ impl ModelLibrary {
             let links = placed_links(&model_dir);
             if links.is_empty() {
                 local_models += 1;
-                let home = homes.get(&record.id).map(String::as_str);
+                let home_refuses = homes.get(&record.id).and_then(|home| {
+                    let volume = registered.iter().find(|volume| volume.volume_id == *home)?;
+                    Some((volume.label.as_str(), refusals.get(home)?))
+                });
                 placements.extend(self.placement_without_links(
                     record.id,
-                    home,
+                    home_refuses,
                     &registered,
                     &resolutions,
                     &journals,
                     &moves,
-                    &refusals,
                 )?);
                 continue;
             }
@@ -1291,34 +1293,28 @@ impl ModelLibrary {
     }
 
     /// What to say of a model whose files are all on the main drive, when a
-    /// move of it is not over, or when it still is at `home` on a volume that
-    /// takes no changes.
+    /// move of it is not over, or when it still is at home on a volume that
+    /// takes no changes: `home_refuses` is the volume's label and why.
     fn placement_without_links(
         &self,
         model_id: String,
-        home: Option<&str>,
+        home_refuses: Option<(&str, &VolumeRefusal)>,
         registered: &[RegisteredVolume],
         resolutions: &[VolumeResolution],
         journals: &[MoveJournal],
         moves: &HashMap<String, MoveEntry>,
-        refusals: &HashMap<String, VolumeRefusal>,
     ) -> Result<Option<ModelPlacement>> {
         if moves.get(&model_id).is_some_and(MoveEntry::running) {
             // The move says so itself.
             return Ok(None);
         }
-        let home_refuses = home.and_then(|volume_id| refusals.get(volume_id));
         let Some(refusal) = self.volumes.unfinished_move_in(&model_id, journals) else {
             // Forgetting the volume stopped between cutting the links of the
             // model and taking it from its home.
-            return Ok(home_refuses.map(|refusal| ModelPlacement {
+            return Ok(home_refuses.map(|(label, refusal)| ModelPlacement {
                 reason: Some(format!(
-                    "its files are here, but it still belongs to {}. Forgetting that drive may \
-                     have stopped part way. Forget it again, or connect it",
-                    registered
-                        .iter()
-                        .find(|volume| Some(volume.volume_id.as_str()) == home)
-                        .map_or("another volume", |volume| volume.label.as_str())
+                    "its files are here, but it still belongs to {label}. Forgetting that drive \
+                     may have stopped part way. Forget it again, or connect it"
                 )),
                 model_id,
                 volume_id: PRIMARY_VOLUME_ID.to_string(),
@@ -1336,7 +1332,7 @@ impl ModelLibrary {
         let deletion_refused = match switching {
             Some(_) => Some(refusal.clone()),
             // Its former copy is removed with it.
-            None => home_refuses.cloned(),
+            None => home_refuses.map(|(_, refusal)| refusal.clone()),
         };
         Ok(Some(ModelPlacement {
             model_id,

@@ -9,10 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Text answers from the Torch server report how many tokens the prompt and the
+  answer have, and `finish_reason` is `length` when the token limit cut the answer
+  off. Until now they always said 0 tokens and `stop`. Installed Torch runtimes get
+  this with the Pumas update, without a reinstall.
+  ([#552](https://github.com/MrScripty/Pumas-Library/issues/552))
 - Installing a version's Python packages no longer hangs when pip prints many
   errors or warnings, and a failed install says what pip said last instead of only
   its exit status.
   ([#554](https://github.com/MrScripty/Pumas-Library/issues/554))
+
+### Security
+
+- The tools that build the installers use js-yaml 4.4.1, which fixes
+  GHSA-2xrw-5p2q-h55j. The installed app does not contain js-yaml.
+- An older copy of a model can get its missing small files (model card, license,
+  configuration, code) after the publisher replaced the weights. When the newest
+  commit has other weights, Pumas goes back through the repository's history and
+  takes the files from the newest commit whose weight files have the size and
+  SHA-256 of every weight file the copy has. Weight files without a recorded
+  SHA-256 are read from the disk first, also when the newest commit seems to match.
+  The search skips commits that left the weights alone, sends at most 50 requests
+  per model and stops when Hugging Face asks for a pause. When no commit matches,
+  the reason says how far back Pumas looked.
+  ([#531](https://github.com/MrScripty/Pumas-Library/issues/531))
 
 ## [0.10.0] - 2027-01-02
 

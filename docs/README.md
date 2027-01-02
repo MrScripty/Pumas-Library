@@ -76,8 +76,11 @@ Direction, not commitments. Each brief states what of it exists today.
 
 ## Active and Planned Work
 
+The [0.11.0 release plan](plans/release-0.11.0/plan.md) is approved and being
+built on `dev/v0.11.0`.
+
 The [0.9.0 release plan](plans/release-0.9.0/plan.md) names the plans that
-gate the next minor release. These plans hold open acceptance gates:
+belonged to that release. These plans still hold open acceptance gates:
 
 - [Standards and audit follow-ups](plans/standards-follow-ups-2026-12/plan.md): findings from the 2026-09 standards program and the 2026-11 audit (PR #91) that are still open on `main`. Each row is marked as gating 0.9.0 or not.
 - [Import via download](plans/import-via-download/plan.md) and [modality primitives](plans/modality-primitives/plan.md): active; see each plan for its status.

@@ -74,8 +74,10 @@ is refused with `409 runtime_busy`. A client disconnect or owner cancellation
 stops decoding at the next token through a stopping criterion; the lease is
 released only after the worker returns (`499 cancelled`). CUDA out-of-memory
 empties the allocator cache and is refused with `507 out_of_memory`.
-Response usage remains placeholder data and terminal reasons are not yet fully
-truthful.
+`usage` counts the token ids the model worked on: `prompt_tokens` is the
+tokenized prompt with what the tokenizer adds, and `completion_tokens` every
+generated token, the end-of-sequence token included. `finish_reason` is
+`length` when `max_tokens` ended the answer and `stop` when the model did.
 
 Refusals from the text, image and control routes carry
 `detail: {"code": ..., "message": ...}`. The codes are stable; the messages are

@@ -9,6 +9,7 @@ use crate::index::VolumeIndex;
 use crate::model_library::volumes::alone::AloneVolume;
 use crate::model_library::volumes::filesystem::create_file_symlink;
 use crate::model_library::volumes::homes::METADATA;
+use crate::model_library::volumes::registry::library_identity;
 use crate::model_library::volumes::{LibraryVolumeIssueCode, INDEX_FILENAME};
 use std::collections::BTreeMap;
 
@@ -718,6 +719,62 @@ async fn a_strangers_drive_that_leads_elsewhere_is_refused() {
         same(&before, &snapshot(&fixture.drive));
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "private");
     }
+}
+
+/// A new library can get the folder number of a deleted one. The drive of the
+/// deleted one is another library's for it: it asks, and looks through the
+/// drive first.
+#[tokio::test]
+async fn a_new_library_does_not_own_the_drive_of_a_deleted_one() {
+    let Some((fixture, _)) = two_models().await else {
+        return;
+    };
+    let number = library_identity(&fixture.library_root);
+    let drive = root(&fixture);
+    close(fixture.library).await;
+    std::fs::remove_dir_all(&fixture.library_root).unwrap();
+    let parent = fixture._temp.path();
+    let Some(new) = (0..32)
+        .map(|n| parent.join(format!("new-{n}")))
+        .find(|new| {
+            std::fs::create_dir(new).unwrap();
+            number.is_some() && library_identity(new) == number
+        })
+    else {
+        eprintln!("this filesystem did not give the number out again; skipping");
+        return;
+    };
+    let downloads = tempfile::tempdir().unwrap();
+    let library = open_library(&new, downloads.path()).await;
+    library.allow_same_filesystem_volumes_for_tests();
+    let planted = volume_library(&drive).join(MODEL).join("notes.txt");
+    create_file_symlink(&downloads.path().join("secret"), &planted).unwrap();
+    let before = snapshot(&drive);
+    let add = async |take_over| {
+        library
+            .register_library_volume(&drive, None, take_over)
+            .await
+            .unwrap()
+    };
+    for (take_over, expected) in [
+        (false, VolumeRefusalCode::OwnerUnconfirmed),
+        (true, VolumeRefusalCode::RecordsUnreadable),
+    ] {
+        let outcome = add(take_over).await;
+        assert!(
+            matches!(&outcome, RegisterVolumeOutcome::Refused { code, .. } if *code == expected),
+            "{outcome:?}"
+        );
+    }
+    same(&before, &snapshot(&drive));
+    std::fs::remove_file(&planted).unwrap();
+    let outcome = add(true).await;
+    assert!(
+        matches!(outcome, RegisterVolumeOutcome::Registered { .. }),
+        "{outcome:?}"
+    );
+    library.read_volumes(true).unwrap();
+    assert_eq!(library.index().list_all().unwrap().len(), 2);
 }
 
 /// A download to the drive that is not finished stands in nobody's way, and

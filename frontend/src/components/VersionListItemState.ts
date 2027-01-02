@@ -29,7 +29,7 @@ function getRingPercent(progress: InstallationProgress | null, indeterminate: bo
   const downloadPercent = getDownloadPercent(progress);
   const stagePercent = progress ? progress.stage_progress : null;
 
-  if (progress && (progress.stage === 'download' || progress.stage === 'dependencies')) {
+  if (progress?.stage === 'download') {
     return downloadPercent ?? stagePercent ?? overallPercent;
   }
   return overallPercent ?? stagePercent;
@@ -49,8 +49,8 @@ function getPackageLabel(progress: InstallationProgress | null, activity: Instal
   if (progress.stage === 'dependencies' && progress.dependency_count !== null) {
     return `${progress.completed_dependencies}/${progress.dependency_count}`;
   }
-  if (progress.stage === 'dependencies') {
-    return 'Installing...';
+  if (progress.stage === 'dependencies' && progress.overall_progress > 0) {
+    return `${Math.floor(progress.overall_progress)}% · ${activity.phase}`;
   }
   return activity.phase;
 }
@@ -107,7 +107,6 @@ function getDisplayTag(release: VersionRelease): string {
 }
 
 export function getVersionInstallDisplayState({
-  appId,
   installNetworkStatus,
   isHovered,
   isInstalled,
@@ -115,7 +114,6 @@ export function getVersionInstallDisplayState({
   progress,
   release,
 }: {
-  appId?: string;
   installNetworkStatus: InstallNetworkStatus;
   isHovered: boolean;
   isInstalled: boolean;
@@ -125,7 +123,6 @@ export function getVersionInstallDisplayState({
 }): VersionInstallDisplayState {
   const isInstallFailed = installNetworkStatus === 'failed' || Boolean(progress?.error);
   const activity = getInstallActivityPresentation({
-    appId,
     installingTag: isInstalling ? release.tagName : null,
     progress,
   });

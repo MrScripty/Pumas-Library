@@ -37,20 +37,20 @@
     "package:mac": "cd ../frontend && npm run build && cd ../electron && npm run build && electron-builder --mac"
   },
   "dependencies": {
-    "electron-log": "^5.4.4"
+    "electron-log": "^5.5.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@pumas/desktop-contract": "workspace:*",
     "@types/node": "^24.19.5",
-    "ajv": "8.20.0",
-    "electron": "45.8.2",
+    "ajv": "8.21.0",
+    "electron": "45.8.3",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
     "eslint": "^10.17.0",
     "playwright-core": "1.66.1",
     "typescript": "~6.0.3",
-    "typescript-eslint": "8.77.0"
+    "typescript-eslint": "8.79.0"
   },
   "build": {
     "appId": "com.pumas.library",

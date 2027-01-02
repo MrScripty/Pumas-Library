@@ -36,6 +36,8 @@ struct PipOutput<R> {
     reader: BufReader<R>,
     line: Vec<u8>,
     tail: Vec<u8>,
+    /// Whether `tail` starts inside a line, so that its first line is cut.
+    tail_is_cut: bool,
 }
 
 impl<R: AsyncRead + Unpin> PipOutput<R> {
@@ -44,6 +46,7 @@ impl<R: AsyncRead + Unpin> PipOutput<R> {
             reader: BufReader::new(output),
             line: Vec::new(),
             tail: Vec::new(),
+            tail_is_cut: false,
         }
     }
 
@@ -62,7 +65,8 @@ impl<R: AsyncRead + Unpin> PipOutput<R> {
             }
         }
         self.tail.extend_from_slice(&self.line);
-        if let Some(excess) = self.tail.len().checked_sub(PIP_OUTPUT_TAIL_BYTES) {
+        if let Some(excess @ 1..) = self.tail.len().checked_sub(PIP_OUTPUT_TAIL_BYTES) {
+            self.tail_is_cut = self.tail[excess - 1] != b'\n';
             self.tail.drain(..excess);
         }
         Some(String::from_utf8_lossy(&self.line).trim_end().to_string())
@@ -74,7 +78,7 @@ impl<R: AsyncRead + Unpin> PipOutput<R> {
     fn into_tail(self) -> String {
         let text = String::from_utf8_lossy(&self.tail);
         let text = text.trim();
-        if self.tail.len() < PIP_OUTPUT_TAIL_BYTES {
+        if !self.tail_is_cut {
             return text.to_string();
         }
         text.split_once('\n')
@@ -686,6 +690,13 @@ optional-package
             tail.starts_with("a line\r\n") && tail.ends_with("the end"),
             "{tail}"
         );
+
+        // A first line that is there in full stays.
+        for first in ["", "gone\n"] {
+            let kept = format!("{}\nlast", "k".repeat(PIP_OUTPUT_TAIL_BYTES - 5));
+            let (_, tail) = tail_of(format!("{first}{kept}").as_bytes()).await;
+            assert_eq!(tail, kept);
+        }
 
         // One endless line comes in pieces.
         let long = "x".repeat(3 * PIP_LINE_BYTES as usize) + "!";

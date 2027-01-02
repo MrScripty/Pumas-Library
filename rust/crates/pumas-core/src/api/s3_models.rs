@@ -4,6 +4,7 @@
     clippy::result_large_err,
     reason = "`S3ModelImportError` is public: boxing `Drain::published_result` would break callers, and each import returns it at most once"
 )]
+use super::s3_leftovers::{S3OperationGuard, S3OperationUse};
 use crate::{
     acquisition::{
         AcquisitionDemand, AcquisitionHost, AcquisitionRetryPolicy, AcquisitionS3ManifestRequest,
@@ -31,7 +32,7 @@ const ACTIVE: u8 = 1;
 const CANCELLED: u8 = 2;
 const FINALIZING: u8 = 3;
 const FINISHED: u8 = 4;
-const CONSUMER: &str = "model.s3.workflow";
+pub(super) const CONSUMER: &str = "model.s3.workflow";
 
 /// Explicit native request with no Debug or serialization implementation.
 /// Caller-owned workspace authority is required.
@@ -206,6 +207,10 @@ impl S3ModelImportControl {
             }
         }
     }
+    /// Cancellation is closed and the files are being added to the library.
+    pub(super) fn is_finalizing(&self) -> bool {
+        self.0.gate.load(Ordering::SeqCst) == FINALIZING
+    }
     fn is_cancelled(&self) -> bool {
         self.0.gate.load(Ordering::SeqCst) == CANCELLED
     }
@@ -348,6 +353,25 @@ impl AcquisitionHost for Host {
 }
 
 impl PumasApi {
+    /// Hold the operation for as long as its import runs, so nothing discards
+    /// its files meanwhile.
+    fn enter_s3_import(
+        &self,
+        operation: uuid::Uuid,
+        control: &S3ModelImportControl,
+    ) -> crate::Result<S3OperationGuard> {
+        self.acquisition()
+            .s3_operations()
+            .enter(operation, S3OperationUse::Import(control.clone()))
+            .map_err(|current| PumasError::Validation {
+                field: "s3.operation_id".into(),
+                message: match current {
+                    S3OperationUse::Import(_) => "This S3 import is already running".into(),
+                    S3OperationUse::Discard => "This S3 import is being discarded".into(),
+                },
+            })
+    }
+
     /// Resolve explicit immutable S3 pins, acquire/verify the complete set, and
     /// publish a package qualified by the shared model importer. No prefix
     /// discovery, account setup, credential storage, implicit workspace or RPC is
@@ -444,6 +468,14 @@ impl PumasApi {
         let mut progress = ProgressGuard {
             control: control.clone(),
             complete: false,
+        };
+        let _running = match self.enter_s3_import(request.operation_id, &control) {
+            Ok(running) => running,
+            Err(error) => {
+                let result = Err(error.into());
+                progress.finish(&result);
+                return result;
+            }
         };
         let result = self.import_s3_model_owned(request, mode, control).await;
         progress.finish(&result);
@@ -695,6 +727,14 @@ impl PumasApi {
             control: control.clone(),
             complete: false,
         };
+        let _running = match self.enter_s3_import(request.operation_id, &control) {
+            Ok(running) => running,
+            Err(error) => {
+                let result = Err(error.into());
+                progress.finish(&result);
+                return result;
+            }
+        };
         let consumer = match self.acquisition().open_consumer(CONSUMER) {
             Ok(consumer) => consumer,
             Err(error) => {
@@ -930,7 +970,7 @@ impl PumasApi {
 }
 
 /// Library stage for one prefix-import operation; stable across retries.
-fn prefix_stage_name(operation: &str) -> String {
+pub(super) fn prefix_stage_name(operation: &str) -> String {
     use sha2::Digest;
     format!(
         "s3-{}",
@@ -995,6 +1035,37 @@ mod tests {
         assert_eq!(bundle.borrow().phase, S3ModelImportPhase::Cancelling);
         control.phase(S3ModelImportPhase::Acquiring);
         assert_eq!(bundle.borrow().phase, S3ModelImportPhase::Cancelling);
+    }
+    #[test]
+    fn an_operation_has_one_use_and_a_discard_says_what_holds_it() {
+        let operations = super::super::s3_leftovers::S3Operations::default();
+        let operation = uuid::Uuid::new_v4();
+        let control = S3ModelImportControl::new();
+        let refused = || {
+            let Err(usage) = operations.enter(operation, S3OperationUse::Discard) else {
+                panic!("the operation is in use");
+            };
+            super::super::s3_leftovers::refusal_while_in_use(&usage).reason
+        };
+        control.0.gate.store(ACTIVE, Ordering::SeqCst);
+        let import = operations
+            .enter(operation, S3OperationUse::Import(control.clone()))
+            .ok()
+            .unwrap();
+        assert_eq!(refused(), crate::S3DiscardRefusalReason::Running);
+        control.begin_finalization().unwrap();
+        assert_eq!(refused(), crate::S3DiscardRefusalReason::Publishing);
+        drop(import);
+        let discard = operations
+            .enter(operation, S3OperationUse::Discard)
+            .ok()
+            .unwrap();
+        assert_eq!(refused(), crate::S3DiscardRefusalReason::Discarding);
+        assert!(operations
+            .enter(operation, S3OperationUse::Import(control))
+            .is_err());
+        drop(discard);
+        assert!(operations.enter(operation, S3OperationUse::Discard).is_ok());
     }
     #[test]
     fn cancellation_and_finalization_have_one_winner_and_stale_progress_is_ignored() {

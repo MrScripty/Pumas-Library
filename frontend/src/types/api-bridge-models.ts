@@ -2,7 +2,7 @@ import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/d
 import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
 import type { CardMediaSettingsOutcome, HfCacheSettingsOutcome } from '@pumas/desktop-contract';
 import type { CheckLibraryVolumeOutcome, ChooseLibraryVolumeRecordsOutcome, DismissFoundLibraryVolumeOutcome, ForgetLibraryVolumeOutcome, LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
-import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
+import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3LeftoversOutcome, S3DiscardOutcomeWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 import type { S3SourceConfig, S3SourceImportParams, S3SourceSecret, S3SourcesOutcome } from './api-s3-sources';
@@ -55,6 +55,8 @@ export interface DesktopBridgeModelAPI {
   get_s3_transfer_retry(operationId?: string): Promise<S3TransferRetryState>;
   retry_s3_model_transfer(request: S3TransferRetryParams): Promise<S3ImportOutcome>;
   inspect_persisted_s3_imports(): Promise<S3PersistedImportsWire>;
+  list_s3_import_leftovers(): Promise<S3LeftoversOutcome>;
+  discard_s3_import(operationId: string): Promise<S3DiscardOutcomeWire>;
   start_s3_prefix_discovery(request: S3DiscoveryParams): Promise<S3DiscoveryOutcome>;
   start_authenticated_s3_prefix_discovery(request: S3AuthenticatedDiscoveryParams): Promise<S3DiscoveryOutcome>;
   get_s3_prefix_discovery(operationId?: string): Promise<S3DiscoveryOutcome>;

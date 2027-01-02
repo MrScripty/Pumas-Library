@@ -731,6 +731,9 @@ pub struct AcquisitionService {
     store: Arc<AcquisitionStore>,
     supervisor: Arc<TaskCustodyOwner>,
     checkpoints: Arc<Mutex<BTreeMap<(Uuid, usize), WarmCheckpoint>>>,
+    /// The S3 operations in use now, so a discard never runs beside an import.
+    #[cfg(feature = "s3")]
+    s3_operations: crate::api::S3Operations,
 }
 
 /// Runtime evidence only: never decoded from persisted progress or filenames.
@@ -793,6 +796,8 @@ impl AcquisitionService {
             store,
             supervisor: Arc::new(TaskCustodyOwner::new().with_store_lifetime(lifetime)),
             checkpoints: Arc::new(Mutex::new(BTreeMap::new())),
+            #[cfg(feature = "s3")]
+            s3_operations: Default::default(),
         }
     }
 
@@ -810,6 +815,8 @@ impl AcquisitionService {
                 TaskCustodyOwner::with_capacity(capacity)?.with_store_lifetime(lifetime),
             ),
             checkpoints: Arc::new(Mutex::new(BTreeMap::new())),
+            #[cfg(feature = "s3")]
+            s3_operations: Default::default(),
         })
     }
 
@@ -818,6 +825,8 @@ impl AcquisitionService {
             store,
             supervisor: self.supervisor.clone(),
             checkpoints: self.checkpoints.clone(),
+            #[cfg(feature = "s3")]
+            s3_operations: self.s3_operations.clone(),
         }
     }
 
@@ -872,6 +881,11 @@ impl AcquisitionService {
 
     pub fn store(&self) -> &Arc<AcquisitionStore> {
         &self.store
+    }
+
+    #[cfg(feature = "s3")]
+    pub(crate) fn s3_operations(&self) -> &crate::api::S3Operations {
+        &self.s3_operations
     }
 
     /// Open a narrow consumer scope on this service's one existing supervisor.
@@ -2435,6 +2449,64 @@ impl AcquisitionConsumer {
                     .cleanup_cancelled_transfer(&context, operation, Box::new(cleanup))
                     .await?;
                 Ok(true)
+            })
+            .await
+    }
+
+    /// Discard what this consumer's acquisition left behind, in any phase.
+    ///
+    /// The caller must have excluded every effect of the operation, and
+    /// `cleanup` must reclaim only the workspace that `record` names. The exact
+    /// record is rechecked first, and a live warm checkpoint is refused as
+    /// evidence of a running transfer. An acquisition that no consumer adopted
+    /// is withdrawn after the cleanup, so a failed cleanup keeps its record.
+    /// `published` is the issued receipt of an output the caller has proven to
+    /// be published: that use is settled instead, because its output stands. A
+    /// terminal record is left as it is.
+    #[cfg(feature = "s3")]
+    pub(crate) async fn discard(
+        &self,
+        record: AcquisitionRecord,
+        published: Option<AcquisitionConsumerReceipt>,
+        cleanup: impl FnOnce() -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        if record.demand.consumer != self.owner {
+            return Err(invalid("Consumer demand identity does not match its scope"));
+        }
+        let service = self.service.clone();
+        self.scope
+            .run_worker_invocation(move |context| async move {
+                service.require_schema(&context).await?;
+                {
+                    let mut checkpoints = service
+                        .checkpoints
+                        .lock()
+                        .map_err(|_| invalid("Checkpoint owner poisoned"))?;
+                    checkpoints.retain(|_, checkpoint| checkpoint.owner.is_live());
+                    if checkpoints.keys().any(|(id, _)| *id == record.id) {
+                        return Err(invalid(
+                            "A live transfer still holds this acquisition's continuation",
+                        ));
+                    }
+                }
+                let store = service.store.clone();
+                owned(&context, "discard acquisition", move || {
+                    match (&record.phase, published) {
+                        (AcquisitionPhase::Adopted { .. } | AcquisitionPhase::Withdrawn, _) => {
+                            cleanup()
+                        }
+                        (AcquisitionPhase::Using { lease }, Some(receipt)) => {
+                            store.settle_consumer_receipt(&record, *lease, &receipt)?;
+                            cleanup()
+                        }
+                        _ => {
+                            store.require_discardable(&record)?;
+                            cleanup()?;
+                            store.withdraw_discarded(&record)
+                        }
+                    }
+                })
+                .await
             })
             .await
     }

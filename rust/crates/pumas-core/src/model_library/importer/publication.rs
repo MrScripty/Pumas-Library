@@ -214,6 +214,41 @@ pub(in crate::model_library) fn inspect_acquired_bindings(
     Ok(bindings)
 }
 
+/// The library model that an issued acquisition receipt was published as, when
+/// its confirmed output proves it. `None` when no model proves that; a pending,
+/// changed or missing output is none.
+#[cfg(feature = "s3")]
+pub(in crate::model_library) fn confirmed_acquired_model(
+    library: &ModelLibrary,
+    acquisition_id: uuid::Uuid,
+    acquisition: &crate::acquisition::AcquisitionConsumerReceipt,
+) -> Result<Option<String>> {
+    let bindings = inspect_acquired_bindings(
+        library,
+        &BTreeMap::from([(acquisition_id, acquisition.clone())]),
+    )?;
+    let Some(binding) = bindings.into_values().next().filter(|binding| {
+        matches!(
+            binding.publication_state,
+            crate::S3RecordedPublicationState::Confirmed
+        )
+    }) else {
+        return Ok(None);
+    };
+    let Ok(spec) = serde_json::from_value::<ModelImportSpec>(acquisition.payload.clone()) else {
+        return Ok(None);
+    };
+    Ok(reconcile_acquired_output(
+        library,
+        &library.mutation_authority()?,
+        acquisition,
+        &spec,
+        &binding.model_id,
+    )
+    .ok()
+    .map(|_| binding.model_id))
+}
+
 /// Public indexed/cache consumers share this bounded observation. The SQLite
 /// snapshot is necessary but cannot replace a missing canonical primary record.
 /// It deliberately does not traverse payloads or hash model files per query.

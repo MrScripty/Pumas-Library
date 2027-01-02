@@ -140,10 +140,12 @@ pub use api::{
 };
 #[cfg(feature = "s3")]
 pub use api::{
-    S3ConditionalBundleModelImportRequest, S3ConditionalModelImportRequest, S3ModelBundleProgress,
-    S3ModelImportControl, S3ModelImportError, S3ModelImportPhase, S3ModelImportProgress,
-    S3ModelImportRequest, S3PersistedImport, S3PersistedImports, S3PersistedPhase,
-    S3PrefixModelImportRequest, S3RecordedModelBinding, S3RecordedPublicationState,
+    S3ConditionalBundleModelImportRequest, S3ConditionalModelImportRequest, S3DiscardOutcome,
+    S3DiscardRefusal, S3DiscardRefusalReason, S3ImportLeftover, S3LeftoverState,
+    S3ModelBundleProgress, S3ModelImportControl, S3ModelImportError, S3ModelImportPhase,
+    S3ModelImportProgress, S3ModelImportRequest, S3PersistedImport, S3PersistedImports,
+    S3PersistedPhase, S3PrefixModelImportRequest, S3RecordedModelBinding,
+    S3RecordedPublicationState,
 };
 #[cfg(feature = "s3")]
 pub use api::{

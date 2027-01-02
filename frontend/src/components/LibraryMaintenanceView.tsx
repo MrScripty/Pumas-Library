@@ -63,7 +63,7 @@ export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImporte
           <MigrationReportsPanel />
           <LibraryCompanionBackfillPanel />
           <SourceLookupPanel onChanged={onModelsImported} />
-          <S3SavedSourcesPanel onImported={onModelsImported} />
+          <S3SavedSourcesPanel onImported={onModelsImported} isShown={isShown} />
           <GeneratedArtifactsPanel />
           <HfCacheSizePanel />
           {runsModels && <LocalOllamaPanel isShown={isShown} onOpenRuntimeInstall={onOpenRuntimeInstall} />}

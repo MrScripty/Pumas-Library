@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The files of a failed, cancelled or interrupted S3 import can be discarded. They
+  stayed on the disk, unmentioned after a restart, and could keep every other S3
+  import from starting. The S3 import dialog, the saved S3 sources and a notice in
+  the library now show them with their size, and discarding one says how much space
+  it frees and asks once. Only the import's own working folder is removed, never a
+  running import's and never a model in the library. New RPC methods
+  `list_s3_import_leftovers` and `discard_s3_import`.
+  ([#553](https://github.com/MrScripty/Pumas-Library/issues/553))
+
 ## [0.10.0] - 2027-01-02
 
 ### Added

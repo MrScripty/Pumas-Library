@@ -1045,6 +1045,35 @@ async fn dispatch_admitted_command(
                 ))
             }
         }
+        RpcCommand::ListS3ImportLeftovers => {
+            #[cfg(feature = "s3")]
+            {
+                boxed(|| state.s3_imports.leftovers(&state.api))
+                    .await
+                    .map(RpcOutcome::S3Leftovers)
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                Ok(RpcOutcome::S3Leftovers(
+                    crate::contract::S3LeftoversOutcome::Unavailable,
+                ))
+            }
+        }
+        RpcCommand::DiscardS3Import { request } => {
+            #[cfg(feature = "s3")]
+            {
+                boxed(|| state.s3_imports.discard(&state.api, request))
+                    .await
+                    .map(RpcOutcome::S3Discard)
+            }
+            #[cfg(not(feature = "s3"))]
+            {
+                let _ = request;
+                Ok(RpcOutcome::S3Discard(
+                    crate::contract::S3DiscardOutcomeWire::Unavailable,
+                ))
+            }
+        }
         RpcCommand::InspectPersistedS3Imports => {
             #[cfg(feature = "s3")]
             {

@@ -11,6 +11,7 @@ import type { S3ImportOutcome } from '@pumas/desktop-contract';
 import { api, isAPIAvailable } from '../api/adapter';
 import type { S3KeychainStatus, S3SavedSource, S3SourcesOutcome } from '../types/api-s3-sources';
 import { formatBytes } from '../utils/formatters';
+import { S3LeftoverFilesPanel } from './S3LeftoverFilesPanel';
 import {
   EMPTY_IMPORT,
   EMPTY_SECRET,
@@ -318,7 +319,13 @@ function ImportStatus({ run, onCancel }: { run: ImportRun; onCancel: () => void 
 
 type Editor = { kind: 'create' } | { kind: 'edit'; source: S3SavedSource } | null;
 
-export function S3SavedSourcesPanel({ onImported }: { onImported?: () => Promise<void> | void }) {
+interface S3SavedSourcesPanelProps {
+  onImported?: () => Promise<void> | void;
+  /** The page is on screen; leftover files are listed again each time it is opened. */
+  isShown?: boolean;
+}
+
+export function S3SavedSourcesPanel({ onImported, isShown = true }: S3SavedSourcesPanelProps) {
   const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [sources, setSources] = useState<S3SavedSource[] | null>(null);
@@ -652,6 +659,10 @@ export function S3SavedSourcesPanel({ onImported }: { onImported?: () => Promise
           )}
         </div>
       )}
+      {/* Outside the collapsible part: these files take up space whether or not a source is looked at. */}
+      <div className="px-4">
+        <S3LeftoverFilesPanel refreshKey={`${String(isShown)} ${run?.operationId ?? ''} ${run?.outcome?.status ?? ''}`} />
+      </div>
     </div>
   );
 }

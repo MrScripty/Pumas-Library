@@ -32,6 +32,7 @@ mod runtime_profile_contract_fixtures;
 mod s3_acquisition;
 mod s3_conditional_bundle_workflow;
 mod s3_conditional_model_workflow;
+mod s3_leftovers;
 mod s3_model_bridge;
 mod s3_model_workflow;
 mod s3_reader;

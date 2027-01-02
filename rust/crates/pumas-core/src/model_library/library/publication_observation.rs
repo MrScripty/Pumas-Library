@@ -73,6 +73,15 @@ impl ModelLibrary {
         super::super::importer::publication::inspect_acquired_bindings(self, receipts)
     }
 
+    #[cfg(feature = "s3")]
+    pub(crate) fn confirmed_acquired_model(
+        &self,
+        acquisition_id: uuid::Uuid,
+        receipt: &crate::acquisition::AcquisitionConsumerReceipt,
+    ) -> Result<Option<String>> {
+        super::super::importer::publication::confirmed_acquired_model(self, acquisition_id, receipt)
+    }
+
     pub(super) fn observe_publication_records(&self, records: &mut [ModelRecord]) -> Result<()> {
         for record in records {
             if super::super::importer::publication::indexed_publication_ready(

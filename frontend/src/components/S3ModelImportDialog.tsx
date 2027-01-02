@@ -1,6 +1,7 @@
 import { S3TransferRetryPanel } from './S3TransferRetryPanel';
 import { useEffect, useRef, useState } from 'react';
 import { ModalDialog } from './ui/ModalDialog';
+import { S3LeftoverFilesPanel } from './S3LeftoverFilesPanel';
 import { S3PersistedImportsPanel } from './S3PersistedImportsPanel';
 import { useS3PrefixDiscovery } from '../hooks/useS3PrefixDiscovery';
 import { useS3ModelImport, type S3ImportDraft } from '../hooks/useS3ModelImport';
@@ -33,7 +34,8 @@ const phaseLabels = {
   interrupted: 'Operation interrupted; retained work may require reconciliation',
 };
 export function S3ModelImportDialog({ onClose, onImported }: { onClose: () => void; onImported?: () => void }) {
-  const closeButton = useRef<HTMLButtonElement>(null);
+  // The dialog is long: focus at its end would scroll its first parts away.
+  const heading = useRef<HTMLHeadingElement>(null);
   const accessKey = useRef<HTMLInputElement>(null);
   const secretKey = useRef<HTMLInputElement>(null);
   const sessionToken = useRef<HTMLInputElement>(null);
@@ -71,9 +73,10 @@ export function S3ModelImportDialog({ onClose, onImported }: { onClose: () => vo
   const cancellable = active && ['pending', 'selecting', 'acquiring'].includes(snapshot.progress.phase);
   return (
     <ModalDialog isOpen ariaLabelledBy="s3-import-title" ariaDescribedBy="s3-import-description" onClose={close}
-      initialFocusRef={closeButton} contentClassName="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[hsl(var(--launcher-border))] bg-[hsl(var(--launcher-bg-secondary))] p-6 text-[hsl(var(--launcher-text-primary))]">
-      <h2 id="s3-import-title" className="text-lg font-semibold">Import from S3</h2>
+      initialFocusRef={heading} contentClassName="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border border-[hsl(var(--launcher-border))] bg-[hsl(var(--launcher-bg-secondary))] p-6 text-[hsl(var(--launcher-text-primary))]">
+      <h2 ref={heading} tabIndex={-1} id="s3-import-title" className="text-lg font-semibold outline-none">Import from S3</h2>
       <p id="s3-import-description" className="my-3 text-sm">Import a pinned model file or complete model package over HTTPS. The library classifies the package from its files, as it does a Hugging Face download. Anonymous access is the default. Supply every exact VersionId and expected SHA-256; a key alone is insufficient.</p>
+      <S3LeftoverFilesPanel refreshKey={snapshot?.status === 'finished' ? `finished ${snapshot.operation_id}` : snapshot?.status} onDiscarded={observeAgain} />
       <S3PersistedImportsPanel />
       <S3TransferRetryPanel outcome={snapshot} busy={commandBusy} onRetry={retry} clearEpoch={retryCredentialEpoch} />
       <form autoComplete="off" onSubmit={event => {
@@ -175,7 +178,7 @@ export function S3ModelImportDialog({ onClose, onImported }: { onClose: () => vo
           {snapshot.result.status === 'completed' ? <><p>Model registered: {snapshot.result.model_id}</p><p>Registration does not establish backend compatibility or inference readiness.</p></>
             : snapshot.result.status === 'cancelled' ? <p>Import cancelled.</p>
               : <><p>{snapshot.result.error.message}</p>{snapshot.result.published_model_id && <p>Publication may exist for {snapshot.result.published_model_id}; verify the library before retrying.</p>}</>}
-          {snapshot.result.status !== 'completed' && snapshot.result.retained_work && <p>Input or publication custody may remain. Only an eligible transfer held by this process can be retried explicitly; other retained work requires reconciliation.</p>}
+          {snapshot.result.status !== 'completed' && snapshot.result.retained_work && <p>The downloaded files are kept, and no other import can start until you retry this one or discard its files.</p>}
         </div>}
         {error && <p role="alert" className="mt-4">{error}</p>}
         <p className="my-3 text-sm">Verified files are classified and recorded like a Hugging Face download of the same files. Package code is recorded, never run.</p>
@@ -184,7 +187,7 @@ export function S3ModelImportDialog({ onClose, onImported }: { onClose: () => vo
           <button className={buttonClass} type="submit" disabled={!editable}>Import pinned object</button>
           <button className={buttonClass} type="button" disabled={!cancellable || commandBusy} onClick={() => { void cancel(); }}>Cancel import</button>
           <button className={buttonClass} type="button" disabled={commandBusy} onClick={observeAgain}>Observe again</button>
-          <button ref={closeButton} className={buttonClass} type="button" onClick={close}>Close</button>
+          <button className={buttonClass} type="button" onClick={close}>Close</button>
         </div>
       </form>
     </ModalDialog>

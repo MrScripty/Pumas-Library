@@ -444,7 +444,7 @@ async fn workspace_effect_error_cannot_impersonate_no_effect_capacity_refusal() 
     let observed = entered.clone();
     let refused = prepare_workspace(&acquisition, Some(held), move || {
         observed.store(true, Ordering::SeqCst);
-        Err(PumasError::AcquisitionCapacityExhausted {
+        Err::<ReservedDirectory, _>(PumasError::AcquisitionCapacityExhausted {
             resource: "blocking",
         })
     })
@@ -912,6 +912,167 @@ async fn explicit_retry_https_fail_cancel_reuse_and_exact_refusals() {
         assert_eq!(inventory(root.path()), before, "{fault}");
         server.shutdown().await.unwrap();
     }
+}
+
+/// The worker holds a failed import's folder for a retry. Discarding gives that
+/// up, frees the space and lets another import start, without a restart.
+#[tokio::test]
+async fn discarding_a_failed_import_frees_its_files_and_the_import_slot() {
+    const MARKER: &str = "PUMAS_S3_DISCARD_FIXTURE_CHILD";
+    if std::env::var_os(MARKER).is_none() {
+        let config = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "s3_imports::retry_tests::discarding_a_failed_import_frees_its_files_and_the_import_slot",
+                "--nocapture",
+            ])
+            .env(MARKER, "1")
+            .env("XDG_CONFIG_HOME", config.path())
+            .env(
+                "SSL_CERT_FILE",
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../pumas-core/tests/fixtures/http-tls/localhost.pem"),
+            )
+            .status()
+            .unwrap();
+        assert!(result.success());
+        return;
+    }
+    const REFUSED: &str = "c3f7d104-1234-4321-abcd-cccccccccccc";
+    const BLOCKED: &str = "c3f7d104-1234-4321-abcd-dddddddddddd";
+    const ALLOWED: &str = "c3f7d104-1234-4321-abcd-eeeeeeeeeeee";
+    async fn finished(server: &crate::server::ServerHandle, id: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let observed = rpc(server, "get_s3_model_import", json!({"operation_id":id})).await;
+                if observed["result"]["status"] == "finished" {
+                    return observed["result"]["result"].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+    const NEXT: &str = "c3f7d104-1234-4321-abcd-bbbbbbbbbbbb";
+    let id = json!({"operation_id":ID});
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join(format!("launcher-data/.s3-import-{ID}"));
+    // Stops after the first byte of the file.
+    let source = RetrySource::start(2);
+    let server = open_server(root.path()).await;
+    rpc(&server, "start_s3_model_import", params(&source.endpoint)).await;
+    source.stalled(1).await;
+    let refused = rpc(&server, "discard_s3_import", id.clone()).await;
+    assert_eq!(refused["result"]["status"], "refused", "{refused}");
+    assert_eq!(refused["result"]["refusal"]["reason"], "running");
+    assert!(folder.exists());
+    let listed = rpc(&server, "list_s3_import_leftovers", json!({})).await;
+    assert_eq!(
+        listed["result"],
+        json!({"status":"listed","leftovers":[],"omitted":0})
+    );
+    rpc(&server, "cancel_s3_model_import", id.clone()).await;
+    assert_eq!(terminal(&server).await["result"]["retained_work"], true);
+    ready(&server).await;
+
+    let mut next = params(&source.endpoint);
+    next["operation_id"] = json!(NEXT);
+    assert_eq!(
+        rpc(&server, "start_s3_model_import", next.clone()).await["result"]["status"],
+        "rejected"
+    );
+    let listed = rpc(&server, "list_s3_import_leftovers", json!({})).await;
+    let leftover = &listed["result"]["leftovers"][0];
+    assert_eq!(leftover["operation_id"], ID, "{listed}");
+    assert_eq!(leftover["state"], "incomplete");
+    assert_eq!(leftover["bytes"], "1");
+    assert_eq!(leftover["path"], folder.to_str().unwrap());
+    assert_eq!(leftover["refusal"], Value::Null);
+
+    // Two requests at once remove the files once.
+    let (one, two) = tokio::join!(
+        rpc(&server, "discard_s3_import", id.clone()),
+        rpc(&server, "discard_s3_import", id.clone())
+    );
+    let outcomes = [&one["result"], &two["result"]];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| outcome["status"] == "discarded")
+            .count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert!(outcomes.iter().any(|outcome| outcome["freed_bytes"] == "1"));
+    assert!(!folder.exists());
+    assert_eq!(
+        rpc(&server, "get_s3_transfer_retry", id.clone()).await["result"]["reason"],
+        "not_retryable"
+    );
+    assert_eq!(terminal(&server).await["result"]["retained_work"], false);
+    assert_eq!(
+        rpc(&server, "discard_s3_import", id.clone()).await["result"]["status"],
+        "not_found"
+    );
+
+    source.mode.store(0, Ordering::SeqCst);
+    assert_eq!(
+        rpc(&server, "start_s3_model_import", next).await["result"]["status"],
+        "running"
+    );
+    assert_eq!(finished(&server, NEXT).await["status"], "completed");
+
+    // The library refuses a second model of this name, and the files of that
+    // import then keep every other one from starting, also after a restart.
+    let import = |id: &str, name: &str| {
+        let mut import = params(&source.endpoint);
+        import["operation_id"] = json!(id);
+        import["official_name"] = json!(name);
+        import
+    };
+    rpc(
+        &server,
+        "start_s3_model_import",
+        import(REFUSED, "Desktop GGUF"),
+    )
+    .await;
+    assert_eq!(finished(&server, REFUSED).await["retained_work"], true);
+    server.shutdown().await.unwrap();
+    let server = open_server(root.path()).await;
+    rpc(
+        &server,
+        "start_s3_model_import",
+        import(BLOCKED, "Other GGUF"),
+    )
+    .await;
+    let blocked = finished(&server, BLOCKED).await;
+    assert_eq!(blocked["status"], "failed");
+    assert!(blocked["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Discard its files"));
+    // It kept nothing, so it does not keep the next import from starting.
+    assert_eq!(blocked["retained_work"], false);
+    let listed = rpc(&server, "list_s3_import_leftovers", json!({})).await;
+    assert_eq!(listed["result"]["leftovers"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["result"]["leftovers"][0]["state"], "not_published");
+    let discarded = rpc(
+        &server,
+        "discard_s3_import",
+        json!({"operation_id":REFUSED}),
+    )
+    .await;
+    assert_eq!(discarded["result"]["status"], "discarded", "{discarded}");
+    rpc(
+        &server,
+        "start_s3_model_import",
+        import(ALLOWED, "Other GGUF"),
+    )
+    .await;
+    assert_eq!(finished(&server, ALLOWED).await["status"], "completed");
+    server.shutdown().await.unwrap();
 }
 
 /// Explicit browser coordinator only; never runs in ordinary aggregates.

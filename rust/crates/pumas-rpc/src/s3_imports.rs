@@ -79,6 +79,8 @@ pub(crate) enum Job {
 }
 #[path = "s3_imports/discovery.rs"]
 mod discovery;
+#[path = "s3_imports/leftovers.rs"]
+mod leftovers;
 struct Current {
     id: String,
     control: S3ModelImportControl,
@@ -697,12 +699,12 @@ fn failure(
         published_model_id,
     }
 }
-async fn prepare_workspace(
+async fn prepare_workspace<T: Send + 'static>(
     acquisition: &Arc<AcquisitionService>,
     retry: Option<RetainedTransfer>,
-    prepare: impl FnOnce() -> Result<ReservedDirectory> + Send + 'static,
+    prepare: impl FnOnce() -> Result<T> + Send + 'static,
 ) -> std::result::Result<
-    (AcquisitionConsumer, ReservedDirectory),
+    (AcquisitionConsumer, T),
     Box<(S3ImportResultWire, Option<RetainedTransfer>)>,
 > {
     let consumer = match acquisition.open_consumer("rpc.s3.workspace") {
@@ -813,22 +815,38 @@ async fn run(state: &AppState, job: ImportJob) -> (S3ImportResultWire, Option<Re
                         .into(),
                 });
             }
-            return Ok(reservation);
+            return Ok(Some(reservation));
         }
-        if records.values().any(|r| {
-            r.demand.consumer == "model.s3.workflow"
-                && (r.demand.operation == id || matches!(r.phase, AcquisitionPhase::Using { .. }))
-        }) {
+        let mut earlier = records
+            .values()
+            .filter(|r| r.demand.consumer == "model.s3.workflow");
+        if earlier.clone().any(|r| r.demand.operation == id) {
             return Err(PumasError::Validation {
                 field: "s3.retained_work".into(),
                 message: "Existing S3 demand requires its exact result or reconciliation".into(),
             });
         }
-        reserve(root, &id)
+        if earlier.any(|r| matches!(r.phase, AcquisitionPhase::Using { .. })) {
+            return Ok(None);
+        }
+        reserve(root, &id).map(Some)
     })
     .await;
     let (consumer, reservation) = match prepared {
-        Ok(value) => value,
+        Ok((consumer, Some(reservation))) => (consumer, reservation),
+        // Refused before anything was reserved, so this import kept nothing
+        // and can be started again once the earlier one is settled.
+        Ok((consumer, None)) => {
+            let error = if consumer.shutdown().await.is_ok() {
+                PublicError::from_pumas(&PumasError::Validation {
+                    field: "s3.retained_work".into(),
+                    message: "An earlier S3 import still holds files that were not added to the library. Discard its files, then import again.".into(),
+                })
+            } else {
+                PublicError::internal()
+            };
+            return (failure(error, false, None), None);
+        }
         Err(result) => return *result,
     };
     let mut drained_operation = false;

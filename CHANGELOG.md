@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Text answers from the Torch server report how many tokens the prompt and the
+  answer have, and `finish_reason` is `length` when the token limit cut the answer
+  off. Until now they always said 0 tokens and `stop`. Installed Torch runtimes get
+  this with the Pumas update, without a reinstall.
+  ([#552](https://github.com/MrScripty/Pumas-Library/issues/552))
+
 ### Security
 
 - The tools that build the installers use js-yaml 4.4.1, which fixes

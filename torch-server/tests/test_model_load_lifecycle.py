@@ -3,9 +3,12 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import threading
+import types
 import unittest
+from unittest.mock import patch
 
 from test_model_manager import _FakeDeviceManager, _FakeModel
+import model_manager
 from model_manager import LoadedModel, ModelManager, SlotState
 
 
@@ -170,6 +173,23 @@ class ModelLoadLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.manager.loaded_result.model)
         self.assertIsNone(self.manager.loaded_result.tokenizer)
         await self._assert_capacity_reusable(slot)
+
+    async def test_an_abandoned_load_gives_its_gpu_memory_back(self):
+        """No unload follows an abandoned load, so its cleanup empties the cache."""
+        cuda = types.SimpleNamespace(type="cuda")
+        with (
+            patch.object(self.manager.device_manager, "resolve_device", return_value=cuda),
+            patch.object(model_manager.torch.cuda, "empty_cache") as empty_cache,
+        ):
+            await self._start_load()
+            self.task.cancel()
+            await asyncio.wait_for(self.manager.cleanup_started.wait(), timeout=3)
+            empty_cache.assert_not_called()
+            self.manager.release_worker.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await asyncio.wait_for(self.task, timeout=3)
+            empty_cache.assert_called_once_with()
+        self.assertIsNone(self.manager.loaded_result.model)
 
     async def test_cancel_during_publication_retains_device_through_terminalization(self):
         """A completed model is disposed before ERROR, despite cancellation at the registry."""

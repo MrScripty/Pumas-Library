@@ -22,7 +22,7 @@ import time
 
 import psutil
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from audio_api import router as audio_router
@@ -117,7 +117,7 @@ def create_app(host: str = "127.0.0.1", port: int = 8400, max_models: int = 4) -
         logger.warning("Torch server LAN access enabled on %s:%s", host, port)
 
     if api_token:
-        install_token_auth(app, api_token)
+        app.add_middleware(TokenAuth, api_token=api_token)
 
     app.include_router(openai_router, prefix="/v1")
     app.include_router(control_router, prefix="/api")
@@ -138,31 +138,38 @@ def create_app(host: str = "127.0.0.1", port: int = 8400, max_models: int = 4) -
     return app
 
 
-def install_token_auth(app: FastAPI, api_token: str) -> None:
-    """Install a token-auth middleware for sidecar API routes."""
+class TokenAuth:
+    """Requires the launcher's token on every route but /health.
 
-    @app.middleware("http")
-    async def require_api_token(request, call_next):
+    Plain ASGI: behind Starlette's ``BaseHTTPMiddleware`` a route's
+    ``request.is_disconnected()`` is never true, and work goes on for a caller
+    that has left.
+    """
+
+    def __init__(self, app, api_token: str):
+        self.app = app
+        self.api_token = api_token
+
+    async def __call__(self, scope, receive, send) -> None:
         # The path the router matches.
-        if request.scope["path"] == "/health":
-            return await call_next(request)
-
-        provided_token = request.headers.get("x-pumas-torch-token")
-        if provided_token is None:
-            provided_token = extract_bearer_token(request.headers.get("authorization"))
-
-        if not token_matches(provided_token, api_token):
-            return JSONResponse(
-                status_code=401,
-                content={
-                    "detail": {
-                        "code": "unauthorized",
-                        "message": "Missing or invalid x-pumas-torch-token header",
-                    }
-                },
-            )
-
-        return await call_next(request)
+        if scope["type"] == "http" and scope["path"] != "/health":
+            headers = Request(scope).headers
+            provided_token = headers.get("x-pumas-torch-token")
+            if provided_token is None:
+                provided_token = extract_bearer_token(headers.get("authorization"))
+            if not token_matches(provided_token, self.api_token):
+                refusal = JSONResponse(
+                    status_code=401,
+                    content={
+                        "detail": {
+                            "code": "unauthorized",
+                            "message": "Missing or invalid x-pumas-torch-token header",
+                        }
+                    },
+                )
+                await refusal(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class ParentWatch:

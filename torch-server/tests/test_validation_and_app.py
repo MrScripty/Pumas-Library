@@ -64,14 +64,8 @@ def _install_optional_dependency_stubs() -> None:
 
                 return decorator
 
-            def middleware(self, middleware_type):
-                def decorator(func):
-                    self.middleware_handlers.append(
-                        types.SimpleNamespace(type=middleware_type, endpoint=func)
-                    )
-                    return func
-
-                return decorator
+            def add_middleware(self, middleware, **options):
+                self.middleware_handlers.append((middleware, options))
 
         class JSONResponse:
             def __init__(self, status_code, content):
@@ -248,9 +242,10 @@ class TorchValidationTests(unittest.TestCase):
 
         app = self.serve.create_app()
 
-        middleware_handlers = getattr(app, "middleware_handlers", [])
-        if middleware_handlers:
-            self.assertEqual(middleware_handlers[0].type, "http")
+        installed = getattr(app, "user_middleware", None) or app.middleware_handlers
+        self.assertEqual(
+            [middleware[0] for middleware in map(tuple, installed)], [self.serve.TokenAuth]
+        )
 
     def test_token_helpers_accept_header_and_bearer_tokens(self):
         validation = importlib.import_module("validation")

@@ -25,7 +25,12 @@ pub enum WaitingFor {
     /// Whether its model can be loaded gets no answer, as when a drive hangs.
     NoAnswer,
     /// Its cloud provider asked to be left alone for so long.
-    ProviderOpens { provider: String, left: Millis },
+    ProviderOpens {
+        provider: String,
+        /// With requests for this model only.
+        of_model: bool,
+        left: Millis,
+    },
     /// As many requests run at its cloud provider as the owner allows.
     ProviderLimit { provider: String, limit: usize },
     /// What is left of a budget is held by running requests.

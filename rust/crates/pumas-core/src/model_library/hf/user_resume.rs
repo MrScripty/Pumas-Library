@@ -8,6 +8,7 @@
 //! still held when the wait ends refuses, naming what held it.
 
 use super::lifecycle::TaskRole;
+use super::types::DownloadState;
 use super::{DownloadInvocationContext, HuggingFaceClient};
 use crate::model_library::library_activity::{
     describe_root_holder, user_action_waiting, ANOTHER_PROCESS,
@@ -28,6 +29,21 @@ pub(super) const USER_RESUME_ROOT_WAIT: Duration = Duration::from_secs(20);
 /// wakes the wait when it releases the root; a holder in another process
 /// sends no such signal.
 const ROOT_RECHECK: Duration = Duration::from_millis(250);
+
+/// Who has a download go on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResumedBy {
+    /// A person, who also decides about an earlier pause.
+    Person,
+    /// Pumas, for a download that stopped without a person's doing.
+    Itself,
+}
+
+impl ResumedBy {
+    pub(super) fn may_resume(self, state: &DownloadState) -> bool {
+        self == Self::Person || !state.pause_flag.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
 
 /// The outcome of protecting a user's resume.
 pub(super) enum ResumeProtection {

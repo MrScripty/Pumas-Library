@@ -130,11 +130,16 @@ async fn one_of_each(ledger: &UsageLedger) {
         }),
         ..RequestStart::new("connector", Principal::plugin("sharing").unwrap())
     };
-    let shared = ledger.begin(connector);
+    let shared = ledger.begin(connector.clone());
     shared.set_model(ModelRef::local("llm/acme/writer").unwrap(), "llama_cpp");
     shared.set_operation("chat");
     shared.report_usage(UsageUnit::InputTokens, 5.0);
     shared.finish(Outcome::Completed, None);
+    for asked_for in [AskedFor::Image, AskedFor::MoreThinking] {
+        let refused = ledger.begin(connector.clone());
+        refused.set_asked_for(asked_for);
+        refused.finish(Outcome::Refused, Some("field_not_allowed"));
+    }
 }
 
 /// Everything anyone can ask of the ledger, with or without apps and groups.
@@ -258,7 +263,7 @@ async fn old_records_become_daily_totals_and_every_answer_stays_the_same() {
     let all = ledger.budgets().await.unwrap()[1].spent.clone();
     assert!(spent.parse::<f64>().unwrap() < all.parse::<f64>().unwrap());
     let records = rows(directory.path());
-    assert_eq!(records, 33 * 41);
+    assert_eq!(records, 35 * 41);
 
     // Nothing is old yet.
     ledger.tidy_as_at(later(30)).await;
@@ -267,7 +272,7 @@ async fn old_records_become_daily_totals_and_every_answer_stays_the_same() {
     ledger.tidy_as_at(later(36)).await;
     let folded = rows(directory.path());
     // Five or six days, one of them in two parts.
-    assert!(folded <= 7 * 33, "{folded}");
+    assert!(folded <= 7 * 35, "{folded}");
     assert_eq!(answers(&ledger, true).await, before);
     // Also when no sum is remembered, and folding it all again changes nothing.
     drop(ledger);
@@ -322,7 +327,7 @@ async fn a_busy_day_is_folded_in_steps() {
     let before = answers(&ledger, true).await;
     ledger.tidy_as_at(later(36)).await;
     // Two days, or three where a clock changed.
-    assert!(rows(directory.path()) <= 3 * 33);
+    assert!(rows(directory.path()) <= 3 * 35);
     drop(ledger);
     let ledger = open(directory.path());
     assert_eq!(answers(&ledger, true).await, before);
@@ -611,7 +616,7 @@ async fn how_large_a_million_requests_are() {
     one_of_each(&ledger).await;
     ledger.flush().await;
     drop(ledger);
-    repeat(directory.path(), 1_000_000 / 33, 365);
+    repeat(directory.path(), 1_000_000 / 35, 365);
     let connection = file(directory.path());
     connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
@@ -649,7 +654,7 @@ async fn how_large_a_million_requests_are() {
     one_of_each(&ledger).await;
     ledger.flush().await;
     drop(ledger);
-    repeat(directory.path(), 100_000 / 33, 1);
+    repeat(directory.path(), 100_000 / 35, 1);
     let ledger = open(directory.path());
     let started = std::time::Instant::now();
     let step = ledger.tidy_as_at(later(36)).await;

@@ -75,9 +75,9 @@ none, not even to the owner. A caller that is not the owner also needs a
   are those of the provider's endpoints; it refuses what the model cannot do.
   Work that Pumas has no adapter for is `unsupported_adapter`.
 - In `/v1/models` a model whose provider has no accepted API key or asked to
-  wait, or that is retired, is in `unavailable` with the code
-  `missing_credential`, `rate_limited` or `retired`. Its capabilities are
-  unavailable for the same reason. A provider that asked to wait without
+  wait, for all its models or this one, or that is retired, is in
+  `unavailable` with the code `missing_credential`, `rate_limited` or
+  `retired`. Its capabilities are unavailable for the same reason. A provider that asked to wait without
   saying how long does not count: the next request can find out.
 - Reasons for an endpoint key name the state only. How the owner's API key is
   set up is told to the owner.
@@ -99,7 +99,9 @@ provider's own fields. The typed operations are `chat_generation`,
   owner, and leaves the cost without a bound. Fields that choose another model
   (`models`, `route`, `preset`) are always refused.
 - `rate_limited` (429): the provider asked Pumas to wait. `Retry-After` says how
-  long. Until then Pumas sends the provider nothing.
+  long. Until then Pumas sends the provider nothing, or nothing for this model
+  when the provider said that only its limit was reached. `/v1/models` shows
+  which models are `rate_limited`.
 - A stream that breaks off ends with an `error` event and without `[DONE]`.
 - The provider's own message is shown to the owner only, without the API key.
 

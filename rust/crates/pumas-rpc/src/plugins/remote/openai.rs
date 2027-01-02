@@ -75,6 +75,15 @@ fn known_fields(endpoint: GatewayEndpointKey) -> [&'static [&'static str]; 3] {
     }
 }
 
+/// The names of the family's fields for a text. Clients also send those of a
+/// completion with a chat.
+pub(crate) fn text_fields() -> impl Iterator<Item = &'static str> {
+    [COMMON, TEXT, CHAT, COMPLETION]
+        .into_iter()
+        .flatten()
+        .copied()
+}
+
 impl Adapter for OpenAiCompatible {
     fn serves(&self, manifest: &RemoteProviderManifest, endpoint: GatewayEndpointKey) -> bool {
         manifest.adapter.endpoints.contains_key(&endpoint)

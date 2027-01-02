@@ -16,13 +16,16 @@ use chrono::Utc;
 use futures::future::BoxFuture;
 use pumas_library::access::{AccessQuery, ModelRef, Principal};
 use pumas_library::plugins::connector::ConnectorManifest;
+use pumas_library::plugins::manifest::GatewayEndpointKey;
 use pumas_library::plugins::remote_provider::{PriceUnit, PricingSource, RemoteModality};
+use pumas_library::remote_providers::catalog::RemoteModel;
 use pumas_library::remote_providers::cost::{upper_bound, Quote};
 use pumas_library::remote_providers::pricing::{Price, PriceOrigin};
 use pumas_library::remote_providers::{
     same_site, DiscoveredRemoteModel, SharedWith, SharingProvider,
 };
 use pumas_library::usage::{Allowance, Shortfall, UpperBound};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 use tokio::sync::watch;
@@ -501,6 +504,18 @@ fn takes_tools(state: &AppState, model_id: &str) -> bool {
         .is_some_and(|adapter| !adapter.signs_tool_calls())
 }
 
+/// What asks the model not to think, when its provider's list says that it can
+/// do without.
+fn no_thinking(state: &AppState, model: &RemoteModel) -> Map<String, Value> {
+    if model.thinking_optional != Some(true) {
+        return Map::new();
+    }
+    (state.remote_providers.split_model_id(&model.id))
+        .and_then(|(manifest, _)| manifest.pipeline.request.get(&GatewayEndpointKey::Chat))
+        .map(|rules| rules.no_thinking.clone())
+        .unwrap_or_default()
+}
+
 /// Pumas's own answers for a connector's listener and its supervisor.
 pub(crate) struct AppCloudSharing(Weak<AppState>);
 
@@ -537,6 +552,7 @@ impl CloudSharing for AppCloudSharing {
                 most_output: (facts.max_output_tokens.or(facts.context_length)).unwrap_or(0),
                 states_output: facts.max_output_tokens.is_some(),
                 takes_tools,
+                no_thinking: no_thinking(&state, facts),
                 most_cost: dollars(&longest),
             })
         })

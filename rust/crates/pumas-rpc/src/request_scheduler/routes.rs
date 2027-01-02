@@ -188,7 +188,7 @@ pub(crate) async fn handle_preview(
         }
         Ok(Meant::Cloud(model)) => {
             let key = ServingKey::new(&model.entry.model.id, &model.provider_id);
-            let pause = RequestScheduler::provider_wait(&model);
+            let pause = RequestScheduler::model_wait(&model);
             let longest = scheduler
                 .settings_in_use()
                 .map(|settings| u64::from(settings.chosen().max_wait_seconds) * 1000);
@@ -273,7 +273,7 @@ fn cloud_preview(
         most_cost: bound.cost.as_ref().ok().map(ToString::to_string),
         currency: bound.currency,
         cost_unknown: bound.cost.err(),
-        closed_ms: RequestScheduler::provider_wait(model),
+        closed_ms: RequestScheduler::model_wait(model),
     }
 }
 

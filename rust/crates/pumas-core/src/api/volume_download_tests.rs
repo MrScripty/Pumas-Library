@@ -1179,6 +1179,53 @@ async fn a_waiting_download_can_be_paused() {
     setup.assert_at_home("after a pause while it waited").await;
 }
 
+/// A pause wins over the download going on by itself, also when it comes while
+/// that is under way.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pause_wins_over_a_download_that_is_about_to_go_on() {
+    let setup = Setup::new(ext4).await.unwrap();
+    let id = setup.stalled().await;
+    let kept = setup.drive.with_file_name("kept");
+    pull(&setup.drive, &kept);
+    setup.hub.dropped.notify_waiters();
+    setup
+        .until(&id, "it waits for its drive", |now| {
+            now.status == DownloadStatus::Paused && now.waiting_for_volume.is_some()
+        })
+        .await;
+    setup.hub.stalls.store(false, Ordering::SeqCst);
+    pull(&kept, &setup.drive);
+    look(&setup.api).await;
+
+    let (came, mut comes) = tokio::sync::mpsc::unbounded_channel();
+    let (go_on, goes_on) = std::sync::mpsc::channel::<()>();
+    let goes_on = std::sync::Mutex::new(goes_on);
+    setup.client().at_download_starts(move |step| {
+        if step == "resume" && came.send(()).is_ok() {
+            let _ = goes_on.lock().unwrap().recv_timeout(WAIT);
+        }
+    });
+    let client = setup.client().clone();
+    let by_itself = tokio::spawn(async move { client.resume_returned_volume_downloads().await });
+    tokio::time::timeout(WAIT, comes.recv()).await.unwrap();
+    assert!(setup.api.pause_hf_download(&id).await.unwrap());
+    go_on.send(()).unwrap();
+    by_itself.await.unwrap();
+    setup.client().at_download_starts(|_| {});
+    let still = status(&setup.api, &id).await.unwrap();
+    assert_eq!(still.status, DownloadStatus::Paused);
+    assert_eq!(still.waiting_for_volume, None);
+    setup.look().await;
+    let still = status(&setup.api, &id).await.unwrap();
+    assert_eq!(still.status, DownloadStatus::Paused);
+
+    // A person has the last word.
+    assert!(setup.api.resume_hf_download(&id).await.unwrap());
+    wait_for(&setup.api, &id, DownloadStatus::Completed).await;
+    setup.assert_at_home("after the pause").await;
+}
+
 /// Its file work failed because the drive was gone. That is no reason to doubt
 /// the cancel, also when a person paused it before or after that was noticed.
 #[cfg(unix)]

@@ -850,7 +850,7 @@ impl HuggingFaceClient {
             if !go_on {
                 continue;
             }
-            match self.try_resume_download(&download_id).await {
+            match self.try_resume_by_itself(&download_id).await {
                 Ok(true) => tracing::info!(download_id, "A download goes on: its volume is back"),
                 Ok(false) => {}
                 Err(PumasError::DownloadRootBusy | PumasError::LibraryRootHeld { .. }) => {

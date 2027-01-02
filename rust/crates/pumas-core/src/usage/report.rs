@@ -4,7 +4,7 @@ use super::budget::{Scope, Sum};
 use super::charge::{CostSource, BUDGET_CURRENCY};
 use super::fold::KEPT_FOR_BUDGETS;
 use super::money::amount_text;
-use super::{Outcome, UsageError, UsageUnit};
+use super::{AskedFor, Outcome, UsageError, UsageUnit};
 use crate::remote_providers::pricing::PriceOrigin;
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
@@ -152,6 +152,9 @@ pub struct UsageTotals {
     pub outcomes: BTreeMap<Outcome, u64>,
     /// How many were refused with each code.
     pub refusals: BTreeMap<String, u64>,
+    /// How many of them had asked a shared cloud model for what.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub asked_for: BTreeMap<AskedFor, u64>,
     /// Usage by unit, as the responses reported it. A unit no response
     /// reported is absent, not zero.
     pub usage: BTreeMap<UsageUnit, f64>,
@@ -349,26 +352,30 @@ pub(super) fn report(
     let mut rows = BTreeMap::<Key, UsageTotals>::new();
 
     let mut counts = connection.prepare(&format!(
-        "SELECT {columns}r.outcome, r.code, SUM(r.calls),
+        "SELECT {columns}r.outcome, r.code, json_extract(r.details, '$.asked_for'), SUM(r.calls),
                 SUM(CASE WHEN r.outcome <> 'refused'
                     AND json_extract(r.details, '$.carried_over') IS NULL AND NOT EXISTS
                     (SELECT 1 FROM usage u WHERE u.request = r.id)
                     THEN r.calls ELSE 0 END)
          FROM requests r WHERE {conditions} GROUP BY {}",
-        grouped(2)
+        grouped(3)
     ))?;
     let mut found = counts.query(rusqlite::params_from_iter(&values))?;
     while let Some(row) = found.next()? {
         let totals = rows.entry(key(row)?).or_default();
         let outcome = Outcome::parse(&row.get::<_, String>(width)?);
         let code: Option<String> = row.get(width + 1)?;
-        let count: u64 = row.get(width + 2)?;
+        let asked_for: Option<AskedFor> = named(row.get(width + 2)?);
+        let count: u64 = row.get(width + 3)?;
         totals.requests += count;
-        totals.without_usage += row.get::<_, u64>(width + 3)?;
+        totals.without_usage += row.get::<_, u64>(width + 4)?;
         if count > 0 {
             *totals.outcomes.entry(outcome).or_default() += count;
             if let (Outcome::Refused, Some(code)) = (outcome, code) {
                 *totals.refusals.entry(code).or_default() += count;
+            }
+            if let Some(asked_for) = asked_for {
+                *totals.asked_for.entry(asked_for).or_default() += count;
             }
         }
     }
@@ -444,6 +451,9 @@ pub(super) fn report(
         }
         for (code, count) in &row.refusals {
             *totals.refusals.entry(code.clone()).or_default() += count;
+        }
+        for (asked_for, count) in &row.asked_for {
+            *totals.asked_for.entry(*asked_for).or_default() += count;
         }
         for (unit, amount) in &row.usage {
             *totals.usage.entry(*unit).or_default() += amount;

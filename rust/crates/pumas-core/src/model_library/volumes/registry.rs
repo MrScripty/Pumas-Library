@@ -110,7 +110,8 @@ pub(crate) struct VolumeMarker {
     pub(crate) library_identity: Option<LibraryIdentity>,
     /// The ID of the main library (its `.pumas-library-id.json`), in markers
     /// at the top of its drive written from v0.10.0 on, and in those of its
-    /// other volumes written from v0.10.1 on. v0.10.0 reads and keeps it there.
+    /// other volumes written from v0.10.1 on. v0.10.0 reads it there, and
+    /// leaves it out when it writes the marker again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) set_id: Option<String>,
     /// In a marker at the top of a drive that points to a library or volume
@@ -336,10 +337,14 @@ impl VolumeRegistry {
     /// Whether this library owns the volume `marker` belongs to. A marker
     /// written before owners were recorded belongs to whoever holds it.
     pub(crate) fn owns(&self, marker: &VolumeMarker) -> bool {
+        self.owns_registered(marker) && !self.only_has_its_number(marker)
+    }
+
+    /// The same for the marker of a volume that is, or was until now,
+    /// registered here. Its ID does not matter then.
+    fn owns_registered(&self, marker: &VolumeMarker) -> bool {
         match (marker.library_identity, self.identity) {
-            (Some(owner), Some(here)) => {
-                owner == here && !self.is_a_copy(marker) && !self.only_has_its_number(marker)
-            }
+            (Some(owner), Some(here)) => owner == here && !self.is_a_copy(marker),
             _ => marker
                 .library_root
                 .as_deref()
@@ -352,7 +357,11 @@ impl VolumeRegistry {
     /// has the volume in its records is the one that `marker` means, whatever
     /// became of its ID.
     fn only_has_its_number(&self, marker: &VolumeMarker) -> bool {
-        let Some(owner) = marker.set_id.as_deref() else {
+        let (Some(owner), Some(_), Some(_)) = (
+            marker.set_id.as_deref(),
+            marker.library_identity,
+            self.identity,
+        ) else {
             return false;
         };
         self.library_id().as_deref() != Some(owner)
@@ -1125,7 +1134,9 @@ impl VolumeRegistry {
             // this one no longer uses it. Whoever holds the lock writes the
             // marker, and then it is theirs. A marker that stays is this
             // library's own when the volume is added again.
-            let ours = |marker: &VolumeMarker| marker.volume_id == volume_id && self.owns(marker);
+            let ours = |marker: &VolumeMarker| {
+                marker.volume_id == volume_id && self.owns_registered(marker)
+            };
             let kept = |why: &dyn std::fmt::Display| {
                 tracing::warn!(
                     root = %root.display(),
@@ -1402,7 +1413,9 @@ fn check_root(
         }
     }
     match read_marker(&marker_path(root)) {
-        Ok(Some(marker)) if marker.volume_id == volume.volume_id && !registry.owns(&marker) => {
+        Ok(Some(marker))
+            if marker.volume_id == volume.volume_id && !registry.owns_registered(&marker) =>
+        {
             offline(
                 VolumeOfflineCode::LibraryMismatch,
                 format!(
@@ -1889,6 +1902,26 @@ mod tests {
         registry.refresh_marker(&volume, &drive);
         assert_eq!(marker().set_id, Some(second));
         assert!(online(&volume));
+    }
+
+    /// The marker goes with a volume that is removed, also when it still has an
+    /// ID that the library lost since. So the volume can be added again.
+    #[test]
+    fn a_volume_is_removed_whatever_became_of_the_id_of_its_library() {
+        let temp = tempfile::tempdir().unwrap();
+        let (registry, library) = registry(temp.path());
+        let drive = temp.path().join("drive");
+        std::fs::create_dir(&drive).unwrap();
+        let drive = drive.canonicalize().unwrap();
+        give_id(&library);
+        let volume = registry.register(&drive, None, false).unwrap().unwrap();
+        give_id(&library);
+        registry
+            .unregister(&lock_registry(), &volume.volume_id)
+            .unwrap()
+            .unwrap();
+        assert!(!marker_path(&drive).exists());
+        registry.register(&drive, None, false).unwrap().unwrap();
     }
 
     /// Drives can be changed between finding a volume and recording where.

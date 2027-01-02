@@ -60,8 +60,10 @@ dependencies or public modules:
   and `with_hf_client(true)` are capped by the feature), so HuggingFace search,
   metadata and download operations fail with "HuggingFace client not
   initialized";
-- without `gpu-monitor` Pumas never probes or runs `nvidia-smi` and reports GPU
-  monitoring as unavailable;
+- without `gpu-monitor` Pumas never runs `nvidia-smi` and reports GPU monitoring
+  as unavailable. The accelerator report (`PumasApi::get_accelerator_report`)
+  then still lists what the operating system and the CUDA driver show, and says
+  that `nvidia-smi` was left out;
 - without `process-manager` the builder cannot enable the legacy runtime
   process manager.
 

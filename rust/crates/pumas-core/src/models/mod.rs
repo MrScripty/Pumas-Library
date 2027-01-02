@@ -4,6 +4,7 @@
 //! TypeScript interfaces in the frontend, ensuring compatibility across
 //! all layers of the application.
 
+mod accelerators;
 mod api_response;
 mod artifact_load_target;
 mod companion_files;
@@ -22,6 +23,7 @@ mod runtime_profile;
 mod serving;
 mod version;
 
+pub use accelerators::*;
 pub use api_response::*;
 pub use artifact_load_target::*;
 pub use companion_files::*;

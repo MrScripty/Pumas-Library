@@ -7,6 +7,8 @@
 //! refusals agree on what the driver offers.
 #![allow(unsafe_code)]
 
+pub use super::cuda_device::CudaDevice;
+
 /// The driver's user-mode library, which every CUDA program loads.
 #[cfg(windows)]
 pub const DRIVER_LIBRARY: &str = "nvcuda.dll";
@@ -75,51 +77,108 @@ pub fn probe() -> NvidiaDriverStatus {
 /// The compute capability (`major`, `minor`) of every CUDA device the driver
 /// reports, or `None` when the driver cannot be loaded or initialized.
 pub fn probe_compute_capabilities() -> Option<Vec<(i32, i32)>> {
-    // `CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR` and `_MINOR` from the
-    // CUDA driver API's `CUdevice_attribute` enumeration (cuda.h).
-    const MAJOR: i32 = 75;
-    const MINOR: i32 = 76;
+    let devices = probe_devices().ok()?;
+    Some(
+        devices
+            .into_iter()
+            .map(|device| device.compute_capability)
+            .collect(),
+    )
+}
+
+/// Every GPU the driver offers this process, in CUDA's own order, or why
+/// there is no answer. `CUDA_VISIBLE_DEVICES` applies, as it does to a
+/// runtime that inherits it.
+///
+/// This initializes the driver, which creates no context and takes no GPU
+/// memory. It blocks; a driver that hangs does not return.
+pub fn probe_devices() -> Result<Vec<CudaDevice>, String> {
+    // From the CUDA driver API's `CUdevice_attribute` enumeration (cuda.h).
+    const INTEGRATED: i32 = 18;
+    const COMPUTE_CAPABILITY_MAJOR: i32 = 75;
+    const COMPUTE_CAPABILITY_MINOR: i32 = 76;
     // SAFETY: As in `probe`, this loads the system's NVIDIA driver by
     // its fixed name.
-    let library = unsafe { libloading::Library::new(DRIVER_LIBRARY) }.ok()?;
+    let library = unsafe { libloading::Library::new(DRIVER_LIBRARY) }
+        .map_err(|_| format!("{DRIVER_LIBRARY} cannot be loaded"))?;
     type Init = unsafe extern "C" fn(u32) -> i32;
     type Count = unsafe extern "C" fn(*mut i32) -> i32;
     type Device = unsafe extern "C" fn(*mut i32, i32) -> i32;
     type Attribute = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
+    type PciBusId = unsafe extern "C" fn(*mut std::ffi::c_char, i32, i32) -> i32;
+    let absent = |_| format!("{DRIVER_LIBRARY} lacks a function of the CUDA driver");
     // SAFETY: These are the CUDA driver API's C ABI entry points
-    // `cuInit(unsigned)`, `cuDeviceGetCount(int*)`, `cuDeviceGet(CUdevice*, int)`
-    // and `cuDeviceGetAttribute(int*, CUdevice_attribute, CUdevice)`; each
-    // symbol borrows `library`, which outlives every call below.
-    let (init, count, device, attribute) = unsafe {
+    // `cuInit(unsigned)`, `cuDeviceGetCount(int*)`, `cuDeviceGet(CUdevice*, int)`,
+    // `cuDeviceGetAttribute(int*, CUdevice_attribute, CUdevice)` and
+    // `cuDeviceGetPCIBusId(char*, int, CUdevice)`; each symbol borrows
+    // `library`, which outlives every call below.
+    let (init, count, device, attribute, pci_bus_id) = unsafe {
         (
-            library.get::<Init>(b"cuInit\0").ok()?,
-            library.get::<Count>(b"cuDeviceGetCount\0").ok()?,
-            library.get::<Device>(b"cuDeviceGet\0").ok()?,
-            library.get::<Attribute>(b"cuDeviceGetAttribute\0").ok()?,
+            library.get::<Init>(b"cuInit\0").map_err(absent)?,
+            library
+                .get::<Count>(b"cuDeviceGetCount\0")
+                .map_err(absent)?,
+            library.get::<Device>(b"cuDeviceGet\0").map_err(absent)?,
+            library
+                .get::<Attribute>(b"cuDeviceGetAttribute\0")
+                .map_err(absent)?,
+            library.get::<PciBusId>(b"cuDeviceGetPCIBusId\0").ok(),
         )
     };
-    // SAFETY: Each call writes only through the valid pointers it is given.
-    unsafe {
-        if init(0) != 0 {
-            return None;
-        }
-        let mut devices = 0;
-        if count(&mut devices) != 0 {
-            return None;
-        }
-        let mut capabilities = Vec::new();
-        for ordinal in 0..devices {
-            let (mut handle, mut major, mut minor) = (0, 0, 0);
-            if device(&mut handle, ordinal) != 0
-                || attribute(&mut major, MAJOR, handle) != 0
-                || attribute(&mut minor, MINOR, handle) != 0
-            {
-                return None;
-            }
-            capabilities.push((major, minor));
-        }
-        Some(capabilities)
-    }
+    let check = |call: &str, result: i32| match result {
+        0 => Ok(()),
+        // CUDA_ERROR_NO_DEVICE
+        100 => Err("the CUDA driver offers this process no GPU".to_owned()),
+        code => Err(format!("the CUDA driver's {call} failed with error {code}")),
+    };
+    let read = |which: i32, handle: i32| {
+        let mut value = 0;
+        // SAFETY: The call writes one int through the valid pointer.
+        check("cuDeviceGetAttribute", unsafe {
+            attribute(&mut value, which, handle)
+        })
+        .map(|()| value)
+    };
+    // SAFETY: cuInit takes no pointer; its flags must be 0.
+    check("cuInit", unsafe { init(0) })?;
+    let mut total = 0;
+    // SAFETY: The call writes one int through the valid pointer.
+    check("cuDeviceGetCount", unsafe { count(&mut total) })?;
+    (0..total)
+        .map(|ordinal| {
+            let mut handle = 0;
+            // SAFETY: The call writes one CUdevice, an int, through the valid
+            // pointer.
+            check("cuDeviceGet", unsafe { device(&mut handle, ordinal) })?;
+            let compute_capability = (
+                read(COMPUTE_CAPABILITY_MAJOR, handle)?,
+                read(COMPUTE_CAPABILITY_MINOR, handle)?,
+            );
+            let address = pci_bus_id.as_ref().and_then(|pci_bus_id| {
+                let mut buffer = [0 as std::ffi::c_char; 32];
+                // SAFETY: The driver writes at most the 32 bytes it is told
+                // of, NUL-terminated, into the buffer.
+                let result = unsafe { pci_bus_id(buffer.as_mut_ptr(), 32, handle) };
+                (result == 0).then(|| text_of(&buffer)).flatten()
+            });
+            Ok(CudaDevice {
+                compute_capability,
+                pci_bus_id: address,
+                integrated: read(INTEGRATED, handle).ok().map(|value| value != 0),
+            })
+        })
+        .collect()
+}
+
+/// The NUL-terminated text a C function wrote, `None` when it is empty.
+fn text_of(buffer: &[std::ffi::c_char]) -> Option<String> {
+    let bytes: Vec<u8> = buffer.iter().map(|byte| *byte as u8).collect();
+    let text = std::ffi::CStr::from_bytes_until_nul(&bytes)
+        .ok()?
+        .to_string_lossy()
+        .trim()
+        .to_owned();
+    (!text.is_empty()).then_some(text)
 }
 
 /// The NVIDIA Management Library, which reports the driver's own version.
@@ -169,13 +228,7 @@ pub fn probe_driver_version() -> Option<String> {
     if !named {
         return None;
     }
-    let bytes: Vec<u8> = buffer.iter().map(|byte| *byte as u8).collect();
-    let text = std::ffi::CStr::from_bytes_until_nul(&bytes)
-        .ok()?
-        .to_string_lossy()
-        .trim()
-        .to_owned();
-    (!text.is_empty()).then_some(text)
+    text_of(&buffer)
 }
 
 #[cfg(test)]

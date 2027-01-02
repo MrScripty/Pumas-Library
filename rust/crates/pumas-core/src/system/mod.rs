@@ -3,6 +3,7 @@
 //! Provides system-level utilities including:
 //! - Disk space information
 //! - System resource monitoring (CPU, GPU, RAM)
+//! - The accelerators of this computer and their memory
 //! - File manager integration
 //! - URL/browser opening
 //!
@@ -26,6 +27,7 @@
 //! }
 //! ```
 
+pub(crate) mod accelerators;
 mod gpu;
 pub mod memory;
 mod resources;

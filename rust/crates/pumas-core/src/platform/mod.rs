@@ -21,6 +21,7 @@
 pub mod amd_gpu;
 pub(crate) mod capability_fs;
 pub mod child_environment;
+pub mod cuda_device;
 pub mod filesystem;
 pub mod host_program;
 #[cfg(target_os = "linux")]
@@ -37,6 +38,7 @@ pub(crate) mod runtime_listener;
 // Internal lifetime composition; crash recovery still requires complete effect custody.
 #[allow(dead_code)]
 pub(crate) mod store_lifetime;
+pub(crate) mod time_limit;
 #[cfg(windows)]
 pub mod windows_adapters;
 

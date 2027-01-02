@@ -1,9 +1,9 @@
 # ADR 0015: Accelerators and memory topology
 
-Status: Proposed (2026-12-14). Owner answers of 2026-12-14 are included.
-Nothing in it is implemented. The work gets its own implementation branch,
-`feat/memory-topology`, which merges to `main` at each phase exit. It does
-not wait for the plugin system. Local Ollama was removed in v0.10.0
+Status: Accepted (2027-01-02) with the [0.11.0 plan](../plans/release-0.11.0/plan.md),
+which sets the order. Owner answers of 2026-12-14 are included. Nothing in it
+is implemented yet. Each phase merges to `dev/v0.11.0` when it is finished.
+The plugin system has shipped since. Local Ollama was removed in v0.10.0
 ([ADR 0018](0018-remote-providers-access-policy.md), section 11), so the parts
 about Ollama no longer apply.
 
@@ -944,7 +944,7 @@ with several NVIDIA GPUs. Their reports update the support record.
 
 ## Rollout
 
-On `feat/memory-topology`, merged to `main` at each exit. No phase removes
+Each phase merges to `dev/v0.11.0` at its exit. No phase removes
 an existing field.
 
 **Phase 0, foundation.**

@@ -1,6 +1,7 @@
 # Pumas Library — Agent Interaction and MCP Layer Brief
 
-**Status:** Architectural direction; not started and not authorized. Pumas has no
+**Status:** Architectural direction. The first version is approved for 0.11.0; the
+[plan](../plans/release-0.11.0/plan.md) says what it contains and what agents may do. Pumas has no
 MCP adapter or agent skill as of 0.8.0. The local intent service it would project
 (`query_models`, `get_model`, `get_model_status`, `ensure_model`,
 `release_model`) exists; see the

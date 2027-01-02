@@ -113,11 +113,24 @@ pub(crate) fn select_companion_files(
             && !belongs_to_unselected_weight(path, &selected, &weights)
     };
 
+    // A sentence-transformers package configures its weightless modules
+    // (`1_Pooling/config.json`) in folders of their own, and does not load
+    // without them.
+    let has_modules = tree.regular_files.iter().any(|path| path == "modules.json");
+    let configures_module = |path: &str| {
+        has_modules
+            && path.strip_suffix("config.json").is_some_and(|folder| {
+                folder.ends_with('/') && !weights.iter().any(|weight| weight.starts_with(folder))
+            })
+    };
+
     let mut companions = Vec::new();
     let mut seen = BTreeSet::new();
     for path in &tree.regular_files {
         let anywhere = match mode {
-            CompanionMode::ExplicitFiles => PIPELINE_CONFIG_FILENAMES.contains(&filename(path)),
+            CompanionMode::ExplicitFiles => {
+                PIPELINE_CONFIG_FILENAMES.contains(&filename(path)) || configures_module(path)
+            }
             CompanionMode::Scoped => RUNTIME_CONFIG_FILENAMES.contains(&filename(path)),
             CompanionMode::WholeRepository => true,
         };
@@ -144,6 +157,34 @@ pub(crate) fn select_companion_files(
         }
     }
     companions
+}
+
+/// Bytes that `request` downloads from `tree`: `payload`, the weights it
+/// selects, and the files that come along. `None` when any size is unknown.
+pub(crate) fn planned_download_bytes(
+    tree: &RepoFileTree,
+    request: &crate::model_library::types::DownloadRequest,
+    payload: &[String],
+) -> Option<u64> {
+    if request.bundle_format == Some(crate::models::BundleFormat::DiffusersDirectory) {
+        // A pipeline is the whole repository.
+        let files = tree.regular_files.iter().map(|path| regular(path));
+        let lfs = tree.lfs_files.iter().map(|file| file.size).sum::<u64>();
+        return companion_size_bytes(tree, &files.collect::<Vec<_>>())?.checked_add(lfs);
+    }
+    let payload = payload
+        .iter()
+        .map(|path| {
+            let lfs = tree.lfs_files.iter().find(|file| file.filename == *path);
+            FileToDownload {
+                size: lfs.map(|file| file.size),
+                ..regular(path)
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut files = select_companion_files(tree, &payload, CompanionMode::for_request(request));
+    files.extend(payload);
+    companion_size_bytes(tree, &files)
 }
 
 /// Total bytes of `files`, using the tree's published size for regular files.
@@ -323,6 +364,32 @@ mod tests {
             names(&selected),
             ["1_Pooling/config.json", "README.md", "modules.json"]
         );
+    }
+
+    #[test]
+    fn an_explicit_selection_keeps_the_module_configs_of_an_embedding_package() {
+        let regular = [
+            "modules.json",
+            "config.json",
+            "1_Pooling/config.json",
+            "onnx/config.json",
+        ];
+        let weights = vec![lfs("model.safetensors", 100), lfs("onnx/model.onnx", 100)];
+        let chosen = |regular: &[&str]| {
+            let tree = tree(regular, weights.clone());
+            let payload = payload(&["model.safetensors"]);
+            names(&select_companion_files(
+                &tree,
+                &payload,
+                CompanionMode::ExplicitFiles,
+            ))
+            .join(" ")
+        };
+        assert_eq!(
+            chosen(&regular),
+            "1_Pooling/config.json config.json modules.json"
+        );
+        assert_eq!(chosen(&regular[1..]), "config.json");
     }
 
     #[test]

@@ -209,11 +209,17 @@ pub struct UpstreamArtifactCandidate {
     pub repository_id: String,
     pub revision: String,
     pub selected_artifact_id: String,
+    /// The weight files of this choice; a model folder's other files come
+    /// along and are not listed.
     pub filenames: Vec<String>,
     pub format: PackageArtifactKind,
     /// Selector evidence supplied by the caller; readiness verifies local artifact facts later.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantization_hint: Option<String>,
+    /// Bytes this choice downloads, its configuration and other small files
+    /// included. Absent when Hugging Face did not publish every size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

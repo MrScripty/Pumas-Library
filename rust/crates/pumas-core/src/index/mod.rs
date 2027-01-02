@@ -21,7 +21,8 @@ pub(crate) use model_index::{
     ModelRecords, VolumeIndex,
 };
 pub(crate) use model_index::{
-    BoundTarget, IntentDeclarationRecord, IntentDeclarationRelease, IntentDeletionClaimResult,
+    BoundTarget, BoundUpstream, IntentDeclarationRecord, IntentDeclarationRelease,
+    IntentDeletionClaimResult,
 };
 pub use model_index::{
     DependencyBindingHistoryRecord, DependencyProfileRecord, ForeignKeyViolation, IndexSpace,

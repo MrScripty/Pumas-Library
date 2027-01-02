@@ -37,15 +37,13 @@ impl PreparedIntentDownload {
         self.revision.as_str()
     }
 
-    pub(crate) fn filename(&self) -> Option<&str> {
-        self.request.filename.as_deref()
-    }
-
-    pub(crate) fn format(&self) -> Option<models::PackageArtifactKind> {
-        self.request
-            .filename
-            .as_deref()
-            .and_then(package_artifact_kind_for_filename)
+    /// The single file or the file group the plan names. Both are absent for
+    /// a pipeline that is the whole repository.
+    pub(crate) fn selected_files(&self) -> (Option<&str>, Option<&[String]>) {
+        (
+            self.request.filename.as_deref(),
+            self.request.filenames.as_deref(),
+        )
     }
 
     pub(crate) fn selected_artifact_id(&self) -> &str {
@@ -1930,19 +1928,6 @@ fn owned_download_planning_result<T>(result: Result<T>) -> Result<Result<T>> {
             | PumasError::Json { .. }),
         ) => Ok(Err(error)),
         Err(error) => Err(error),
-    }
-}
-
-fn package_artifact_kind_for_filename(filename: &str) -> Option<models::PackageArtifactKind> {
-    let filename = filename.to_ascii_lowercase();
-    if filename.ends_with(".gguf") {
-        Some(models::PackageArtifactKind::Gguf)
-    } else if filename.ends_with(".onnx") {
-        Some(models::PackageArtifactKind::Onnx)
-    } else if filename.ends_with(".safetensors") {
-        Some(models::PackageArtifactKind::Safetensors)
-    } else {
-        None
     }
 }
 

@@ -330,16 +330,24 @@ second writer. If several pinned artifacts satisfy a request,
 `UpstreamAmbiguous` returns distinct candidates and selected artifact IDs so the
 caller can choose one and retry.
 
-Initial upstream acquisition supports a single GGUF, ONNX, or bare Safetensors
-file whose pinned repository tree supplies trusted LFS size and SHA-256
-evidence. Known Hugging Face directory, sharded, adapter, and Diffusers bundle
-layouts are reported as unsupported before admission. In particular, a
-Safetensors repository with directory metadata such as `config.json` is not
-treated as a coherent single-file artifact. I8 directory packages remain
-unsupported through this path; the interface does not fabricate a file handle
-for a directory load target. Filename quantization is only a selection hint:
-local package facts must still prove the requested quantization before the
-result becomes `Available`.
+Upstream acquisition takes a single GGUF, ONNX or bare Safetensors file, a
+sharded set of such files, or a whole folder: a model directory (`config.json`
+with its weights, tokenizer and module settings) or a Diffusers pipeline
+(`model_index.json`). It goes through the same download pipeline as the app, so
+a folder gets the same small files either way. A single file, and each shard of
+one, needs LFS size and SHA-256 evidence in the pinned repository tree; a folder
+can also hold weights small enough to be plain Git files. A requirement that fits
+several artifacts, such as a folder beside GGUF files, or full and `fp16`
+weights in one folder, returns `UpstreamAmbiguous`: each candidate has its
+format, its files and `size_bytes`, the bytes of the whole download. Name one
+candidate's artifact ID, or set a format, to choose.
+
+What the pipeline cannot take is refused before admission, with what the
+repository offers instead: adapters, a Safetensors file out of a folder that
+belongs together, and a format the repository does not have. Only a GGUF header
+proves a quantization, so a quantization asked of a folder is refused too.
+Filename quantization is only a selection hint: local package facts must still
+prove the requested quantization before the result becomes `Available`.
 
 Public operational `DownloadRequest` values retain their existing default-main
 behavior. Intent acquisition carries its immutable revision through metadata,

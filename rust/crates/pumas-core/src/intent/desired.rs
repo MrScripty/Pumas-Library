@@ -1,7 +1,7 @@
 use super::resolver::IntentResolver;
 use super::types::*;
 use crate::api::{RuntimeTaskContext, RuntimeTasks};
-use crate::index::{BoundTarget, IntentDeclarationRecord, IntentDeclarationRelease};
+use crate::index::{BoundTarget, BoundUpstream, IntentDeclarationRecord, IntentDeclarationRelease};
 use crate::model_library::{HuggingFaceClient, ModelLibrary};
 use crate::{PumasApi, Result};
 use std::sync::{Arc, OnceLock};
@@ -303,7 +303,8 @@ impl IntentService {
             return Ok(upstream_unavailable());
         };
 
-        let prepared = match &record.bound_target {
+        let (prepared, format) = match record.bound_target.as_ref().and_then(BoundTarget::upstream)
+        {
             None => match super::acquisition::prepare_intent_upstream_download(
                 self.library.clone(),
                 client.clone(),
@@ -311,47 +312,38 @@ impl IntentService {
             )
             .await?
             {
-                Ok(prepared) => prepared,
+                Ok(planned) => planned,
                 Err(observed) => return Ok(observed),
             },
-            Some(BoundTarget::Upstream {
-                model_ref,
-                repository_id,
-                commit,
-                filename,
-                format,
-            }) => match super::acquisition::prepare_bound_intent_download(
+            Some(bound) => match super::acquisition::prepare_bound_intent_download(
                 self.library.clone(),
                 client.clone(),
-                repository_id,
-                commit,
-                filename,
-                *format,
-                model_ref,
+                bound,
             )
             .await?
             {
-                Ok(prepared) => prepared,
+                Ok(prepared) => (prepared, bound.format),
                 Err(observed) => return Ok(observed),
             },
-            Some(BoundTarget::Local { .. }) => unreachable!(),
         };
-        let (Some(filename), Some(format)) = (prepared.filename(), prepared.format()) else {
-            return Ok(ObservedModelState::Blocked {
-                resolved_requirement: None,
-                diagnostics: vec![diagnostic(
-                    IntentDiagnosticCode::UnsupportedUpstreamLayout,
-                    "declaration.bound_target",
-                    "the immutable acquisition plan did not select one supported file artifact",
-                )],
-            });
-        };
-        let target = BoundTarget::Upstream {
-            model_ref: prepared.model_ref().clone(),
-            repository_id: prepared.repository_id().to_string(),
-            commit: prepared.revision().to_string(),
-            filename: filename.to_string(),
-            format,
+        let model_ref = prepared.model_ref().clone();
+        let repository_id = prepared.repository_id().to_string();
+        let commit = prepared.revision().to_string();
+        let target = match prepared.selected_files() {
+            (Some(filename), _) => BoundTarget::Upstream {
+                model_ref,
+                repository_id,
+                commit,
+                filename: filename.to_string(),
+                format,
+            },
+            (None, filenames) => BoundTarget::UpstreamPackage {
+                model_ref,
+                repository_id,
+                commit,
+                filenames: filenames.map(<[String]>::to_vec),
+                format,
+            },
         };
 
         let _gate = self.declaration_gate.lock().await;
@@ -441,11 +433,11 @@ impl IntentService {
         client: Arc<HuggingFaceClient>,
         observed: ObservedModelState,
     ) -> Result<ObservedModelState> {
-        let BoundTarget::Upstream {
+        let Some(BoundUpstream {
             model_ref,
             repository_id,
             ..
-        } = target
+        }) = target.upstream()
         else {
             return Ok(observed);
         };
@@ -472,7 +464,7 @@ impl IntentService {
             .downloads
             .into_iter()
             .filter(|download| {
-                download.repo_id == *repository_id
+                download.repo_id == repository_id
                     && download
                         .model_ref
                         .as_ref()
@@ -599,8 +591,8 @@ fn bound_requirement(target: &BoundTarget, original: &ModelRequirement) -> Model
     let model_ref = target.model_ref().clone();
     let mut artifact = original.artifact.clone();
     artifact.selected_artifact_id = model_ref.selected_artifact_id.clone();
-    if let BoundTarget::Upstream { format, .. } = target {
-        artifact.format = Some(*format);
+    if let Some(bound) = target.upstream() {
+        artifact.format = Some(bound.format);
     }
     ModelRequirement {
         artifact,

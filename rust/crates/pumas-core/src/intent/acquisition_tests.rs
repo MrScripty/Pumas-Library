@@ -541,3 +541,190 @@ async fn explicit_main_requirement_resolves_its_completed_immutable_acquisition(
     assert_eq!(server.stop().await.len(), 5);
     api.shutdown_downloads().await.unwrap();
 }
+
+/// A repository that is a whole model folder: two Safetensors shards, their
+/// index, the configuration and a tokenizer, and a copy for another framework.
+fn folder_repository() -> Vec<(&'static str, bool, Vec<u8>)> {
+    let shard = |tensor: &str| {
+        let header = format!(r#"{{"{tensor}":{{"dtype":"U8","shape":[1],"data_offsets":[0,1]}}}}"#);
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(header.as_bytes());
+        bytes.push(7);
+        bytes
+    };
+    let json = |value: serde_json::Value| serde_json::to_vec(&value).unwrap();
+    vec![
+        ("model-00001-of-00002.safetensors", true, shard("a")),
+        ("model-00002-of-00002.safetensors", true, shard("b")),
+        ("pytorch_model.bin", true, b"never downloaded".to_vec()),
+        (
+            "model.safetensors.index.json",
+            false,
+            json(serde_json::json!({"weight_map": {
+                "a": "model-00001-of-00002.safetensors",
+                "b": "model-00002-of-00002.safetensors",
+            }})),
+        ),
+        (
+            "config.json",
+            false,
+            json(serde_json::json!({
+                "architectures": ["LlamaForCausalLM"], "model_type": "llama",
+            })),
+        ),
+        ("tokenizer.json", false, b"{}".to_vec()),
+    ]
+}
+
+/// Serve `files` (path, stored in LFS, bytes) as the repository `acme/model`.
+async fn serve_repository(
+    files: Vec<(&'static str, bool, Vec<u8>)>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use sha1::Sha1;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let tree = files
+        .iter()
+        .map(|(path, lfs, bytes)| {
+            let mut entry = serde_json::json!({"path": path, "type": "file", "size": bytes.len()});
+            if *lfs {
+                entry["lfs"] = serde_json::json!({
+                    "oid": hex::encode(Sha256::digest(bytes)), "size": bytes.len(),
+                });
+            } else {
+                let blob = [format!("blob {}\0", bytes.len()).as_bytes(), bytes].concat();
+                entry["oid"] = hex::encode(Sha1::digest(&blob)).into();
+            }
+            entry
+        })
+        .collect::<Vec<_>>();
+    let tree = serde_json::to_string(&tree).unwrap();
+    let info = serde_json::json!({
+        "modelId": "acme/model", "sha": COMMIT, "tags": ["safetensors"],
+        "pipeline_tag": "text-generation",
+        "siblings": files.iter().map(|(path, ..)| serde_json::json!({"rfilename": path}))
+            .collect::<Vec<_>>(),
+    })
+    .to_string();
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let request = read_request(&mut socket).await;
+            let path = request.split_whitespace().nth(1).unwrap().to_string();
+            let prefix = format!("/acme/model/resolve/{COMMIT}/");
+            if let Some(name) = path.strip_prefix(&prefix) {
+                let (.., bytes) = files.iter().find(|(path, ..)| *path == name).unwrap();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    bytes.len()
+                );
+                socket.write_all(head.as_bytes()).await.unwrap();
+                socket.write_all(bytes).await.unwrap();
+            } else if path.contains("/tree/") {
+                serve_json(&mut socket, &tree).await;
+            } else {
+                serve_json(&mut socket, &info).await;
+            }
+        }
+    });
+    (base_url, task)
+}
+
+async fn wait_until_available(
+    api: &crate::PumasApi,
+    requirement: &ModelRequirement,
+) -> ModelHandle {
+    let mut last = None;
+    for _ in 0..400 {
+        let observed = api.intent().get_model_status(requirement).await.unwrap();
+        if let ObservedModelState::Available { handle } = observed {
+            return handle;
+        }
+        last = Some(observed);
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the model did not become available: {last:?}")
+}
+
+#[tokio::test]
+async fn a_model_folder_is_acquired_whole_and_resolves_to_its_directory() {
+    let root = TempDir::new().unwrap();
+    let (base_url, server) = serve_repository(folder_repository()).await;
+    let api = crate::api::intent_acquisition_test_fixture(root.path(), Some(base_url)).await;
+    let requirement = ModelRequirement {
+        artifact: ArtifactRequirement::default(),
+        ..upstream_requirement(None)
+    };
+    let ObservedModelState::Acquiring {
+        resolved_requirement,
+        ..
+    } = api.intent().get_model(&requirement).await.unwrap()
+    else {
+        panic!("expected managed acquisition")
+    };
+    let handle = wait_until_available(&api, &resolved_requirement).await;
+    assert_eq!(
+        handle.artifact_kind,
+        PackageArtifactKind::HfCompatibleDirectory
+    );
+    let folder = std::path::Path::new(&handle.local_load_path);
+    for (name, _, bytes) in folder_repository() {
+        let local = std::fs::read(folder.join(name)).ok();
+        let expected = (name != "pytorch_model.bin").then_some(bytes);
+        assert_eq!(local, expected, "{name}");
+    }
+
+    // Asked again, also as an upstream requirement, it is simply there.
+    for format in [None, Some(PackageArtifactKind::HfCompatibleDirectory)] {
+        let mut again = requirement.clone();
+        again.artifact.format = format;
+        assert!(matches!(
+            api.intent().get_model(&again).await.unwrap(),
+            ObservedModelState::Available { .. }
+        ));
+    }
+    api.shutdown_downloads().await.unwrap();
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_ensured_model_folder_is_bound_and_becomes_available() {
+    let root = TempDir::new().unwrap();
+    let (base_url, server) = serve_repository(folder_repository()).await;
+    let api = crate::api::intent_acquisition_test_fixture(root.path(), Some(base_url)).await;
+    let request = EnsureModelRequest {
+        consumer_key: "folder-consumer".to_string(),
+        requirement: ModelRequirement {
+            artifact: ArtifactRequirement::default(),
+            ..upstream_requirement(None)
+        },
+    };
+    let EnsureModelOutcome::Accepted { declaration, state } =
+        api.intent().ensure_model(&request).await.unwrap()
+    else {
+        panic!("the declaration must be accepted")
+    };
+    assert!(
+        matches!(state, ObservedModelState::Acquiring { .. }),
+        "{state:?}"
+    );
+    let resolved = declaration.resolved_requirement.unwrap();
+    assert_eq!(
+        resolved.artifact.format,
+        Some(PackageArtifactKind::HfCompatibleDirectory)
+    );
+    wait_until_available(&api, &resolved).await;
+    let GetEnsureStatusOutcome::Found {
+        declaration, state, ..
+    } = api
+        .intent()
+        .get_ensure_status(&declaration.reference)
+        .await
+        .unwrap()
+    else {
+        panic!("the declaration is retained")
+    };
+    assert!(matches!(state, ObservedModelState::Available { .. }));
+    assert_eq!(declaration.resolved_requirement, Some(resolved));
+    api.shutdown_downloads().await.unwrap();
+    server.abort();
+}

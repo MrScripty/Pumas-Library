@@ -1,24 +1,35 @@
+use super::selection::{download_request, select_artifact, SelectedUpstreamArtifact};
 use super::types::*;
+use crate::index::BoundUpstream;
 use crate::model_library::artifact_identity::DownloadRevision;
-use crate::model_library::{
-    file_quant_token, DownloadRequest, HuggingFaceClient, LfsFileInfo, ModelLibrary,
-    SelectedArtifactIdentity,
-};
+use crate::model_library::{HuggingFaceClient, ModelLibrary, SelectedArtifactIdentity};
 use crate::models::{DownloadStatus, PackageArtifactKind, PumasModelRef};
 use crate::{PumasApi, PumasError, Result};
 use std::sync::Arc;
 
+/// Select and plan a requirement's artifact. The format is the one the
+/// downloaded artifact has; a plan for several files does not carry it.
 pub(crate) async fn prepare_intent_upstream_download(
     library: Arc<ModelLibrary>,
     client: Arc<HuggingFaceClient>,
     requirement: &ModelRequirement,
-) -> Result<std::result::Result<crate::api::PreparedIntentDownload, ObservedModelState>> {
+) -> Result<
+    std::result::Result<
+        (crate::api::PreparedIntentDownload, PackageArtifactKind),
+        ObservedModelState,
+    >,
+> {
     let (selected, revision) =
         match select_intent_upstream_artifact(client.clone(), requirement).await? {
             Ok(selected) => selected,
             Err(observed) => return Ok(Err(observed)),
         };
-    prepare_selected_intent_download(library, client, selected, revision).await
+    let format = selected.kind;
+    Ok(
+        prepare_selected_intent_download(library, client, selected, revision)
+            .await?
+            .map(|prepared| (prepared, format)),
+    )
 }
 
 async fn select_intent_upstream_artifact(
@@ -108,14 +119,8 @@ async fn select_intent_upstream_artifact(
                             "failed to inspect the pinned upstream repository",
                         )
                     })?;
-                let selected = select_artifact(
-                    &repository_id,
-                    &artifact,
-                    &tree.lfs_files,
-                    &tree.regular_files,
-                    &revision,
-                )
-                .map_err(|observed| *observed)?;
+                let selected = select_artifact(&repository_id, &artifact, &tree, &revision)
+                    .map_err(|observed| *observed)?;
                 Ok((selected, revision))
             }
             .await;
@@ -136,10 +141,12 @@ async fn prepare_selected_intent_download(
     revision: DownloadRevision,
 ) -> Result<std::result::Result<crate::api::PreparedIntentDownload, ObservedModelState>> {
     let expected_id = selected.identity.artifact_id.clone();
-    let expected_filename = selected.request.filename.clone();
+    let expected_files = (
+        selected.request.filename.clone(),
+        selected.request.filenames.clone(),
+    );
     let expected_repository = selected.request.repo_id.clone();
     let expected_revision = revision.as_str().to_string();
-    let expected_format = selected.kind;
     let prepared = match observe_upstream_result(
         PumasApi::prepare_hf_download_owned_at_revision(
             library,
@@ -154,9 +161,8 @@ async fn prepare_selected_intent_download(
     };
     if prepared.repository_id() != expected_repository
         || prepared.revision() != expected_revision
-        || prepared.format() != Some(expected_format)
         || prepared.selected_artifact_id() != expected_id
-        || prepared.filename() != expected_filename.as_deref()
+        || prepared.selected_files() != (expected_files.0.as_deref(), expected_files.1.as_deref())
     {
         return Err(PumasError::Validation {
             field: "intent.prepared_download".to_string(),
@@ -170,12 +176,15 @@ async fn prepare_selected_intent_download(
 pub(crate) async fn prepare_bound_intent_download(
     library: Arc<ModelLibrary>,
     client: Arc<HuggingFaceClient>,
-    repository_id: &str,
-    commit: &str,
-    filename: &str,
-    format: PackageArtifactKind,
-    expected_model_ref: &PumasModelRef,
+    bound: BoundUpstream<'_>,
 ) -> Result<std::result::Result<crate::api::PreparedIntentDownload, ObservedModelState>> {
+    let BoundUpstream {
+        model_ref: expected_model_ref,
+        repository_id,
+        commit,
+        files,
+        format,
+    } = bound;
     let revision = DownloadRevision::from_commit(commit)?;
     if repository_id.split_once('/').is_none() {
         return Ok(Err(ObservedModelState::InvalidRequirement {
@@ -186,12 +195,9 @@ pub(crate) async fn prepare_bound_intent_download(
             )],
         }));
     }
-    let request = download_request(repository_id, format, filename);
-    let expected_identity = SelectedArtifactIdentity::from_download_request_at_revision(
-        &request,
-        Some(vec![filename.to_string()]),
-        &revision,
-    );
+    let request = download_request(repository_id, format, files);
+    let expected_identity =
+        SelectedArtifactIdentity::from_download_request_at_revision(&request, None, &revision);
     if expected_model_ref.revision.as_deref() != Some(revision.as_str())
         || expected_model_ref.selected_artifact_id.as_deref()
             != Some(expected_identity.artifact_id.as_str())
@@ -229,8 +235,7 @@ pub(crate) async fn prepare_bound_intent_download(
     };
     if prepared.repository_id() != repository_id
         || prepared.revision() != commit
-        || prepared.filename() != Some(filename)
-        || prepared.format() != Some(format)
+        || prepared.selected_files() != (request.filename.as_deref(), request.filenames.as_deref())
         || prepared.selected_artifact_id() != expected_identity.artifact_id
         || prepared.model_ref().model_id != expected_model_ref.model_id
     {
@@ -579,210 +584,6 @@ fn pinned_upstream_requirement(
     }
 }
 
-struct SelectedUpstreamArtifact {
-    request: DownloadRequest,
-    identity: SelectedArtifactIdentity,
-    kind: PackageArtifactKind,
-}
-
-fn select_artifact(
-    repository_id: &str,
-    requirement: &ArtifactRequirement,
-    lfs_files: &[LfsFileInfo],
-    regular_files: &[String],
-    revision: &DownloadRevision,
-) -> std::result::Result<SelectedUpstreamArtifact, Box<ObservedModelState>> {
-    let format = requirement.format;
-    if matches!(
-        format,
-        Some(
-            PackageArtifactKind::HfCompatibleDirectory
-                | PackageArtifactKind::DiffusersBundle
-                | PackageArtifactKind::Adapter
-                | PackageArtifactKind::Shard
-                | PackageArtifactKind::Unknown
-        )
-    ) {
-        return Err(Box::new(unsupported_layout()));
-    }
-    let mut matches = lfs_files
-        .iter()
-        .filter_map(|file| artifact_kind_for_filename(&file.filename).map(|kind| (file, kind)))
-        .filter(|(_, kind)| format.is_none_or(|required| required == *kind))
-        .filter(|(file, _)| {
-            requirement
-                .quantization
-                .as_deref()
-                .is_none_or(|quantization| {
-                    normalized_token(&file.filename).contains(&normalized_token(quantization))
-                })
-        })
-        .collect::<Vec<_>>();
-    let required_id = non_empty(requirement.selected_artifact_id.as_deref());
-    // `Q6_K` is also part of `Q6_K_L`: files of exactly the stated quant win,
-    // unless the requirement names its artifact.
-    if let (Some(quantization), None) = (&requirement.quantization, required_id) {
-        let exactly = |filename: &str| {
-            file_quant_token(filename)
-                .is_some_and(|token| normalized_token(token) == normalized_token(quantization))
-        };
-        if matches.iter().any(|(file, _)| exactly(&file.filename)) {
-            matches.retain(|(file, _)| exactly(&file.filename));
-        }
-    }
-    matches.sort_by(|left, right| left.0.filename.cmp(&right.0.filename));
-
-    if let Some(required_id) = required_id {
-        matches.retain(|(file, kind)| {
-            let request = download_request(repository_id, *kind, &file.filename);
-            SelectedArtifactIdentity::from_download_request_at_revision(
-                &request,
-                Some(vec![file.filename.clone()]),
-                revision,
-            )
-            .artifact_id
-                == required_id
-        });
-    }
-    let has_directory_manifest = regular_files
-        .iter()
-        .chain(lfs_files.iter().map(|file| &file.filename))
-        .any(|filename| {
-            matches!(
-                filename.rsplit('/').next(),
-                Some("config.json" | "model_index.json")
-            ) || filename.ends_with(".safetensors.index.json")
-        });
-    let rejected_directory_artifact = has_directory_manifest
-        && matches
-            .iter()
-            .any(|(_, kind)| *kind == PackageArtifactKind::Safetensors);
-    if rejected_directory_artifact {
-        matches.retain(|(_, kind)| *kind != PackageArtifactKind::Safetensors);
-        if matches.is_empty() {
-            return Err(Box::new(unsupported_layout()));
-        }
-    }
-    match matches.as_slice() {
-        [] => {
-            let unverified_match = regular_files.iter().any(|filename| {
-                artifact_kind_for_filename(filename).is_some_and(|kind| {
-                    format.is_none_or(|required| required == kind)
-                        && requirement.quantization.as_deref().is_none_or(|quantization| {
-                            normalized_token(filename).contains(&normalized_token(quantization))
-                        })
-                })
-            });
-            if unverified_match {
-                Err(Box::new(ObservedModelState::Unsupported {
-                    diagnostics: vec![diagnostic(
-                        IntentDiagnosticCode::IntegrityEvidenceMissing,
-                        "artifact",
-                        "the matching upstream artifact has no trusted LFS size and SHA-256 evidence",
-                    )],
-                }))
-            } else {
-                Err(Box::new(ObservedModelState::Unsatisfied {
-                    candidates: Vec::new(),
-                    diagnostics: vec![diagnostic(
-                        IntentDiagnosticCode::ArtifactMissing,
-                        "artifact",
-                        "the pinned upstream repository has no supported artifact satisfying the requirement",
-                    )],
-                }))
-            }
-        }
-        [(file, kind)] => {
-            let request = download_request(repository_id, *kind, &file.filename);
-            let identity = SelectedArtifactIdentity::from_download_request_at_revision(
-                &request,
-                Some(vec![file.filename.clone()]),
-                revision,
-            );
-            Ok(SelectedUpstreamArtifact {
-                request,
-                identity,
-                kind: *kind,
-            })
-        }
-        _ => Err(Box::new(ObservedModelState::UpstreamAmbiguous {
-            candidates: matches
-                .into_iter()
-                .map(|(file, kind)| {
-                    let request = download_request(repository_id, kind, &file.filename);
-                    let identity = SelectedArtifactIdentity::from_download_request_at_revision(
-                        &request,
-                        Some(vec![file.filename.clone()]),
-                        revision,
-                    );
-                    UpstreamArtifactCandidate {
-                        repository_id: repository_id.to_string(),
-                        revision: revision.as_str().to_string(),
-                        selected_artifact_id: identity.artifact_id,
-                        filenames: vec![file.filename.clone()],
-                        format: kind,
-                        quantization_hint: requirement.quantization.clone(),
-                    }
-                })
-                .collect(),
-            diagnostics: vec![diagnostic(
-                IntentDiagnosticCode::UpstreamArtifactAmbiguous,
-                "artifact",
-                "multiple pinned upstream artifacts satisfy the requirement; select one artifact id",
-            )],
-        })),
-    }
-}
-
-fn download_request(
-    repository_id: &str,
-    kind: PackageArtifactKind,
-    filename: &str,
-) -> DownloadRequest {
-    let (owner, name) = repository_id
-        .split_once('/')
-        .expect("validated upstream repository identity");
-    DownloadRequest {
-        repo_id: repository_id.to_string(),
-        family: owner.to_string(),
-        official_name: name.to_string(),
-        model_type: (kind == PackageArtifactKind::Gguf).then(|| "llm".to_string()),
-        // The exact filename owns transfer selection. Quantization remains an
-        // intent constraint verified from local artifact facts after import.
-        quant: None,
-        filename: Some(filename.to_string()),
-        filenames: None,
-        pipeline_tag: None,
-        bundle_format: None,
-        pipeline_class: None,
-        release_date: None,
-        download_url: None,
-        model_card_json: None,
-        license_status: None,
-    }
-}
-
-fn artifact_kind_for_filename(filename: &str) -> Option<PackageArtifactKind> {
-    let lower = filename.to_ascii_lowercase();
-    if lower.ends_with(".gguf") {
-        Some(PackageArtifactKind::Gguf)
-    } else if lower.ends_with(".onnx") {
-        Some(PackageArtifactKind::Onnx)
-    } else if lower.ends_with(".safetensors") {
-        Some(PackageArtifactKind::Safetensors)
-    } else {
-        None
-    }
-}
-
-fn normalized_token(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 fn unavailable(code: IntentDiagnosticCode, field: &str, message: &str) -> ObservedModelState {
     ObservedModelState::Unavailable {
         diagnostics: vec![diagnostic(code, field, message)],
@@ -841,29 +642,11 @@ pub(super) fn classify_admission_error(error: crate::PumasError) -> ObservedMode
     }
 }
 
-fn unsupported_layout() -> ObservedModelState {
-    ObservedModelState::Unsupported {
-        diagnostics: vec![diagnostic(
-            IntentDiagnosticCode::UnsupportedUpstreamLayout,
-            "artifact.format",
-            "this upstream package layout cannot yet be selected without fabricating a local artifact path",
-        )],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-
-    fn lfs(filename: &str) -> LfsFileInfo {
-        LfsFileInfo {
-            filename: filename.to_string(),
-            size: 1,
-            sha256: "a".repeat(64),
-        }
-    }
 
     #[test]
     fn upstream_refusals_are_observations_but_cache_io_failures_remain_failed_effects() {
@@ -904,150 +687,5 @@ mod tests {
             blocked: false,
         };
         assert!(project_download(observation, &ArtifactRequirement::default()).is_none());
-    }
-
-    #[test]
-    fn upstream_selection_reports_actionable_ambiguity_and_accepts_selected_id() {
-        let revision = DownloadRevision::from_commit(COMMIT).unwrap();
-        let files = [lfs("alpha-Q4_K_M.gguf"), lfs("beta-Q4_K_M.gguf")];
-        let requirement = ArtifactRequirement {
-            format: Some(PackageArtifactKind::Gguf),
-            quantization: Some("Q4_K_M".to_string()),
-            ..ArtifactRequirement::default()
-        };
-        let ambiguous = select_artifact("acme/model", &requirement, &files, &[], &revision)
-            .err()
-            .unwrap();
-        let ObservedModelState::UpstreamAmbiguous { candidates, .. } = *ambiguous else {
-            panic!("multiple supported artifacts must remain ambiguous")
-        };
-        assert_eq!(candidates.len(), 2);
-        assert!(candidates
-            .iter()
-            .all(|candidate| candidate.revision == COMMIT));
-        assert_ne!(
-            candidates[0].selected_artifact_id,
-            candidates[1].selected_artifact_id
-        );
-
-        let selected_id = candidates[0].selected_artifact_id.clone();
-        let selected = select_artifact(
-            "acme/model",
-            &ArtifactRequirement {
-                selected_artifact_id: Some(selected_id),
-                ..requirement
-            },
-            &files,
-            &[],
-            &revision,
-        )
-        .unwrap();
-        assert_eq!(
-            selected.request.filename.as_deref(),
-            Some(candidates[0].filenames[0].as_str())
-        );
-    }
-
-    #[test]
-    fn upstream_selection_filters_quantization_without_guessing_directory_layouts() {
-        let revision = DownloadRevision::from_commit(COMMIT).unwrap();
-        let files = [lfs("model-Q4_K_M.gguf"), lfs("model-Q8_0.gguf")];
-        let selected = select_artifact(
-            "acme/model",
-            &ArtifactRequirement {
-                format: Some(PackageArtifactKind::Gguf),
-                quantization: Some("q4-k-m".to_string()),
-                selected_artifact_id: None,
-            },
-            &files,
-            &[],
-            &revision,
-        )
-        .unwrap();
-        assert_eq!(
-            selected.request.filename.as_deref(),
-            Some("model-Q4_K_M.gguf")
-        );
-        let longer = [lfs("model-Q6_K.gguf"), lfs("model-Q6_K_L.gguf")];
-        let selected = select_artifact(
-            "acme/model",
-            &ArtifactRequirement {
-                quantization: Some("Q6_K".to_string()),
-                ..ArtifactRequirement::default()
-            },
-            &longer,
-            &[],
-            &revision,
-        )
-        .unwrap();
-        assert_eq!(
-            selected.request.filename.as_deref(),
-            Some("model-Q6_K.gguf")
-        );
-        // An artifact chosen by its id is taken as named.
-        let request =
-            download_request("acme/model", PackageArtifactKind::Gguf, "model-Q6_K_L.gguf");
-        let id = SelectedArtifactIdentity::from_download_request_at_revision(
-            &request,
-            Some(vec!["model-Q6_K_L.gguf".to_string()]),
-            &revision,
-        )
-        .artifact_id;
-        let selected = select_artifact(
-            "acme/model",
-            &ArtifactRequirement {
-                quantization: Some("Q6_K".to_string()),
-                selected_artifact_id: Some(id),
-                ..ArtifactRequirement::default()
-            },
-            &longer,
-            &[],
-            &revision,
-        )
-        .unwrap();
-        assert_eq!(
-            selected.request.filename.as_deref(),
-            Some("model-Q6_K_L.gguf")
-        );
-
-        assert!(matches!(
-            select_artifact(
-                "acme/model",
-                &ArtifactRequirement {
-                    format: Some(PackageArtifactKind::HfCompatibleDirectory),
-                    ..ArtifactRequirement::default()
-                },
-                &files,
-                &[],
-                &revision,
-            ),
-            Err(observed) if matches!(*observed, ObservedModelState::Unsupported { .. })
-        ));
-
-        let safetensors = [lfs("model.safetensors")];
-        assert!(matches!(
-            select_artifact(
-                "acme/model",
-                &ArtifactRequirement {
-                    format: Some(PackageArtifactKind::Safetensors),
-                    ..ArtifactRequirement::default()
-                },
-                &safetensors,
-                &["config.json".to_string()],
-                &revision,
-            ),
-            Err(observed) if matches!(*observed, ObservedModelState::Unsupported { .. })
-        ));
-        assert!(select_artifact(
-            "acme/model",
-            &ArtifactRequirement {
-                format: Some(PackageArtifactKind::Safetensors),
-                ..ArtifactRequirement::default()
-            },
-            &safetensors,
-            &[],
-            &revision,
-        )
-        .is_ok());
     }
 }

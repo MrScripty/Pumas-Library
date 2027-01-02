@@ -21,6 +21,7 @@ pub(crate) mod cache_bound;
 mod companion_backfill;
 mod companion_history;
 mod companions;
+pub(crate) use companions::planned_download_bytes;
 mod download;
 pub(crate) use download::DownloadPlace;
 pub(crate) mod gguf_header;

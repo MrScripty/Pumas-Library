@@ -415,6 +415,17 @@ fn pointers_statuses_and_controls_are_checked() {
             "must be JSON pointers",
         );
     }
+    for (field, value) in [
+        ("source", json!("limit_source")),
+        ("upstream", json!("provider_code")),
+        ("ofModel", json!([])),
+    ] {
+        refused(
+            "openrouter.json",
+            |manifest| manifest["pipeline"]["modelLimit"][field] = value,
+            "pipeline.modelLimit needs JSON pointers",
+        );
+    }
     refused(
         "openai.json",
         |value| value["remote"]["catalog"]["entries"] = json!("data"),

@@ -736,6 +736,10 @@ pub struct RemotePipeline {
     /// wins, and comes before `errors`.
     #[serde(default)]
     pub request_errors: Vec<RequestErrorRule>,
+    /// How a 429 shows that it is about one model, so that the others can go
+    /// on. Without it, a wait holds for all of the provider's models.
+    #[serde(default)]
+    pub model_limit: Option<ModelLimit>,
     #[serde(default)]
     pub usage: RemoteUsageFields,
     /// Where the provider's own id of a request is. The header counts first.
@@ -744,6 +748,24 @@ pub struct RemotePipeline {
     /// How this provider's requests differ from its family's, by endpoint.
     #[serde(default)]
     pub request: BTreeMap<GatewayEndpointKey, RequestRules>,
+}
+
+/// What the body of a 429 says about whose limit was reached. Only what the
+/// provider documents belongs here: a limit of the account that is taken for a
+/// model's would go on being passed by the other models.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ModelLimit {
+    /// JSON pointer to the name of the limit.
+    pub source: String,
+    /// The names of limits that count each model by itself. Any other is for
+    /// the whole provider.
+    pub of_model: BTreeSet<String>,
+    /// JSON pointer to what is there only when a company that runs the model
+    /// refused, and not the provider itself. It counts when no limit is named.
+    #[serde(default)]
+    pub upstream: Option<String>,
 }
 
 /// What the provider reports about a request beyond its family's usage.
@@ -972,6 +994,19 @@ impl RemoteProviderManifest {
                 fail(format!(
                     "pipeline.{field} for {status} needs a one-line reason"
                 ));
+            }
+        }
+        if let Some(limit) = &pipeline.model_limit {
+            let pointers = [Some(&limit.source), limit.upstream.as_ref()];
+            if !pointers.into_iter().flatten().all(|text| is_pointer(text))
+                || limit.of_model.is_empty()
+                || limit.of_model.iter().any(String::is_empty)
+            {
+                fail(
+                    "pipeline.modelLimit needs JSON pointers and the names of the limits that \
+                     are a model's own"
+                        .to_string(),
+                );
             }
         }
         let own = pipeline.usage.own_account.as_ref();

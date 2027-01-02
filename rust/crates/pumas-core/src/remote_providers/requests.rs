@@ -18,11 +18,13 @@ use url::Url;
 
 use super::catalog::LIFECYCLE_RETIRED;
 use super::service::{
-    api_headers, api_url, retry_text, time_text, DiscoveredRemoteModel, Key, Provider,
+    api_headers, api_url, retry_text, time_text, DiscoveredRemoteModel, Key, ModelWait, Provider,
     ProviderState, ProviderStatus, RemoteProviders,
 };
 use super::transport::{failed, retry_at};
-use crate::plugins::remote_provider::{ErrorState, RemoteProviderManifest, RequestErrorCode};
+use crate::plugins::remote_provider::{
+    ErrorState, ModelLimit, RemoteProviderManifest, RequestErrorCode,
+};
 use crate::secret_store::Secret;
 
 /// A refusal's body is read up to here.
@@ -69,6 +71,9 @@ pub struct ProviderRefusal {
     /// it may hold a part of the key.
     pub detail: Option<String>,
     pub retry_at: Option<DateTime<Utc>>,
+    /// A rate limit that is the model's alone. The provider takes requests for
+    /// others.
+    pub of_model: bool,
     /// The provider says that it did not run the request.
     pub not_run: bool,
     /// The HTTP status it refused with. None for an error inside an answer.
@@ -252,6 +257,7 @@ impl ProviderAnswer {
             reason: "the provider reported an error in its answer".to_string(),
             detail,
             retry_at: None,
+            of_model: false,
             not_run: false,
             status: None,
         }
@@ -272,6 +278,19 @@ impl Sent {
     fn refused(&self, refusal: &ProviderRefusal) {
         let state = match refusal.code {
             RequestErrorCode::MissingCredential => ProviderState::MissingCredential,
+            RequestErrorCode::RateLimited if refusal.of_model => {
+                // Without a time, the next request is sent as well.
+                let wait = refusal.retry_at.map(|until| ModelWait {
+                    until,
+                    reason: refusal.reason.clone(),
+                });
+                if wait.is_some_and(|wait| {
+                    (self.provider).model_waits(self.generation, &self.model, wait)
+                }) {
+                    self.service.changed();
+                }
+                return;
+            }
             RequestErrorCode::RateLimited => ProviderState::RateLimited,
             RequestErrorCode::ProviderError => ProviderState::ProviderError,
             RequestErrorCode::Retired => {
@@ -337,6 +356,24 @@ impl Provider {
         true
     }
 
+    /// Leaves one model alone for a while. `false` when that is nothing new, or
+    /// the settings have changed since the request was sent.
+    pub(super) fn model_waits(&self, generation: u64, model: &str, wait: ModelWait) -> bool {
+        let mut state = self.lock();
+        if state.generation() != generation {
+            return false;
+        }
+        // Another request's answer does not cut the wait short.
+        let known = state.model_waits.get(model);
+        if wait.until <= Utc::now() || known.is_some_and(|known| known.until >= wait.until) {
+            return false;
+        }
+        state.model_waits.insert(model.to_string(), wait);
+        // To tell when it is over.
+        self.wake.notify_one();
+        true
+    }
+
     /// The provider says that it no longer serves the model.
     fn retire(&self, model: &str) {
         let mut state = self.lock();
@@ -392,8 +429,15 @@ fn refusal_of(
     };
     let (code, reason) = of_request.or_else(of_provider).unwrap_or_else(by_status);
     let error: Value = serde_json::from_str(body).unwrap_or_default();
+    let of_model = code == Code::RateLimited
+        && (pipeline.model_limit.as_ref()).is_some_and(|limit| is_of_model(limit, &error));
+    let reason = match of_model {
+        true => "the rate limit for this model was reached".to_string(),
+        false => reason,
+    };
     ProviderRefusal {
         code,
+        of_model,
         reason: format!("{reason} (HTTP {status})"),
         detail: own_words(&error, key).filter(|_| code != Code::MissingCredential),
         retry_at: retry_at.filter(|_| code == Code::RateLimited),
@@ -401,6 +445,15 @@ fn refusal_of(
         // provider did not take the request.
         not_run: (400..500).contains(&status) && status != 408 || matches!(status, 503 | 529),
         status: Some(status),
+    }
+}
+
+/// Whether the body of a 429 says that the limit is the model's own.
+fn is_of_model(limit: &ModelLimit, body: &Value) -> bool {
+    let stated = |pointer: &str| body.pointer(pointer).filter(|value| !value.is_null());
+    match stated(&limit.source) {
+        Some(source) => (source.as_str()).is_some_and(|source| limit.of_model.contains(source)),
+        None => (limit.upstream.as_deref()).is_some_and(|pointer| stated(pointer).is_some()),
     }
 }
 

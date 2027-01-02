@@ -32,6 +32,7 @@ _install_optional_dependency_stubs()
 
 import control_api  # noqa: E402
 import diffusion  # noqa: E402
+import fastapi  # noqa: E402
 import image_api  # noqa: E402
 import openai_api  # noqa: E402
 import psutil  # noqa: E402
@@ -342,45 +343,70 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TokenAuthTests(unittest.IsolatedAsyncioTestCase):
-    def middleware(self):
-        captured = []
-        app = types.SimpleNamespace(
-            middleware=lambda _kind: lambda handler: captured.append(handler) or handler
-        )
-        serve.install_token_auth(app, "launch-token")
-        return captured[0]
+    async def status(self, path, headers, **scope):
+        """What the guarded app answers; 200 when the request reaches it."""
 
-    async def test_unauthenticated_request_is_refused_with_a_reason(self):
-        middleware = self.middleware()
-        call_next = Mock()
+        async def routes(_scope, _receive, send):
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+
+        raw = [(name.encode(), value.encode()) for name, value in headers.items()]
+        scope = {"type": "http", "path": path, "headers": raw} | scope
+        await serve.TokenAuth(routes, "launch-token")(scope, None, send)
+        return sent[0]["status"]
+
+    async def test_unauthenticated_request_is_refused(self):
         for headers in ({}, {"x-pumas-torch-token": "wrong"}):
-            request = types.SimpleNamespace(scope={"path": "/api/slots"}, headers=headers)
-            response = await middleware(request, call_next)
-            self.assertEqual(response.status_code, 401)
-        call_next.assert_not_called()
+            self.assertEqual(await self.status("/api/slots", headers), 401)
 
     async def test_token_header_and_health_pass(self):
-        middleware = self.middleware()
-
-        async def call_next(_request):
-            return "passed"
-
         for path, headers in (
             ("/api/slots", {"x-pumas-torch-token": "launch-token"}),
             ("/v1/completions", {"authorization": "Bearer launch-token"}),
             ("/health", {}),
         ):
-            request = types.SimpleNamespace(scope={"path": path}, headers=headers)
-            self.assertEqual(await middleware(request, call_next), "passed")
+            self.assertEqual(await self.status(path, headers), 200)
 
     async def test_only_the_routed_path_counts(self):
-        request = types.SimpleNamespace(
-            scope={"path": "/api/slots"},
-            url=types.SimpleNamespace(path="/health"),
-            headers={},
-        )
-        response = await self.middleware()(request, Mock())
-        self.assertEqual(response.status_code, 401)
+        self.assertEqual(await self.status("/api/slots", {}, raw_path=b"/health"), 401)
+
+    @unittest.skipUnless(hasattr(fastapi, "__version__"), "requires FastAPI")
+    async def test_a_guarded_route_sees_its_caller_leave(self):
+        with patch.dict(os.environ, {validation.API_TOKEN_ENV: "launch-token"}):
+            app = serve.create_app()
+        left = asyncio.Event()
+
+        @app.post("/work")
+        async def work(request: fastapi.Request, _body: dict):
+            while not await request.is_disconnected():
+                await asyncio.sleep(0.01)
+            left.set()
+
+        messages = [
+            {"type": "http.request", "body": b"{}", "more_body": False},
+            {"type": "http.disconnect"},
+        ]
+
+        async def receive():
+            return messages.pop(0) if len(messages) > 1 else messages[0]
+
+        async def send(_message):
+            pass
+
+        headers = {"x-pumas-torch-token": "launch-token", "content-type": "application/json"}
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/work",
+            "query_string": b"",
+            "headers": [(name.encode(), value.encode()) for name, value in headers.items()],
+        }
+        await asyncio.wait_for(app(scope, receive, send), 3)
+        self.assertTrue(left.is_set())
 
 
 class ControlBoundaryTests(unittest.TestCase):

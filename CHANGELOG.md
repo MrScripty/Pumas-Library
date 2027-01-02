@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Torch server itself: Pumas's endpoint does not offer Torch text yet. Installed Torch
   runtimes get this with the Pumas update, without a reinstall.
   ([#552](https://github.com/MrScripty/Pumas-Library/issues/552))
+- Torch work ends when its caller leaves. An image, a transcription, a spoken text,
+  embeddings or a model load that was cancelled went on to its end, because the Torch
+  server never learned that the caller had gone, and the device stayed busy until
+  then. Installed Torch runtimes get this with the Pumas update, without a reinstall.
+  ([#572](https://github.com/MrScripty/Pumas-Library/issues/572))
 - Installing a version's Python packages no longer hangs when pip prints many
   errors or warnings, and a failed install says what pip said last instead of only
   its exit status.

@@ -61,6 +61,12 @@ impl NetworkConfig {
     /// still overlapping round-trips. File transfers are not covered and stay
     /// serialized.
     pub const HF_METADATA_REQUEST_CONCURRENCY: usize = 4;
+    /// Requests that looking for one model's weights in its repository's
+    /// history may send. One is enough for every commit that left the weights
+    /// alone, so this is some fifty versions of the weights. It is a tenth of
+    /// what the Hub allows an address without a token in five minutes, which
+    /// leaves room for other models and for the user's own searches.
+    pub const HF_HISTORY_REQUESTS_PER_MODEL: usize = 50;
     pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
     pub const QUICK_REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
     pub const MAX_RETRIES: u32 = 3;

@@ -1,0 +1,100 @@
+{
+ "recorded": "2027-01-02 from https://huggingface.co/api/models/ibm-granite/granite-speech-4.1-2b-plus, trimmed",
+ "commits": [
+   {"id": "e69efe37f97b6283c61f5a8dadda2b3eb67765d6", "title": "Model weights and configuration updates (#8)", "date": "2026-10-21T14:56:22.000Z"},
+   {"id": "1454e6e1e33845ca9280ff65f52cf1141ba6e6e2", "title": "Upload model.sig", "date": "2026-06-16T18:20:43.000Z"},
+   {"id": "56cc51b3a51ee410af1fb83d15eac7f0c36666b0", "title": "Update README with vLLM instructions and audio size limits", "date": "2026-06-16T06:44:23.000Z"},
+   {"id": "edd3bf54fbb06d8e263aa0c1939321d67b073f86", "title": "Upload model.sig with huggingface_hub", "date": "2026-04-29T14:11:28.000Z"},
+   {"id": "bfb02e76565fa3e5fad899c00edc84aa4603ace0", "title": "Upload README.md with huggingface_hub", "date": "2026-04-29T11:17:34.000Z"},
+   {"id": "9ebacdf3f9f49b54acaf06dee940b6109ebce638", "title": "Upload README.md with huggingface_hub", "date": "2026-04-29T09:40:53.000Z"},
+   {"id": "41506b420f0db9727d5d9e4452e45dc42dd18461", "title": "Upload README.md with huggingface_hub", "date": "2026-04-29T09:26:58.000Z"},
+   {"id": "69affed0a5ce00e0f5bf92f493fdf3890ac544ee", "title": "Upload README.md with huggingface_hub", "date": "2026-04-28T14:16:07.000Z"},
+   {"id": "20eb2ef54b030645d5d2e005565269871770ebcb", "title": "Upload README.md with huggingface_hub", "date": "2026-04-28T11:55:54.000Z"},
+   {"id": "954153279a7ed2cd84ab6d41c58d9f002a381bd7", "title": "Upload README.md with huggingface_hub", "date": "2026-04-28T11:05:58.000Z"},
+   {"id": "215290124f7b8b60520914b895ec8b605671840b", "title": "Upload README.md with huggingface_hub", "date": "2026-04-28T07:46:38.000Z"},
+   {"id": "91430250bf4726e7504007445d0c21767399f599", "title": "Upload README.md with huggingface_hub", "date": "2026-04-28T06:58:01.000Z"},
+   {"id": "56c9a6122c43adbdb23da38fde35bc626ded081d", "title": "Upload README.md with huggingface_hub", "date": "2026-04-28T06:48:50.000Z"},
+   {"id": "f9908be71fd5c4207564be539b0f344079cd5873", "title": "Upload folder using huggingface_hub", "date": "2026-04-27T18:59:45.000Z"},
+   {"id": "51216a72cabb0a0937b1dddddfe52d2a43b9a1bd", "title": "Upload folder using huggingface_hub", "date": "2026-04-27T18:06:43.000Z"},
+   {"id": "a6b40326d8f7b2f4e62e3b14c91081f399391baa", "title": "Upload config.json with huggingface_hub", "date": "2026-04-27T17:56:13.000Z"},
+   {"id": "6af7535437f59378c7a5377161c68ce55ce13f34", "title": "Upload README.md with huggingface_hub", "date": "2026-04-27T17:08:21.000Z"},
+   {"id": "b00fdff392c9dbe068442f528e530aab6c29d2cc", "title": "Remove RTF from README", "date": "2026-04-23T17:16:06.000Z"},
+   {"id": "c2781c97d52b58cdfea96c80fa56d00c63d21a48", "title": "Update code example in README", "date": "2026-04-23T14:17:42.000Z"},
+   {"id": "81446b46fb4321bc41b54708cbfa5e85e09d9bfd", "title": "Update README", "date": "2026-04-23T13:28:00.000Z"},
+   {"id": "2d9cf3c15d1817761e8e0eb649e57b53a1b7c2b4", "title": "Update README", "date": "2026-04-23T12:26:44.000Z"},
+   {"id": "f0c5759cede5adf0f203b710ac463273b6489f38", "title": "Update README", "date": "2026-04-23T11:02:48.000Z"},
+   {"id": "4fcfc53c0efa07943ef41e91444ea933019d6d57", "title": "Upload folder using huggingface_hub", "date": "2026-04-23T10:20:49.000Z"},
+   {"id": "7429fb5e93d1446201c8b5928b2737cc8a7f92a2", "title": "Upload draft", "date": "2026-04-21T13:15:55.000Z"},
+   {"id": "8c4367e714d3e58dbce669bb5811c6a86fa105be", "title": "initial commit", "date": "2026-04-16T13:55:49.000Z"}
+  ],
+ "paths_info": {
+  "1454e6e1e33845ca9280ff65f52cf1141ba6e6e2": [
+   {"type": "file", "oid": "354e4d3e15d35b0f099552f491ed486e1e758cd1", "size": 1992505016, "lfs": {"oid": "af45105ba955e3a796f39c3cddc6feae9fb4696b46e99f18355df9d7c8bdb0ba", "size": 1992505016, "pointerSize": 135}, "path": "model-00001-of-00003.safetensors", "lastCommit": {"id": "f9908be71fd5c4207564be539b0f344079cd5873", "title": "Upload folder using huggingface_hub", "date": "2026-04-27T18:59:45.000Z"}},
+   {"type": "file", "oid": "67b37246ed2cf50d1c888a5a86fdfb5d2877d9d8", "size": 1993777408, "lfs": {"oid": "172bddcb0b9fe4e59b4302eecc478bbe5fb477759b80a52e476b43b55c9493a7", "size": 1993777408, "pointerSize": 135}, "path": "model-00002-of-00003.safetensors", "lastCommit": {"id": "4fcfc53c0efa07943ef41e91444ea933019d6d57", "title": "Upload folder using huggingface_hub", "date": "2026-04-23T10:20:49.000Z"}},
+   {"type": "file", "oid": "5735caf45d3dab211cb7b591b178a8867f9ec43b", "size": 237587992, "lfs": {"oid": "12994776f7c9e24cda3339ee8a6ca6a07600f5ae4a4c38d66703dcefb8ff4624", "size": 237587992, "pointerSize": 134}, "path": "model-00003-of-00003.safetensors", "lastCommit": {"id": "4fcfc53c0efa07943ef41e91444ea933019d6d57", "title": "Upload folder using huggingface_hub", "date": "2026-04-23T10:20:49.000Z"}}
+  ],
+  "51216a72cabb0a0937b1dddddfe52d2a43b9a1bd": [
+   {"type": "file", "oid": "b11227329b1bfc2949cd2304f04e37e1ae20b3bd", "size": 1992505016, "lfs": {"oid": "4197bd8a1b017239f610820a803669e0a86e21878a441a52ac098094175a0413", "size": 1992505016, "pointerSize": 135}, "path": "model-00001-of-00003.safetensors", "lastCommit": {"id": "51216a72cabb0a0937b1dddddfe52d2a43b9a1bd", "title": "Upload folder using huggingface_hub", "date": "2026-04-27T18:06:43.000Z"}},
+   {"type": "file", "oid": "67b37246ed2cf50d1c888a5a86fdfb5d2877d9d8", "size": 1993777408, "lfs": {"oid": "172bddcb0b9fe4e59b4302eecc478bbe5fb477759b80a52e476b43b55c9493a7", "size": 1993777408, "pointerSize": 135}, "path": "model-00002-of-00003.safetensors", "lastCommit": {"id": "4fcfc53c0efa07943ef41e91444ea933019d6d57", "title": "Upload folder using huggingface_hub", "date": "2026-04-23T10:20:49.000Z"}},
+   {"type": "file", "oid": "5735caf45d3dab211cb7b591b178a8867f9ec43b", "size": 237587992, "lfs": {"oid": "12994776f7c9e24cda3339ee8a6ca6a07600f5ae4a4c38d66703dcefb8ff4624", "size": 237587992, "pointerSize": 134}, "path": "model-00003-of-00003.safetensors", "lastCommit": {"id": "4fcfc53c0efa07943ef41e91444ea933019d6d57", "title": "Upload folder using huggingface_hub", "date": "2026-04-23T10:20:49.000Z"}}
+  ],
+  "7429fb5e93d1446201c8b5928b2737cc8a7f92a2": [],
+  "8c4367e714d3e58dbce669bb5811c6a86fa105be": [],
+  "a6b40326d8f7b2f4e62e3b14c91081f399391baa": [
+   {"type": "file", "oid": "afd43dcc8095e1846058ebd7ee43481fc17115c1", "size": 1992505016, "lfs": {"oid": "7b14bbdd78367c05e9da022810b7087d0e593d1891b5a729996c5a3c7b0df0b7", "size": 1992505016, "pointerSize": 135}, "path": "model-00001-of-00003.safetensors", "lastCommit": {"id": "4fcfc53c0efa07943ef41e91444ea933019d6d57", "title": "Upload folder using huggingface_hub", "date": "2026-04-23T10:20:49.000Z"}},
+   {"type": "file", "oid": "67b37246ed2cf50d1c888a5a86fdfb5d2877d9d8", "size": 1993777408, "lfs": {"oid": "172bddcb0b9fe4e59b4302eecc478bbe5fb477759b80a52e476b43b55c9493a7", "size": 1993777408, "pointerSize": 135}, "path": "model-00002-of-00003.safetensors", "lastCommit": {"id": "4fcfc53c0efa07943ef41e91444ea933019d6d57", "title": "Upload folder using huggingface_hub", "date": "2026-04-23T10:20:49.000Z"}},
+   {"type": "file", "oid": "5735caf45d3dab211cb7b591b178a8867f9ec43b", "size": 237587992, "lfs": {"oid": "12994776f7c9e24cda3339ee8a6ca6a07600f5ae4a4c38d66703dcefb8ff4624", "size": 237587992, "pointerSize": 134}, "path": "model-00003-of-00003.safetensors", "lastCommit": {"id": "4fcfc53c0efa07943ef41e91444ea933019d6d57", "title": "Upload folder using huggingface_hub", "date": "2026-04-23T10:20:49.000Z"}}
+  ],
+  "e69efe37f97b6283c61f5a8dadda2b3eb67765d6": [
+   {"type": "file", "oid": "c2bf6bf186a2290ab9fcc0c2de3599a29fed0676", "size": 1994213120, "lfs": {"oid": "f1890e4ea823edf4a6cb21882230135fd881dbf50284c778e94c64e65aeec40c", "size": 1994213120, "pointerSize": 135}, "path": "model-00001-of-00003.safetensors", "lastCommit": {"id": "e69efe37f97b6283c61f5a8dadda2b3eb67765d6", "title": "Model weights and configuration updates (#8)", "date": "2026-10-21T14:56:22.000Z"}},
+   {"type": "file", "oid": "9091ac91b1956eddaadb2c4938fefc5be979d7bb", "size": 1996752408, "lfs": {"oid": "bdbabd92cbe9847f43cae75796462c80f96b3f4e9d8c4d4ec81be54e8d73a02a", "size": 1996752408, "pointerSize": 135}, "path": "model-00002-of-00003.safetensors", "lastCommit": {"id": "e69efe37f97b6283c61f5a8dadda2b3eb67765d6", "title": "Model weights and configuration updates (#8)", "date": "2026-10-21T14:56:22.000Z"}},
+   {"type": "file", "oid": "529df5605c7f176e8e1caab95724ef913df0c509", "size": 232907080, "lfs": {"oid": "f6cd72e95bb68b4661f6b1f0ff6914aa1738e0ce691974540e8478c05126a22d", "size": 232907080, "pointerSize": 134}, "path": "model-00003-of-00003.safetensors", "lastCommit": {"id": "e69efe37f97b6283c61f5a8dadda2b3eb67765d6", "title": "Model weights and configuration updates (#8)", "date": "2026-10-21T14:56:22.000Z"}}
+  ]
+ },
+ "trees": {
+  "1454e6e1e33845ca9280ff65f52cf1141ba6e6e2": [
+   {"type": "file", "oid": "a6344aac8c09253b3b630fb776ae94478aa0275b", "size": 1519, "path": ".gitattributes"},
+   {"type": "file", "oid": "1ec541511ac2678b092c11cb0b065687c83bfec1", "size": 19652, "path": "README.md"},
+   {"type": "file", "oid": "0ca5d1a1cb841732fef81c0a0c0f2e388b11736a", "size": 6515, "path": "chat_template.jinja"},
+   {"type": "file", "oid": "48d14cfabafa62d22676d4f0d91342cba9ed72f2", "size": 2326, "path": "config.json"},
+   {"type": "file", "oid": "2844db301381591d7a9b553800bbbb96fcaec562", "size": 235, "path": "generation_config.json"},
+   {"type": "file", "oid": "354e4d3e15d35b0f099552f491ed486e1e758cd1", "size": 1992505016, "lfs": {"oid": "af45105ba955e3a796f39c3cddc6feae9fb4696b46e99f18355df9d7c8bdb0ba", "size": 1992505016, "pointerSize": 135}, "path": "model-00001-of-00003.safetensors"},
+   {"type": "file", "oid": "67b37246ed2cf50d1c888a5a86fdfb5d2877d9d8", "size": 1993777408, "lfs": {"oid": "172bddcb0b9fe4e59b4302eecc478bbe5fb477759b80a52e476b43b55c9493a7", "size": 1993777408, "pointerSize": 135}, "path": "model-00002-of-00003.safetensors"},
+   {"type": "file", "oid": "5735caf45d3dab211cb7b591b178a8867f9ec43b", "size": 237587992, "lfs": {"oid": "12994776f7c9e24cda3339ee8a6ca6a07600f5ae4a4c38d66703dcefb8ff4624", "size": 237587992, "pointerSize": 134}, "path": "model-00003-of-00003.safetensors"},
+   {"type": "file", "oid": "3690efd221d5457d680e699ad381112ed49a62f6", "size": 84360, "path": "model.safetensors.index.json"},
+   {"type": "file", "oid": "9a564ecf5dc742dfffa710e4c3417a24cb4cc7be", "size": 10667, "path": "model.sig"},
+   {"type": "file", "oid": "76e275d6f01d147ebb517b4e1b4d5fed498cd24a", "size": 415, "path": "processor_config.json"},
+   {"type": "file", "oid": "67ce3bc6556963e4063ca17660205596e02a56ef", "size": 7153620, "path": "tokenizer.json"},
+   {"type": "file", "oid": "3fab6534454db1fde84264009ca9baeaa8bd2f49", "size": 561, "path": "tokenizer_config.json"}
+  ],
+  "a6b40326d8f7b2f4e62e3b14c91081f399391baa": [
+   {"type": "file", "oid": "a6344aac8c09253b3b630fb776ae94478aa0275b", "size": 1519, "path": ".gitattributes"},
+   {"type": "file", "oid": "03236d45f39e25f59662be804af4a7cbbae07ec4", "size": 20100, "path": "README.md"},
+   {"type": "file", "oid": "0ca5d1a1cb841732fef81c0a0c0f2e388b11736a", "size": 6515, "path": "chat_template.jinja"},
+   {"type": "file", "oid": "2a39e1af7332074c58b3dda88a25cc3f307f2987", "size": 2314, "path": "config.json"},
+   {"type": "file", "oid": "2844db301381591d7a9b553800bbbb96fcaec562", "size": 235, "path": "generation_config.json"},
+   {"type": "file", "oid": "afd43dcc8095e1846058ebd7ee43481fc17115c1", "size": 1992505016, "lfs": {"oid": "7b14bbdd78367c05e9da022810b7087d0e593d1891b5a729996c5a3c7b0df0b7", "size": 1992505016, "pointerSize": 135}, "path": "model-00001-of-00003.safetensors"},
+   {"type": "file", "oid": "67b37246ed2cf50d1c888a5a86fdfb5d2877d9d8", "size": 1993777408, "lfs": {"oid": "172bddcb0b9fe4e59b4302eecc478bbe5fb477759b80a52e476b43b55c9493a7", "size": 1993777408, "pointerSize": 135}, "path": "model-00002-of-00003.safetensors"},
+   {"type": "file", "oid": "5735caf45d3dab211cb7b591b178a8867f9ec43b", "size": 237587992, "lfs": {"oid": "12994776f7c9e24cda3339ee8a6ca6a07600f5ae4a4c38d66703dcefb8ff4624", "size": 237587992, "pointerSize": 134}, "path": "model-00003-of-00003.safetensors"},
+   {"type": "file", "oid": "3690efd221d5457d680e699ad381112ed49a62f6", "size": 84360, "path": "model.safetensors.index.json"},
+   {"type": "file", "oid": "76e275d6f01d147ebb517b4e1b4d5fed498cd24a", "size": 415, "path": "processor_config.json"},
+   {"type": "file", "oid": "67ce3bc6556963e4063ca17660205596e02a56ef", "size": 7153620, "path": "tokenizer.json"},
+   {"type": "file", "oid": "3fab6534454db1fde84264009ca9baeaa8bd2f49", "size": 561, "path": "tokenizer_config.json"}
+  ],
+  "e69efe37f97b6283c61f5a8dadda2b3eb67765d6": [
+   {"type": "file", "oid": "a6344aac8c09253b3b630fb776ae94478aa0275b", "size": 1519, "path": ".gitattributes"},
+   {"type": "file", "oid": "21b889cd5383bb846a719a4f0a84656d4a5b1360", "size": 23358, "path": "README.md"},
+   {"type": "file", "oid": "0ca5d1a1cb841732fef81c0a0c0f2e388b11736a", "size": 6515, "path": "chat_template.jinja"},
+   {"type": "file", "oid": "123277ba15d6ec924b1148b09d00fd01cae63969", "size": 2481, "path": "config.json"},
+   {"type": "file", "oid": "d7552ad24966f3579c4108b98c8e4157210bbb6e", "size": 231, "path": "generation_config.json"},
+   {"type": "file", "oid": "c2bf6bf186a2290ab9fcc0c2de3599a29fed0676", "size": 1994213120, "lfs": {"oid": "f1890e4ea823edf4a6cb21882230135fd881dbf50284c778e94c64e65aeec40c", "size": 1994213120, "pointerSize": 135}, "path": "model-00001-of-00003.safetensors"},
+   {"type": "file", "oid": "9091ac91b1956eddaadb2c4938fefc5be979d7bb", "size": 1996752408, "lfs": {"oid": "bdbabd92cbe9847f43cae75796462c80f96b3f4e9d8c4d4ec81be54e8d73a02a", "size": 1996752408, "pointerSize": 135}, "path": "model-00002-of-00003.safetensors"},
+   {"type": "file", "oid": "529df5605c7f176e8e1caab95724ef913df0c509", "size": 232907080, "lfs": {"oid": "f6cd72e95bb68b4661f6b1f0ff6914aa1738e0ce691974540e8478c05126a22d", "size": 232907080, "pointerSize": 134}, "path": "model-00003-of-00003.safetensors"},
+   {"type": "file", "oid": "ab331c217b0f041f77e0f1c8443b7d94776f39ba", "size": 86532, "path": "model.safetensors.index.json"},
+   {"type": "file", "oid": "a6de5b4a43819bfedf728467324744bfd1a55239", "size": 8009, "path": "model.sig"},
+   {"type": "file", "oid": "dbc2f1e83e26fc83c8d4b33a2aa2940b31a291f0", "size": 529, "path": "processor_config.json"},
+   {"type": "file", "oid": "8f76bb8e799ad99ebbffdcb528b2f1cf5a87dd99", "size": 7153988, "path": "tokenizer.json"},
+   {"type": "file", "oid": "af8812663912439dae8c512ec80a72f70baa1845", "size": 542, "path": "tokenizer_config.json"}
+  ]
+ }
+}

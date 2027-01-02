@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from contextlib import AsyncExitStack
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import torch
 from fastapi import APIRouter, HTTPException, Request
@@ -46,12 +46,29 @@ _POSITION_LIMIT_FIELDS = (
 _WORKER_POLL_SECONDS = 0.1
 
 
+# "length" when max_tokens ended the answer, "stop" when the model did.
+FinishReason = Literal["stop", "length"]
+
+
 class TextGenerationCancelled(RuntimeError):
     """The worker observed cancellation and stopped generating."""
 
 
 class ContextLengthExceeded(ValueError):
     """The prompt plus requested output does not fit the model's context."""
+
+
+class GeneratedText(NamedTuple):
+    """One answer, with the token counts of the sequence the model worked on.
+
+    ``prompt_tokens`` includes what the tokenizer adds, such as a start token,
+    and ``completion_tokens`` the end-of-sequence token, which ``text`` omits.
+    """
+
+    text: str
+    finish_reason: FinishReason
+    prompt_tokens: int
+    completion_tokens: int
 
 
 # --- Request/Response Models ---
@@ -112,19 +129,19 @@ class AssistantMessage(BaseModel):
 class ChatChoice(BaseModel):
     index: int = 0
     message: AssistantMessage
-    finish_reason: str = "stop"
+    finish_reason: FinishReason
 
 
 class CompletionChoice(BaseModel):
     index: int = 0
     text: str
-    finish_reason: str = "stop"
+    finish_reason: FinishReason
 
 
 class UsageInfo(BaseModel):
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    total_tokens: int = 0
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
 
 
 class ChatCompletionResponse(BaseModel):
@@ -133,7 +150,7 @@ class ChatCompletionResponse(BaseModel):
     created: int
     model: str
     choices: list[ChatChoice]
-    usage: UsageInfo = Field(default_factory=UsageInfo)
+    usage: UsageInfo
 
 
 class CompletionResponse(BaseModel):
@@ -142,7 +159,7 @@ class CompletionResponse(BaseModel):
     created: int
     model: str
     choices: list[CompletionChoice]
-    usage: UsageInfo = Field(default_factory=UsageInfo)
+    usage: UsageInfo
 
 
 # --- Endpoints ---
@@ -171,30 +188,45 @@ async def list_models(request: Request):
 @router.post("/chat/completions")
 async def chat_completions(req: ChatCompletionRequest, request: Request):
     """Generate one non-streaming text response for a chat prompt."""
-    output_text = await _leased_generation(request, req, _format_chat_prompt(req.messages))
+    answer = await _leased_generation(request, req, _format_chat_prompt(req.messages))
 
     return ChatCompletionResponse(
         id=f"chatcmpl-{uuid.uuid4().hex[:8]}",
         created=int(time.time()),
         model=req.model,
-        choices=[ChatChoice(message=AssistantMessage(role="assistant", content=output_text))],
+        choices=[
+            ChatChoice(
+                message=AssistantMessage(role="assistant", content=answer.text),
+                finish_reason=answer.finish_reason,
+            )
+        ],
+        usage=_usage(answer),
     )
 
 
 @router.post("/completions")
 async def completions(req: CompletionRequest, request: Request):
     """Generate one non-streaming text completion."""
-    output_text = await _leased_generation(request, req, req.prompt)
+    answer = await _leased_generation(request, req, req.prompt)
 
     return CompletionResponse(
         id=f"cmpl-{uuid.uuid4().hex[:8]}",
         created=int(time.time()),
         model=req.model,
-        choices=[CompletionChoice(text=output_text)],
+        choices=[CompletionChoice(text=answer.text, finish_reason=answer.finish_reason)],
+        usage=_usage(answer),
     )
 
 
 # --- Generation Helpers ---
+
+
+def _usage(answer: GeneratedText) -> UsageInfo:
+    return UsageInfo(
+        prompt_tokens=answer.prompt_tokens,
+        completion_tokens=answer.completion_tokens,
+        total_tokens=answer.prompt_tokens + answer.completion_tokens,
+    )
 
 
 def failure(status: int, code: str, message: str) -> HTTPException:
@@ -207,7 +239,9 @@ def _is_cuda_oom(error: BaseException) -> bool:
     return isinstance(oom, type) and isinstance(error, oom)
 
 
-async def _leased_generation(request: Request, req: TextGenerationRequest, prompt: str) -> str:
+async def _leased_generation(
+    request: Request, req: TextGenerationRequest, prompt: str
+) -> GeneratedText:
     """Run one generation under the slot's device lease and map its outcome."""
     manager = request.app.state.model_manager
     async with AsyncExitStack() as lease:
@@ -341,7 +375,22 @@ def _cancel_criteria(cancel: threading.Event):
     return StoppingCriteriaList([CancelRequested()])
 
 
-def _generate(loaded, prompt: str, req, cancel: threading.Event) -> str:
+def _finish_reason(model, generated, max_tokens: int) -> FinishReason:
+    """``length`` when the token limit ended the answer, ``stop`` when the model did.
+
+    An end-of-sequence token that is also the last one allowed is the model's
+    own end: nothing was cut off.
+    """
+    if len(generated) < max_tokens:
+        return "stop"
+    config = getattr(model, "generation_config", None)
+    ends = getattr(config, "eos_token_id", None)
+    if not isinstance(ends, (list, tuple)):
+        ends = [ends]
+    return "stop" if any(generated[-1] == end for end in ends) else "length"
+
+
+def _generate(loaded, prompt: str, req, cancel: threading.Event) -> GeneratedText:
     """Generate text from a loaded model (runs on a worker thread)."""
     tokenizer = loaded.tokenizer
     model = loaded.model
@@ -366,4 +415,9 @@ def _generate(loaded, prompt: str, req, cancel: threading.Event) -> str:
 
     # Decode only the newly generated tokens
     generated = outputs[0][input_len:]
-    return tokenizer.decode(generated, skip_special_tokens=True)
+    return GeneratedText(
+        text=tokenizer.decode(generated, skip_special_tokens=True),
+        finish_reason=_finish_reason(model, generated, req.max_tokens),
+        prompt_tokens=input_len,
+        completion_tokens=len(generated),
+    )

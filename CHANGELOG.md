@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   this with the Pumas update, without a reinstall.
   ([#552](https://github.com/MrScripty/Pumas-Library/issues/552))
 
+### Security
+
+- The tools that build the installers use js-yaml 4.4.1, which fixes
+  GHSA-2xrw-5p2q-h55j. The installed app does not contain js-yaml.
+
 ## [0.10.0] - 2027-01-02
 
 ### Added

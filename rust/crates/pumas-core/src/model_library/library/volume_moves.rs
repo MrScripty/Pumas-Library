@@ -1396,28 +1396,36 @@ impl ModelLibrary {
             });
             left_files.clone()
         };
-        for (volume, resolution) in registered.iter().zip(resolutions) {
-            if resolution.online_root().is_some() {
-                continue;
-            }
-            for left in left_files.values() {
-                if left.volume.volume_id == volume.volume_id {
-                    issues.push(LibraryVolumeIssue {
-                        code: LibraryVolumeIssueCode::UnreferencedPayload,
-                        volume_id: Some(volume.volume_id.clone()),
-                        model_id: Some(left.volume.model_id.clone()),
-                        path: None,
-                        bytes: None,
-                        reason: format!(
-                            "{}. Where they are is said here when it is connected",
-                            left.describe(&volume.label, false)
-                        ),
-                    });
-                }
-            }
-        }
         // Walked once, and only when some payload is not in the index.
         let mut on_disk: Option<Option<HashSet<String>>> = None;
+        let mut is_linked = |id: &str| {
+            on_disk
+                .get_or_insert_with(|| library_payload_references(&self.library_root))
+                .as_ref()
+                .is_none_or(|linked| linked.contains(id))
+        };
+        // Nobody can look at a drive that is not connected.
+        for (volume, resolution) in registered.iter().zip(resolutions) {
+            let left = left_files.iter().filter(|(_, left)| {
+                resolution.online_root().is_none() && left.volume.volume_id == volume.volume_id
+            });
+            for (id, left) in left {
+                if referenced.contains(id) || taking_in.contains(id) || is_linked(id) {
+                    continue;
+                }
+                issues.push(LibraryVolumeIssue {
+                    code: LibraryVolumeIssueCode::UnreferencedPayload,
+                    volume_id: Some(volume.volume_id.clone()),
+                    model_id: Some(left.volume.model_id.clone()),
+                    path: None,
+                    bytes: None,
+                    reason: format!(
+                        "{}. Where they are is said here when it is connected",
+                        left.describe(&volume.label, false)
+                    ),
+                });
+            }
+        }
         for (volume, resolution) in registered.iter().zip(resolutions) {
             let Some(root) = resolution.online_root() else {
                 continue;
@@ -1429,11 +1437,7 @@ impl ModelLibrary {
                 if referenced.contains(&id) || journaled(&id) || downloading.contains(&id) {
                     continue;
                 }
-                let linked = on_disk
-                    .get_or_insert_with(|| library_payload_references(&self.library_root))
-                    .as_ref()
-                    .is_none_or(|linked| linked.contains(&id));
-                if linked {
+                if is_linked(&id) {
                     continue;
                 }
                 if let Some(left) = left_files.get(&id) {

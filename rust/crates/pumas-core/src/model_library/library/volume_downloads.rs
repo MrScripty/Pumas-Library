@@ -333,9 +333,17 @@ impl ModelLibrary {
         let _drive = self
             .volumes
             .hold_drive_for_download(&root, DRIVE_PATIENCE)?;
+        // A slow drive takes its time here, where work on the other ones goes
+        // on. No other start to this volume is under way, so the space is for
+        // this one.
+        let needed = files
+            .iter()
+            .filter_map(|(_, size)| *size)
+            .fold(DATABASE_BYTES, u64::saturating_add)
+            .saturating_add(self.bytes_still_coming_to(volume_id, &root)?);
+        let no_space = insufficient_space(&root, needed, &volume.label);
         // The same proofs as before a move: the volume takes writes, and the
-        // library can hold a link into it. A slow drive takes its time here,
-        // where work on the other ones goes on.
+        // library can hold a link into it.
         let state = self.library_root.join(LIBRARY_STATE_DIR);
         std::fs::create_dir_all(&state).map_err(|error| PumasError::io_with_path(error, &state))?;
         let admitted = admit_volume(
@@ -365,12 +373,7 @@ impl ModelLibrary {
         if let Some(refused) = self.home_is_taken(model_id, &volume.label, &root)? {
             return Ok(Err(refused));
         }
-        let needed = files
-            .iter()
-            .filter_map(|(_, size)| *size)
-            .fold(DATABASE_BYTES, u64::saturating_add)
-            .saturating_add(self.bytes_still_coming_to(volume_id, &root)?);
-        if let Some(refused) = insufficient_space(&root, needed, &volume.label) {
+        if let Some(refused) = no_space {
             return Ok(Err(refused));
         }
         let facts = match admitted {
@@ -954,9 +957,15 @@ impl ModelLibrary {
             if linked() || !file.is_at(&path, &self.volumes.closing)? || linked() {
                 if homes::exists(&path) {
                     let name = file.relative.display();
-                    stays = Some(format!(
-                        "{name} cannot be read, or is not as it was downloaded"
-                    ));
+                    if file.sha256.is_some() || file.git_oid.is_some() {
+                        stays = Some(format!(
+                            "{name} cannot be read, or is not as it was downloaded"
+                        ));
+                    } else if stays.is_none() {
+                        stays = Some(format!(
+                            "Pumas has no checksum of {name} to tell whether someone changed it"
+                        ));
+                    }
                 }
                 continue;
             }

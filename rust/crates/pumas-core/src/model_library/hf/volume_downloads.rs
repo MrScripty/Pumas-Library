@@ -88,17 +88,18 @@ impl StartTurns {
         self.of(StartOf::Model(model_id)).read_owned().await
     }
 
-    /// For a start to a volume. The volume comes first for each of them, so
-    /// that two never wait for each other.
+    /// For a start to a volume. The model comes first for each of them, so that
+    /// two never wait for each other, and one that waits for its model holds up
+    /// no volume.
     pub(super) async fn to_volume(
         &self,
         volume_id: &str,
         model_id: &str,
     ) -> [OwnedRwLockWriteGuard<()>; 2] {
-        let volume = self.of(StartOf::Volume(volume_id.to_string()));
-        let volume = volume.write_owned().await;
         let model = self.of(StartOf::Model(model_id.to_string()));
-        [volume, model.write_owned().await]
+        let model = model.write_owned().await;
+        let volume = self.of(StartOf::Volume(volume_id.to_string()));
+        [model, volume.write_owned().await]
     }
 }
 

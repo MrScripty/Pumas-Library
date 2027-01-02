@@ -47,8 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   apart, Pumas notes the ID of the library on each of its drives when it next
   sees them. Pumas 0.10.0 reads these drives as before.
   ([#532](https://github.com/MrScripty/Pumas-Library/issues/532))
-- A slow drive holds up only the downloads to it, and no longer the start of a
-  download to the main drive or to another drive.
+- A slow drive no longer holds up the start of a download to the main drive. One to
+  another drive waits at most for the short last step, not while Pumas checks the
+  slow drive.
   ([#507](https://github.com/MrScripty/Pumas-Library/issues/507))
 - Cancelling a download to a drive now always ends: also when one of its files
   cannot be read, when the drive goes at the last moment, or when another

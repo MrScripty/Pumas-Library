@@ -1027,6 +1027,10 @@ async fn cancelling_keeps_the_files_of_a_model_that_was_renamed() {
         assert_eq!(std::fs::read(folder.join(name)).unwrap(), bytes);
         assert_eq!(std::fs::read(renamed.join(name)).unwrap(), bytes);
     }
+    // No file is called left over, also while the drive is not connected.
+    assert!(told_to_stay(&setup).await.is_empty());
+    rename(&setup.drive, &setup.drive.with_file_name("away")).await;
+    assert!(told_to_stay(&setup).await.is_empty());
 }
 
 /// A download that is complete waits for the records of its volume. It says
@@ -1466,6 +1470,56 @@ async fn a_download_with_a_file_that_cannot_be_read_is_cancelled() {
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(told_to_stay(&setup).await.is_empty(), "{step}");
     }
+}
+
+/// The folder in the library has a small file, and the one on the drive that
+/// shows that it came with the download cannot be read. It is saved first.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_small_file_that_cannot_be_compared_is_saved_when_a_download_is_cancelled() {
+    let (setup, id) = Setup::stopped_at(ext4, "download: placed").await.unwrap();
+    setup.library().stop_volume_work_at(None);
+    let model = status(&setup.api, &id).await.unwrap().library_model_id;
+    let main = setup.library().library_root().join(model.unwrap());
+    let there = setup.payloads().remove(0).join("notes.txt");
+    std::fs::write(main.join("notes.txt"), "my notes").unwrap();
+    std::fs::write(&there, "my notes").unwrap();
+    allow(&there, 0o000);
+    if std::fs::read(&there).is_ok() {
+        return; // Root reads everything.
+    }
+    assert!(setup.api.cancel_hf_download(&id).await.unwrap());
+    wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+    assert!(!main.exists() && there.exists());
+    let saved = walkdir::WalkDir::new(setup.library().library_root())
+        .into_iter()
+        .map(|entry| entry.unwrap().into_path())
+        .find(|path| path.ends_with("notes.txt"))
+        .expect("the small file is saved");
+    assert_eq!(std::fs::read(saved).unwrap(), b"my notes");
+    assert_eq!(told_to_stay(&setup).await.len(), 1);
+}
+
+/// Pumas knows the checksums of a download only while it runs. After a restart
+/// it cannot tell whether someone changed a file, so the files stay.
+#[tokio::test]
+async fn files_without_a_checksum_stay_with_the_right_reason() {
+    let Some((mut setup, id)) = Setup::stopped_at(ext4, "download: recorded").await else {
+        return;
+    };
+    setup.restart().await;
+    setup.library().stop_volume_work_at(None);
+    assert!(setup.api.cancel_hf_download(&id).await.unwrap());
+    wait_for(&setup.api, &id, DownloadStatus::Cancelled).await;
+    let folder = setup.payloads().remove(0);
+    assert!(folder.join(FILES[0].0).exists());
+    let told = told_to_stay(&setup).await;
+    assert!(told[0].contains("no checksum of"), "{told:?}");
+    // The drive is named while it is not connected, too.
+    let away = setup.drive.with_file_name("away");
+    rename(&setup.drive, &away).await;
+    let told = told_to_stay(&setup).await;
+    assert!(told[0].contains("may still be on"), "{told:?}");
 }
 
 /// The drive fails after the last look at it.

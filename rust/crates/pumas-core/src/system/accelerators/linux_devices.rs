@@ -13,6 +13,7 @@ const AMD: u16 = 0x1002;
 /// The vendor id of AMD's processors, whose NPUs carry it.
 const AMD_PROCESSOR: u16 = 0x1022;
 const INTEL: u16 = 0x8086;
+const MOORE_THREADS: u16 = 0x1ed5;
 
 const INTEL_GPU_DRIVER_URL: &str = "https://github.com/intel/compute-runtime";
 const INTEL_NPU_DRIVER_URL: &str = "https://github.com/intel/linux-npu-driver";
@@ -20,26 +21,52 @@ const AMD_NPU_DRIVER_URL: &str = "https://github.com/amd/xdna-driver";
 const ROCM_ACCESS_URL: &str =
     "https://rocm.docs.amd.com/projects/install-on-linux/en/latest/install/prerequisites.html";
 
-/// The accelerator `function` is, or `None` when it is something else.
+/// The accelerator `function` is, or `None` when it is something else. An
+/// error says why that cannot be told.
 ///
 /// Graphics count only from vendors with a backend: a server's management
 /// controller and a virtual machine's screen are display devices too.
-pub(super) fn found(function: &PciFunction, host: &dyn LinuxHost) -> Option<Found> {
-    let driver = function.driver.as_deref();
-    let gpu = function.is_display() || function.is_processing_accelerator();
-    match (function.vendor, driver) {
-        (NVIDIA, _) if function.is_display() => Some(nvidia(function, host)),
-        (AMD, _) if function.is_display() => Some(amd(function, host)),
-        // Instinct cards are processing accelerators to the PCI bus.
-        (AMD, Some("amdgpu")) if gpu => Some(amd(function, host)),
-        (INTEL, _) if function.is_display() => Some(intel(function, host)),
-        (INTEL, Some("intel_vpu")) => Some(intel_npu(function, host)),
-        (AMD_PROCESSOR, Some("amdxdna")) => Some(amd_npu(function, host)),
-        _ if function.is_processing_accelerator() || function.accel_node.is_some() => {
-            Some(other(function))
-        }
-        _ => None,
+pub(super) fn found(function: &PciFunction, host: &dyn LinuxHost) -> Result<Option<Found>, String> {
+    let computes = function.is_processing_accelerator();
+    if function.is_display() {
+        return Ok(match function.vendor {
+            NVIDIA => Some(nvidia(function, host)),
+            AMD => Some(amd(function, host)),
+            INTEL => Some(intel(function, host)),
+            MOORE_THREADS => Some(moore_threads(function, host)),
+            _ => None,
+        });
     }
+    // What a device is shows in its driver. Without one, or held for a virtual
+    // machine, it shows in the driver the kernel has for it.
+    let drivers = match function.driver.as_deref() {
+        Some(driver) if driver != "vfio-pci" => Ok(vec![driver.to_owned()]),
+        _ if computes || function.is_signal_processor() => function
+            .modalias
+            .as_deref()
+            .map_or(Ok(Vec::new()), |modalias| host.drivers_for(modalias)),
+        _ => Ok(Vec::new()),
+    };
+    let drivers = match drivers {
+        Ok(drivers) => drivers,
+        // A processing accelerator is listed whatever its driver is.
+        Err(_) if computes => Vec::new(),
+        Err(reason) => {
+            return Err(format!(
+                "cannot tell whether {} is an NPU: {reason}",
+                function.address
+            ))
+        }
+    };
+    let driven_by = |name: &str| drivers.iter().any(|driver| driver == name);
+    Ok(match function.vendor {
+        // Instinct cards are processing accelerators to the PCI bus.
+        AMD if computes && driven_by("amdgpu") => Some(amd(function, host)),
+        INTEL if driven_by("intel_vpu") => Some(intel_npu(function, host)),
+        AMD_PROCESSOR if driven_by("amdxdna") => Some(amd_npu(function, host)),
+        _ if computes || function.accel_node.is_some() => Some(other(function)),
+        _ => None,
+    })
 }
 
 fn device(function: &PciFunction, kind: AcceleratorKind, vendor: &str, label: &str) -> Found {
@@ -80,8 +107,15 @@ fn nvidia(function: &PciFunction, host: &dyn LinuxHost) -> Found {
     match found.driver.as_deref() {
         Some("nvidia") => {
             // The CUDA driver probe says whether CUDA works; until it does,
-            // the nodes it would open can only say why not.
-            let refused: Vec<_> = denied(host, "/dev/nvidiactl", None).into_iter().collect();
+            // this node can only say why not. NVIDIA's tools make it on first
+            // use, so a missing one says nothing.
+            const NODE: &str = "/dev/nvidiactl";
+            let refused: Vec<_> = match host.node_access(NODE) {
+                NodeAccess::Missing => None,
+                _ => denied(host, NODE, None),
+            }
+            .into_iter()
+            .collect();
             Found {
                 backends: vec![
                     backend(
@@ -117,10 +151,27 @@ fn amd(function: &PciFunction, host: &dyn LinuxHost) -> Found {
     if found.driver.as_deref() != Some("amdgpu") {
         return without_driver(found, "the amdgpu driver");
     }
-    // ROCm computes through this one node, whichever the GPU.
-    let rocm = match denied(host, "/dev/kfd", Some(ROCM_ACCESS_URL)) {
-        None => DeviceAccess::accessible(),
-        Some(reason) => DeviceAccess::refused_or_unknown(vec![reason], not_tried("ROCm")),
+    // ROCm computes through one node for every GPU and the GPU's own one.
+    const COMPUTE: &str = "/dev/kfd";
+    let compute = match host.node_access(COMPUTE) {
+        NodeAccess::Missing if !host.has_file("/sys/class/kfd") => Some(AccessReason::new(
+            AccessReasonCode::KernelDriverMissing,
+            format!("the amdgpu driver of this kernel computes nothing (it made no {COMPUTE})"),
+        )),
+        _ => denied(host, COMPUTE, Some(ROCM_ACCESS_URL)),
+    };
+    let render = match &function.render_node {
+        Some(node) => denied(host, &format!("/dev/dri/{node}"), Some(ROCM_ACCESS_URL)),
+        None => Some(AccessReason::new(
+            AccessReasonCode::KernelDriverMissing,
+            "the amdgpu driver made no render node for it",
+        )),
+    };
+    let reasons: Vec<_> = compute.into_iter().chain(render).collect();
+    let rocm = if reasons.is_empty() {
+        DeviceAccess::accessible()
+    } else {
+        DeviceAccess::refused_or_unknown(reasons, not_tried("ROCm"))
     };
     Found {
         backends: vec![backend(AcceleratorBackend::Rocm, rocm), vulkan(host)],
@@ -186,6 +237,29 @@ fn intel(function: &PciFunction, host: &dyn LinuxHost) -> Found {
     }
 }
 
+fn moore_threads(function: &PciFunction, host: &dyn LinuxHost) -> Found {
+    let found = device(
+        function,
+        AcceleratorKind::Gpu,
+        "moore-threads",
+        "Moore Threads GPU",
+    );
+    if found.driver.as_deref() != Some("mtgpu") {
+        return without_driver(found, "Moore Threads' driver");
+    }
+    Found {
+        backends: vec![
+            backend(
+                AcceleratorBackend::Musa,
+                DeviceAccess::unknown(not_tried("MUSA")),
+            ),
+            vulkan(host),
+        ],
+        memory_note: Some("Pumas does not read the memory of Moore Threads GPUs yet".into()),
+        ..found
+    }
+}
+
 fn intel_npu(function: &PciFunction, host: &dyn LinuxHost) -> Found {
     npu(
         function,
@@ -193,6 +267,7 @@ fn intel_npu(function: &PciFunction, host: &dyn LinuxHost) -> Found {
         &Npu {
             vendor: "intel",
             label: "Intel NPU",
+            driver: "intel_vpu",
             api: AcceleratorBackend::Openvino,
             api_name: "OpenVINO",
             // The second name is that of the driver before version 1.16.
@@ -210,6 +285,7 @@ fn amd_npu(function: &PciFunction, host: &dyn LinuxHost) -> Found {
         &Npu {
             vendor: "amd",
             label: "AMD NPU",
+            driver: "amdxdna",
             api: AcceleratorBackend::Xdna,
             api_name: "XRT",
             // AMD's packages put it in a folder of their own, which the
@@ -225,6 +301,8 @@ fn amd_npu(function: &PciFunction, host: &dyn LinuxHost) -> Found {
 struct Npu {
     vendor: &'static str,
     label: &'static str,
+    /// The kernel driver.
+    driver: &'static str,
     api: AcceleratorBackend,
     api_name: &'static str,
     /// The names of the driver library for programs; empty when Pumas cannot
@@ -235,6 +313,16 @@ struct Npu {
 }
 
 fn npu(function: &PciFunction, host: &dyn LinuxHost, facts: &Npu) -> Found {
+    if function.driver.as_deref() != Some(facts.driver) {
+        let mut reason =
+            no_compute_driver(&function.driver, &format!("the {} driver", facts.driver));
+        reason.guidance = Some(facts.url.into());
+        return Found {
+            integrated: Some(true),
+            refused: vec![reason],
+            ..device(function, AcceleratorKind::Npu, facts.vendor, facts.label)
+        };
+    }
     let node = match &function.accel_node {
         Some(node) => denied(host, &format!("/dev/accel/{node}"), Some(facts.url)),
         None => Some(AccessReason::new(
@@ -299,8 +387,11 @@ fn denied(host: &dyn LinuxHost, node: &str, guidance: Option<&str>) -> Option<Ac
     let reason = match host.node_access(node) {
         NodeAccess::Usable | NodeAccess::Unknown(_) => return None,
         NodeAccess::Missing => AccessReason::new(
-            AccessReasonCode::KernelDriverMissing,
-            format!("its kernel driver made no {node}"),
+            AccessReasonCode::Permission,
+            format!(
+                "its kernel driver is loaded, but Pumas sees no {node}. A container has to be \
+                 given the device"
+            ),
         ),
         NodeAccess::Denied { owner, group } => AccessReason::new(
             AccessReasonCode::Permission,

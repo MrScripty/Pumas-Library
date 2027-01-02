@@ -14,9 +14,10 @@ const MEMORY: HostMemory = HostMemory {
 };
 
 /// Written from the field list of `nvidia-smi --help-query-gpu`.
-fn smi_line(index: u32, address: &str, used: &str, total: &str) -> String {
+fn smi_line(index: u32, address: &str, [used, free, total]: [&str; 3]) -> String {
     format!(
-        "{index}, GPU-0{index}, {address}, 595.84, 3, 41, {used}, {total}, NVIDIA Test {index}\n"
+        "{index}, GPU-0{index}, {address}, 595.84, 3, 41, {used}, {free}, {total}, \
+         NVIDIA Test {index}\n"
     )
 }
 
@@ -125,10 +126,11 @@ fn pci_addresses_are_equal_however_a_tool_prints_them() {
 #[test]
 fn a_reading_keeps_the_gpus_it_can_read() {
     let reading = nvidia_smi::parse(
-        "0, GPU-00, 00000000:02:00.0, 595.84, 82, 55, 3350, 24463, NVIDIA Card, With Commas\n\
+        "0, GPU-00, 00000000:02:00.0, 595.84, 82, 55, 3350, 20609, 24463, NVIDIA Card, With Commas\n\
          Unable to determine the device handle for GPU1: 0000:03:00.0: Unknown Error\n\
-         2, GPU-02, 00000000:04:00.0, 595.84, [N/A], [N/A], [N/A], [N/A], NVIDIA GB10\n\
-         3, GPU-03, 00000000:05:00.0, 595.84, 0, 30, [Unknown Error], [Unknown Error], NVIDIA X\n",
+         2, GPU-02, 00000000:04:00.0, 595.84, [N/A], [N/A], [N/A], [N/A], [N/A], NVIDIA GB10\n\
+         3, GPU-03, 00000000:05:00.0, 595.84, 0, 30, [Unknown Error], [Unknown Error], [Unknown Error], \
+         NVIDIA X\n",
     );
     assert_eq!(reading.unread_lines, [2]);
     let [card, shared, broken] = reading.gpus.as_slice() else {
@@ -141,6 +143,7 @@ fn a_reading_keeps_the_gpus_it_can_read() {
         card.memory,
         NvidiaMemory::Bytes {
             used: 3350 << 20,
+            free: 20609 << 20,
             total: 24463 << 20
         }
     );
@@ -155,7 +158,7 @@ fn a_reading_keeps_the_gpus_it_can_read() {
 
 #[test]
 fn windows_shows_nvidia_gpus_and_says_that_others_are_not_looked_for() {
-    let line = smi_line(0, "00000000:01:00.0", "1024", "16384");
+    let line = smi_line(0, "00000000:01:00.0", ["1024", "15000", "16384"]);
     let report = report(readings(
         windows(),
         Ok(&line),
@@ -168,7 +171,8 @@ fn windows_shows_nvidia_gpus_and_says_that_others_are_not_looked_for() {
     let pool = report.pool("local:pci:0000:01:00.0").unwrap();
     assert_eq!(
         (pool.total_bytes, pool.free_bytes),
-        (Some(16 * GIB), Some(15 * GIB))
+        (Some(16 * GIB), Some(15000 << 20)),
+        "what the driver keeps for itself is not free"
     );
     // Built-in graphics may be there too.
     assert_eq!(report.topology, AcceleratorTopology::Unknown);
@@ -203,6 +207,21 @@ fn a_failed_probe_is_never_read_as_no_device() {
     assert_eq!(none.probes[1].state, ProbeState::NoneFound);
     let unread = report(readings(windows(), Ok("something else\n"), cuda(&[])));
     assert_eq!(unread.probes[1].state, ProbeState::Unavailable);
+}
+
+#[test]
+fn a_gpu_that_the_cuda_driver_gives_no_address_for_is_mentioned() {
+    let mut reading = cuda(&[("0000:01:00.0", false), ("none", false)]);
+    let mixed = report(readings(windows(), Err(ProbeFailure::Missing), reading));
+    check(&mixed);
+    assert_eq!(mixed.devices.len(), 1);
+    assert_eq!(mixed.probes[2].state, ProbeState::Found);
+    assert!(mixed.probes[2].reason.is_some());
+
+    reading = cuda(&[("none", true)]);
+    let unplaced = report(readings(windows(), Err(ProbeFailure::Missing), reading));
+    check(&unplaced);
+    assert_eq!(unplaced.probes[2].state, ProbeState::Unavailable);
 }
 
 #[test]
@@ -276,7 +295,7 @@ fn this_computer_gives_a_consistent_report() {
 mod linux_hosts {
     use super::*;
     use crate::system::accelerators::linux::{
-        scan_pci, LibraryPresence, LinuxHost, NodeAccess, NodeGroup, PciScan,
+        drivers_for, scan_pci, LibraryPresence, LinuxHost, NodeAccess, NodeGroup, PciScan,
     };
     use serde::Deserialize;
     use std::collections::HashMap;
@@ -306,6 +325,8 @@ mod linux_hosts {
         drm: Vec<String>,
         #[serde(default)]
         accel: Vec<String>,
+        #[serde(default)]
+        modalias: Option<String>,
     }
 
     #[derive(Clone, Deserialize)]
@@ -336,6 +357,9 @@ mod linux_hosts {
         libraries: Vec<String>,
         files: Vec<String>,
         i915_device_memory: Option<bool>,
+        /// The kernel's `modules.alias`, when it can be read.
+        aliases: Option<String>,
+        beside_pci: Option<String>,
     }
 
     impl LinuxHost for Facts {
@@ -373,6 +397,15 @@ mod linux_hosts {
             self.i915_device_memory
                 .ok_or_else(|| "the i915 driver does not answer its memory query".into())
         }
+
+        fn drivers_for(&self, modalias: &str) -> Result<Vec<String>, String> {
+            let aliases = self.aliases.as_ref().ok_or("cannot read modules.alias")?;
+            Ok(drivers_for(aliases, modalias))
+        }
+
+        fn gpu_beside_pci(&self) -> Option<String> {
+            self.beside_pci.clone()
+        }
     }
 
     /// Lay `functions` out as the kernel does and scan them.
@@ -388,6 +421,9 @@ mod linux_hosts {
                 ("device", &function.device),
             ] {
                 std::fs::write(path.join(name), format!("{value}\n")).unwrap();
+            }
+            if let Some(modalias) = &function.modalias {
+                std::fs::write(path.join("modalias"), modalias).unwrap();
             }
             if let Some(driver) = &function.driver {
                 let target = drivers.join(driver);
@@ -413,6 +449,7 @@ mod linux_hosts {
             driver: driver.map(Into::into),
             drm: vec!["card0".into(), "renderD128".into()],
             accel: Vec::new(),
+            modalias: None,
         }
     }
 
@@ -448,8 +485,8 @@ mod linux_hosts {
         let facts = Facts {
             nodes: computer.nodes.clone(),
             libraries: computer.libraries.clone(),
-            files: Vec::new(),
             i915_device_memory: Some(computer.i915_device_memory),
+            ..Facts::default()
         };
         let cuda = CudaReading::Driver {
             version: Some(computer.cuda.version.clone()),
@@ -510,6 +547,8 @@ mod linux_hosts {
         assert_eq!(graphics.access.state, AccessState::Unknown);
         let sycl = graphics.backend(AcceleratorBackend::Sycl).unwrap();
         assert_eq!(codes(&sycl.access), ["user_space_driver_missing"]);
+
+        assert_eq!(report.pools[1].free_bytes, Some(12412 << 20));
 
         // No byte is counted twice: the two Intel devices use the system's
         // pool and add none.
@@ -603,8 +642,8 @@ mod linux_hosts {
             nodes: usable(&["/dev/nvidiactl"]),
             ..Facts::default()
         };
-        let output = smi_line(0, "00000000:17:00.0", "1000", "81559")
-            + &smi_line(1, "00010000:E1:00.0", "2000", "81559");
+        let output = smi_line(0, "00000000:17:00.0", ["1000", "80000", "81559"])
+            + &smi_line(1, "00010000:E1:00.0", ["2000", "79000", "81559"]);
         // CUDA lists them in its own order, and hides the first.
         let report = report(readings(
             linux(&functions, &facts),
@@ -639,7 +678,7 @@ mod linux_hosts {
             ("0x10de", "0x2e12"),
             Some("nvidia"),
         )];
-        let output = smi_line(0, "0000000F:01:00.0", "[N/A]", "[N/A]");
+        let output = smi_line(0, "0000000F:01:00.0", ["[N/A]"; 3]);
         let report = report(readings(
             linux(&functions, &Facts::default()),
             Ok(&output),
@@ -710,7 +749,7 @@ mod linux_hosts {
             npu,
         ];
         let mut facts = Facts {
-            nodes: usable(&["/dev/kfd", "/dev/accel/accel0"]),
+            nodes: usable(&["/dev/kfd", "/dev/dri/renderD128", "/dev/accel/accel0"]),
             ..Facts::default()
         };
         let report = without_nvidia(&functions, &facts);
@@ -735,6 +774,128 @@ mod linux_hosts {
         let rocm = report.devices[0].backend(AcceleratorBackend::Rocm).unwrap();
         assert_eq!(rocm.access.state, AccessState::NotAccessible);
         assert_eq!(codes(&rocm.access), ["permission"]);
+
+        // A container that was given neither node, and a kernel whose amdgpu
+        // driver does not compute.
+        facts.nodes.clear();
+        facts.files = vec!["/sys/class/kfd".into()];
+        let rocm_codes = |facts: &Facts| {
+            let report = without_nvidia(&functions, facts);
+            let rocm = report.devices[0].backend(AcceleratorBackend::Rocm).unwrap();
+            codes(&rocm.access).join(" ")
+        };
+        assert_eq!(rocm_codes(&facts), "permission permission");
+        facts.files.clear();
+        assert_eq!(rocm_codes(&facts), "kernel_driver_missing permission");
+    }
+
+    /// Written from the kernel's `modules.alias` and PCI classes: without its
+    /// driver an NPU looks like any other signal processor.
+    #[test]
+    fn an_npu_without_its_driver_is_still_an_npu() {
+        let unbound = |address, class, vendor: &str, device: &str| Pci {
+            drm: Vec::new(),
+            modalias: Some(format!(
+                "pci:v0000{vendor}d0000{device}sv00001043sd00001234bc{}sc{}i00",
+                &class[2..4],
+                &class[4..6]
+            )),
+            ..pci(
+                address,
+                class,
+                (&format!("0x{vendor}"), &format!("0x{device}")),
+                None,
+            )
+        };
+        let mut functions = [
+            unbound("0000:00:0a.0", "0x118000", "8086", "AD0D"),
+            unbound("0000:00:0b.0", "0x120000", "8086", "AD1D"),
+            unbound("0000:c6:00.1", "0x118000", "1022", "1502"),
+        ];
+        let mut facts = Facts {
+            aliases: Some(
+                "alias pci:v00001022d00001502sv*sd*bc*sc*i* amdxdna\n\
+                 alias pci:v00008086d0000AD1Dsv*sd*bc*sc*i* intel_vpu\n"
+                    .into(),
+            ),
+            ..Facts::default()
+        };
+        let report = without_nvidia(&functions, &facts);
+        let names: Vec<_> = report.devices.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["Intel NPU (8086:ad1d)", "AMD NPU (1022:1502)"]);
+        for npu in &report.devices {
+            assert_eq!(npu.kind, AcceleratorKind::Npu);
+            assert_eq!(codes(&npu.access), ["kernel_driver_missing"]);
+            assert!(npu.access.reasons[0].guidance.is_some());
+        }
+
+        // Held for a virtual machine.
+        functions[1].driver = Some("vfio-pci".into());
+        let report = without_nvidia(&functions, &facts);
+        assert_eq!(report.devices[0].kind, AcceleratorKind::Npu);
+        assert!(report.devices[0].access.reasons[0]
+            .detail
+            .contains("vfio-pci"));
+
+        // Without the kernel's list, a doubt is not "no device".
+        facts.aliases = None;
+        let report = without_nvidia(&functions, &facts);
+        assert_eq!(report.devices.len(), 1, "a processing accelerator stays");
+        assert!(report.probes[0]
+            .reason
+            .as_ref()
+            .unwrap()
+            .contains("is an NPU"));
+    }
+
+    /// Written from Moore Threads' PCI vendor id and driver name.
+    #[test]
+    fn a_moore_threads_card_is_listed() {
+        for (driver, state) in [
+            (Some("mtgpu"), AccessState::Unknown),
+            (None, AccessState::NotAccessible),
+        ] {
+            let functions = [pci(
+                "0000:01:00.0",
+                "0x030000",
+                ("0x1ed5", "0x0327"),
+                driver,
+            )];
+            let report = without_nvidia(&functions, &Facts::default());
+            assert_eq!(report.devices[0].vendor, "moore-threads");
+            assert_eq!(report.devices[0].access.state, state);
+            assert_eq!(report.topology, AcceleratorTopology::Unknown);
+        }
+    }
+
+    /// Written from the loader's behaviour in a container without the
+    /// vendor's tools: every reason counts, not only the first.
+    #[test]
+    fn a_refused_node_does_not_hide_a_missing_driver_library() {
+        let functions = [pci(
+            "0000:01:00.0",
+            "0x030000",
+            ("0x10de", "0x2684"),
+            Some("nvidia"),
+        )];
+        let mut facts = Facts {
+            nodes: HashMap::from([(
+                "/dev/nvidiactl".into(),
+                Node::Denied {
+                    owner: "root:video 0660".into(),
+                    group: "video".into(),
+                },
+            )]),
+            ..Facts::default()
+        };
+        let cuda_codes = |facts: &Facts| {
+            let report = without_nvidia(&functions, facts);
+            let cuda = report.devices[0].backend(AcceleratorBackend::Cuda).unwrap();
+            codes(&cuda.access).join(" ")
+        };
+        assert_eq!(cuda_codes(&facts), "permission user_space_driver_missing");
+        facts.nodes.clear();
+        assert_eq!(cuda_codes(&facts), "user_space_driver_missing");
     }
 
     /// Written from the kernel's `i915_drm.h`.
@@ -796,15 +957,23 @@ mod linux_hosts {
             Some("dxgkrnl"),
         );
         screen.drm.clear();
+        let facts = Facts {
+            beside_pci: Some("WSL does not say which GPUs there are".into()),
+            ..Facts::default()
+        };
+        let none = without_nvidia(std::slice::from_ref(&screen), &facts);
+        assert!(none.devices.is_empty());
+        assert_eq!(none.topology, AcceleratorTopology::Unknown);
         let report = report(readings(
-            linux(&[screen], &Facts::default()),
-            Ok(&smi_line(0, "00000000:01:00.0", "500", "24564")),
+            linux(&[screen], &facts),
+            Ok(&smi_line(0, "00000000:01:00.0", ["500", "23500", "24564"])),
             cuda(&[("0000:01:00.0", false)]),
         ));
         check(&report);
         let ids: Vec<_> = report.devices.iter().map(|device| &device.id).collect();
         assert_eq!(ids, ["pci:0000:01:00.0"]);
-        assert_eq!(report.topology, AcceleratorTopology::Discrete);
+        // The Windows computer may have built-in graphics too.
+        assert_eq!(report.topology, AcceleratorTopology::Unknown);
     }
 
     #[test]

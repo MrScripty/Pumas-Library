@@ -3,16 +3,19 @@
 
 use crate::platform::child_environment;
 use crate::platform::time_limit::{
-    output_within, ProbeFailure, ProbeGate, PAUSE_AFTER_TIMEOUT, PROBE_TIME_LIMIT,
+    output_within, Attempt, ProbeFailure, ProbeGate, PAUSE_AFTER_TIMEOUT, PROBE_TIME_LIMIT,
 };
 use std::process::Command;
 
 pub(crate) const PROGRAM: &str = "nvidia-smi";
 
+/// What it prints when its driver runs and has no GPU.
+const NO_DEVICES: &str = "No devices were found";
+
 /// The fields of one reading, in the order [`parse`] takes them. The name
 /// comes last, so that a name with commas stays whole.
 const FIELDS: &str = "index,uuid,pci.bus_id,driver_version,utilization.gpu,temperature.gpu,\
-                      memory.used,memory.total,name";
+                      memory.used,memory.free,memory.total,name";
 
 /// One GPU, as `nvidia-smi` reports it at this moment.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +39,9 @@ pub(crate) struct NvidiaGpu {
 pub(crate) enum NvidiaMemory {
     Bytes {
         used: u64,
+        /// Less than the rest of the total: the driver keeps some memory for
+        /// itself and counts it as neither.
+        free: u64,
         total: u64,
     },
     /// The driver says the GPU has no memory of its own to report, as on
@@ -63,14 +69,14 @@ pub(crate) fn read() -> Result<NvidiaReading, ProbeFailure> {
             "this build of Pumas leaves GPU tools out (no gpu-monitor feature)".into(),
         ));
     }
-    GATE.run(|limit| {
+    GATE.run(|attempt| {
         let query = format!("--query-gpu={FIELDS}");
-        run(&[&query, "--format=csv,noheader,nounits"], limit).map(|output| parse(&output))
+        run(&[&query, "--format=csv,noheader,nounits"], attempt).map(|output| parse(&output))
     })
 }
 
 /// The output of `nvidia-smi` with `arguments`.
-fn run(arguments: &[&str], limit: std::time::Duration) -> Result<String, ProbeFailure> {
+fn run(arguments: &[&str], attempt: &Attempt) -> Result<String, ProbeFailure> {
     let mut command = Command::new(PROGRAM);
     child_environment::apply_owned_child_environment(&mut command);
     // Owned children do not inherit this, but on a host that finds the
@@ -78,8 +84,10 @@ fn run(arguments: &[&str], limit: std::time::Duration) -> Result<String, ProbeFa
     if let Some(path) = std::env::var_os("LD_LIBRARY_PATH") {
         command.env("LD_LIBRARY_PATH", path);
     }
-    let output = output_within(command.args(arguments), limit)?;
-    if !output.status.success() {
+    let output = output_within(command.args(arguments), attempt)?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    // It calls this a failure (exit status 6), but it is an answer.
+    if !output.status.success() && !text.contains(NO_DEVICES) {
         let said = |bytes: &[u8]| {
             String::from_utf8_lossy(bytes)
                 .lines()
@@ -93,7 +101,7 @@ fn run(arguments: &[&str], limit: std::time::Duration) -> Result<String, ProbeFa
             .unwrap_or_else(|| output.status.to_string());
         return Err(ProbeFailure::Failed(reason));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(text)
 }
 
 /// The GPUs of a reading of [`FIELDS`] in `csv,noheader,nounits`.
@@ -102,8 +110,7 @@ pub(crate) fn parse(output: &str) -> NvidiaReading {
     for (number, line) in output.lines().enumerate() {
         match parse_line(line) {
             Some(gpu) => reading.gpus.push(gpu),
-            // The words it prints when it finds no card, which is an answer.
-            None if line.trim().is_empty() || line.contains("No devices were found") => {}
+            None if line.trim().is_empty() || line.contains(NO_DEVICES) => {}
             None => reading.unread_lines.push(number + 1),
         }
     }
@@ -112,17 +119,21 @@ pub(crate) fn parse(output: &str) -> NvidiaReading {
 
 fn parse_line(line: &str) -> Option<NvidiaGpu> {
     const MIB: u64 = 1024 * 1024;
-    let mut fields = line.splitn(9, ',').map(str::trim);
+    let mut fields = line.splitn(10, ',').map(str::trim);
     let index = fields.next()?.parse().ok()?;
     let uuid = fields.next()?.to_owned();
     let pci_bus_id = fields.next()?.to_owned();
     let driver_version = fields.next()?.to_owned();
     let utilization_percent = fields.next()?.parse().ok();
     let temperature_celsius = fields.next()?.parse().ok();
-    let (used, total) = (fields.next()?, fields.next()?);
+    let (used, free, total) = (fields.next()?, fields.next()?, fields.next()?);
     let memory = match (used.parse::<u64>(), total.parse::<u64>()) {
         (Ok(used), Ok(total)) => NvidiaMemory::Bytes {
             used: used.saturating_mul(MIB),
+            free: free
+                .parse()
+                .unwrap_or_else(|_| total.saturating_sub(used))
+                .saturating_mul(MIB),
             total: total.saturating_mul(MIB),
         },
         _ if matches!(total, "[N/A]" | "[Not Supported]") => NvidiaMemory::NotSupported,

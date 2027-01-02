@@ -160,17 +160,26 @@ fn report(readings: Readings) -> AcceleratorReport {
         #[cfg(target_os = "linux")]
         SystemReading::Linux { scan, host } => match scan {
             Ok(scan) => {
+                looked_everywhere = scan.incomplete.is_none();
+                let mut reason = scan.incomplete.clone();
                 for function in &scan.functions {
-                    if let Some(device) = linux_devices::found(function, host.as_ref()) {
-                        found.insert(function.address, device);
+                    match linux_devices::found(function, host.as_ref()) {
+                        Ok(Some(device)) => {
+                            found.insert(function.address, device);
+                        }
+                        Ok(None) => {}
+                        Err(doubt) => reason = reason.or(Some(doubt)),
                     }
                 }
-                looked_everywhere = scan.incomplete.is_none();
                 probes.push(AcceleratorProbeResult {
                     probe: "sysfs-pci".into(),
                     state: found_or_none(found.is_empty()),
-                    reason: scan.incomplete.clone(),
+                    reason,
                 });
+                if let Some(reason) = host.gpu_beside_pci() {
+                    looked_everywhere = false;
+                    probes.push(unavailable("other-gpus", reason));
+                }
             }
             Err(failure) => {
                 looked_everywhere = false;
@@ -475,9 +484,9 @@ impl Found {
             )
         });
         match gpu.memory {
-            NvidiaMemory::Bytes { used, total } => {
+            NvidiaMemory::Bytes { free, total, .. } => {
                 self.integrated = Some(false);
-                self.local = Some((total, total.saturating_sub(used)));
+                self.local = Some((total, free));
             }
             // NVIDIA's documented sign of a GPU that shares the system's
             // memory (DGX Spark).
@@ -525,6 +534,7 @@ fn add_cuda(
         }
     };
     let mut offered = BTreeMap::new();
+    let mut unplaced = 0;
     for gpu in gpus {
         if let Some(address) = gpu.pci_bus_id.as_deref().and_then(PciAddress::parse) {
             offered.insert(address, gpu);
@@ -541,6 +551,8 @@ fn add_cuda(
                     DeviceAccess::unknown(not_tried("CUDA")),
                 ));
             }
+        } else {
+            unplaced += 1;
         }
     }
     set_cuda_access(found, |address| {
@@ -568,8 +580,13 @@ fn add_cuda(
     }
     AcceleratorProbeResult {
         probe: PROBE.into(),
-        state: found_or_none(gpus.is_empty()),
-        reason: None,
+        state: if unplaced > 0 && unplaced == gpus.len() {
+            ProbeState::Unavailable
+        } else {
+            found_or_none(gpus.is_empty())
+        },
+        reason: (unplaced > 0)
+            .then(|| format!("it offers {unplaced} GPU(s) without an address that Pumas can read")),
     }
 }
 
@@ -592,6 +609,8 @@ fn set_cuda_access(
             if answer.state == AccessState::Accessible || known.state != AccessState::NotAccessible
             {
                 *known = answer;
+            } else if answer.state == AccessState::NotAccessible {
+                known.reasons.extend(answer.reasons);
             }
         }
     }

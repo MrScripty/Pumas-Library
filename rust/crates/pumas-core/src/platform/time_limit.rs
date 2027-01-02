@@ -3,7 +3,7 @@
 
 use std::io::Read;
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::{mpsc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 /// How long one probe may take. Generous on purpose: `nvidia-smi` needs
@@ -30,21 +30,35 @@ impl ProbeFailure {
     pub(crate) fn describe(&self, name: &str) -> String {
         match self {
             Self::Missing => format!("{name} is not installed"),
-            Self::TimedOut => format!(
-                "{name} gave no answer within {} seconds",
-                PROBE_TIME_LIMIT.as_secs()
-            ),
+            Self::TimedOut => format!("{name} gave no answer in time"),
             Self::Failed(reason) => format!("{name}: {reason}"),
         }
     }
 }
 
-/// Lets one call of a probe run at a time, and none for a while after one ran
-/// out of time.
+/// One run of a probe. Whatever outlives its time limit keeps a share of
+/// `running`, so the gate knows when it is really over.
+pub(crate) struct Attempt {
+    limit: Duration,
+    running: Arc<()>,
+}
+
+impl Attempt {
+    pub(crate) fn new(limit: Duration) -> Self {
+        Self {
+            limit,
+            running: Arc::new(()),
+        }
+    }
+}
+
+/// Lets one call of a probe run at a time, and none after one ran out of time
+/// until it has really ended and a pause has passed. So a driver that hangs
+/// for good holds one process or thread, never a growing number.
 pub(crate) struct ProbeGate {
     limit: Duration,
     pause: Duration,
-    hung_at: Mutex<Option<Instant>>,
+    hung: Mutex<Option<(Instant, Weak<()>)>>,
 }
 
 impl ProbeGate {
@@ -52,35 +66,42 @@ impl ProbeGate {
         Self {
             limit,
             pause,
-            hung_at: Mutex::new(None),
+            hung: Mutex::new(None),
         }
     }
 
-    /// Run `probe` with the time limit, unless one just ran out of time.
+    /// Run `probe` with the time limit, unless one that ran out of time is
+    /// still stuck or only just was.
     pub(crate) fn run<T>(
         &self,
-        probe: impl FnOnce(Duration) -> Result<T, ProbeFailure>,
+        probe: impl FnOnce(&Attempt) -> Result<T, ProbeFailure>,
     ) -> Result<T, ProbeFailure> {
         // Held while the probe runs: callers that come meanwhile wait for
         // this one instead of each starting a process that hangs.
-        let mut hung_at = self
-            .hung_at
+        let mut hung = self
+            .hung
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if hung_at.is_some_and(|at| at.elapsed() < self.pause) {
-            return Err(ProbeFailure::TimedOut);
+        if let Some((at, running)) = hung.as_ref() {
+            if at.elapsed() < self.pause || running.strong_count() > 0 {
+                return Err(ProbeFailure::TimedOut);
+            }
         }
-        let result = probe(self.limit);
-        *hung_at = matches!(result, Err(ProbeFailure::TimedOut)).then(Instant::now);
+        let attempt = Attempt::new(self.limit);
+        let result = probe(&attempt);
+        *hung = matches!(result, Err(ProbeFailure::TimedOut))
+            .then(|| (Instant::now(), Arc::downgrade(&attempt.running)));
         result
     }
 }
 
-/// Run a program to its end and take its output, or end it after `limit`.
+/// Run a program to its end and take its output, or end it when the attempt's
+/// time is up.
 pub(crate) fn output_within(
     command: &mut Command,
-    limit: Duration,
+    attempt: &Attempt,
 ) -> Result<Output, ProbeFailure> {
+    let limit = attempt.limit;
     let started = Instant::now();
     let mut child = command
         .stdin(Stdio::null())
@@ -102,7 +123,7 @@ pub(crate) fn output_within(
     ) {
         (Ok(stdout), Ok(stderr)) => (stdout, stderr),
         _ => {
-            end_aside(child);
+            end_aside(child, attempt);
             return Err(ProbeFailure::TimedOut);
         }
     };
@@ -119,11 +140,11 @@ pub(crate) fn output_within(
                 std::thread::sleep(Duration::from_millis(2));
             }
             Ok(None) => {
-                end_aside(child);
+                end_aside(child, attempt);
                 return Err(ProbeFailure::TimedOut);
             }
             Err(error) => {
-                end_aside(child);
+                end_aside(child, attempt);
                 return Err(ProbeFailure::Failed(error.to_string()));
             }
         }
@@ -145,29 +166,37 @@ fn read_aside(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8
 
 /// Kill `child` and wait for its end on a thread of its own: a process stuck
 /// in a driver call dies only when that call returns.
-fn end_aside(mut child: Child) {
+fn end_aside(mut child: Child, attempt: &Attempt) {
     let _ = child.kill();
+    let running = attempt.running.clone();
     std::thread::spawn(move || {
         let _ = child.wait();
+        drop(running);
     });
 }
 
-/// Run `work` on a thread of its own and wait for it at most `limit`. A call
-/// into a driver cannot be ended, so a thread that hangs stays behind.
+/// Run `work` on a thread of its own and wait for it until the attempt's time
+/// is up. A call into a driver cannot be ended, so a thread that hangs stays
+/// behind.
 pub(crate) fn call_within<T: Send + 'static>(
-    limit: Duration,
+    attempt: &Attempt,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, ProbeFailure> {
     let (sender, receiver) = mpsc::channel();
+    let running = attempt.running.clone();
     std::thread::spawn(move || {
-        let _ = sender.send(work());
+        let answer = work();
+        drop(running);
+        let _ = sender.send(answer);
     });
-    receiver.recv_timeout(limit).map_err(|error| match error {
-        mpsc::RecvTimeoutError::Timeout => ProbeFailure::TimedOut,
-        mpsc::RecvTimeoutError::Disconnected => {
-            ProbeFailure::Failed("the probe ended without an answer".into())
-        }
-    })
+    receiver
+        .recv_timeout(attempt.limit)
+        .map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => ProbeFailure::TimedOut,
+            mpsc::RecvTimeoutError::Disconnected => {
+                ProbeFailure::Failed("the probe ended without an answer".into())
+            }
+        })
 }
 
 #[cfg(test)]
@@ -179,7 +208,7 @@ mod tests {
     fn a_program_that_is_not_installed_is_missing() {
         let result = output_within(
             &mut Command::new("pumas-no-such-vendor-tool"),
-            Duration::from_secs(5),
+            &Attempt::new(Duration::from_secs(5)),
         );
         assert_eq!(result.unwrap_err(), ProbeFailure::Missing);
     }
@@ -188,7 +217,10 @@ mod tests {
     #[test]
     fn a_hung_program_is_ended_when_its_time_is_up() {
         let started = Instant::now();
-        let result = output_within(Command::new("sleep").arg("600"), Duration::from_millis(200));
+        let result = output_within(
+            Command::new("sleep").arg("600"),
+            &Attempt::new(Duration::from_millis(200)),
+        );
         assert_eq!(result.unwrap_err(), ProbeFailure::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(60));
     }
@@ -198,7 +230,7 @@ mod tests {
     fn a_program_writes_more_than_a_pipe_holds() {
         let output = output_within(
             Command::new("sh").args(["-c", "head -c 300000 /dev/zero; echo oops >&2; exit 3"]),
-            Duration::from_secs(60),
+            &Attempt::new(Duration::from_secs(60)),
         )
         .unwrap();
         assert_eq!(output.stdout.len(), 300_000);
@@ -209,12 +241,15 @@ mod tests {
     #[test]
     fn a_hung_driver_call_is_left_behind() {
         let (release, held) = mpsc::channel::<()>();
-        let result = call_within(Duration::from_millis(50), move || {
+        let result = call_within(&Attempt::new(Duration::from_millis(50)), move || {
             let _ = held.recv();
         });
         assert_eq!(result.unwrap_err(), ProbeFailure::TimedOut);
         drop(release);
-        assert_eq!(call_within(Duration::from_secs(60), || 7), Ok(7));
+        assert_eq!(
+            call_within(&Attempt::new(Duration::from_secs(60)), || 7),
+            Ok(7)
+        );
     }
 
     #[test]
@@ -241,5 +276,30 @@ mod tests {
         let brief = ProbeGate::new(Duration::from_secs(1), Duration::ZERO);
         assert!(brief.run(|_| Err::<u8, _>(ProbeFailure::TimedOut)).is_err());
         assert_eq!(brief.run(|_| Ok(1)), Ok(1), "and is tried again later");
+    }
+
+    #[test]
+    fn a_probe_that_is_still_stuck_is_not_started_again() {
+        let gate = ProbeGate::new(Duration::from_millis(50), Duration::ZERO);
+        let (release, held) = mpsc::channel::<()>();
+        let (ended, end) = mpsc::channel::<()>();
+        let stuck = gate.run(|attempt| {
+            call_within(attempt, move || {
+                let _ = held.recv();
+                drop(ended);
+            })
+        });
+        assert_eq!(stuck, Err(ProbeFailure::TimedOut));
+        let again = gate.run(|_| -> Result<(), _> { panic!("started a second one") });
+        assert_eq!(again, Err(ProbeFailure::TimedOut));
+
+        drop(release);
+        let _ = end.recv();
+        // The thread lets go of its share right after it ended.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while gate.run(|_| Ok(())).is_err() {
+            assert!(Instant::now() < deadline, "the gate never opened again");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }

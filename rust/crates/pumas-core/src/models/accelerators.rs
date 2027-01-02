@@ -14,6 +14,7 @@ macro_rules! wire_names {
     ($(#[$meta:meta])* $name:ident { $($(#[$variant_meta:meta])* $variant:ident => $text:literal,)+ }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
         pub enum $name {
             $($(#[$variant_meta])* $variant,)+
         }
@@ -89,7 +90,8 @@ wire_names! {
 wire_names! {
     /// Why a device cannot be used, or why Pumas cannot tell.
     AccessReasonCode {
-        /// This user may not open the device's node.
+        /// Pumas may not open the device's node, or does not see it, as in
+        /// a container that was not given the device.
         Permission => "permission",
         /// The kernel has no driver bound that can compute on the device.
         KernelDriverMissing => "kernel_driver_missing",
@@ -230,7 +232,8 @@ pub struct DeviceBackend {
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AccessState {
-    /// A probe used it.
+    /// A probe used it, or every check that the vendor's documentation names
+    /// passed. An engine may still not support this model of the device.
     Accessible,
     /// Pumas cannot tell. This is never "no".
     Unknown,

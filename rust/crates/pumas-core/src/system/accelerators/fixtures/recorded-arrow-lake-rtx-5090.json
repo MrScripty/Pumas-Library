@@ -47,6 +47,7 @@
       "vendor": "0x8086",
       "device": "0xad1d",
       "driver": "intel_vpu",
+      "modalias": "pci:v00008086d0000AD1Dsv000017AAsd00003D6Cbc12sc00i00",
       "accel": [
         "accel0"
       ]
@@ -78,7 +79,7 @@
     "libvulkan.so.1"
   ],
   "i915_device_memory": false,
-  "nvidia_smi": "0, GPU-00000000-0000-0000-0000-000000000000, 00000000:02:00.0, 595.84, 100, 59, 9249, 24463, NVIDIA GeForce RTX 5090 Laptop GPU\n",
+  "nvidia_smi": "0, GPU-00000000-0000-0000-0000-000000000000, 00000000:02:00.0, 595.84, 100, 59, 11547, 12412, 24463, NVIDIA GeForce RTX 5090 Laptop GPU\n",
   "cuda": {
     "version": "13.2",
     "devices": [

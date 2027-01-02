@@ -26,8 +26,8 @@ pub(crate) fn read() -> CudaReading {
         call_within, ProbeGate, PAUSE_AFTER_TIMEOUT, PROBE_TIME_LIMIT,
     };
     static GATE: ProbeGate = ProbeGate::new(PROBE_TIME_LIMIT, PAUSE_AFTER_TIMEOUT);
-    let answer = GATE.run(|limit| {
-        call_within(limit, || {
+    let answer = GATE.run(|attempt| {
+        call_within(attempt, || {
             let status = nvidia_driver::probe();
             (status != NvidiaDriverStatus::Missing).then(|| CudaReading::Driver {
                 version: status

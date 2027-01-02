@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Rust programs can ask Pumas for every graphics card and NPU of the computer with
+- Rust programs can ask Pumas for the graphics cards and NPUs of the computer with
   `PumasApi::get_accelerator_report`. The report says which memory each device uses,
   and it counts the system's memory only once when several devices share it. A
   device that cannot be used is listed with the reasons, such as a missing group

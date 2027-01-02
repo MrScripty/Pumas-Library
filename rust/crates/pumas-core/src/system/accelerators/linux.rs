@@ -20,6 +20,8 @@ pub(crate) struct PciFunction {
     pub render_node: Option<String>,
     /// `accel0`, for a device of the kernel's accel subsystem.
     pub accel_node: Option<String>,
+    /// How the kernel finds a driver for it (`pci:v00008086d0000AD1D...`).
+    pub modalias: Option<String>,
 }
 
 impl PciFunction {
@@ -29,6 +31,11 @@ impl PciFunction {
 
     pub(crate) fn is_processing_accelerator(&self) -> bool {
         self.class >> 16 == 0x12
+    }
+
+    /// Signal processors: AMD's NPUs, and much that is no accelerator.
+    pub(crate) fn is_signal_processor(&self) -> bool {
+        self.class >> 16 == 0x11
     }
 }
 
@@ -90,6 +97,9 @@ fn read_function(path: &Path) -> Result<PciFunction, String> {
             .and_then(|target| Some(target.file_name()?.to_str()?.to_owned())),
         render_node: child_named(&path.join("drm"), "renderD"),
         accel_node: child_named(&path.join("accel"), "accel"),
+        modalias: std::fs::read_to_string(path.join("modalias"))
+            .ok()
+            .map(|text| text.trim().to_owned()),
     })
 }
 
@@ -149,6 +159,10 @@ pub(crate) trait LinuxHost {
     fn library(&self, names: &[&str]) -> LibraryPresence;
     /// Whether Intel's i915 driver reports memory on the device itself.
     fn i915_has_device_memory(&self, render_node: &str) -> Result<bool, String>;
+    /// The drivers this kernel has for a device with this `modalias`.
+    fn drivers_for(&self, modalias: &str) -> Result<Vec<String>, String>;
+    /// How this computer reaches a GPU that the PCI list does not show.
+    fn gpu_beside_pci(&self) -> Option<String>;
 }
 
 /// The host Pumas runs on.
@@ -171,15 +185,101 @@ impl LinuxHost for ThisHost {
             }
         };
         let directories = LOADER_DIRECTORIES.iter().map(PathBuf::from);
-        find_library(&cache, directories, names)
+        let found = find_library(&cache, directories, names);
+        // Pumas's own search path may lead to a library that the engines it
+        // starts, which do not get that path, cannot load.
+        let own = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+        if matches!(found, LibraryPresence::Missing)
+            && matches!(
+                find_library(&[], std::env::split_paths(&own), names),
+                LibraryPresence::Installed
+            )
+        {
+            return LibraryPresence::Unknown("it is found through LD_LIBRARY_PATH only".into());
+        }
+        found
     }
 
     fn i915_has_device_memory(&self, render_node: &str) -> Result<bool, String> {
         static GATE: ProbeGate = ProbeGate::new(Duration::from_secs(5), PAUSE_AFTER_TIMEOUT);
         let node = format!("/dev/dri/{render_node}");
-        GATE.run(|limit| call_within(limit, move || i915::has_device_memory(Path::new(&node))))
+        GATE.run(|attempt| call_within(attempt, move || i915::has_device_memory(Path::new(&node))))
             .map_err(|failure| failure.describe("the i915 driver's memory query"))?
     }
+
+    fn drivers_for(&self, modalias: &str) -> Result<Vec<String>, String> {
+        let read = |path: &Path| {
+            std::fs::read_to_string(path)
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))
+        };
+        let release = read(Path::new("/proc/sys/kernel/osrelease"))?;
+        let modules = Path::new("/lib/modules").join(release.trim());
+        Ok(drivers_for(
+            &read(&modules.join("modules.alias"))?,
+            modalias,
+        ))
+    }
+
+    fn gpu_beside_pci(&self) -> Option<String> {
+        gpu_beside_pci(Path::new("/dev/dxg"), Path::new("/sys/class/drm"))
+    }
+}
+
+/// The drivers that `aliases`, the kernel's `modules.alias`, names for
+/// `modalias`. Its PCI patterns use no wildcard but `*`.
+pub(super) fn drivers_for(aliases: &str, modalias: &str) -> Vec<String> {
+    aliases
+        .lines()
+        .filter_map(|line| {
+            let (pattern, driver) = line.strip_prefix("alias ")?.rsplit_once(' ')?;
+            (pattern.starts_with("pci:") && matches(pattern, modalias)).then(|| driver.to_owned())
+        })
+        .collect()
+}
+
+/// Whether `text` fits `pattern`, in which `*` stands for any text.
+fn matches(pattern: &str, text: &str) -> bool {
+    let Some((first, rest)) = pattern.split_once('*') else {
+        return pattern == text;
+    };
+    let Some(mut text) = text.strip_prefix(first) else {
+        return false;
+    };
+    let (middle, last) = rest.rsplit_once('*').unwrap_or(("", rest));
+    for part in middle.split('*') {
+        match text.find(part) {
+            Some(at) => text = &text[at + part.len()..],
+            None => return false,
+        }
+    }
+    text.ends_with(last)
+}
+
+/// WSL has one gate to every GPU of the Windows computer, and the boards of
+/// ARM computers have GPUs that are on no PCI bus.
+fn gpu_beside_pci(wsl_gate: &Path, drm: &Path) -> Option<String> {
+    if wsl_gate.exists() {
+        return Some(
+            "WSL does not say which GPUs the Windows computer has; only NVIDIA's own tools do"
+                .into(),
+        );
+    }
+    let mut nodes: Vec<String> = std::fs::read_dir(drm)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.starts_with("renderD"))
+        .filter(|name| {
+            std::fs::canonicalize(drm.join(name).join("device/subsystem"))
+                .is_ok_and(|bus| bus.file_name().is_some_and(|bus| bus != "pci"))
+        })
+        .collect();
+    nodes.sort();
+    (!nodes.is_empty()).then(|| {
+        format!(
+            "Pumas does not read GPUs that are not on the PCI bus yet ({})",
+            nodes.join(", ")
+        )
+    })
 }
 
 fn node_access(node: &Path) -> NodeAccess {
@@ -410,6 +510,53 @@ mod i915 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_driver_is_found_by_the_pattern_of_its_devices() {
+        for (pattern, text, fits) in [
+            ("ab", "ab", true),
+            ("ab", "abc", false),
+            ("a*", "a", true),
+            ("a*b", "abxb", true),
+            ("a*b", "abx", false),
+            ("a*b*c*", "aXbYcZ", true),
+            ("a*b*c*", "aXcYbZ", false),
+            ("x*", "a", false),
+        ] {
+            assert_eq!(matches(pattern, text), fits, "{pattern} {text}");
+        }
+        // Lines of Linux 7.0's modules.alias.
+        let aliases = "# Aliases extracted from modules themselves.\n\
+            alias pci:v00001022d00001502sv*sd*bc*sc*i* amdxdna\n\
+            alias pci:v00008086d0000AD1Dsv*sd*bc*sc*i* intel_vpu\n\
+            alias fs-xfs xfs\n";
+        let modalias = "pci:v00008086d0000AD1Dsv000017AAsd00003D6Cbc12sc00i00";
+        assert_eq!(drivers_for(aliases, modalias), ["intel_vpu"]);
+        assert!(drivers_for(aliases, "pci:v000010DEd00002C58sv0sd0bc03sc00i00").is_empty());
+    }
+
+    #[test]
+    fn a_gpu_that_is_not_on_the_pci_bus_is_noticed() {
+        let root = tempfile::tempdir().unwrap();
+        let (gate, drm) = (root.path().join("dxg"), root.path().join("drm"));
+        assert_eq!(gpu_beside_pci(&gate, &drm), None);
+        let node = |name: &str, bus: &str| {
+            let bus = root.path().join("bus").join(bus);
+            let device = drm.join(name).join("device");
+            std::fs::create_dir_all(&bus).unwrap();
+            std::fs::create_dir_all(&device).unwrap();
+            std::os::unix::fs::symlink(bus, device.join("subsystem")).unwrap();
+        };
+        node("renderD128", "pci");
+        node("card1", "platform");
+        assert_eq!(gpu_beside_pci(&gate, &drm), None);
+        node("renderD129", "platform");
+        assert!(gpu_beside_pci(&gate, &drm)
+            .unwrap()
+            .contains("(renderD129)"));
+        std::fs::write(&gate, "").unwrap();
+        assert!(gpu_beside_pci(&gate, &drm).unwrap().contains("WSL"));
+    }
 
     #[test]
     fn a_denied_node_names_its_owner_and_the_group_to_join() {

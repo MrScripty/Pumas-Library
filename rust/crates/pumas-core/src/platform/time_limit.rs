@@ -178,6 +178,7 @@ fn end_aside(mut child: Child, attempt: &Attempt) {
 /// Run `work` on a thread of its own and wait for it until the attempt's time
 /// is up. A call into a driver cannot be ended, so a thread that hangs stays
 /// behind.
+#[cfg(any(test, target_os = "linux", feature = "nvidia-driver"))]
 pub(crate) fn call_within<T: Send + 'static>(
     attempt: &Attempt,
     work: impl FnOnce() -> T + Send + 'static,

@@ -97,14 +97,6 @@ fn check(report: &AcceleratorReport) {
     }
 }
 
-fn codes(access: &DeviceAccess) -> Vec<&str> {
-    access
-        .reasons
-        .iter()
-        .map(|reason| reason.code.as_str())
-        .collect()
-}
-
 #[test]
 fn pci_addresses_are_equal_however_a_tool_prints_them() {
     let address = PciAddress::parse("0000:02:00.0").unwrap();
@@ -300,6 +292,14 @@ mod linux_hosts {
     use serde::Deserialize;
     use std::collections::HashMap;
     use std::path::Path;
+
+    fn codes(access: &DeviceAccess) -> Vec<&str> {
+        access
+            .reasons
+            .iter()
+            .map(|reason| reason.code.as_str())
+            .collect()
+    }
 
     /// One computer, as the probes would read it.
     #[derive(Deserialize)]

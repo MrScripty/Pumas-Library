@@ -75,6 +75,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   OpenRouter's models. When an answer says how long to wait but not whose limit it
   was, they all still pause, because the limit may be your account's
   ([#541](https://github.com/MrScripty/Pumas-Library/issues/541)).
+- When Pumas was killed while it forgot a drive, a model that stays could refuse
+  changes without the volumes report saying so. The report now names it, and its
+  details say what to do.
+  ([#510](https://github.com/MrScripty/Pumas-Library/issues/510))
+- A download that you pause just when it goes on by itself, because its drive is
+  back, stays paused.
+  ([#510](https://github.com/MrScripty/Pumas-Library/issues/510))
+- A slow drive no longer holds up the start of a download to the main drive. One to
+  another drive waits at most for the short last step, not while Pumas checks the
+  slow drive.
+  ([#507](https://github.com/MrScripty/Pumas-Library/issues/507))
+- Cancelling a download to a drive now always ends: also when one of its files
+  cannot be read, when the drive goes at the last moment, or when another
+  download still holds the connection that the drive had before it was pulled.
+  When files stay on the drive, the volumes report says whose they are and why.
+  ([#507](https://github.com/MrScripty/Pumas-Library/issues/507))
 
 ## [0.10.0] - 2027-01-02
 

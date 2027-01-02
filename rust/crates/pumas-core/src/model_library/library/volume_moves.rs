@@ -104,6 +104,8 @@ pub(crate) struct VolumeService {
     unhashed: tokio::sync::Notify,
     /// What reading each connected volume found (ADR 0019 §4).
     readings: StdMutex<HashMap<String, volume_homes::VolumeReading>>,
+    /// What cancelled downloads left on volumes in this session, by folder.
+    left_files: StdMutex<HashMap<String, volume_downloads::LeftFiles>>,
     #[cfg(test)]
     crash_point: StdMutex<Option<(JournalPhase, usize)>>,
     /// The step at which work on homes stops, as if the process ended.
@@ -202,6 +204,7 @@ impl VolumeService {
             looked: tokio::sync::watch::Sender::new(0),
             unhashed: tokio::sync::Notify::new(),
             readings: StdMutex::new(HashMap::new()),
+            left_files: StdMutex::new(HashMap::new()),
             #[cfg(test)]
             crash_point: StdMutex::new(None),
             #[cfg(test)]
@@ -1019,21 +1022,39 @@ impl ModelLibrary {
                 Some((volume.volume_id.clone(), refusal))
             })
             .collect();
+        let homes: HashSet<String> = self
+            .index
+            .homes()?
+            .into_iter()
+            .map(|home| home.model_id)
+            .collect();
         let mut placements = Vec::new();
         let mut referenced = HashSet::new();
         let mut local_models = 0_u32;
         for record in self.index.list_all()? {
             let model_dir = self.library_root.join(&record.id);
             let links = placed_links(&model_dir);
+            // Asked after the links were read: a model leaves its home after
+            // the last of them, when its volume is forgotten.
+            let home = match homes.contains(&record.id) {
+                true => self.index.home_of(&record.id)?,
+                false => None,
+            };
+            let home_refuses = home.and_then(|home| {
+                let volume = registered
+                    .iter()
+                    .find(|volume| volume.volume_id == home.volume_id)?;
+                Some((volume.label.as_str(), refusals.get(&home.volume_id)?))
+            });
             if links.is_empty() {
                 local_models += 1;
                 placements.extend(self.placement_without_links(
                     record.id,
+                    home_refuses,
                     &registered,
                     &resolutions,
                     &journals,
                     &moves,
-                    &refusals,
                 )?);
                 continue;
             }
@@ -1053,16 +1074,18 @@ impl ModelLibrary {
             let refusal = match placement.state {
                 ModelPlacementState::Moving => None,
                 ModelPlacementState::Interrupted => Some(volume_homes::being_switched(&record.id)),
-                ModelPlacementState::Online | ModelPlacementState::Offline => {
-                    refusals.get(&placement.volume_id).cloned()
-                }
+                ModelPlacementState::Online | ModelPlacementState::Offline => home_refuses
+                    .map(|(_, refusal)| refusal)
+                    .or_else(|| refusals.get(&placement.volume_id))
+                    .cloned(),
             };
             if let Some(refusal) = refusal {
                 // What is there of a model that v0.9.0 moved is its weights.
                 // Its records are here, so it can be deleted while the volume
                 // is away.
                 let (link, target) = &links[0];
-                let homed = matches!(target.copy(link), PlacedCopy::Home(_));
+                let homed =
+                    home_refuses.is_some() || matches!(target.copy(link), PlacedCopy::Home(_));
                 if homed || refusal.code == VolumeRefusalCode::MoveInProgress {
                     placement.deletion_refused = Some(refusal.clone());
                     placement.changes_refused = Some(refusal);
@@ -1283,22 +1306,41 @@ impl ModelLibrary {
     }
 
     /// What to say of a model whose files are all on the main drive, when a
-    /// move of it is not over.
+    /// move of it is not over, or when it still is at home on a volume that
+    /// takes no changes: `home_refuses` is the volume's label and why.
     fn placement_without_links(
         &self,
         model_id: String,
+        home_refuses: Option<(&str, &VolumeRefusal)>,
         registered: &[RegisteredVolume],
         resolutions: &[VolumeResolution],
         journals: &[MoveJournal],
         moves: &HashMap<String, MoveEntry>,
-        refusals: &HashMap<String, VolumeRefusal>,
     ) -> Result<Option<ModelPlacement>> {
         if moves.get(&model_id).is_some_and(MoveEntry::running) {
             // The move says so itself.
             return Ok(None);
         }
         let Some(refusal) = self.volumes.unfinished_move_in(&model_id, journals) else {
-            return Ok(None);
+            // Forgetting the volume stopped between cutting the links of the
+            // model and taking it from its home.
+            return Ok(home_refuses.map(|(label, refusal)| ModelPlacement {
+                reason: Some(if refusal.code == VolumeRefusalCode::VolumeOffline {
+                    format!(
+                        "its files are here, but it still belongs to {label}. Forgetting that \
+                         drive may have stopped part way. Forget it again, or connect it"
+                    )
+                } else {
+                    format!("its files are here, but it still belongs to {label}")
+                }),
+                model_id,
+                volume_id: PRIMARY_VOLUME_ID.to_string(),
+                state: ModelPlacementState::Online,
+                placed_files: 0,
+                payload_bytes: 0,
+                changes_refused: Some(refusal.clone()),
+                deletion_refused: Some(refusal.clone()),
+            }));
         };
         // Stopped before the first link was made.
         let switching = journals
@@ -1307,10 +1349,7 @@ impl ModelLibrary {
         let deletion_refused = match switching {
             Some(_) => Some(refusal.clone()),
             // Its former copy is removed with it.
-            None => self
-                .index
-                .home_of(&model_id)?
-                .and_then(|home| refusals.get(&home.volume_id).cloned()),
+            None => home_refuses.map(|(_, refusal)| refusal.clone()),
         };
         Ok(Some(ModelPlacement {
             model_id,
@@ -1379,8 +1418,50 @@ impl ModelLibrary {
             .filter_map(|home| home.payload_id)
             .collect();
         let mut issues = Vec::new();
+        let left_files = {
+            let mut left_files = lock(&self.volumes.left_files);
+            left_files.retain(|folder, left| {
+                let volumes = registered.iter().zip(resolutions);
+                // One that is not connected may still have them.
+                !volumes.into_iter().any(|(volume, resolution)| {
+                    volume.volume_id == left.volume.volume_id
+                        && resolution
+                            .online_root()
+                            .is_some_and(|root| !homes::exists(&payloads_root(root).join(folder)))
+                })
+            });
+            left_files.clone()
+        };
         // Walked once, and only when some payload is not in the index.
         let mut on_disk: Option<Option<HashSet<String>>> = None;
+        let mut is_linked = |id: &str| {
+            on_disk
+                .get_or_insert_with(|| library_payload_references(&self.library_root))
+                .as_ref()
+                .is_none_or(|linked| linked.contains(id))
+        };
+        // Nobody can look at a drive that is not connected.
+        for (volume, resolution) in registered.iter().zip(resolutions) {
+            let left = left_files.iter().filter(|(_, left)| {
+                resolution.online_root().is_none() && left.volume.volume_id == volume.volume_id
+            });
+            for (id, left) in left {
+                if referenced.contains(id) || taking_in.contains(id) || is_linked(id) {
+                    continue;
+                }
+                issues.push(LibraryVolumeIssue {
+                    code: LibraryVolumeIssueCode::UnreferencedPayload,
+                    volume_id: Some(volume.volume_id.clone()),
+                    model_id: Some(left.volume.model_id.clone()),
+                    path: None,
+                    bytes: None,
+                    reason: format!(
+                        "{}. Where they are is said here when it is connected",
+                        left.describe(&volume.label, false)
+                    ),
+                });
+            }
+        }
         for (volume, resolution) in registered.iter().zip(resolutions) {
             let Some(root) = resolution.online_root() else {
                 continue;
@@ -1392,11 +1473,23 @@ impl ModelLibrary {
                 if referenced.contains(&id) || journaled(&id) || downloading.contains(&id) {
                     continue;
                 }
-                let linked = on_disk
-                    .get_or_insert_with(|| library_payload_references(&self.library_root))
-                    .as_ref()
-                    .is_none_or(|linked| linked.contains(&id));
-                if linked {
+                if is_linked(&id) {
+                    continue;
+                }
+                if let Some(left) = left_files.get(&id) {
+                    issues.push(LibraryVolumeIssue {
+                        code: LibraryVolumeIssueCode::UnreferencedPayload,
+                        volume_id: Some(volume.volume_id.clone()),
+                        model_id: Some(left.volume.model_id.clone()),
+                        bytes: Some(tree_bytes(&payload)),
+                        reason: format!(
+                            "{}. Nothing in this library uses them. Removing {} only costs \
+                             downloading them again, unless someone changed something there",
+                            left.describe(&volume.label, true),
+                            payload.display()
+                        ),
+                        path: Some(payload.display().to_string()),
+                    });
                     continue;
                 }
                 issues.push(LibraryVolumeIssue {
@@ -1423,7 +1516,8 @@ impl ModelLibrary {
                     } else {
                         format!(
                             "files on {} that this library does not know. They may be a download \
-                             that another library has not finished. Then removing {} only costs \
+                             that another library has not finished, or the rest of one that was \
+                             cancelled. Then removing {} only costs \
                              downloading them again, and that library can go on with it until \
                              then. Pumas keeps them",
                             volume.label,

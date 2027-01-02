@@ -13,7 +13,7 @@ use super::types::{
     DownloadCompletionInfo, DownloadDestination, DownloadState, FileToDownload, VolumeDestination,
     HF_HUB_BASE,
 };
-use super::volume_downloads::{files_seen, Verified, VolumeTarget};
+use super::volume_downloads::{files_seen, Verified, VolumeTarget, Withdrawn};
 use super::HuggingFaceClient;
 use crate::error::{PumasError, Result};
 use crate::model_library::artifact_identity::DownloadRevision;
@@ -4526,13 +4526,26 @@ impl HuggingFaceClient {
             manifest,
         } = selection;
         let request = &request;
-        // A start to a volume is told apart from another one by the record of
-        // the first, so it runs alone. Those to the main drive run together.
         let context = &self.protect_download_mutation(context).await?;
-        let volume_starts = self.volume_starts.clone();
         let _turn = match place {
-            DownloadPlace::Folder(_) => (Some(volume_starts.read_owned().await), None),
-            DownloadPlace::Volume { .. } => (None, Some(volume_starts.write_owned().await)),
+            DownloadPlace::Folder(dest_dir) => {
+                let importer = self.download_importer.as_ref();
+                let model_id =
+                    importer.and_then(|importer| importer.library().get_model_id(dest_dir));
+                match model_id {
+                    Some(model_id) => {
+                        (Some(self.volume_starts.to_main_drive(model_id).await), None)
+                    }
+                    None => (None, None),
+                }
+            }
+            DownloadPlace::Volume {
+                volume_id,
+                model_id,
+            } => (
+                None,
+                Some(self.volume_starts.to_volume(volume_id, model_id).await),
+            ),
         };
         let (protected_context, destination, persistence) = match place {
             DownloadPlace::Folder(dest_dir) => {
@@ -6299,8 +6312,6 @@ impl HuggingFaceClient {
                 state.status,
                 DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Pausing
             );
-            let unverified_lifecycle_failure = state.lifecycle_failure_unverified;
-            let waited_for_volume = state.waits_for_volume.is_some();
             let expected_files = state
                 .files
                 .iter()
@@ -6322,6 +6333,11 @@ impl HuggingFaceClient {
                         message: "Download cancellation authority is unavailable".into(),
                     })?;
             let volume_target = self.volume_target(&cleanup_destination)?;
+            // On a volume, file work fails because the drive was gone, or a file
+            // cannot be read. That is no reason to doubt a cancel: the folder is
+            // only this download's, and what stays in it is reported.
+            let unverified_lifecycle_failure =
+                state.lifecycle_failure_unverified && volume_target.is_none();
             let cleanup_identity = cleanup_destination.identity();
             let cleanup_domain = cleanup_destination.domain();
             let cleanup_files = state
@@ -6386,19 +6402,19 @@ impl HuggingFaceClient {
                     // when it is back.
                     let recorded = cleanup_destination.clone();
                     let mut cleanup_destination = cleanup_destination;
-                    let mut out_of_reach = false;
+                    let mut out_of_reach = None;
                     let protected = async {
                         if let Some(target) = &volume_target {
                             // Other work goes on while its files are read, so
                             // this lets go of the library.
                             task_context = task_context.without_root_grant();
                             return Ok(match target.reach(&task_context).await {
-                                Some((held, folder)) => {
+                                Ok((held, folder)) => {
                                     cleanup_destination = folder;
                                     held
                                 }
-                                None => {
-                                    out_of_reach = true;
+                                Err(why) => {
+                                    out_of_reach = Some(why);
                                     task_context.clone()
                                 }
                             });
@@ -6428,43 +6444,88 @@ impl HuggingFaceClient {
                     // Before the quarantine below, which holds the library. If
                     // it fails, or Pumas stops here, the download is still
                     // recorded, and can go on or be cancelled after a restart.
+                    //
+                    // Why files stay on the volume, and whether that is told:
+                    // those of a model in the library are where they belong.
+                    let mut listed = false;
+                    let mut stays = out_of_reach;
+                    let mut out_of_reach = stays.is_some();
                     if let Some(target) = &volume_target {
                         let mut again = false;
                         let withdrawn = loop {
                             let folder = (!out_of_reach)
                                 .then(|| cleanup_destination.display_path().to_path_buf());
-                            let withdrawn = target
-                                .withdraw(&task_context, folder, expected_files.clone())
-                                .await;
-                            if out_of_reach {
+                            let withdrawn = target.withdraw(&task_context, folder).await;
+                            if withdrawn.is_ok() || out_of_reach || again {
                                 break withdrawn;
                             }
+                            // The drive may be gone, or be back, and then what
+                            // was open on it is dead.
+                            again = true;
+                            task_context = task_context.without_root_grant();
+                            match target.reach(&task_context).await {
+                                Ok((held, folder)) => {
+                                    task_context = held;
+                                    cleanup_destination = folder;
+                                }
+                                Err(why) => {
+                                    out_of_reach = true;
+                                    stays = Some(why);
+                                    cleanup_destination = recorded.clone();
+                                }
+                            }
+                        };
+                        let goes = match withdrawn {
+                            Ok(Withdrawn::Gone) => true,
+                            Ok(Withdrawn::Listed) => {
+                                listed = true;
+                                false
+                            }
+                            Ok(Withdrawn::MayBeUsed) => {
+                                stays = Some("a model of the library may use them".into());
+                                false
+                            }
+                            Err(error) => {
+                                Self::refuse_cancel(&downloads, &download_publications, &finalizer_id, &task_context, &error).await;
+                                return;
+                            }
+                        };
+                        let mut again = false;
+                        while goes && !out_of_reach {
+                            let removed = target
+                                .remove_files(&task_context, expected_files.clone())
+                                .await;
                             // That can take long. The drive may be gone since, or
                             // be back, or be open by itself elsewhere. What was
                             // open on it is dead then, so it is opened again.
                             task_context = task_context.without_root_grant();
-                            let done = withdrawn.is_ok() || again;
                             match target.reach(&task_context).await {
-                                Some((held, folder)) => {
+                                Ok((held, folder)) => {
                                     task_context = held;
                                     cleanup_destination = folder;
-                                    if done {
-                                        break withdrawn;
-                                    }
-                                    again = true;
                                 }
-                                None => {
+                                Err(why) => {
                                     out_of_reach = true;
+                                    stays = Some(why);
                                     cleanup_destination = recorded.clone();
-                                    if withdrawn.is_ok() {
-                                        break withdrawn;
-                                    }
                                 }
                             }
-                        };
-                        if let Err(error) = withdrawn {
-                            Self::refuse_cancel(&downloads, &download_publications, &finalizer_id, &task_context, &error).await;
-                            return;
+                            match removed {
+                                Ok(why) => {
+                                    stays = stays.or(why);
+                                    break;
+                                }
+                                // Pumas closes. The cancel goes on after that.
+                                Err(error @ PumasError::DownloadLifecycleClosed) => {
+                                    Self::refuse_cancel(&downloads, &download_publications, &finalizer_id, &task_context, &error).await;
+                                    return;
+                                }
+                                Err(_) if !again => again = true,
+                                Err(error) => {
+                                    stays = Some(error.to_string());
+                                    break;
+                                }
+                            }
                         }
                     }
                     let destination_identity = cleanup_destination.identity();
@@ -6473,15 +6534,14 @@ impl HuggingFaceClient {
                         let predecessor_failed = matches!(
                             &predecessor,
                             CancelPredecessor::Observed(observation)
-                                if observation.role == TaskRole::CancelFinalizer
+                                if (observation.role == TaskRole::CancelFinalizer
+                                    && volume_target.is_none())
                                     || (observation.role == TaskRole::Worker
                                         && observation.outer_finished_before_replacement
                                         && worker_requires_terminal_projection)
                                     || observation.terminal == TaskTerminal::Panicked
-                                    // They failed because the drive was gone.
                                     || (observation.nested_failures > 0
-                                        && !waited_for_volume
-                                        && !out_of_reach)
+                                        && volume_target.is_none())
                         );
                         let quarantine = if let Some(persistence) = cancellation_persistence.as_ref() {
                             let persistence = persistence.clone();
@@ -6493,7 +6553,25 @@ impl HuggingFaceClient {
                         let already_verified = quarantine.as_ref().is_some_and(|quarantine| quarantine.disposition == LifecycleCleanupDisposition::Verified);
                         let sticky_failure = unverified_lifecycle_failure || predecessor_failed || quarantine.as_ref().is_some_and(|quarantine| quarantine.sticky_failure);
                         let mut filesystem_cleanup_failed = false;
-                        if !quarantine_failed && !already_verified && !out_of_reach {
+                        if let (Some(target), Ok(folder), false) = (
+                            &volume_target,
+                            cleanup_destination.capability().cloned(),
+                            quarantine_failed || already_verified || out_of_reach,
+                        ) {
+                            // The drive can go at any moment. What is on it then
+                            // stays there, and the cancel ends all the same.
+                            // Windows removes no folder that is open. The drive
+                            // stays locked until it is gone.
+                            let _drive = folder.drive();
+                            let folder_path = folder.display_path().to_path_buf();
+                            let left = target
+                                .remove_parts(&task_context, folder, cleanup_files.clone())
+                                .await
+                                .unwrap_or_else(|error| Some(error.to_string()));
+                            stays = stays.or(left);
+                            cleanup_destination = recorded.clone();
+                            remove_empty_folders(&task_context, &folder_path).await;
+                        } else if volume_target.is_none() && !quarantine_failed && !already_verified {
                         for filename in &cleanup_files {
                             if cleanup_destination
                                 .remove_part(&task_context, filename)
@@ -6509,21 +6587,6 @@ impl HuggingFaceClient {
                             .is_err()
                         {
                             filesystem_cleanup_failed = true;
-                        }
-                        if volume_target.is_some() {
-                            // Windows removes no folder that is open. The
-                            // drive stays locked until it is gone.
-                            let _drive = cleanup_destination
-                                .capability()
-                                .ok()
-                                .and_then(|folder| folder.drive());
-                            if let Ok(closed) = cleanup_destination
-                                .capability()
-                                .and_then(DownloadDestination::resting)
-                            {
-                                cleanup_destination = closed;
-                            }
-                            remove_empty_folders(&task_context, cleanup_destination.display_path()).await;
                         }
                         }
 
@@ -6565,6 +6628,12 @@ impl HuggingFaceClient {
                                 }
                             } else { filesystem_cleanup_failed = true; }
                         }
+                        let told = match &volume_target {
+                            Some(target) if !listed && !persistence_cleanup_failed => {
+                                target.note_files_left(&task_context, stays).await
+                            }
+                            _ => None,
+                        };
                         // Join registered finalizer blocking work before exposing
                         // Cancelled or releasing the recovery capability.
                         let finalizer_drain = task_context.drain_blocking().await;
@@ -6582,6 +6651,7 @@ impl HuggingFaceClient {
                             let mut states = downloads.write().await;
                             if let Some(state) = states.get_mut(&finalizer_id) {
                                 if state.status == DownloadStatus::Cancelling {
+                                    state.notices.extend(told);
                                     state.status = if failed {
                                         DownloadStatus::Error
                                     } else {
@@ -7711,6 +7781,22 @@ impl HuggingFaceClient {
 
     /// [`Self::resume_download`], without waiting for a volume.
     pub(super) async fn try_resume_download(&self, download_id: &str) -> Result<bool> {
+        self.try_resume(download_id, super::user_resume::ResumedBy::Person)
+            .await
+    }
+
+    /// [`Self::try_resume_download`] for work that nobody asked for. A pause by
+    /// a person wins, also one that comes while this is under way.
+    pub(super) async fn try_resume_by_itself(&self, download_id: &str) -> Result<bool> {
+        self.try_resume(download_id, super::user_resume::ResumedBy::Itself)
+            .await
+    }
+
+    async fn try_resume(
+        &self,
+        download_id: &str,
+        by: super::user_resume::ResumedBy,
+    ) -> Result<bool> {
         // One wait budget for the whole request, retry included.
         let deadline = self.user_resume_deadline();
         let stands = super::user_resume::RefusalStands::default();
@@ -7725,6 +7811,7 @@ impl HuggingFaceClient {
                         &download_id,
                         None,
                         Some((deadline, &stands)),
+                        by,
                     )
                     .await
             })
@@ -7857,7 +7944,13 @@ impl HuggingFaceClient {
         let expected_ref = expected_ref.clone();
         self.run_download_invocation(move |context| async move {
             client
-                .resume_download_admitted(&context, &download_id, Some(&expected_ref), None)
+                .resume_download_admitted(
+                    &context,
+                    &download_id,
+                    Some(&expected_ref),
+                    None,
+                    super::user_resume::ResumedBy::Itself,
+                )
                 .await
         })
         .await
@@ -7871,6 +7964,7 @@ impl HuggingFaceClient {
         // When a user asked, when the wait for a busy root ends, and where
         // to note a refusal that a retry would not change.
         user_deadline: Option<(std::time::Instant, &super::user_resume::RefusalStands)>,
+        by: super::user_resume::ResumedBy,
     ) -> Result<bool> {
         // Other library work, or the download's own transfer, import or
         // completion settlement, can hold the library root. A user's resume
@@ -7994,6 +8088,7 @@ impl HuggingFaceClient {
                         });
                     if matches!(state.status, DownloadStatus::Paused | DownloadStatus::Error)
                         && same_recovery
+                        && by.may_resume(state)
                         && !self.download_tasks.contains(download_id)
                     {
                         let prepared = prepared_download.prepare_owned(
@@ -8114,7 +8209,7 @@ impl HuggingFaceClient {
             resting = Some(DownloadDestination::resting(&opened)?);
             prepared_download.destination = DownloadDestination::Managed(opened);
         }
-        let installed = {
+        let started = {
             let mut downloads = self.downloads.write().await;
             let Some(state) = downloads.get_mut(download_id) else {
                 return Ok(false);
@@ -8134,6 +8229,9 @@ impl HuggingFaceClient {
             if matches!(state.status, DownloadStatus::Paused | DownloadStatus::Error)
                 && !state.ambient_authority_blocked
                 && interrupted_ref.is_none_or(|expected| interrupted_state_matches(state, expected))
+                // Here, where a pause takes its turn: one that came since this
+                // download was chosen is seen, and a later one finds its worker.
+                && by.may_resume(state)
                 && same_context
                 && !self.download_tasks.contains(download_id)
             {
@@ -8166,22 +8264,24 @@ impl HuggingFaceClient {
                             state.dest_dir = resting.display_path().to_path_buf();
                             state.destination = Some(resting);
                         }
-                        Some(installed)
+                        // While a pause waits for its turn: it only stops a
+                        // download that runs.
+                        installed.start();
+                        true
                     }
                     Err(rejected) => {
                         drop(rejected);
-                        None
+                        false
                     }
                 }
             } else {
-                None
+                false
             }
         };
-        let Some(installed) = installed else {
+        if !started {
             self.download_tasks.rescue_abandoned();
             return Ok(false);
-        };
-        installed.start();
+        }
         #[cfg(test)]
         self.download_tasks
             .observe_ambient_admission("resume-started", download_id);

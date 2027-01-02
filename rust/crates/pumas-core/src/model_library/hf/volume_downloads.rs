@@ -28,12 +28,15 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 /// How long a failed download looks for the reason in a drive that has gone:
 /// a pulled drive answers with errors before the system takes it away.
 const DRIVE_SETTLES: Duration = Duration::from_secs(3);
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
+/// How long a cancel waits for another download that still holds the connection
+/// that its drive had before it was pulled. That one ends when it next writes.
+const OTHERS_LET_GO: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 60 });
 /// How often a drive that a download waits for is looked for, besides every
 /// look at all volumes, which waits while the library is busy.
 const TRY_WAITING: Duration = Duration::from_secs(5);
@@ -52,6 +55,62 @@ pub(crate) struct VolumeWaits {
     /// Held while a cancel reads the files that it removes. That can take
     /// minutes, and all cancels together have only a few blocking jobs.
     pub(super) removes: tokio::sync::Mutex<()>,
+}
+
+/// Whose turn it is to start a download. One to a volume is told apart from
+/// another one by the record of the first. So it starts alone among those to
+/// that volume, for the space, and among those of its model, wherever they go.
+/// A slow drive holds up no others.
+#[derive(Default)]
+pub(crate) struct StartTurns {
+    turns: std::sync::Mutex<HashMap<StartOf, Arc<RwLock<()>>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum StartOf {
+    Volume(String),
+    Model(String),
+}
+
+impl StartTurns {
+    fn of(&self, what: StartOf) -> Arc<RwLock<()>> {
+        let mut turns = self
+            .turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Those that nobody holds or waits for.
+        turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        Arc::clone(turns.entry(what).or_default())
+    }
+
+    /// For a start to the main drive. They run together.
+    pub(super) async fn to_main_drive(&self, model_id: String) -> OwnedRwLockReadGuard<()> {
+        self.of(StartOf::Model(model_id)).read_owned().await
+    }
+
+    /// For a start to a volume. The model comes first for each of them, so that
+    /// two never wait for each other, and one that waits for its model holds up
+    /// no volume.
+    pub(super) async fn to_volume(
+        &self,
+        volume_id: &str,
+        model_id: &str,
+    ) -> [OwnedRwLockWriteGuard<()>; 2] {
+        let model = self.of(StartOf::Model(model_id.to_string()));
+        let model = model.write_owned().await;
+        let volume = self.of(StartOf::Volume(volume_id.to_string()));
+        [model, volume.write_owned().await]
+    }
+}
+
+/// What became of a cancelled download in the library.
+pub(super) enum Withdrawn {
+    /// Nothing there uses its files, which go.
+    Gone,
+    /// The model is in the library, and keeps its files.
+    Listed,
+    /// A model may use its files, which stay.
+    MayBeUsed,
 }
 
 fn system_error(error: &PumasError) -> Option<&std::io::Error> {
@@ -154,27 +213,42 @@ impl VolumeTarget {
     }
 
     /// The folder of a cancelled download, opened, with the grant of the
-    /// volume. `None` when the cancel has to end without them, which leaves the
-    /// files on the drive: a cancel that fails would hold up the library.
+    /// volume. The reason when the cancel has to end without them, which leaves
+    /// the files on the drive: a cancel that fails would hold up the library.
     pub(super) async fn reach(
         &self,
         context: &TaskContext,
-    ) -> Option<(TaskContext, DownloadDestination)> {
-        let reached = async {
-            let folder = self.open(context).await?;
-            // Another download can still hold the one of a drive that was
-            // pulled and is back.
-            let held = context.with_root_grant(folder.execution_root()).await?;
-            Ok::<_, PumasError>((held, DownloadDestination::Managed(folder)))
-        };
-        match reached.await {
-            Ok(reached) => Some(reached),
-            Err(error) => {
-                tracing::info!(
-                    "Download {} is cancelled without its volume: {error}",
-                    context.download_id()
-                );
-                None
+    ) -> std::result::Result<(TaskContext, DownloadDestination), String> {
+        let until = tokio::time::Instant::now() + OTHERS_LET_GO;
+        loop {
+            let folder = match self.open(context).await {
+                Ok(folder) => folder,
+                Err(error) => {
+                    tracing::info!(
+                        "Download {} is cancelled without its volume: {error}",
+                        context.download_id()
+                    );
+                    return Err(error.to_string());
+                }
+            };
+            // All downloads to a volume share one grant. That of a drive which
+            // was pulled and is back is dead until the last of them lets go.
+            match context.with_root_grant(folder.execution_root()).await {
+                Ok(held) => return Ok((held, DownloadDestination::Managed(folder))),
+                Err(error)
+                    if matches!(error, PumasError::DownloadLifecycleClosed)
+                        || tokio::time::Instant::now() >= until =>
+                {
+                    tracing::info!(
+                        "Download {} is cancelled without its volume: {error}",
+                        context.download_id()
+                    );
+                    return Err(match error {
+                        PumasError::DownloadLifecycleClosed => "Pumas was closed".into(),
+                        _ => "another download still uses the drive".into(),
+                    });
+                }
+                Err(_) => tokio::time::sleep(LOOK_AGAIN).await,
             }
         }
     }
@@ -525,14 +599,13 @@ impl VolumeTarget {
             .then(|| format!("its drive was cut off for a moment: {error}"))
     }
 
-    /// Take back what a cancelled download left. `folder` is its open folder,
-    /// unless its volume is away.
+    /// Take what a cancelled download left out of the library. `folder` is its
+    /// open folder, unless its volume is away.
     pub(super) async fn withdraw(
         &self,
         context: &TaskContext,
         folder: Option<PathBuf>,
-        files: Vec<ExpectedFile>,
-    ) -> Result<()> {
+    ) -> Result<Withdrawn> {
         let (volume, id) = (self.destination.volume.clone(), self.folder().to_string());
         let (listed, begun) = {
             let (volume, id) = (volume.clone(), id.clone());
@@ -545,11 +618,10 @@ impl VolumeTarget {
             .await?
         };
         if listed {
-            return Ok(());
+            return Ok(Withdrawn::Listed);
         }
         // Only a download that began to finish has something in the library.
         if begun {
-            let (volume, id, folder) = (volume.clone(), id.clone(), folder.clone());
             let held = self.wait_for_library(context, || false).await?;
             let grant = held.held_root_execution_grant()?;
             let goes = self
@@ -558,17 +630,60 @@ impl VolumeTarget {
                 })
                 .await?;
             if !goes {
-                return Ok(());
+                return Ok(Withdrawn::MayBeUsed);
             }
         }
-        if folder.is_none() {
-            return Ok(());
-        }
+        Ok(Withdrawn::Gone)
+    }
+
+    /// Remove the files that a cancelled download finished. Returns why files
+    /// stay, when some do.
+    pub(super) async fn remove_files(
+        &self,
+        context: &TaskContext,
+        files: Vec<ExpectedFile>,
+    ) -> Result<Option<String>> {
+        let (volume, id) = (self.destination.volume.clone(), self.folder().to_string());
         let _one_at_a_time = self.waits.removes.lock().await;
         self.with_library(context, "remove the files of a download", move |library| {
             library.remove_download_files(&volume, &id, &files)
         })
         .await
+    }
+
+    /// Remove what it had not finished, and its marker. Returns why files stay, when some do. A drive can go at any moment, so
+    /// that is no failure of the cancel.
+    pub(super) async fn remove_parts(
+        &self,
+        context: &TaskContext,
+        folder: DownloadRecoveryDestination,
+        files: Vec<String>,
+    ) -> Result<Option<String>> {
+        self.with_library(context, "remove the parts of a download", move |_| {
+            let mut stays = None;
+            for file in &files {
+                stays = folder.remove_part(file).err().or(stays);
+            }
+            stays = folder.remove_marker().err().or(stays);
+            Ok(stays.map(|error| format!("an unfinished file could not be removed: {error}")))
+        })
+        .await
+    }
+
+    /// Say that files of a cancelled download stay on its volume, unless its
+    /// folder is gone there.
+    pub(super) async fn note_files_left(
+        &self,
+        context: &TaskContext,
+        why: Option<String>,
+    ) -> Option<String> {
+        let (volume, id) = (self.destination.volume.clone(), self.folder().to_string());
+        self.with_library(context, "look for files that stay", move |library| {
+            Ok(library.note_files_left(&volume, &id, why))
+        })
+        .await
+        .ok()
+        .flatten()
     }
 }
 
@@ -735,7 +850,7 @@ impl HuggingFaceClient {
             if !go_on {
                 continue;
             }
-            match self.try_resume_download(&download_id).await {
+            match self.try_resume_by_itself(&download_id).await {
                 Ok(true) => tracing::info!(download_id, "A download goes on: its volume is back"),
                 Ok(false) => {}
                 Err(PumasError::DownloadRootBusy | PumasError::LibraryRootHeld { .. }) => {

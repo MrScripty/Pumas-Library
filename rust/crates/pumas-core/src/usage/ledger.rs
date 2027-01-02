@@ -9,8 +9,8 @@ use super::charge::{Charge, Details, Settlement, MOST_COST};
 use super::fold;
 use super::report::{self, millis};
 use super::{
-    CarriedOver, ConnectorTotals, Outcome, RequestStart, UsageAmounts, UsageError, UsageReport,
-    UsageReportQuery, UsageSettings, UsageUnit,
+    AskedFor, CarriedOver, ConnectorTotals, Outcome, RequestStart, UsageAmounts, UsageError,
+    UsageReport, UsageReportQuery, UsageSettings, UsageUnit,
 };
 use crate::access::{ExecutionLocation, ModelRef, Principal};
 use crate::platform::store_lifetime::StoreLifetime;
@@ -808,6 +808,7 @@ impl UsageLedger {
                 saved: false,
                 reserved: None,
                 carried_over: false,
+                asked_for: None,
             })),
         }
     }
@@ -1110,6 +1111,7 @@ impl UsageLedger {
                     saved: true,
                     reserved: None,
                     carried_over: true,
+                    asked_for: None,
                 },
                 end: Some((started_ms, outcome, code)),
                 calls,
@@ -1143,6 +1145,7 @@ struct State {
     saved: bool,
     reserved: Option<Reserved>,
     carried_over: bool,
+    asked_for: Option<AskedFor>,
 }
 
 /// What a remote request holds until it ends.
@@ -1193,6 +1196,7 @@ impl State {
             }
         };
         details.carried_over = self.carried_over;
+        details.asked_for = self.asked_for;
         details
     }
 }
@@ -1345,6 +1349,11 @@ impl OpenRecord {
     pub fn set_operation(&self, operation: impl Into<String>) {
         let operation = operation.into();
         self.update(|state| state.operation = Some(operation));
+    }
+
+    /// What it asked for and cannot have.
+    pub fn set_asked_for(&self, asked_for: AskedFor) {
+        self.update(|state| state.asked_for = Some(asked_for));
     }
 
     /// The provider's own id of the request.

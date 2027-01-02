@@ -68,7 +68,12 @@
         },
         "expiresAt": "/expiration_date",
         "weightsRepo": "/hugging_face_id",
-        "aliasTarget": "/alias_target/slug"
+        "aliasTarget": "/alias_target/slug",
+        "thinking": {
+          "list": "/supported_parameters",
+          "value": "reasoning",
+          "always": "/reasoning/mandatory"
+        }
       }
     },
     "availabilityProbe": {
@@ -341,7 +346,12 @@
           "transforms",
           "structured_outputs",
           "cache_control"
-        ]
+        ],
+        "noThinking": {
+          "reasoning": {
+            "enabled": false
+          }
+        }
       },
       "completion": {
         "defaults": {

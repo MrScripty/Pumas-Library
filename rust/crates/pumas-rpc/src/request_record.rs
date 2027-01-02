@@ -22,8 +22,8 @@ use http_body::Body as _;
 use pumas_library::access::{ModelRef, OperationName, Principal};
 use pumas_library::models::ServedModelStatus;
 use pumas_library::usage::{
-    Label, OpenRecord, Outcome, RequestStart, Settlement, SpendCaps, SpendRefusal, UpperBound,
-    UsageAmounts, UsageLedger, UsageUnit, APP_HEADER, GROUP_HEADER,
+    AskedFor, Label, OpenRecord, Outcome, RequestStart, Settlement, SpendCaps, SpendRefusal,
+    UpperBound, UsageAmounts, UsageLedger, UsageUnit, APP_HEADER, GROUP_HEADER,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -130,6 +130,11 @@ impl RequestRecord {
     /// The library model that was meant, when no served one was selected.
     pub(crate) fn set_meant_model(&self, model: ModelRef) {
         self.0.open.set_meant_model(model);
+    }
+
+    /// What a shared caller asked for and cannot have.
+    pub(crate) fn set_asked_for(&self, asked_for: AskedFor) {
+        self.0.open.set_asked_for(asked_for);
     }
 
     /// The cloud model the request is for, whether or not it can be used.

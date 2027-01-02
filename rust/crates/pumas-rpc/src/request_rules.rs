@@ -130,6 +130,14 @@ const CONNECTOR_CHAT: Fields = &[
     ("dry_sequence_breakers", Shape::Names),
 ];
 
+/// The names of the fields that a chat with a model on this computer may have.
+pub(crate) fn chat_names() -> impl Iterator<Item = &'static str> {
+    [GENERATION, CHAT, CONNECTOR_CHAT]
+        .into_iter()
+        .flatten()
+        .map(|(name, _)| *name)
+}
+
 /// What clients call a wish for another answer that nothing here fulfils, and
 /// what to send instead, if there is something. A caller learns of these; any
 /// other field that is not listed is left out without a word.

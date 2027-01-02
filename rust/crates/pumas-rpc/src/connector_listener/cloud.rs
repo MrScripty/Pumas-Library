@@ -12,6 +12,7 @@ use super::routes::TOOL_FIELDS;
 use crate::contract::CloudSharingRefusal;
 use crate::handlers::cloud_sharing::Changes;
 use crate::plugins::remote::{chat_fields, is_neutral, likely_tokens, OTHER_MODELS};
+use crate::request_rules::chat_names;
 use futures::future::BoxFuture;
 use pumas_library::usage::AskedFor;
 use serde_json::{json, Map, Value};
@@ -72,32 +73,28 @@ const FIELD_REASON: &str = "This model takes text only, with these fields: messa
      response_format and reasoning_effort (none, minimal or low).";
 
 /// Fields of a chat that other servers and providers take, beyond those of
-/// OpenAI's API.
+/// OpenAI's API and of the models on this computer.
 const OTHER_FIELDS: &[&str] = &[
     "audio",
     "cache_control",
-    "chat_template_kwargs",
     "enable_thinking",
     "include_reasoning",
-    "min_p",
     "plugins",
     "prediction",
     "provider",
-    "reasoning",
-    "repetition_penalty",
-    "think",
-    "thinking",
+    "structured_outputs",
     "thinking_budget",
     "top_a",
-    "top_k",
     "transforms",
+    "usage",
     "web_search_options",
 ];
 
 impl Refusal {
     /// `name` and `value` are the field that was `unfit`.
     fn of(unfit: Unfit, name: &str, value: &Value) -> Self {
-        let field = (chat_fields().chain(OTHER_MODELS.iter().copied()))
+        let field = (chat_fields().chain(chat_names()))
+            .chain(OTHER_MODELS.iter().copied())
             .chain(OTHER_FIELDS.iter().copied())
             .find(|known| *known == name);
         if unfit == Unfit::Tools {
@@ -186,7 +183,8 @@ fn asks_to_think(value: &Value) -> bool {
 fn holds_image(messages: &Value) -> bool {
     let messages = messages.as_array().into_iter().flatten();
     messages
-        .filter_map(|message| message["content"].as_array())
+        .flat_map(|message| [&message["content"], &message["images"]])
+        .filter_map(Value::as_array)
         .flatten()
         .any(|part| {
             matches!(
@@ -307,23 +305,33 @@ impl Rules {
             "stop" if value.is_string() || is_texts(value) => value.clone(),
             // How the answer is picked, where it costs the same. Not every
             // provider knows these.
-            "top_k" | "min_p" | "repetition_penalty" if value.is_number() => {
+            "top_k" | "min_p" | "repetition_penalty" | "repeat_penalty" if value.is_number() => {
                 return Ok(Kept::LeftOut)
             }
             // They name the caller, which is not the provider's to know.
             "user" | "metadata" | "safety_identifier" => return Ok(Kept::LeftOut),
-            "reasoning" | "chat_template_kwargs" if asks_nothing(value) => {
+            "reasoning" | "thinking" | "chat_template_kwargs" if asks_nothing(value) => {
                 return Ok(Kept::LeftOut)
             }
             // A gateway also writes it as a variable of the chat template, for
             // a model whose name it knows.
-            "think" if *value == Value::Bool(false) => return Ok(Kept::NoThinking),
+            "think" | "enable_thinking" if *value == Value::Bool(false) => {
+                return Ok(Kept::NoThinking)
+            }
             "reasoning_effort" if value.as_str() == Some("none") => return Ok(Kept::NoThinking),
+            "thinking" if *value == json!({"type": "disabled"}) => return Ok(Kept::NoThinking),
+            // Whether the answer shows what was thought does not matter then.
             "reasoning"
-                if is_only(
-                    value,
-                    &[("effort", json!("none")), ("enabled", json!(false))],
-                ) =>
+                if (value.get("effort").or(value.get("enabled"))).is_some()
+                    && is_only(
+                        value,
+                        &[
+                            ("effort", json!("none")),
+                            ("enabled", json!(false)),
+                            ("exclude", json!(true)),
+                            ("exclude", json!(false)),
+                        ],
+                    ) =>
             {
                 return Ok(Kept::NoThinking)
             }

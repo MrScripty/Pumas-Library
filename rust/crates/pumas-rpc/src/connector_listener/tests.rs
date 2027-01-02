@@ -1728,6 +1728,14 @@ async fn a_shared_caller_cannot_add_to_what_a_cloud_model_costs() {
         ("reasoning", json!({"effort": "high"})),
         ("reasoning", json!({"enabled": true})),
         ("reasoning", json!({"effort": "none", "max_tokens": 9000})),
+        ("reasoning", json!({"exclude": true})),
+        ("reasoning", json!({"effort": "high", "exclude": true})),
+        ("thinking", json!({"type": "enabled"})),
+        (
+            "thinking",
+            json!({"type": "disabled", "budget_tokens": 9000}),
+        ),
+        ("enable_thinking", json!(true)),
         ("reasoning_effort", json!("high")),
         ("reasoning_effort", json!("medium")),
         ("think", json!(true)),
@@ -1874,6 +1882,7 @@ async fn what_changes_neither_the_cost_nor_the_model_is_left_out() {
         fixture.handle.update(config).unwrap();
         for more in [
             json!({"top_k": 40, "min_p": 0.05, "repetition_penalty": 1.1}),
+            json!({"repeat_penalty": 1.1}),
             // The provider never learns who asks.
             json!({"user": "somebody", "safety_identifier": "somebody"}),
             json!({"metadata": {"who": "somebody"}}),
@@ -1902,6 +1911,8 @@ async fn a_refusal_names_a_known_field_and_the_owner_sees_what_was_asked_for() {
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]);
     let audio = json!([{"role": "user", "content": [{"type": "input_audio", "input_audio": {}}]}]);
     let call = json!([{"role": "assistant", "tool_calls": [{"id": "1"}]}]);
+    let made = json!([{"role": "user", "content": "the-prompt", "images":
+        [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}]);
     use AskedFor::{Image, KnownField, MoreThinking, Tools, UnknownField};
     let mut expected = std::collections::BTreeMap::new();
     for (more, asked_for, named) in [
@@ -1910,6 +1921,14 @@ async fn a_refusal_names_a_known_field_and_the_owner_sees_what_was_asked_for() {
             Image,
             "\"messages\" holds an image",
         ),
+        (
+            json!({"messages": made}),
+            Image,
+            "\"messages\" holds an image",
+        ),
+        // What only the models on this computer, or some providers, take.
+        (json!({"mirostat": 2}), KnownField, "\"mirostat\""),
+        (json!({"usage": {"include": true}}), KnownField, "\"usage\""),
         (
             json!({"messages": audio}),
             KnownField,
@@ -1984,6 +2003,9 @@ async fn no_thinking_reaches_the_provider_where_its_list_says_the_model_takes_it
     fixture.cloud.offer_now(CLOUD_MODEL);
     let plain = sent_for(&fixture, json!({})).await;
     let asked = [
+        json!({"enable_thinking": false}),
+        json!({"thinking": {"type": "disabled"}}),
+        json!({"reasoning": {"effort": "none", "exclude": true}}),
         json!({"think": false}),
         json!({"reasoning_effort": "none"}),
         json!({"reasoning": {"effort": "none"}}),
@@ -1993,10 +2015,10 @@ async fn no_thinking_reaches_the_provider_where_its_list_says_the_model_takes_it
         json!({"think": false, "reasoning_effort": "low"}),
     ];
     // Nobody knows whether the model would refuse it.
-    for more in &asked[..6] {
+    for more in &asked[..9] {
         assert_eq!(sent_for(&fixture, more.clone()).await, plain, "{more}");
     }
-    let sent = sent_for(&fixture, asked[6].clone()).await;
+    let sent = sent_for(&fixture, asked[9].clone()).await;
     assert_eq!(sent["reasoning_effort"], "low");
 
     let off = json!({"reasoning": {"enabled": false}});

@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A shared call to a cloud model is no longer refused for settings that change
   neither the cost nor which model answers: `top_k`, `min_p`, `repetition_penalty`,
   `user`, `metadata`, `store: false`, `logprobs: false` or an empty list of tools.
-  They are left out. The provider does not learn who the caller is
+  They are left out, so the provider does not get `user` or `metadata`
   ([#548](https://github.com/MrScripty/Pumas-Library/issues/548)).
 - When a shared call to a cloud model is refused, the Usage page says what was asked
   for: an image, more thinking, tools, another setting, or a field that Pumas does

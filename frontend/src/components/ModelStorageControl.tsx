@@ -114,7 +114,7 @@ export function ModelStorageControl({ modelId, modelName }: ModelStorageControlP
             ? "Its details can't be changed, and it can't be deleted, "
             : "Its details can't be changed "}
           {/* Why a drive is away is said above. */}
-          {location.changesRefused.code === 'volume_offline'
+          {location.changesRefused.code === 'volume_offline' && location.state === 'offline'
             ? `until ${location.volumeLabel} is back.`
             : `now: ${location.changesRefused.reason}`}
           {location.changesRefused.code === 'records_diverged' && '. Choose under Library maintenance → Library volumes.'}

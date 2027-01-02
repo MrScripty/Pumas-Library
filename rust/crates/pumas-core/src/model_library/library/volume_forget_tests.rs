@@ -1087,6 +1087,17 @@ mod killed {
                     continue;
                 }
                 restart(&mut lost.fixture).await;
+                let report = lost.library().list_library_volumes().await.unwrap();
+                for home in lost.library().index().homes().unwrap() {
+                    let told = report.placements.iter().any(|placement| {
+                        placement.model_id == home.model_id
+                            && placement.changes_refused.is_some()
+                            && placement.deletion_refused.is_some()
+                    });
+                    let refused = lost.library().require_changeable(&home.model_id).await;
+                    assert!(refused.is_err(), "{step}: {}", home.model_id);
+                    assert!(told, "{step}: {} is not in the report", home.model_id);
+                }
                 lost.confirmed().await;
             }
             lost.assert_forgotten().await;

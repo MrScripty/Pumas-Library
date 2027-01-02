@@ -40,9 +40,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and the time left, or that the total is unknown, as it is until all packages are
   chosen. Progress no longer goes back, and reaches 100 % only when the install is
   done. ([#529](https://github.com/MrScripty/Pumas-Library/issues/529))
-
-### Fixed
-
 - A new library no longer counts as the owner of the drives of a deleted one
   whose folder number the filesystem gave it. Such a drive is now looked through
   before it is added, as the drive of any other library is, and Pumas asks first
@@ -70,6 +67,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   OpenRouter's models. When an answer says how long to wait but not whose limit it
   was, they all still pause, because the limit may be your account's
   ([#541](https://github.com/MrScripty/Pumas-Library/issues/541)).
+- When Pumas was killed while it forgot a drive, a model that stays could refuse
+  changes without the volumes report saying so. The report now names it, and its
+  details say what to do.
+  ([#510](https://github.com/MrScripty/Pumas-Library/issues/510))
+- A download that you pause just when it goes on by itself, because its drive is
+  back, stays paused.
+  ([#510](https://github.com/MrScripty/Pumas-Library/issues/510))
 
 ## [0.10.0] - 2027-01-02
 

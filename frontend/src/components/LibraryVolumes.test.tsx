@@ -580,6 +580,11 @@ describe('the details of a model on a volume', () => {
     await shown({ changes_refused: away, deletion_refused: away }, /can't be deleted, until Second drive is back/);
     // Moved by v0.9.0: it can still be deleted.
     await shown({ changes_refused: away }, /can't be changed until Second drive is back/);
+    // Its files are on the main drive: that one is not away.
+    await shown(
+      { volume_id: 'primary', state: 'online', changes_refused: away, deletion_refused: away },
+      /can't be deleted, now: Second drive is not available/,
+    );
     await shown({ state: 'online', changes_refused: readOnly }, /can't be changed now: Second drive is read-only/);
     // A file is missing, and the drive is there.
     resetLibraryVolumesStoreForTests();
